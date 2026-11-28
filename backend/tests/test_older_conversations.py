@@ -111,7 +111,7 @@ def test_untitled_groups_are_named_by_their_members():
 
         def group_names_api(self, ids):
             Members.asked.append(list(ids))
-            return {"19:notopic@thread.v2": "Ana Martin, Marc Petit +1"}
+            return {"19:notopic@thread.v2": "Ana Martin, Marc Petit +1"}, set()
     d = WebApiDriver(Members([SHOWN], _rows()))
     d.list_conversations()
     items, total = d.older_conversations("marc", exclude=["name:Ana Martin"])
@@ -123,3 +123,22 @@ def test_untitled_groups_are_named_by_their_members():
     assert len(Members.asked) == 1
     opened = d.open_older("19:notopic@thread.v2")
     assert opened.display_name == "Ana Martin, Marc Petit +1" and d._chat.mapped["19:notopic@thread.v2"] == "19:notopic@thread.v2"
+
+
+def test_group_names_refused_are_asked_again_unnamed_are_not():
+    class Flaky(FakePage):
+        asked: list = []
+        reply: tuple = ({}, set())
+
+        def group_names_api(self, ids):
+            Flaky.asked.append(list(ids))
+            return Flaky.reply
+    d = WebApiDriver(Flaky([SHOWN], _rows()))
+    d.list_conversations()
+    d.older_conversations(exclude=["name:Ana Martin"])  # refus (pause du service) : rien de lu
+    d.older_conversations(exclude=["name:Ana Martin"])
+    assert Flaky.asked == [["19:notopic@thread.v2"], ["19:notopic@thread.v2"]]
+    Flaky.reply = ({}, {"19:notopic@thread.v2"})  # lu, mais aucun membre nommé
+    d.older_conversations(exclude=["name:Ana Martin"])
+    d.older_conversations(exclude=["name:Ana Martin"])
+    assert len(Flaky.asked) == 3

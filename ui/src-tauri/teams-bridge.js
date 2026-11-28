@@ -3100,15 +3100,17 @@
       return !(hit && Date.now() - hit.at < 60 * 60 * 1000);
     });
     const raw = new Map();
-    let failed = 0;
+    const failed = [];
+    // Plus doux que les autres lectures : à 8 par seconde, Teams a répondu 429 sur les fils
+    // (vu en direct). Une pause du service (Retry-After) arrête la série : la suite plus tard.
     await paced(fresh, async (c) => {
       const r = await chatsvc.get({ path: `/v1/threads/${encodeURIComponent(c)}`, query: { view: "msnp24Equivalent" } });
-      if (!r.ok) return void failed++;
+      if (!r.ok) return void failed.push(c);
       const members = ((r.json && r.json.members) || [])
         .map((m) => String((m && m.id) || ""))
         .filter((m) => /^8:[A-Za-z0-9:._-]{3,120}$/.test(m) && m !== me);
       raw.set(c, members);
-    });
+    }, { width: 2, perSec: 3 });
     const names = raw.size ? await chatsvc.people(Array.from(raw.values()).flat()) : {};
     for (const [c, members] of raw) {
       const known = members.map((m) => names[m]).filter(Boolean);
@@ -3121,7 +3123,10 @@
       const hit = membersCache.get(c);
       if (hit && hit.name) out[c] = { name: hit.name, count: hit.count };
     }
-    return { ok: true, names: out, asked: fresh.length, failed };
+    // Lus sans aucun nom (membres inconnus de Teams) : inutile de les redemander. Les refus
+    // (pause, réseau) ne sont pas dans cette liste : ils seront redemandés.
+    const empty = Array.from(raw.keys()).filter((c) => !out[c]);
+    return { ok: true, names: out, empty, failed };
   };
 
   // --- Flux d'activité et appels, par le service de chat ---

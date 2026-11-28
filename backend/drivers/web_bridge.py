@@ -579,15 +579,16 @@ class WebBridgeDriver(TeamsDriver):
 
     GROUP_ID = re.compile(r"19:[A-Za-z0-9_.:=-]{1,200}@thread\.(v2|skype|tacv2)")
 
-    def group_names_api(self, ids: Iterable[str]) -> dict[str, str]:
+    def group_names_api(self, ids: Iterable[str]) -> tuple[dict[str, str], set[str]]:
         """Nom de groupes sans sujet d'après leurs membres (« Ana, Marc, Léa +2 »), lu DANS la
-        page sur le service de chat. {} si la page refuse ; seuls les ids demandés reviennent."""
+        page sur le service de chat, et les ids lus sans aucun nom (inutile de les redemander).
+        Un refus (pause du service, réseau) n'est dans aucun des deux : à redemander."""
         want = [i for i in dict.fromkeys(ids) if self.GROUP_ID.fullmatch(i)][:60]
         if not want:
-            return {}
+            return {}, set()
         res = self._rpc("chatmembers", ids=want, timeout=40)
         if not isinstance(res, dict) or not res.get("ok"):
-            return {}
+            return {}, set()
         names = res.get("names") if isinstance(res.get("names"), dict) else {}
         out = {}
         for cid in want:
@@ -595,7 +596,8 @@ class WebBridgeDriver(TeamsDriver):
             name = _one_line(v.get("name"), 200) if isinstance(v, dict) else ""
             if name:
                 out[cid] = name
-        return out
+        empty = {str(c) for c in (res.get("empty") or []) if str(c) in want and str(c) not in out}
+        return out, empty
 
     ACTIVITY_KINDS = {"mention", "reply", "reaction", "other"}
 
