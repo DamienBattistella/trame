@@ -272,8 +272,11 @@ class WebApiDriver:
             self._route("watch", "page", f"repli sur la page : {e}")
             self._route("unread", "page", f"repli sur la page : {e}")
             return False
-        if res.get("full"):
-            st.rows = {}
+        # Une lecture complète ne remplace pas la liste connue : elle ne rend que les premières
+        # pages, et un seul échec de lecture (pause du service, page occupée) la déclenche. La
+        # remplacer faisait retomber « Anciennes conversations » de 1 199 à 136 (vu en direct).
+        # Une conversation quittée reste donc connue jusqu'au redémarrage : sans effet, elle
+        # n'est plus dans la liste de Teams et rien ne s'y lit ni ne s'y écrit sans qu'on l'ouvre.
         for r in res.get("rows") or []:
             st.rows[str(r.get("id"))] = r
         st.sync = res.get("sync") or ""
@@ -458,7 +461,7 @@ class WebApiDriver:
                 dm_count[k] = dm_count.get(k, 0) + 1
         words = self._fold(query).split()
         ordered = sorted(list(st.rows.values()), key=lambda r: -((r.get("last") or {}).get("ts", 0) or 0))
-        self._learn_group_names(ordered)
+        self._learn_group_names_soon()
         found: list[tuple[str, str, str, Surface, dict]] = []
         for r in ordered:
             cid = str(r.get("id") or "")
@@ -493,24 +496,48 @@ class WebApiDriver:
     # d'abord, la suite aux ouvertures suivantes (un appel par groupe, 8 par seconde au plus).
     GROUP_NAMES_PER_CALL = 12
 
-    def _learn_group_names(self, rows: list[dict]) -> None:
-        learn = getattr(self._inner, "group_names_api", None)
-        if not callable(learn):
-            return
+    # Pause entre deux séries : la page garde la main pour la liste et les lectures.
+    GROUP_NAMES_GAP = 2.0
+
+    def _groups_to_name(self) -> list[str]:
         st = self._chat
-        want = [str(r["id"]) for r in rows
+        rows = sorted(list(st.rows.values()), key=lambda r: -((r.get("last") or {}).get("ts", 0) or 0))
+        return [str(r["id"]) for r in rows
                 if r.get("kind") in ("group", "meeting") and not str(r.get("topic") or "").strip() and not r.get("empty")
                 and r.get("id") and str(r["id"]) not in st.group_names and str(r["id"]) not in st.group_tried]
-        want = want[:self.GROUP_NAMES_PER_CALL]
-        if not want:
-            return
-        try:
-            got, empty = learn(want)
-        except Exception:
-            return
-        st.group_names.update(got)
-        # Seulement ceux lus sans nom : un refus (pause du service) est redemandé ensuite.
-        st.group_tried.update(empty)
+
+    def _learn_group_names_soon(self) -> Optional[threading.Thread]:
+        """Nomme les groupes sans sujet EN ARRIÈRE-PLAN, par séries : l'ouverture de « Anciennes
+        conversations » ne l'attend jamais (vu en direct : 4 s par série, et la relecture de la
+        liste échouait pendant ce temps). Les noms apparaissent aux ouvertures suivantes."""
+        learn = getattr(self._inner, "group_names_api", None)
+        if not callable(learn) or not self._groups_to_name():
+            return None
+        running = getattr(self, "_group_learner", None)
+        if running is not None and running.is_alive():
+            return running
+
+        def run() -> None:
+            st = self._chat
+            idle = 0
+            while idle < 2:
+                want = self._groups_to_name()[:self.GROUP_NAMES_PER_CALL]
+                if not want:
+                    return
+                try:
+                    got, empty = learn(want)
+                except Exception:
+                    got, empty = {}, set()
+                st.group_names.update(got)
+                # Seulement ceux lus sans nom : un refus (pause du service) est redemandé ensuite.
+                st.group_tried.update(empty)
+                idle = 0 if (got or empty) else idle + 1
+                time.sleep(self.GROUP_NAMES_GAP)
+
+        t = threading.Thread(target=run, name="trame-group-names", daemon=True)
+        object.__setattr__(self, "_group_learner", t)
+        t.start()
+        return t
 
     def open_older(self, thread_id: str) -> Optional[WatchEntity]:
         """Relie une conversation de la dernière liste « Anciennes conversations » : lue et écrite
