@@ -454,7 +454,9 @@ def create_app(
     @app.get("/api/teams/preferences")
     def teams_preferences(fresh: bool = False):
         """Conversations épinglées dans Teams et réactions récentes (lecture seule)."""
-        return {"ok": True, **watcher.teams_preferences(fresh)}
+        return {"ok": True, **watcher.teams_preferences(fresh),
+                # Dernier alignement des favoris de Trame sur les épinglées (None : pas encore).
+                "pinned_sync": getattr(watcher, "pinned_sync", None)}
 
     @app.get("/api/teams/activity")
     def teams_activity(limit: int = 50, calls: bool = True, kind: Optional[str] = None):
