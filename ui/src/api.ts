@@ -55,7 +55,7 @@ import {
   type FileLink,
 } from "@/types";
 import { demoSoulDetails, mapSoulDetails, SoulDetails } from "@/lib/persona";
-import type { SkinTone } from "@/lib/emoji";
+import { setRecentReactions, type SkinTone } from "@/lib/emoji";
 import { mockBrief, mockConversations, mockDrafts, mockFavorites, mockFollowUps, mockLogs } from "@/mockData";
 import { isDesktop, notificationsEnabled, notify, setUpdateCheckMinutes as setDesktopUpdateCheckMinutes } from "@/desktop";
 import { loadPrefs, toasts } from "@/lib/notifyPrefs";
@@ -834,7 +834,7 @@ export type TeamsApiStatus = { driver: string; routes: Record<string, ApiRoute>;
 const DEMO_TEAMS_API: TeamsApiStatus = {
   driver: "WebApiDriver",
   routes: Object.fromEntries(
-    ["list", "read", "watch", "unread", "presence", "my_status", "search_people", "search_messages", "meetings", "transcript", "activity",
+    ["list", "read", "watch", "unread", "presence", "my_status", "search_people", "search_messages", "meetings", "transcript", "activity", "preferences",
       "send", "start_chat", "hide", "react", "mark_read", "delete", "edit", "set_status", "set_note"].map((k) => [
       k,
       k === "read"
@@ -1024,6 +1024,19 @@ export function useTrame() {
       stale = true;
     };
   }, [connected, state.photosRev]);
+
+  // Réactions récentes dans Teams : en tête du sélecteur de réactions. Relues à chaque
+  // (re)connexion puis toutes les 10 minutes ; une erreur garde les dernières connues.
+  useEffect(() => {
+    if (!connected) return;
+    const load = () =>
+      void request<{ recent_reactions: string[] }>("GET", "/api/teams/preferences").then((res) => {
+        if (res.ok && Array.isArray(res.recent_reactions)) setRecentReactions(res.recent_reactions.map(String));
+      });
+    load();
+    const timer = setInterval(load, 10 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [connected]);
 
   useEffect(() => {
     let closed = false;

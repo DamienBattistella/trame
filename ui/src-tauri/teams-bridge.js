@@ -3128,6 +3128,30 @@
     return { ok: true, status: r.status, shape: shape(r.json, 0) };
   };
 
+  // --- Préférences Teams de l'utilisateur : conversations épinglées, réactions récentes ---
+  // Lues dans /v1/users/ME/properties (lecture seule) : « favorites » (JSON : id -> ordre) et
+  // « recentReactions » (JSON : clés de réaction). Rien d'autre ne sort de la page.
+  const chatPrefs = async () => {
+    const r = await chatsvc.get({ path: "/v1/users/ME/properties", query: {} });
+    if (!r.ok) return { ok: false, status: r.status || 0, stage: r.stage, error: r.error };
+    const parse = (v) => {
+      if (v && typeof v === "object") return v;
+      try {
+        return JSON.parse(String(v || ""));
+      } catch {
+        return null;
+      }
+    };
+    const CONV_ID = /^(19:[A-Za-z0-9_.:=-]{1,200}@(thread\.(v2|skype|tacv2)|unq\.gbl\.spaces)|48:notes)$/;
+    const fav = parse(r.json && r.json.favorites);
+    const pinned = fav && typeof fav === "object" && !Array.isArray(fav)
+      ? Object.entries(fav).filter(([c]) => CONV_ID.test(c)).map(([c, o]) => [c, Number(o) || 0]).sort((a, b) => a[1] - b[1]).map(([c]) => c).slice(0, 200)
+      : [];
+    const rec = parse(r.json && r.json.recentReactions);
+    const recent = Array.isArray(rec) ? Array.from(new Set(rec.map(String).filter((k) => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(k)))).slice(0, 48) : [];
+    return { ok: true, pinned, recent };
+  };
+
   // --- Nom d'un groupe sans sujet, d'après ses membres (comme Teams) ---
   // Teams nomme un groupe sans sujet par ses membres (« Ana Lima, Marc Petit, Léa Roux +2 »).
   // La liste du service ne les donne pas : un GET par fil (/v1/threads/{id}), cadencé, gardé
@@ -4396,6 +4420,7 @@
     chatactivity: (args) => chatActivity(args || {}),
     chatmembers: (args) => chatMembers(args || {}),
     chatshape: (args) => chatShape(args || {}),
+    chatprefs: () => chatPrefs(),
     // Appel authentifié DEPUIS la page : fetch same-origin ou vers un service Teams que la
     // page interroge déjà, avec SES propres credentials. Ne renvoie que le corps métier parsé
     // et borné — jamais d'en-tête de réponse (hors type), jamais d'auth.

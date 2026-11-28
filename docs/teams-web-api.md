@@ -414,6 +414,21 @@ l'appel 4 s et la relecture de la liste échouait pendant ce temps. Les groupes 
 proposés sous l'id de leur conversation ; un groupe refusé (pause, réseau) est redemandé à
 l'ouverture suivante, un groupe lu sans aucun nom ne l'est plus.
 
+### 14. Préférences de l'utilisateur — ops `chatprefs` et `chatshape`
+
+`GET /v1/users/ME/properties` (lecture seule, chemin exact) porte les réglages Teams de
+l'utilisateur, chacun en JSON dans une chaîne. La sonde `chatshape` (`GET
+/api/teams-web/shape?what=properties|drafts`) n'en rend que la STRUCTURE (noms de champs, types,
+longueurs ; un id en nom de champ devient `<id>`). Relevé en direct : `favorites` (id de
+conversation → ordre : les conversations épinglées dans Teams), `recentReactions` (48 clés),
+`readReceiptsEnabled`, réglages de notification, applications épinglées. `/v1/users/ME/drafts`
+répond 404 : les brouillons de Teams ne se lisent pas par ce chemin.
+
+`chatprefs` ne rend que les épinglées (ids vérifiés, dans l'ordre de Teams) et les réactions
+récentes (clés vérifiées). Le moteur les garde 5 minutes : `GET /api/teams/preferences`,
+`pinned_in_teams` dans l'outil MCP `list_conversations` (les favoris de Trame ne changent pas),
+et le sélecteur de réactions affiche « Récentes dans Teams » en tête.
+
 ### Anciennes conversations, à la demande
 
 La liste ne montre que les conversations récentes (celles de la page, complétées par les groupes et

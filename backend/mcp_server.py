@@ -89,7 +89,8 @@ TOOLS: list[dict] = [
     # --- lecture ---
     _tool("list_conversations", "Discussions",
           "Discussions Teams connues de Trame : nom, type, suivie, favorite, archivée, mode, non-lu, dernière activité, réponse à relire. "
-          "Les favorites (épinglées par l'utilisateur) viennent en premier, dans son ordre. " + UNTRUSTED,
+          "Les favorites (épinglées par l'utilisateur dans Trame) viennent en premier, dans son ordre ; "
+          "pinned_in_teams : épinglée dans Teams. " + UNTRUSTED,
           {"status": {"type": "string", "enum": ["all", "review", "unread", "followed"], "default": "all"},
            "query": {"type": "string", "description": "Filtre sur le nom"},
            "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 200}}),
@@ -468,6 +469,10 @@ def make_router(watcher: Watcher) -> APIRouter:
         q = str(args.get("query") or "").casefold()
         drafts = {d.thread_id for d in watcher.state.drafts}
         favorites = {t: i for i, t in enumerate(watcher.state.favorites)}
+        try:
+            pinned_in_teams = set(watcher.teams_preferences()["pinned"])
+        except Exception:
+            pinned_in_teams = set()
         out = []
         listed = sorted(watcher.state.watchlist, key=lambda w: favorites.get(w.thread_id, len(favorites)))
         for w in listed:
@@ -477,7 +482,7 @@ def make_router(watcher: Watcher) -> APIRouter:
             if q and q not in w.display_name.casefold():
                 continue
             out.append({"thread_id": w.thread_id, "name": w.display_name, "type": w.surface.value, "followed": w.watch,
-                        "favorite": w.thread_id in favorites, "archived": w.thread_id in watcher.state.archived, "mode": w.mode, "unread": w.unread, "last_activity": w.last_activity, "reply_to_review": review})
+                        "favorite": w.thread_id in favorites, "pinned_in_teams": w.thread_id in pinned_in_teams, "archived": w.thread_id in watcher.state.archived, "mode": w.mode, "unread": w.unread, "last_activity": w.last_activity, "reply_to_review": review})
         return out[: int(args.get("limit", 200))]
 
     def tool_read(args: dict) -> Any:

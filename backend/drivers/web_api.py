@@ -174,14 +174,14 @@ class _ChatState:
 # Actions suivies, dans l'ordre d'affichage. Libellés côté UI (ApiTeamsWebSettings).
 ACTIONS = ("list", "read", "watch", "unread", "presence", "my_status", "search_people",
            "search_messages", "mark_read", "react", "delete", "edit", "set_status", "set_note",
-           "send", "start_chat", "hide", "meetings", "transcript", "activity")
+           "send", "start_chat", "hide", "meetings", "transcript", "activity", "preferences")
 
 
 class WebApiDriver:
     # Actions déjà câblées sur le service de chat (les autres restent sur la page).
     API_ACTIONS = frozenset({"read", "watch", "unread", "mark_read", "react", "delete", "edit", "send",
                              "presence", "my_status", "set_status", "set_note", "search_people", "start_chat",
-                             "search_messages", "hide", "meetings", "activity"})
+                             "search_messages", "hide", "meetings", "activity", "preferences"})
     # Présence des tête-à-tête : relue sur le service au plus toutes les PRESENCE_EVERY secondes.
     PRESENCE_EVERY = 60.0
     # Note de statut sans échéance : « jamais ». Teams écrit minuit le 31/12/9999 en heure locale
@@ -875,6 +875,47 @@ class WebApiDriver:
             return f"name:{nm}" if nm else None
         return f"title-{cid}"
 
+    # Préférences Teams (épinglées, réactions récentes) : relues au plus toutes les PREFS_TTL s.
+    PREFS_TTL = 300.0
+
+    @property
+    def can_read_preferences(self) -> bool:
+        return callable(getattr(self._inner, "teams_prefs_api", None))
+
+    def _reachable(self) -> set[str]:
+        """thread_id que Trame sait ouvrir : ceux de la liste et des « Anciennes conversations »."""
+        reachable = set(self._chat.mapped)
+        try:
+            reachable |= {e.thread_id for e in self.older_conversations("", 0, 1_000_000)[0]}
+        except Exception:
+            pass
+        return reachable
+
+    def teams_preferences(self, fresh: bool = False) -> dict:
+        """Conversations épinglées dans Teams (thread_id de Trame, dans l'ordre de Teams, celles
+        que Trame peut ouvrir) et réactions récentes de l'utilisateur. Lève si le service refuse."""
+        cached = getattr(self, "_prefs_cache", None)
+        now = time.monotonic()
+        if cached and not fresh and now - cached[0] < self.PREFS_TTL:
+            return cached[1]
+        try:
+            raw = self._inner.teams_prefs_api()
+        except Exception as e:
+            self._route("preferences", "page", f"service indisponible : {e}")
+            raise
+        self._route("preferences", "api")
+        rows = self._chat.rows
+        reachable = self._reachable()
+        pinned = []
+        for cid in raw["pinned"]:
+            row = rows.get(cid) or {}
+            tid = self._tid_of(cid, str(row.get("name") or ""))
+            if tid in reachable and tid not in pinned:
+                pinned.append(tid)
+        out = {"pinned": pinned, "pinned_total": len(raw["pinned"]), "recent_reactions": raw["recent_reactions"]}
+        object.__setattr__(self, "_prefs_cache", (now, out))
+        return out
+
     def teams_activity(self, limit: int = 50, calls: bool = True) -> dict:
         """Mentions, réponses et réactions du flux « Activité » de Teams, et derniers appels,
         chacun avec le thread_id de Trame de sa conversation quand il se déduit. Lève si le
@@ -895,11 +936,7 @@ class WebApiDriver:
         # Seules les conversations qu'un clic peut ouvrir gardent leur thread_id : celles de la
         # liste et celles des « Anciennes conversations ». Un canal ou un fil que la liste de
         # Teams ne connaît pas n'a rien à ouvrir (vu en direct : 11 sur 89).
-        reachable = set(self._chat.mapped)
-        try:
-            reachable |= {e.thread_id for e in self.older_conversations("", 0, 1_000_000)[0]}
-        except Exception:
-            pass
+        reachable = self._reachable()
 
         def tid_of(cid: Optional[str], name: str = "") -> Optional[str]:
             tid = self._tid_of(cid, name)

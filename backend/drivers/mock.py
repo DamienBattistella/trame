@@ -364,6 +364,13 @@ class MockTeamsDriver(TeamsDriver):
         hits = [n for n in _TEAMS_PEOPLE if all(any(t.startswith(w) for t in _fold(n).split()) for w in words)]
         return hits[:limit]
 
+    # Préférences Teams fictives : épinglées et réactions récentes (démo et aperçu).
+    can_read_preferences = True
+
+    def teams_preferences(self, fresh: bool = False) -> dict:
+        return {"pinned": ["19:cc33@thread.v2"], "pinned_total": 1,
+                "recent_reactions": ["fire", "clap", "rocket", "yes-tone3", "100", "eyes", "pray", "tada", "thinking", "muscle"]}
+
     # Flux « Activité » de Teams et appels, fictifs (démo et aperçu de l'interface).
     can_read_activity = True
 

@@ -5,7 +5,7 @@ import { Search } from "lucide-react";
 import raw from "@/data/emoji.json";
 import { REACTIONS, Reaction } from "@/types";
 import { cn } from "@/lib/utils";
-import { Emoji, EmojiCatalogData, SKIN_TONES, SkinTone, canvasCanDraw, decodeCatalog, drawable, reactionKey, searchEmoji, withTone } from "@/lib/emoji";
+import { Emoji, EmojiCatalogData, SKIN_TONES, SkinTone, canvasCanDraw, decodeCatalog, drawable, emojiOfReaction, reactionKey, recentReactions, searchEmoji, withTone } from "@/lib/emoji";
 
 const catalog = decodeCatalog(raw as unknown as EmojiCatalogData);
 const FLAGS = catalog.groups.length - 1;
@@ -47,6 +47,16 @@ export default function EmojiPicker({
     [all, hits]
   );
   const reactionOnly = mode === "reaction";
+  // Tes réactions récentes dans Teams (hors réactions rapides, déjà affichées), une ligne.
+  const recent = useMemo(() => {
+    if (!reactionOnly) return [];
+    const quick = new Set<string>(REACTIONS.map((r) => r.key));
+    return recentReactions()
+      .filter((k) => !quick.has(k))
+      .map((k) => emojiOfReaction(all, k))
+      .filter((x): x is { emoji: string; key: string } => Boolean(x))
+      .slice(0, 9);
+  }, [all, reactionOnly]);
 
   // La recherche prend le focus à l'ouverture, après celui que la fenêtre donne elle-même.
   useEffect(() => {
@@ -158,6 +168,27 @@ export default function EmojiPicker({
               {r.emoji}
             </button>
           ))}
+        </div>
+      )}
+
+      {reactionOnly && !hits && recent.length > 0 && (
+        <div className="border-b py-1.5" aria-label="Récentes dans Teams">
+          <p className="pb-1 text-xs font-medium text-muted-foreground">Récentes dans Teams</p>
+          <div className="grid grid-cols-9">
+            {recent.map((r) => (
+              <button
+                key={r.key}
+                type="button"
+                title={mine.includes(r.key) ? "Cliquer pour retirer" : undefined}
+                aria-label={mine.includes(r.key) ? `Retirer la réaction ${r.emoji}` : `Réagir ${r.emoji}`}
+                aria-pressed={mine.includes(r.key)}
+                onClick={() => onPick({ emoji: r.emoji, key: r.key })}
+                className={cn("grid size-9 place-items-center rounded-md text-xl leading-none hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring", mine.includes(r.key) && "bg-primary/10")}
+              >
+                {r.emoji}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 

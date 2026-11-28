@@ -26,6 +26,26 @@ export interface Emoji {
   skins?: string[];
 }
 
+/** Réactions récentes de l'utilisateur dans Teams (clés, la plus récente d'abord), lues par le
+ *  moteur ; le sélecteur les met en tête. Vide tant qu'elles ne sont pas connues. */
+let recentKeys: string[] = [];
+export const setRecentReactions = (keys: string[]) => {
+  recentKeys = keys.filter((k) => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(k)).slice(0, 48);
+};
+export const recentReactions = () => recentKeys;
+
+/** L'emoji d'une clé de réaction Teams (« heart », « yes-tone3 »), dans la liste donnée ; null
+ *  si la clé n'y est pas. */
+export function emojiOfReaction(list: Emoji[], key: string): { emoji: string; key: string } | null {
+  const tone = /^(.+)-tone([1-5])$/.exec(key);
+  if (tone) {
+    const e = list.find((x) => x.toneKey === tone[1] && x.skins);
+    return e && e.skins ? { emoji: e.skins[Number(tone[2]) - 1] || e.emoji, key } : null;
+  }
+  const e = list.find((x) => x.teamsKey === key);
+  return e ? { emoji: e.emoji, key } : null;
+}
+
 /** 0 : sans teinte ; 1 à 5 : de la plus claire à la plus foncée (🏻 à 🏿). */
 export type SkinTone = 0 | 1 | 2 | 3 | 4 | 5;
 export const SKIN_TONES: { tone: SkinTone; swatch: string; label: string }[] = [
