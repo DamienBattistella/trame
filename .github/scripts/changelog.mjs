@@ -13,7 +13,11 @@ const next = arg("--next");
 const out = arg("--out") ?? "ui/src/changelog.json";
 const git = (...a) => execFileSync("git", a, { encoding: "utf8" }).trim();
 
-const TYPES = { feat: "feat", fix: "fix", perf: "perf" };
+// Même règle que next-version.sh : tout commit qui publie une version y figure, sinon la
+// version paraît vide dans l'appli (« détail non disponible »). feat et perf ont leur
+// rubrique ; le reste, préfixé ou non (fix, refactor, titre libre), fait un correctif.
+const SKIPPED = new Set(["docs", "chore", "ci", "test", "style", "build"]);
+const kindOf = (type) => (type === "feat" || type === "perf" ? type : "fix");
 const SEP = "\u001e";
 const FIELD = "\u001f";
 
@@ -22,16 +26,18 @@ function entries(range) {
   const items = { feat: [], fix: [], perf: [] };
   for (const chunk of raw.split(SEP)) {
     const [subject = "", body = ""] = chunk.trim().split(FIELD);
+    if (!subject || subject.startsWith("Merge ")) continue;
     const m = subject.match(/^(\w+)(\([^)]*\))?(!)?:\s*(.+)$/);
-    if (!m || !TYPES[m[1]]) continue;
-    const title = m[4].charAt(0).toUpperCase() + m[4].slice(1);
+    if (m && SKIPPED.has(m[1])) continue;
+    const text = m ? m[4] : subject;
+    const title = text.charAt(0).toUpperCase() + text.slice(1);
     const details = [];
     for (const line of body.split("\n")) {
       if (/^co-authored-by:/i.test(line.trim())) continue;
       if (/^\s*[-*]\s+/.test(line)) details.push(line.replace(/^\s*[-*]\s+/, "").trim());
       else if (/^\s{2,}\S/.test(line) && details.length) details[details.length - 1] += " " + line.trim();
     }
-    items[TYPES[m[1]]].push({ title, details });
+    items[kindOf(m?.[1])].push({ title, details });
   }
   return items;
 }
