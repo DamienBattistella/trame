@@ -873,6 +873,10 @@ class WebApiDriver:
         if row.get("kind") == "dm" or cid.endswith("@unq.gbl.spaces"):
             nm = name or str(row.get("name") or "")
             return f"name:{nm}" if nm else None
+        # Un groupe sans sujet, nommé par ses membres : sous l'id de sa conversation, comme dans
+        # « Anciennes conversations ».
+        if row and not str(row.get("topic") or "").strip() and cid in st.group_names:
+            return cid
         return f"title-{cid}"
 
     # Préférences Teams (épinglées, réactions récentes) : relues au plus toutes les PREFS_TTL s.
@@ -885,6 +889,10 @@ class WebApiDriver:
     def _reachable(self) -> set[str]:
         """thread_id que Trame sait ouvrir : ceux de la liste et des « Anciennes conversations »."""
         reachable = set(self._chat.mapped)
+        # Ce que la page de Teams montre dans sa liste (même sans lien prouvé avec le service).
+        drawn = getattr(self._inner, "_names", None)
+        if isinstance(drawn, dict):
+            reachable |= set(drawn)
         try:
             reachable |= {e.thread_id for e in self.older_conversations("", 0, 1_000_000)[0]}
         except Exception:
