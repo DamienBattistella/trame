@@ -461,9 +461,27 @@ test("chatshape drafts : sur un 404, les deux options de Teams lues dans sa conf
   const r = (await p.run("chatshape", { what: "drafts" })).result;
   assert.equal(r.ok, false);
   assert.equal(r.status, 404);
-  assert.deepEqual(JSON.parse(JSON.stringify(r.flags)), { sources: 1, read: 1, roamDraftToServerUIConfig: { enabled: false }, enableRoamMessageDraft: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(r.flags)), { sources: 1, read: 1, seen_by_page: 0, roamDraftToServerUIConfig: { enabled: false }, enableRoamMessageDraft: true });
   assert.deepEqual(asked, [CFG]); // seulement l'adresse de configuration de Teams
   assert.ok(!JSON.stringify(r).includes("PRIVE"));
+});
+
+test("brouillons : les options lues au passage quand Teams charge sa configuration", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  p.setResponse((url: string) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_BODY);
+    if (url.includes("/v1/users/ME/drafts")) return fakeResponse("{}", { status: 404 });
+    if (url.startsWith("https://config.teams.microsoft.com/"))
+      return { ...fakeResponse(JSON.stringify({ Messaging: { roamDraftToServerUIConfig: { enabled: true }, enableRoamMessageDraft: false } })),
+        clone() { return this; } };
+    return fakeResponse("{}", { status: 404 });
+  });
+  // Teams charge sa configuration (par le fetch de la page, que le pont observe).
+  await p.ctx.window.fetch("https://config.teams.microsoft.com/config/v1/MicrosoftTeams/1415?agents=TeamsBuilds");
+  await new Promise((r) => setImmediate(r));
+  const r = (await p.run("chatshape", { what: "drafts" })).result;
+  assert.deepEqual(JSON.parse(JSON.stringify(r.flags)), { sources: 1, read: 1, via: "page", roamDraftToServerUIConfig: { enabled: true }, enableRoamMessageDraft: false });
 });
 
 test("chatprefs : épinglées dans l'ordre de Teams et réactions récentes, rien d'autre", async () => {

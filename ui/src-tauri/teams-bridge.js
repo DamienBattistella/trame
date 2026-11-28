@@ -912,6 +912,25 @@
       return "";
     }
   };
+  // Options des brouillons itinérants, lues au passage dans la configuration que Teams charge
+  // (config.teams.microsoft.com) : seules ces deux valeurs sont retenues, en mémoire de la page.
+  const teamsConfig = (() => {
+    const flags = { seen: 0, roamDraftToServerUIConfig: null, enableRoamMessageDraft: null };
+    const isConfig = (url) => /^https:\/\/config\.teams\.microsoft\.com\/config\/v1\//.test(String(url || ""));
+    const scan = (text) => {
+      flags.seen++;
+      const ui = /"roamDraftToServerUIConfig"\s*:\s*(\{[^{}]{0,400}\}|true|false|null)/.exec(text);
+      if (ui) {
+        try {
+          const v = JSON.parse(ui[1]);
+          flags.roamDraftToServerUIConfig = v && typeof v === "object" ? { enabled: Boolean(v.enabled) } : v;
+        } catch {}
+      }
+      const en = /"enableRoamMessageDraft"\s*:\s*(true|false)/.exec(text);
+      if (en) flags.enableRoamMessageDraft = en[1] === "true";
+    };
+    return { isConfig, scan, flags: () => ({ ...flags }) };
+  })();
   (() => {
     try {
       const of = window.fetch;
@@ -942,6 +961,7 @@
               (res) => {
                 try {
                   apiCapture.note(method, url, res.status, authSet, (res.headers.get("content-type") || "").split(";")[0]);
+                  if (res.ok && teamsConfig.isConfig(url)) res.clone().text().then(teamsConfig.scan, () => {});
                 } catch {}
               },
               () => {},
@@ -984,6 +1004,8 @@
                 try {
                   const ct = (this.getResponseHeader && this.getResponseHeader("content-type") || "").split(";")[0];
                   apiCapture.note(meta.method, meta.url, this.status, meta.auth, ct);
+                  if (this.status === 200 && teamsConfig.isConfig(meta.url) && (this.responseType === "" || this.responseType === "text"))
+                    teamsConfig.scan(String(this.responseText || ""));
                 } catch {}
               });
             }
@@ -3107,7 +3129,11 @@
     const urls = Array.from(new Set(entries.map((e) => e.name)))
       .filter((u) => /^https:\/\/config\.teams\.microsoft\.com\/config\/v1\//.test(u))
       .slice(0, 6);
-    const out = { sources: urls.length, read: 0, roamDraftToServerUIConfig: null, enableRoamMessageDraft: null };
+    // D'abord ce que la page a vu passer ; sinon, relire les adresses encore listées.
+    const seen = teamsConfig.flags();
+    if (seen.roamDraftToServerUIConfig !== null || seen.enableRoamMessageDraft !== null)
+      return { sources: seen.seen, read: seen.seen, via: "page", roamDraftToServerUIConfig: seen.roamDraftToServerUIConfig, enableRoamMessageDraft: seen.enableRoamMessageDraft };
+    const out = { sources: urls.length, read: 0, seen_by_page: seen.seen, roamDraftToServerUIConfig: null, enableRoamMessageDraft: null };
     for (const u of urls) {
       try {
         const res = await fetch(u, { credentials: "omit" });
