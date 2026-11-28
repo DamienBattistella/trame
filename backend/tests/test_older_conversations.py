@@ -113,13 +113,17 @@ def test_untitled_groups_are_named_by_their_members():
             Members.asked.append(list(ids))
             return {"19:notopic@thread.v2": "Ana Martin, Marc Petit +1"}, set()
     d = WebApiDriver(Members([SHOWN], _rows()))
+    d.GROUP_NAMES_GAP = 0
     d.list_conversations()
+    # Les noms s'apprennent en arrière-plan : l'ouverture ne les attend pas.
+    d.older_conversations("marc", exclude=["name:Ana Martin"])
+    d._group_learner.join(5)
     items, total = d.older_conversations("marc", exclude=["name:Ana Martin"])
     assert [(e.thread_id, e.display_name) for e in items] == [
         ("19:notopic@thread.v2", "Ana Martin, Marc Petit +1"), ("name:Marc Petit", "Marc Petit")]
     assert Members.asked == [["19:notopic@thread.v2"]]  # les groupes vides ne sont pas demandés
     # Déjà nommé : pas redemandé ; s'ouvre sous l'id de sa conversation.
-    d.older_conversations(exclude=["name:Ana Martin"])
+    assert d._learn_group_names_soon() is None  # plus rien à nommer
     assert len(Members.asked) == 1
     opened = d.open_older("19:notopic@thread.v2")
     assert opened.display_name == "Ana Martin, Marc Petit +1" and d._chat.mapped["19:notopic@thread.v2"] == "19:notopic@thread.v2"
@@ -134,11 +138,23 @@ def test_group_names_refused_are_asked_again_unnamed_are_not():
             Flaky.asked.append(list(ids))
             return Flaky.reply
     d = WebApiDriver(Flaky([SHOWN], _rows()))
+    d.GROUP_NAMES_GAP = 0
     d.list_conversations()
-    d.older_conversations(exclude=["name:Ana Martin"])  # refus (pause du service) : rien de lu
-    d.older_conversations(exclude=["name:Ana Martin"])
+    # Refus (pause du service) : redemandé, puis la série s'arrête après deux refus de suite.
+    d._learn_group_names_soon().join(5)
     assert Flaky.asked == [["19:notopic@thread.v2"], ["19:notopic@thread.v2"]]
     Flaky.reply = ({}, {"19:notopic@thread.v2"})  # lu, mais aucun membre nommé
-    d.older_conversations(exclude=["name:Ana Martin"])
-    d.older_conversations(exclude=["name:Ana Martin"])
-    assert len(Flaky.asked) == 3
+    d._learn_group_names_soon().join(5)
+    assert len(Flaky.asked) == 3 and d._learn_group_names_soon() is None
+
+
+def test_a_full_reread_completes_the_list_instead_of_shrinking_it():
+    d = _driver()
+    total = d.older_conversations(exclude=["name:Ana Martin"])[1]
+
+    class FirstPageOnly(FakePage):
+        def chat_list(self, sync=""):
+            return {"full": True, "rows": _rows()[:2], "sync": "S2", "me": "8:orgid:me"}
+    object.__setattr__(d, "_inner", FirstPageOnly([SHOWN], []))
+    d._chat.ok = False  # un échec de lecture : la suivante repart d'une liste complète
+    assert d.older_conversations(exclude=["name:Ana Martin"])[1] == total

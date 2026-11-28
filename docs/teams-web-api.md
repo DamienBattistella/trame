@@ -408,8 +408,10 @@ seule, sans sous-ressource), garde les membres `8:` autres que l'utilisateur, de
 (`fetchShortProfile`) et compose « Ana Lima, Marc Petit, Léa Roux +2 ». Plus lent que les autres
 lectures (2 en parallèle, 3 par seconde) : à 8 par seconde, Teams a répondu 429 sur ce chemin
 (vu en direct, la pause `Retry-After` a joué). Gardé une heure en mémoire de la page.
-« Anciennes conversations » en nomme au plus 12 par ouverture (les plus récents d'abord) et les
-propose sous l'id de leur conversation ; un groupe refusé (pause, réseau) est redemandé à
+L'ouverture de « Anciennes conversations » lance, EN ARRIÈRE-PLAN, des séries de 12 (les plus
+récents d'abord, 2 s entre deux séries) et ne les attend jamais : en ligne, une série bloquait
+l'appel 4 s et la relecture de la liste échouait pendant ce temps. Les groupes nommés sont
+proposés sous l'id de leur conversation ; un groupe refusé (pause, réseau) est redemandé à
 l'ouverture suivante, un groupe lu sans aucun nom ne l'est plus.
 
 ### Anciennes conversations, à la demande
