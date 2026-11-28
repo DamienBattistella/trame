@@ -419,6 +419,12 @@ test("chatsvc : un 503 à l'adresse régionale passe par l'adresse de secours, q
   await p.run("chatsvc", { path: "/v1/users/ME/conversations" });
   assert.equal(p.fetchCalls[mark].url, "https://teams.microsoft.com/api/chatsvc/emea/v1/users/ME/conversations");
   assert.equal((await p.run("diagnose")).result.chatsvc_routing.preferred, 1);
+  // La bascule se voit : une, causée par le 503, vers l'adresse de secours ; puis plus rien.
+  const routing = (await p.run("diagnose")).result.chatsvc_routing;
+  assert.equal(routing.failovers, 1);
+  assert.equal(routing.last_failover.to, 1);
+  assert.equal(routing.last_failover.cause, 503);
+  assert.equal(routing.server_errors, 1);
 });
 
 test("chatsvc : un 429 partout avec Retry-After met les lectures en pause, sans appel réseau", async () => {
@@ -434,6 +440,30 @@ test("chatsvc : un 429 partout avec Retry-After met les lectures en pause, sans 
   assert.ok(again.result.retry_in_s > 20 && again.result.retry_in_s <= 30, String(again.result.retry_in_s));
   assert.equal(p.fetchCalls.length, before); // rien n'est reparti
   assert.ok((await p.run("diagnose")).result.chatsvc_routing.throttled_s > 0);
+  assert.equal((await p.run("diagnose")).result.chatsvc_routing.throttled, 2); // les deux adresses ont répondu 429
+});
+
+test("chatshape drafts : sur un 404, les deux options de Teams lues dans sa configuration", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const CFG = "https://config.teams.microsoft.com/config/v1/MicrosoftTeams/1415?agents=TeamsBuilds";
+  p.ctx.performance = { getEntriesByType: () => [{ name: CFG }, { name: "https://evil.example.com/config/v1/x" }] };
+  const asked: string[] = [];
+  p.setResponse((url: string) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_BODY);
+    if (url.includes("/v1/users/ME/drafts")) return fakeResponse("{}", { status: 404 });
+    if (url.startsWith("https://config.teams.microsoft.com/")) {
+      asked.push(url);
+      return fakeResponse(JSON.stringify({ Messaging: { roamDraftToServerUIConfig: { enabled: false, other: "x" }, enableRoamMessageDraft: true, secret: "PRIVE" } }));
+    }
+    return fakeResponse("{}", { status: 404 });
+  });
+  const r = (await p.run("chatshape", { what: "drafts" })).result;
+  assert.equal(r.ok, false);
+  assert.equal(r.status, 404);
+  assert.deepEqual(JSON.parse(JSON.stringify(r.flags)), { sources: 1, read: 1, roamDraftToServerUIConfig: { enabled: false }, enableRoamMessageDraft: true });
+  assert.deepEqual(asked, [CFG]); // seulement l'adresse de configuration de Teams
+  assert.ok(!JSON.stringify(r).includes("PRIVE"));
 });
 
 test("chatprefs : épinglées dans l'ordre de Teams et réactions récentes, rien d'autre", async () => {

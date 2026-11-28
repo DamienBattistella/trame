@@ -685,6 +685,9 @@
     // Retry-After met les lectures en pause (au plus 2 min) : pas de rafale vers un service saturé.
     let preferred = 0; // index de l'adresse qui a répondu en dernier
     let throttledUntil = 0;
+    // Ce qui s'est passé depuis l'ouverture de la page : bascules vers l'autre adresse (avec le
+    // statut qui l'a causée), réponses 5xx et 429 reçues. Comptes et statuts seulement.
+    const events = { failovers: 0, last_failover: null, server_errors: 0, throttled: 0 };
     const retryAfterMs = (res) => {
       const raw = String((res.headers && res.headers.get && res.headers.get("retry-after")) || "").trim();
       if (!raw) return res.status === 429 ? 10 * 1000 : 0;
@@ -705,14 +708,21 @@
           if (res.status >= 500 || res.status === 429) {
             const wait = retryAfterMs(res);
             if (wait) throttledUntil = Math.max(throttledUntil, Date.now() + wait);
+            if (res.status === 429) events.throttled++;
+            else events.server_errors++;
             lastRes = res; // le service peine à cette adresse : on essaie l'autre
             continue;
+          }
+          if (i !== order[0]) {
+            events.failovers++;
+            events.last_failover = { to: i, cause: lastRes ? lastRes.status : "réseau", at: Date.now() };
           }
           preferred = i;
           if (res.ok) throttledUntil = 0;
           return res;
         } catch (err) {
           lastErr = err; // réseau : on essaie l'autre adresse du service
+          lastRes = null;
         }
       }
       if (lastRes) return lastRes;
@@ -886,6 +896,7 @@
       bases: session ? session.bases.length : 0,
       preferred,
       throttled_s: Math.max(0, Math.ceil((throttledUntil - Date.now()) / 1000)),
+      ...events,
     });
     return { get, write, selftest, image, people, whoami, routing, me: () => (session ? session.me : ""), last: () => lastTest };
   })();
@@ -3088,6 +3099,35 @@
   // Cache de la recherche, PRIVÉ À LA PAGE (comme ce que Teams affiche) : jamais sérialisé.
   const searchCache = new Map(); // id de conversation -> { last, at, msgs }
 
+  // Les options de Teams qui décident des brouillons itinérants, relues dans SA configuration
+  // (config.teams.microsoft.com, sans authentification) : la même adresse que Teams a chargée,
+  // retrouvée dans les ressources de la page. Rend ces deux options seulement.
+  const draftFlags = async () => {
+    const entries = typeof performance !== "undefined" && performance.getEntriesByType ? performance.getEntriesByType("resource") : [];
+    const urls = Array.from(new Set(entries.map((e) => e.name)))
+      .filter((u) => /^https:\/\/config\.teams\.microsoft\.com\/config\/v1\//.test(u))
+      .slice(0, 6);
+    const out = { sources: urls.length, read: 0, roamDraftToServerUIConfig: null, enableRoamMessageDraft: null };
+    for (const u of urls) {
+      try {
+        const res = await fetch(u, { credentials: "omit" });
+        if (!res.ok) continue;
+        const text = await res.text();
+        out.read++;
+        const ui = /"roamDraftToServerUIConfig"\s*:\s*(\{[^{}]{0,400}\}|true|false|null)/.exec(text);
+        if (ui && out.roamDraftToServerUIConfig === null) {
+          try {
+            const v = JSON.parse(ui[1]);
+            out.roamDraftToServerUIConfig = v && typeof v === "object" ? { enabled: Boolean(v.enabled) } : v;
+          } catch {}
+        }
+        const en = /"enableRoamMessageDraft"\s*:\s*(true|false)/.exec(text);
+        if (en && out.enableRoamMessageDraft === null) out.enableRoamMessageDraft = en[1] === "true";
+      } catch {}
+    }
+    return out;
+  };
+
   // --- Sonde de forme : propriétés de l'utilisateur et brouillons de Teams ---
   // Rend la STRUCTURE seulement (noms de champs, types, longueurs, nombre d'éléments), jamais
   // une valeur : de quoi décider quoi lire. Un id de conversation ou de personne utilisé comme
@@ -3099,7 +3139,7 @@
     const path = what === "drafts" ? "/v1/users/ME/drafts" : what === "properties" ? "/v1/users/ME/properties" : "";
     if (!path) return { ok: false, error: "sonde inconnue" };
     const r = await chatsvc.get({ path, query: what === "drafts" ? { view: "msnp24Equivalent", pageSize: 50 } : {} });
-    if (!r.ok) return { ok: false, status: r.status || 0, error: r.error };
+    if (!r.ok) return { ok: false, status: r.status || 0, error: r.error, ...(what === "drafts" ? { flags: await draftFlags() } : {}) };
     const keyOf = (k) => (/^(19:|8:|28:|48:)|@/.test(k) || /^[0-9a-f-]{20,}$/i.test(k) ? "<id>" : /^[A-Za-z][A-Za-z0-9_.:-]{0,60}$/.test(k) ? k : "<clé>");
     const shape = (v, depth) => {
       if (v === null || v === undefined) return "null";

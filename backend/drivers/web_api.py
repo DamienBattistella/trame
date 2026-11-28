@@ -1367,7 +1367,8 @@ class WebApiDriver:
         routing = page.get("chatsvc_routing")
         if isinstance(chat, dict) and isinstance(routing, dict):
             # Adresse en service (0 régionale, 1 secours) et pause sur 429/503 : jamais de secret.
-            chat = {**chat, "routing": {k: routing[k] for k in ("bases", "preferred", "throttled_s") if k in routing}}
+            keep = ("bases", "preferred", "throttled_s", "failovers", "last_failover", "server_errors", "throttled")
+            chat = {**chat, "routing": {k: routing[k] for k in keep if k in routing}}
         out = {"signing": sign if isinstance(sign, dict) else None, "chatsvc": chat if isinstance(chat, dict) else None}
         object.__setattr__(self, "_health_cache", (now, out))
         return out
