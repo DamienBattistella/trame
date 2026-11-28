@@ -173,3 +173,21 @@ def test_pinned_map_to_trame_ids_in_teams_order_and_are_cached(make_client):
     convs = json.loads(_call(client, token, "tools/call", {"name": "list_conversations", "arguments": {}}).json()["result"]["content"][0]["text"])
     pinned = {c["thread_id"]: c["pinned_in_teams"] for c in convs}
     assert pinned.get("name:Marc Petit") is True and pinned.get("name:Ana Martin") is False
+
+
+
+def test_pinned_reaches_what_the_page_draws_and_untitled_groups():
+    rows = [row("19:drawn@thread.v2", "group", NOW, topic="Projet"),
+            row("19:untitled@thread.v2", "group", NOW, topic="")]
+
+    class Page(PrefsPage):
+        def teams_prefs_api(self):
+            return {"pinned": ["19:drawn@thread.v2", "19:untitled@thread.v2"], "recent_reactions": []}
+    page = Page([SHOWN], rows)
+    d = WebApiDriver(page)
+    d.list_conversations()
+    d._chat.mapped = {k: v for k, v in d._chat.mapped.items() if v != "19:drawn@thread.v2"}  # lien non prouvé
+    page._names = {"title-19:drawn@thread.v2": "Projet"}  # mais la page la montre
+    d._chat.group_names["19:untitled@thread.v2"] = "Ana Martin, Marc Petit"
+    out = d.teams_preferences(fresh=True)
+    assert out["pinned"] == ["title-19:drawn@thread.v2", "19:untitled@thread.v2"] and out["pinned_unlinked"] == {}
