@@ -949,6 +949,15 @@ def create_app(
         """Santé de Trame : Teams, page Teams, file d'envoi, cerveau, veille, disque."""
         return {"ok": True, **watcher.health()}
 
+    @app.get("/api/teams-web/shape")
+    def teams_web_shape(what: str):
+        """Structure (noms de champs, types, longueurs ; jamais une valeur) des propriétés de
+        l'utilisateur ou des brouillons sur le service de chat de Teams. Diagnostic."""
+        if what not in ("properties", "drafts"):
+            raise ActionError(400, "what : properties ou drafts.")
+        res = _bridge()._rpc("chatshape", what=what, timeout=30)
+        return {"ok": True, "shape": res}
+
     @app.get("/api/teams-web/status")
     def teams_web_status():
         from drivers.web_bridge import WebBridgeDriver
