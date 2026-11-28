@@ -436,6 +436,36 @@ test("chatsvc : un 429 partout avec Retry-After met les lectures en pause, sans 
   assert.ok((await p.run("diagnose")).result.chatsvc_routing.throttled_s > 0);
 });
 
+test("chatmembers : un groupe sans sujet nommé par ses membres, comme Teams, puis gardé en mémoire", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const g = (i: number) => `8:orgid:00000000-0000-0000-0000-00000000000${i}`;
+  let threadCalls = 0;
+  p.setResponse((url: string) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_BODY);
+    if (url.includes("/v1/threads/")) {
+      threadCalls++;
+      return fakeResponse(JSON.stringify({ id: "19:grp@thread.v2", members: [1, 2, 3, 4, 5].map((i) => ({ id: g(i), role: "User" })).concat([{ id: "28:bot", role: "User" }]) }));
+    }
+    if (url.includes("fetchShortProfile"))
+      return fakeResponse(JSON.stringify({ value: [1, 2, 3, 4].map((i) => ({ mri: g(i), displayName: `Membre ${i}` })) }));
+    return fakeResponse("{}", { status: 404 });
+  });
+  const r = (await p.run("chatmembers", { ids: ["19:grp@thread.v2", "javascript:x", "48:notes"] })).result;
+  assert.equal(r.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(r.names)), { "19:grp@thread.v2": { name: "Membre 1, Membre 2, Membre 3 +2", count: 5 } });
+  assert.equal(threadCalls, 1);
+  const urls = p.fetchCalls.map((c) => c.url).filter((u) => u.includes("/v1/threads/"));
+  assert.equal(urls[0], "https://emea.ng.msg.teams.microsoft.com/v1/threads/19%3Agrp%40thread.v2?view=msnp24Equivalent");
+  // Deuxième demande : de la mémoire de la page, sans appel.
+  await p.run("chatmembers", { ids: ["19:grp@thread.v2"] });
+  assert.equal(threadCalls, 1);
+  // Le chemin d'un fil n'ouvre rien d'autre (pas de sous-ressource ni d'id encodé avec un « / »).
+  for (const path of ["/v1/threads/19%3Agrp%40thread.v2/members", "/v1/threads/a%2fb", "/v1/threads/.."]) {
+    assert.equal((await p.run("chatsvc", { path })).result.ok, false, path);
+  }
+});
+
 test("chatactivity : mentions, réactions et appels lus dans 48:notifications et 48:calllogs", async () => {
   const p = teamsPage();
   await withTeamsBearer(p);

@@ -400,6 +400,15 @@ Le moteur revérifie chaque champ, déduit le thread_id de Trame (même règle q
 expose `GET /api/teams/activity?kind=&calls=&limit=` et l'outil MCP `list_activity`
 (`missed_only` pour les appels manqués). Voie « Activité et appels » de la carte API.
 
+### 13. Groupes sans sujet — op `chatmembers`
+
+Teams nomme un groupe sans sujet par ses membres ; la liste du service ne les donne pas. La page
+lit `GET /v1/threads/{id}?view=msnp24Equivalent` (seul chemin `/v1/threads/…` permis, lecture
+seule, sans sous-ressource), garde les membres `8:` autres que l'utilisateur, demande leurs noms
+(`fetchShortProfile`) et compose « Ana Lima, Marc Petit, Léa Roux +2 ». Cadencé comme les autres
+lectures, gardé une heure en mémoire de la page. « Anciennes conversations » en nomme au plus 40
+par ouverture (les plus récents d'abord) et les propose sous l'id de leur conversation.
+
 ### Anciennes conversations, à la demande
 
 La liste ne montre que les conversations récentes (celles de la page, complétées par les groupes et
