@@ -491,7 +491,7 @@ class WebApiDriver:
     OLDER_PAGE = 100
     # Groupes sans sujet nommés par appel de « Anciennes conversations » : les plus récents
     # d'abord, la suite aux ouvertures suivantes (un appel par groupe, 8 par seconde au plus).
-    GROUP_NAMES_PER_CALL = 40
+    GROUP_NAMES_PER_CALL = 12
 
     def _learn_group_names(self, rows: list[dict]) -> None:
         learn = getattr(self._inner, "group_names_api", None)
@@ -505,11 +505,12 @@ class WebApiDriver:
         if not want:
             return
         try:
-            got = learn(want)
+            got, empty = learn(want)
         except Exception:
             return
         st.group_names.update(got)
-        st.group_tried.update(c for c in want if c not in got)
+        # Seulement ceux lus sans nom : un refus (pause du service) est redemandé ensuite.
+        st.group_tried.update(empty)
 
     def open_older(self, thread_id: str) -> Optional[WatchEntity]:
         """Relie une conversation de la dernière liste « Anciennes conversations » : lue et écrite
