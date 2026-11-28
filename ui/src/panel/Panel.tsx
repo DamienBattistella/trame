@@ -80,12 +80,10 @@ export type PanelTab = "inbox" | "meetings" | "calendar" | "logs" | "settings";
 export function Panel({
   trame,
   tab,
-  onTab,
   onRestartSetup,
 }: {
   trame: Trame;
   tab: PanelTab;
-  onTab: (t: PanelTab) => void;
   onRestartSetup: () => void;
 }) {
   const { state } = trame;
@@ -129,8 +127,6 @@ export function Panel({
           </motion.div>
         )}
       </AnimatePresence>
-
-      <TeamsCheckBanner check={state.teamsCheck} onDetail={tab === "settings" ? undefined : () => onTab("settings")} />
 
       <AnimatePresence initial={false}>
         {!trame.connected && !trame.demoMode && (
@@ -371,6 +367,7 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
       desc: "Démarrage et comportement de l'application.",
       body: (
       <div className="flex flex-col gap-6">
+        <TeamsCheckBanner check={trame.state.teamsCheck} />
         <TeamsWebSettings trame={trame} />
         <ApiTeamsWebSettings trame={trame} />
         <GroupList>

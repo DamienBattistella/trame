@@ -14,9 +14,9 @@ const time = (iso: string) => {
     : d.toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 };
 
-/** Bandeau du panneau : Teams web a changé et une fonction de Trame ne marchera plus. */
-/** onDetail absent : le détail est déjà à l'écran (Réglages). */
-export function TeamsCheckBanner({ check, onDetail }: { check: TeamsCheck | null; onDetail?: () => void }) {
+/** Réglages › Général, sous le titre : Teams web a changé et une fonction de Trame ne marchera
+ *  plus. Seulement là : sur les autres écrans, l'avertissement n'apporte rien. */
+export function TeamsCheckBanner({ check }: { check: TeamsCheck | null }) {
   const show = Boolean(check && !check.ok && check.summary);
   return (
     <AnimatePresence initial={false}>
@@ -28,14 +28,9 @@ export function TeamsCheckBanner({ check, onDetail }: { check: TeamsCheck | null
           exit={{ height: 0, opacity: 0 }}
           className="shrink-0 overflow-hidden"
         >
-          <div role="alert" className="mb-4 flex items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-2 text-sm">
+          <div role="alert" className="flex items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-2 text-sm">
             <AlertTriangle className="size-4 shrink-0 text-warning" />
             <span className="min-w-0 flex-1">{check!.summary}</span>
-            {onDetail && (
-              <Button variant="ghost" size="sm" className="h-7 shrink-0 rounded-full" onClick={onDetail}>
-                Détail
-              </Button>
-            )}
           </div>
         </motion.div>
       )}
