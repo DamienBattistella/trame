@@ -835,7 +835,7 @@ const DEMO_TEAMS_API: TeamsApiStatus = {
   driver: "WebApiDriver",
   routes: Object.fromEntries(
     ["list", "read", "watch", "unread", "presence", "my_status", "search_people", "search_messages", "meetings", "transcript", "activity", "preferences",
-      "send", "start_chat", "hide", "react", "mark_read", "delete", "edit", "set_status", "set_note"].map((k) => [
+      "send", "start_chat", "hide", "pin", "react", "mark_read", "delete", "edit", "set_status", "set_note"].map((k) => [
       k,
       k === "read"
         ? { via: "api" as const, reason: null, at: "10:02:11", tried: true }

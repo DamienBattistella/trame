@@ -174,14 +174,14 @@ class _ChatState:
 # Actions suivies, dans l'ordre d'affichage. Libellés côté UI (ApiTeamsWebSettings).
 ACTIONS = ("list", "read", "watch", "unread", "presence", "my_status", "search_people",
            "search_messages", "mark_read", "react", "delete", "edit", "set_status", "set_note",
-           "send", "start_chat", "hide", "meetings", "transcript", "activity", "preferences")
+           "send", "start_chat", "hide", "meetings", "transcript", "activity", "preferences", "pin")
 
 
 class WebApiDriver:
     # Actions déjà câblées sur le service de chat (les autres restent sur la page).
     API_ACTIONS = frozenset({"read", "watch", "unread", "mark_read", "react", "delete", "edit", "send",
                              "presence", "my_status", "set_status", "set_note", "search_people", "start_chat",
-                             "search_messages", "hide", "meetings", "activity", "preferences"})
+                             "search_messages", "hide", "meetings", "activity", "preferences", "pin"})
     # Présence des tête-à-tête : relue sur le service au plus toutes les PRESENCE_EVERY secondes.
     PRESENCE_EVERY = 60.0
     # Note de statut sans échéance : « jamais ». Teams écrit minuit le 31/12/9999 en heure locale
@@ -751,6 +751,32 @@ class WebApiDriver:
     @property
     def can_hide_chat(self) -> bool:
         return callable(getattr(self._inner, "chat_gesture", None))
+
+    def set_teams_favorite(self, thread_id: str, favorite: bool) -> bool:
+        """Épingle (ou désépingle) la conversation dans Teams par le service de chat, prouvé par
+        relecture ; sans identifiant Teams prouvé ou si rien n'est parti, la page le fait (menu
+        de la conversation), comme avant."""
+        pin = getattr(self._inner, "teams_pin_api", None)
+        chat_id = getattr(self._inner, "chat_id", None)
+        proven = (callable(chat_id) and chat_id(thread_id)) or thread_id in self._chat.strong
+        if callable(pin) and proven:
+            res = pin(thread_id, favorite)
+            if res.get("ok"):
+                self._route("pin", "api")
+                object.__setattr__(self, "_prefs_cache", None)  # les épinglées ont changé
+                try:
+                    self._inner._items()  # la section Favoris de la page se relit tout de suite
+                except Exception:
+                    pass
+                return True
+            if res.get("attempted"):
+                self._route("pin", "api", res.get("error"))
+                self._inner.last_error = f"Teams : {res.get('error') or 'épinglage non confirmé'}"
+                return False
+            self._route("pin", "page", f"repli sur la page : {res.get('error') or 'non tenté'}")
+        else:
+            self._route("pin", "page", "repli sur la page : conversation sans identifiant Teams prouvé")
+        return self._inner.set_teams_favorite(thread_id, favorite)
 
     def hide_chat(self, thread_id: str, hide: bool) -> bool:
         """Masque (ou réaffiche) la conversation dans la liste de Teams, par le service de chat,
