@@ -189,7 +189,7 @@ class Watcher:
         self._landmark_marks: dict[str, dict] = {}
         driver.on_page_failure = self._check_wake.set
         # Favoris : ceux de Teams (section « Favoris »), relus à chaque coup d'œil à la liste.
-        driver.on_favorites = self._sync_teams_favorites
+        driver.on_favorites = self._page_favorites
         # Liste vivante : non-lu, heure et ordre suivis à chaque coup d'œil du pilote.
         driver.on_conversations = self._apply_live_list
         # Relances : tes questions restées sans réponse (suivi gardé sur disque).
@@ -261,6 +261,7 @@ class Watcher:
         threading.Thread(target=self._check_loop, daemon=True).start()
         threading.Thread(target=self._follow_up_loop, daemon=True).start()
         threading.Thread(target=self._archive_loop, daemon=True).start()
+        threading.Thread(target=self._pinned_loop, daemon=True).start()
         threading.Thread(target=self._skill_repos_loop, daemon=True).start()
 
     def stop(self) -> None:
@@ -2518,6 +2519,58 @@ class Watcher:
                 self.state.watchlist = self.state.watchlist + added
         if added:
             self._persist_watchlist()
+
+    def _page_favorites(self, teams: list[str]) -> None:
+        """Favoris lus dans la section « Favoris » de la page. Quand les épinglées se lisent sur
+        le service de chat (elles font foi, choix de l'utilisateur), la page ne décide plus :
+        sa section ne montre qu'une partie des épinglées (vu en direct : 3 en commun sur 11)."""
+        if getattr(self.driver, "teams_pins_authoritative", False):
+            return
+        self._sync_teams_favorites(teams)
+
+    # Les favoris de Trame suivent les épinglées de Teams, relues toutes les PINNED_EVERY s.
+    PINNED_EVERY = 300.0
+
+    def sync_pinned_from_teams(self) -> Optional[str]:
+        """Aligne les favoris de Trame sur les épinglées de Teams (elles font foi) : celles qui
+        manquent à la liste y entrent (non suivies, comme une ancienne conversation ouverte),
+        puis l'ordre et l'appartenance suivent Teams. Rien ne bouge tant qu'une épinglée ne se
+        relie pas à une conversation (liste pas encore complète) : la raison est rendue."""
+        if not getattr(self.driver, "teams_pins_authoritative", False):
+            return "pilote sans épinglées Teams"
+        try:
+            prefs = self.teams_preferences(fresh=True)
+        except ActionError as e:
+            return str(e)
+        if not prefs.get("supported"):
+            return "épinglées Teams illisibles"
+        if prefs.get("pinned_unlinked"):
+            return f"épinglées pas encore toutes reliées : {prefs['pinned_unlinked']}"
+        pinned = list(prefs.get("pinned") or [])
+        with self._lock:
+            listed = {w.thread_id for w in self.state.watchlist}
+        for tid in pinned:
+            if tid not in listed:
+                try:
+                    self.open_older(tid)
+                except ActionError as e:
+                    return f"épinglée impossible à ajouter à la liste : {e}"
+        self._sync_teams_favorites(pinned)
+        return None
+
+    def _pinned_loop(self) -> None:
+        # La liste du service se complète d'abord ; ensuite, toutes les PINNED_EVERY s. Une
+        # remise (liste pas encore complète, service indisponible) attend le tour suivant sans
+        # rien écrire au journal ; un alignement qui change quelque chose y est noté.
+        if self._stop.wait(60):
+            return
+        while True:
+            try:
+                self.sync_pinned_from_teams()
+            except Exception as e:
+                self.log("warn", f"Favoris : alignement sur Teams impossible : {e}")
+            if self._stop.wait(self.PINNED_EVERY):
+                return
 
     def _sync_teams_favorites(self, teams: list[str]) -> None:
         """Les favoris de Trame sont ceux de Teams : on retire ceux que Teams n'a plus, on

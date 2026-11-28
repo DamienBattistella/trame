@@ -132,3 +132,51 @@ def test_api_pins_with_proof_and_falls_back_to_the_page_only_when_nothing_left()
     assert len(Inner.page_calls) == 1 and "relu" in d.last_error
     # Sans identifiant Teams prouvé : la page, comme avant.
     assert d.set_teams_favorite("name:Ana Martin", True) is True and len(Inner.page_calls) == 2
+
+
+# --- Les épinglées de Teams (lues par le service) font foi pour les favoris de Trame ----
+class PinnedDriver(MockTeamsDriver):
+    teams_pins_authoritative = True
+    can_read_preferences = True
+
+    def __init__(self, *a, prefs=None, **kw):
+        super().__init__(*a, **kw)
+        self.prefs = prefs or {}
+        self.opened: list = []
+
+    def teams_preferences(self, fresh=False):
+        return dict(self.prefs)
+
+    def open_older(self, thread_id):
+        from models import Surface, WatchEntity
+        self.opened.append(thread_id)
+        return WatchEntity(thread_id=thread_id, display_name="Vieux projet", surface=Surface.group)
+
+
+def test_trame_favorites_follow_teams_pins_and_missing_ones_join_the_list(make_client, fresh_home):
+    _c, watcher, _d = make_client()
+    OLD = "19:old@thread.v2"
+    watcher.driver = PinnedDriver(prefs={"pinned": [PROD, OLD, SOFIA], "pinned_total": 3, "pinned_unlinked": {}, "recent_reactions": []})
+    watcher.state.favorites = [LUCAS, SOFIA, CHIARA]
+    assert watcher.sync_pinned_from_teams() is None
+    assert any(w.thread_id == OLD and not w.watch for w in watcher.state.watchlist)  # entrée, non suivie
+    assert watcher.state.favorites == [SOFIA, PROD, OLD]
+    # La section « Favoris » de la page ne décide plus.
+    watcher._page_favorites([LUCAS])
+    assert watcher.state.favorites == [SOFIA, PROD, OLD]
+
+
+def test_nothing_moves_while_a_pin_is_not_linked_yet(make_client, fresh_home):
+    _c, watcher, _d = make_client()
+    watcher.driver = PinnedDriver(prefs={"pinned": [PROD], "pinned_total": 2, "pinned_unlinked": {"group": 1}, "recent_reactions": []})
+    watcher.state.favorites = [LUCAS, SOFIA]
+    assert "reliées" in watcher.sync_pinned_from_teams()
+    assert watcher.state.favorites == [LUCAS, SOFIA]
+
+
+def test_drivers_without_teams_pins_keep_the_page_section(make_client, fresh_home):
+    _c, watcher, _d = make_client()
+    watcher.state.favorites = [LUCAS]
+    assert watcher.sync_pinned_from_teams() == "pilote sans épinglées Teams"
+    watcher._page_favorites([PROD])
+    assert watcher.state.favorites == [PROD]
