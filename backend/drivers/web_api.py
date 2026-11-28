@@ -905,6 +905,9 @@ class WebApiDriver:
             return cid
         return f"title-{cid}"
 
+    # Les épinglées de Teams, lues ici, font foi pour les favoris de Trame (choix de l'utilisateur).
+    teams_pins_authoritative = True
+
     # Préférences Teams (épinglées, réactions récentes) : relues au plus toutes les PREFS_TTL s.
     PREFS_TTL = 300.0
 
