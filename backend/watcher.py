@@ -2566,9 +2566,14 @@ class Watcher:
             return
         while True:
             try:
-                self.sync_pinned_from_teams()
+                why = self.sync_pinned_from_teams()
             except Exception as e:
+                why = f"erreur : {e}"
                 self.log("warn", f"Favoris : alignement sur Teams impossible : {e}")
+            # Dernier passage, pour le voir : heure, nombre de passages, résultat.
+            self.pinned_sync = {"at": datetime.now().isoformat(timespec="seconds"),
+                                "runs": int((getattr(self, "pinned_sync", None) or {}).get("runs", 0)) + 1,
+                                "result": "aligné" if why is None else why}
             if self._stop.wait(self.PINNED_EVERY):
                 return
 

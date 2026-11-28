@@ -180,3 +180,15 @@ def test_drivers_without_teams_pins_keep_the_page_section(make_client, fresh_hom
     assert watcher.sync_pinned_from_teams() == "pilote sans épinglées Teams"
     watcher._page_favorites([PROD])
     assert watcher.state.favorites == [PROD]
+
+
+def test_last_pinned_sync_is_visible(make_client, fresh_home, monkeypatch):
+    client, watcher, _d = make_client()
+    watcher.driver = PinnedDriver(prefs={"pinned": [PROD], "pinned_total": 1, "pinned_unlinked": {}, "recent_reactions": []})
+    assert client.get("/api/teams/preferences").json()["pinned_sync"] is None
+    # Un tour de la boucle, sans attendre : arrêt demandé juste après.
+    waits = iter([False, True])
+    monkeypatch.setattr(watcher._stop, "wait", lambda *_a: next(waits))
+    watcher._pinned_loop()
+    sync = client.get("/api/teams/preferences").json()["pinned_sync"]
+    assert sync["runs"] == 1 and sync["result"] == "aligné" and sync["at"]
