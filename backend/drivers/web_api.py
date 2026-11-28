@@ -907,12 +907,21 @@ class WebApiDriver:
         rows = self._chat.rows
         reachable = self._reachable()
         pinned = []
+        # Épinglées que Trame ne sait pas ouvrir, comptées par sorte (jamais leur id) : un canal
+        # n'est pas dans la liste des conversations ; une conversation absente de la liste du
+        # service (« inconnue ») non plus.
+        unlinked: dict[str, int] = {}
         for cid in raw["pinned"]:
             row = rows.get(cid) or {}
             tid = self._tid_of(cid, str(row.get("name") or ""))
             if tid in reachable and tid not in pinned:
                 pinned.append(tid)
-        out = {"pinned": pinned, "pinned_total": len(raw["pinned"]), "recent_reactions": raw["recent_reactions"]}
+            elif tid not in pinned:
+                kind = ("canal" if cid.endswith(("@thread.tacv2", "@thread.skype")) else
+                        "inconnue" if not row else "vide" if row.get("empty") else str(row.get("kind") or "autre"))
+                unlinked[kind] = unlinked.get(kind, 0) + 1
+        out = {"pinned": pinned, "pinned_total": len(raw["pinned"]), "pinned_unlinked": unlinked,
+               "recent_reactions": raw["recent_reactions"]}
         object.__setattr__(self, "_prefs_cache", (now, out))
         return out
 

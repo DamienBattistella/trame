@@ -159,7 +159,8 @@ def test_pinned_map_to_trame_ids_in_teams_order_and_are_cached(make_client):
     d.list_conversations()
     PrefsPage.calls = 0
     out = d.teams_preferences()
-    assert out == {"pinned": ["name:Marc Petit", "title-19:recent@thread.v2"], "pinned_total": 3, "recent_reactions": ["heart"]}
+    assert out == {"pinned": ["name:Marc Petit", "title-19:recent@thread.v2"], "pinned_total": 3,
+                   "pinned_unlinked": {"inconnue": 1}, "recent_reactions": ["heart"]}
     d.teams_preferences()
     assert PrefsPage.calls == 1  # gardées PREFS_TTL secondes
     assert d.routes()["preferences"]["via"] == "api"
