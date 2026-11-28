@@ -202,7 +202,6 @@ export default function App() {
                     <Panel
                       trame={trame}
                       tab={panelTab}
-                      onTab={setPanelTab}
                       onRestartSetup={() => {
                         firstRun.current = false;
                         setPanelTab("inbox");
