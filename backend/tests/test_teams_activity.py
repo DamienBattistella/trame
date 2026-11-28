@@ -191,3 +191,15 @@ def test_pinned_reaches_what_the_page_draws_and_untitled_groups():
     d._chat.group_names["19:untitled@thread.v2"] = "Ana Martin, Marc Petit"
     out = d.teams_preferences(fresh=True)
     assert out["pinned"] == ["title-19:drawn@thread.v2", "19:untitled@thread.v2"] and out["pinned_unlinked"] == {}
+
+
+
+def test_pinned_beyond_the_first_page_of_older_conversations_are_reachable():
+    rows = [row(f"19:g{i}@thread.v2", "group", NOW - (200 + i) * 86400 * 1000, topic=f"Groupe {i}") for i in range(150)]
+
+    class Page(PrefsPage):
+        def teams_prefs_api(self):
+            return {"pinned": ["19:g140@thread.v2"], "recent_reactions": []}
+    d = WebApiDriver(Page([SHOWN], rows))
+    d.list_conversations()
+    assert d.teams_preferences(fresh=True)["pinned"] == ["title-19:g140@thread.v2"]

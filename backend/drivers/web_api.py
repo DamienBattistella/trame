@@ -894,7 +894,11 @@ class WebApiDriver:
         if isinstance(drawn, dict):
             reachable |= set(drawn)
         try:
-            reachable |= {e.thread_id for e in self.older_conversations("", 0, 1_000_000)[0]}
+            # Toute la liste, pas sa première page : older_conversations rend au plus OLDER_PAGE
+            # entrées, mais retient toutes celles qu'il propose (vu en direct : 7 épinglées sur
+            # 11 au-delà de la 100e passaient pour inatteignables).
+            self.older_conversations("", 0, 1)
+            reachable |= set(self._chat.older)
         except Exception:
             pass
         return reachable
