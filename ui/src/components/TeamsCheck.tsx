@@ -75,9 +75,9 @@ export function TeamsCheckRow({ trame }: { trame: Trame }) {
           {busy ? "Contrôle…" : "Vérifier"}
         </Button>
       </div>
-      {check && !check.ok && (
+      {/* Le résumé est déjà dans le bandeau au-dessus de la carte : ici, seulement le détail. */}
+      {check && !check.ok && check.missing.length > 0 && (
         <div className="border-t px-4 py-2.5 text-sm">
-          <p className="mb-2">{check.summary}</p>
           <ul className="flex flex-col gap-1.5 text-xs">
             {check.missing.map((m) => (
               <li key={m.key} className="flex flex-col">
