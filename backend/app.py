@@ -451,6 +451,11 @@ def create_app(
     def refresh_conversations():
         return {"ok": True, "count": watcher.refresh_conversations()}
 
+    @app.get("/api/teams/preferences")
+    def teams_preferences(fresh: bool = False):
+        """Conversations épinglées dans Teams et réactions récentes (lecture seule)."""
+        return {"ok": True, **watcher.teams_preferences(fresh)}
+
     @app.get("/api/teams/activity")
     def teams_activity(limit: int = 50, calls: bool = True, kind: Optional[str] = None):
         """Flux « Activité » de Teams (mentions, réponses, réactions) et derniers appels."""

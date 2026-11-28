@@ -436,6 +436,24 @@ test("chatsvc : un 429 partout avec Retry-After met les lectures en pause, sans 
   assert.ok((await p.run("diagnose")).result.chatsvc_routing.throttled_s > 0);
 });
 
+test("chatprefs : épinglées dans l'ordre de Teams et réactions récentes, rien d'autre", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  p.setResponse((url: string) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_BODY);
+    if (url.includes("/v1/users/ME/properties"))
+      return fakeResponse(JSON.stringify({
+        favorites: JSON.stringify({ "19:b@thread.v2": 2, "19:a@thread.v2": 1, "javascript:x": 0 }),
+        recentReactions: JSON.stringify(["heart", "yes-tone2", "BAD KEY", "heart"]),
+        userDetails: JSON.stringify({ upn: "PRIVE@example.com" }),
+      }));
+    return fakeResponse("{}", { status: 404 });
+  });
+  const r = (await p.run("chatprefs")).result;
+  assert.equal(r.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(r)), { ok: true, pinned: ["19:a@thread.v2", "19:b@thread.v2"], recent: ["heart", "yes-tone2"] });
+});
+
 test("chatshape : la structure des propriétés, jamais une valeur ni un id", async () => {
   const p = teamsPage();
   await withTeamsBearer(p);

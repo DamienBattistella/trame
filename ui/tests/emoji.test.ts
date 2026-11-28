@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { decodeCatalog, drawable, reactionKey, searchEmoji, withTone, type EmojiCatalogData } from "../src/lib/emoji.ts";
+import { decodeCatalog, drawable, emojiOfReaction, reactionKey, recentReactions, searchEmoji, setRecentReactions, withTone, type EmojiCatalogData } from "../src/lib/emoji.ts";
 
 const raw = JSON.parse(readFileSync(new URL("../src/data/emoji.json", import.meta.url), "utf8")) as EmojiCatalogData;
 const { groups, emoji } = decodeCatalog(raw);
@@ -59,4 +59,15 @@ test("les emoji que la police ne sait pas dessiner sont écartés, sauf les drap
   assert.ok(kept.some((e) => e.emoji === "😀"));
   assert.ok(!kept.some((e) => e.emoji === "🫡"));
   assert.equal(drawable(emoji, flags, () => true).length, emoji.length);
+});
+
+
+test("réactions récentes de Teams : clé simple, clé avec teinte, clé inconnue ignorée", () => {
+  assert.deepEqual(emojiOfReaction(emoji, "like"), { emoji: "👍", key: "like" });
+  const toned = emojiOfReaction(emoji, "yes-tone3");
+  assert.ok(toned && toned.emoji === find("👍").skins![2], JSON.stringify(toned));
+  assert.equal(emojiOfReaction(emoji, "nexistepas"), null);
+  setRecentReactions(["heart", "BAD KEY", "<script>", "like"]);
+  assert.deepEqual(recentReactions(), ["heart", "like"]);
+  setRecentReactions([]);
 });

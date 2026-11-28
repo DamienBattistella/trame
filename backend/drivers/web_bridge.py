@@ -599,6 +599,16 @@ class WebBridgeDriver(TeamsDriver):
         empty = {str(c) for c in (res.get("empty") or []) if str(c) in want and str(c) not in out}
         return out, empty
 
+    def teams_prefs_api(self) -> dict:
+        """Préférences Teams lues DANS la page (/v1/users/ME/properties) : conversations épinglées
+        (ids Teams, dans l'ordre de Teams) et réactions récentes (clés). Lève ApiError sur un refus."""
+        res = self._rpc("chatprefs", timeout=20)
+        if not isinstance(res, dict) or not res.get("ok"):
+            raise self.ApiError((res or {}).get("error") if isinstance(res, dict) else "réponse illisible de la page")
+        pinned = [str(c) for c in (res.get("pinned") or []) if CHAT_ID.fullmatch(str(c))]
+        recent = [str(k) for k in (res.get("recent") or []) if REACTION_KEY.fullmatch(str(k))]
+        return {"pinned": list(dict.fromkeys(pinned))[:200], "recent_reactions": list(dict.fromkeys(recent))[:48]}
+
     ACTIVITY_KINDS = {"mention", "reply", "reaction", "other"}
 
     def activity_api(self, limit: int = 50, calls: bool = True) -> dict:

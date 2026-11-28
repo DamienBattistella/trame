@@ -133,3 +133,42 @@ def test_mcp_tool_lists_activity_and_missed_calls(make_client):
     body = json.loads(res["content"][0]["text"])
     assert body["supported"] and len(body["activity"]) == 3
     assert [c["with"] for c in body["calls"]] == ["Marc Petit"]
+
+
+
+# --- Préférences Teams : épinglées et réactions récentes (lecture seule) ---------------
+def test_bridge_prefs_are_checked():
+    d, seen = _bridge({"ok": True, "pinned": ["19:recent@thread.v2", "evil", "19:recent@thread.v2"],
+                       "recent": ["heart", "BAD KEY", "yes-tone2"]})
+    assert d.teams_prefs_api() == {"pinned": ["19:recent@thread.v2"], "recent_reactions": ["heart", "yes-tone2"]}
+    assert seen == [("chatprefs", {})]
+
+
+class PrefsPage(ActivityPage):
+    calls = 0
+
+    def teams_prefs_api(self):
+        PrefsPage.calls += 1
+        return {"pinned": ["19:p_q@unq.gbl.spaces", "19:recent@thread.v2", "19:unknown@thread.v2"], "recent_reactions": ["heart"]}
+
+
+def test_pinned_map_to_trame_ids_in_teams_order_and_are_cached(make_client):
+    rows = [row("19:recent@thread.v2", "group", NOW, topic="Équipe Interop"),
+            row("19:p_q@unq.gbl.spaces", "dm", NOW, name="Marc Petit")]
+    d = WebApiDriver(PrefsPage([SHOWN], rows))
+    d.list_conversations()
+    PrefsPage.calls = 0
+    out = d.teams_preferences()
+    assert out == {"pinned": ["name:Marc Petit", "title-19:recent@thread.v2"], "pinned_total": 3, "recent_reactions": ["heart"]}
+    d.teams_preferences()
+    assert PrefsPage.calls == 1  # gardées PREFS_TTL secondes
+    assert d.routes()["preferences"]["via"] == "api"
+    client, watcher, _ = make_client()
+    watcher.driver = d
+    watcher.state.watchlist = d.list_conversations()
+    r = client.get("/api/teams/preferences").json()
+    assert r["ok"] and r["supported"] and r["recent_reactions"] == ["heart"]
+    token = _enable(client)
+    convs = json.loads(_call(client, token, "tools/call", {"name": "list_conversations", "arguments": {}}).json()["result"]["content"][0]["text"])
+    pinned = {c["thread_id"]: c["pinned_in_teams"] for c in convs}
+    assert pinned.get("name:Marc Petit") is True and pinned.get("name:Ana Martin") is False

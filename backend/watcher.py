@@ -2347,6 +2347,17 @@ class Watcher:
                 "teams_search": bool(self.driver.can_search_people), "teams_error": teams_error,
                 "unsupported": None if self.driver.can_start_chat else self.driver.start_chat_unsupported}
 
+    def teams_preferences(self, fresh: bool = False) -> dict:
+        """Conversations épinglées dans Teams et réactions récentes de l'utilisateur, lues sur le
+        service de chat (lecture seule : les favoris de Trame ne changent pas)."""
+        read = getattr(self.driver, "teams_preferences", None)
+        if read is None or not getattr(self.driver, "can_read_preferences", False):
+            return {"supported": False, "pinned": [], "pinned_total": 0, "recent_reactions": []}
+        try:
+            return {"supported": True, **read(fresh)}
+        except Exception as e:
+            raise ActionError(503, f"Préférences Teams indisponibles : {e}")
+
     def teams_activity(self, limit: int = 50, calls: bool = True, kind: Optional[str] = None) -> dict:
         """Flux « Activité » de Teams (mentions, réponses, réactions à tes messages) et derniers
         appels, lus sur le service de chat sans ouvrir le volet Activité. kind filtre le flux
