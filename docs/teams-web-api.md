@@ -432,6 +432,13 @@ Réactions récentes : clés simples (`heart`), avec teinte (`yes-tone2`), la cl
 (`yes` : 👍), par code Unicode (`1f44b_wavinghand`) et propres à Teams (`coolrobot`, servies en
 image par le CDN de Teams). En direct : 44 sur 44 rendues (42 emoji, 2 images).
 
+**Épingler / désépingler — op `chatpin`** (écriture) : comme `setChatPinned` de Teams, relire
+`favorites`, ajouter l'id en dernier (ordre le plus grand + 1) ou le retirer, réécrire la
+propriété entière (`PUT /v1/users/ME/properties?name=favorites`, corps `{"favorites": "<JSON>"}`,
+seule propriété permise, un essai), puis relire pour le prouver. Au plus 15 épinglées (défaut de
+Teams). C'est l'étoile « favori » de Trame (`set_teams_favorite`) ; la page (menu de la
+conversation) ne sert plus qu'en repli quand rien n'est parti. Voie « Épingler dans Teams ».
+
 `chatprefs` ne rend que les épinglées (ids vérifiés, dans l'ordre de Teams) et les réactions
 récentes (clés vérifiées). Le moteur les garde 5 minutes : `GET /api/teams/preferences`,
 `pinned_in_teams` dans l'outil MCP `list_conversations` (les favoris de Trame ne changent pas),

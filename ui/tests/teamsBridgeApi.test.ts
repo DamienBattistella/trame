@@ -487,6 +487,44 @@ test("brouillons : les options lues au passage quand Teams charge sa configurati
   assert.deepEqual(JSON.parse(JSON.stringify(r.flags)), { sources: 1, read: 1, via: "page", roamDraftToServerUIConfig: { enabled: true }, enableRoamMessageDraft: false });
 });
 
+test("chatpin : épingle en dernier comme Teams, réécrit « favorites » entier, prouve par relecture", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  let favorites: Record<string, number> = { "19:a@thread.v2": 3, "19:b@thread.v2": 7 };
+  const puts: any[] = [];
+  p.setResponse((url: string, init: any) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_BODY);
+    if (url.includes("/v1/users/ME/properties")) {
+      if (init && init.method === "PUT") {
+        puts.push({ url, body: JSON.parse(init.body) });
+        favorites = JSON.parse(JSON.parse(init.body).favorites);
+        return fakeResponse("", { status: 200 });
+      }
+      return fakeResponse(JSON.stringify({ favorites: JSON.stringify(favorites), theme: "x" }));
+    }
+    return fakeResponse("{}", { status: 404 });
+  });
+  const r = (await p.run("chatpin", { thread: "19:c@thread.v2", pinned: true })).result;
+  assert.equal(r.ok, true);
+  assert.equal(puts.length, 1);
+  assert.ok(puts[0].url.endsWith("/v1/users/ME/properties?name=favorites"), puts[0].url);
+  assert.deepEqual(Object.keys(puts[0].body), ["favorites"]); // une seule propriété écrite
+  assert.deepEqual(favorites, { "19:a@thread.v2": 3, "19:b@thread.v2": 7, "19:c@thread.v2": 8 });
+  // Déjà épinglée : rien n'est écrit.
+  assert.equal((await p.run("chatpin", { thread: "19:c@thread.v2", pinned: true })).result.already, true);
+  assert.equal(puts.length, 1);
+  // Désépingler : retirée, les autres gardent leur ordre.
+  assert.equal((await p.run("chatpin", { thread: "19:a@thread.v2", pinned: false })).result.ok, true);
+  assert.deepEqual(favorites, { "19:b@thread.v2": 7, "19:c@thread.v2": 8 });
+  // Id inattendu, notes, limite de 15 : rien ne part.
+  for (const thread of ["javascript:x", "48:notes"]) assert.equal((await p.run("chatpin", { thread, pinned: true })).result.attempted, false);
+  favorites = Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`19:f${i}@thread.v2`, i]));
+  const full = (await p.run("chatpin", { thread: "19:z@thread.v2", pinned: true })).result;
+  assert.equal(full.attempted, false);
+  assert.match(full.error, /15/);
+  assert.equal(puts.length, 2);
+});
+
 test("chatprefs : épinglées dans l'ordre de Teams et réactions récentes, rien d'autre", async () => {
   const p = teamsPage();
   await withTeamsBearer(p);

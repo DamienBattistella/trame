@@ -599,6 +599,18 @@ class WebBridgeDriver(TeamsDriver):
         empty = {str(c) for c in (res.get("empty") or []) if str(c) in want and str(c) not in out}
         return out, empty
 
+    def teams_pin_api(self, thread_id: str, pinned: bool) -> dict:
+        """Épingle (ou désépingle) la conversation dans Teams par le service de chat, DANS la
+        page, prouvé par relecture. {ok} ; {attempted: False} rien n'est parti ; {uncertain}."""
+        chat = self.chat_aliases.get(thread_id) or self.chat_id(thread_id)
+        if not chat or chat == "48:notes":
+            return {"ok": False, "attempted": False, "error": "conversation sans identifiant Teams"}
+        try:
+            res = self._rpc("chatpin", thread=chat, pinned=bool(pinned), timeout=25)
+        except Exception as e:
+            return {"ok": False, "attempted": True, "uncertain": True, "error": str(e)}
+        return res if isinstance(res, dict) else {"ok": False, "attempted": True, "uncertain": True, "error": "réponse illisible"}
+
     def teams_prefs_api(self) -> dict:
         """Préférences Teams lues DANS la page (/v1/users/ME/properties) : conversations épinglées
         (ids Teams, dans l'ordre de Teams) et réactions récentes (clés). Lève ApiError sur un refus."""

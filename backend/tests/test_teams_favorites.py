@@ -94,3 +94,41 @@ def test_teams_refusal_changes_nothing(make_client, fresh_home):
     r = client.post(f"/api/favorite/{SOFIA}", json={"favorite": False})
     assert r.status_code == 502 and "Supprimer de la section" in str(r.json())
     assert watcher.state.favorites == [SOFIA]
+
+
+
+# --- Épingler par le service de chat (WebApiDriver), la page en repli -------------------
+def test_api_pins_with_proof_and_falls_back_to_the_page_only_when_nothing_left():
+    from drivers.web_api import WebApiDriver
+
+    class Inner:
+        chat_aliases: dict = {}
+        last_error = None
+        page_calls: list = []
+        reply: dict = {"ok": True}
+
+        @staticmethod
+        def chat_id(t):
+            return t[len("title-"):] if t.startswith("title-") else None
+
+        def teams_pin_api(self, thread_id, pinned):
+            return dict(Inner.reply)
+
+        def set_teams_favorite(self, thread_id, favorite):
+            Inner.page_calls.append((thread_id, favorite))
+            return True
+
+        def _items(self):
+            return []
+    d = WebApiDriver(Inner())
+    assert d.set_teams_favorite("title-19:a@thread.v2", True) is True
+    assert d.routes()["pin"]["via"] == "api" and Inner.page_calls == []
+    Inner.reply = {"ok": False, "attempted": False, "error": "épinglées illisibles"}
+    assert d.set_teams_favorite("title-19:a@thread.v2", True) is True
+    assert Inner.page_calls == [("title-19:a@thread.v2", True)] and d.routes()["pin"]["via"] == "page"
+    # Parti sans preuve : jamais refait par la page (un double clic serait pire).
+    Inner.reply = {"ok": False, "attempted": True, "uncertain": True, "error": "écrit mais pas encore relu"}
+    assert d.set_teams_favorite("title-19:a@thread.v2", False) is False
+    assert len(Inner.page_calls) == 1 and "relu" in d.last_error
+    # Sans identifiant Teams prouvé : la page, comme avant.
+    assert d.set_teams_favorite("name:Ana Martin", True) is True and len(Inner.page_calls) == 2

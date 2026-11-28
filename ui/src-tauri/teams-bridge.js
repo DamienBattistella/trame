@@ -904,6 +904,30 @@
         return "";
       }
     };
+    // Écriture d'UNE propriété de l'utilisateur, comme Teams (PUT …/properties?name=…, corps
+    // {nom: valeur}) : seule « favorites » (les conversations épinglées) est permise. Un essai.
+    const USER_PROPS = new Set(["favorites"]);
+    const putUserProperty = async (name, value) => {
+      if (!USER_PROPS.has(name) || typeof value !== "string") return { ok: false, sent: false, error: "propriété non autorisée" };
+      let s;
+      try {
+        s = await ensure(false);
+      } catch (err) {
+        return { ok: false, sent: false, error: String((err && err.message) || err) };
+      }
+      try {
+        const res = await fetch(`${s.bases[preferred % s.bases.length]}/v1/users/ME/properties?name=${encodeURIComponent(name)}`, {
+          method: "PUT",
+          credentials: "omit",
+          headers: { Authentication: `skypetoken=${s.token}`, Accept: "application/json", "Content-Type": "application/json" },
+          body: JSON.stringify({ [name]: value }),
+        });
+        if (res.status === 401) session = null;
+        return { ok: res.ok, sent: true, status: res.status };
+      } catch (err) {
+        return { ok: false, sent: true, unknown: true, error: `réseau coupé pendant l'appel : ${String((err && err.message) || err)}` };
+      }
+    };
     // État de l'acheminement, sans rien de secret : adresse en service (0 régionale, 1 secours),
     // nombre d'adresses connues, pause en cours.
     const routing = () => ({
@@ -912,7 +936,7 @@
       throttled_s: Math.max(0, Math.ceil((throttledUntil - Date.now()) / 1000)),
       ...events,
     });
-    return { get, write, selftest, image, people, whoami, routing, me: () => (session ? session.me : ""), last: () => lastTest };
+    return { get, write, putUserProperty, selftest, image, people, whoami, routing, me: () => (session ? session.me : ""), last: () => lastTest };
   })();
 
   // Pose les hooks passifs. La capture de STRUCTURE ne retient que les NOMS d'en-têtes d'auth.
@@ -3214,6 +3238,47 @@
   // --- Préférences Teams de l'utilisateur : conversations épinglées, réactions récentes ---
   // Lues dans /v1/users/ME/properties (lecture seule) : « favorites » (JSON : id -> ordre) et
   // « recentReactions » (JSON : clés de réaction). Rien d'autre ne sort de la page.
+  // --- Épingler / désépingler une conversation dans Teams (« Favoris ») ---
+  // Comme Teams (setChatPinned) : relire « favorites » (JSON : id -> ordre), ajouter l'id en
+  // dernier (ordre le plus grand + 1) ou le retirer, réécrire la propriété ENTIÈRE, puis relire
+  // pour le prouver. Au plus 15 épinglées (limite de Teams). Rien d'autre n'est touché.
+  const MAX_PINNED = 15;
+  const chatPin = async ({ thread, pinned } = {}) => {
+    const CONV_ID = /^(19:[A-Za-z0-9_.:=-]{1,200}@(thread\.(v2|skype|tacv2)|unq\.gbl\.spaces))$/;
+    const c = String(thread || "");
+    if (!CONV_ID.test(c)) return { ok: false, attempted: false, error: "conversation non autorisée" };
+    const readFav = async () => {
+      const r = await chatsvc.get({ path: "/v1/users/ME/properties", query: {} });
+      if (!r.ok) return null;
+      const raw = r.json && r.json.favorites;
+      if (raw === undefined || raw === null || raw === "") return {};
+      try {
+        const v = typeof raw === "string" ? JSON.parse(raw) : raw;
+        return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+      } catch {
+        return null;
+      }
+    };
+    const before = await readFav();
+    if (!before) return { ok: false, attempted: false, error: "épinglées de Teams illisibles" };
+    const has = Object.prototype.hasOwnProperty.call(before, c);
+    if (Boolean(pinned) === has) return { ok: true, already: true };
+    const next = { ...before };
+    if (pinned) {
+      if (Object.keys(before).length >= MAX_PINNED) return { ok: false, attempted: false, error: `Teams limite à ${MAX_PINNED} conversations épinglées` };
+      const orders = Object.values(before).map(Number).filter(Number.isFinite);
+      next[c] = orders.length ? Math.max(...orders) + 1 : 0;
+    } else delete next[c];
+    const w = await chatsvc.putUserProperty("favorites", JSON.stringify(next));
+    if (!w.sent) return { ok: false, attempted: false, error: w.error };
+    for (const wait of [0, 600, 1500]) {
+      if (wait) await sleep(wait);
+      const after = await readFav();
+      if (after && Object.prototype.hasOwnProperty.call(after, c) === Boolean(pinned)) return { ok: true, status: w.status };
+    }
+    return { ok: false, attempted: true, uncertain: true, status: w.status || 0, error: w.ok ? "écrit mais pas encore relu" : `refusé par Teams (HTTP ${w.status || "?"})` };
+  };
+
   const chatPrefs = async () => {
     const r = await chatsvc.get({ path: "/v1/users/ME/properties", query: {} });
     if (!r.ok) return { ok: false, status: r.status || 0, stage: r.stage, error: r.error };
@@ -4504,6 +4569,7 @@
     chatmembers: (args) => chatMembers(args || {}),
     chatshape: (args) => chatShape(args || {}),
     chatprefs: () => chatPrefs(),
+    chatpin: (args) => chatPin(args || {}),
     // Appel authentifié DEPUIS la page : fetch same-origin ou vers un service Teams que la
     // page interroge déjà, avec SES propres credentials. Ne renvoie que le corps métier parsé
     // et borné — jamais d'en-tête de réponse (hors type), jamais d'auth.
