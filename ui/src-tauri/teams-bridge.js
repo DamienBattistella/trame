@@ -596,6 +596,8 @@
     // encodés par le moteur (encodeURIComponent) ; rien d'autre ne passe.
     // Un id ne peut être ni « . » ni « .. », ni contenir un « / » ou « \ » encodé.
     const PATHS = /^\/v1\/users\/ME\/conversations(\/(?!\.{1,2}(\/|$))(?![^/]*%(2[fF]|5[cC]))[A-Za-z0-9%._~-]+(\/messages(\/\d{1,20})?)?)?$/;
+    // Un fil (« thread ») : ses membres, pour nommer un groupe sans sujet comme le fait Teams.
+    const THREAD_PATH = /^\/v1\/threads\/(?!\.{1,2}$)(?![^/]*%(2[fF]|5[cC]))[A-Za-z0-9%._~-]+$/;
     const QUERY_KEYS = new Set(["view", "pageSize", "startTime", "targetType", "syncState"]);
     const baseOk = (raw) => {
       try {
@@ -766,7 +768,7 @@
     // GET sur un chemin permis. Renvoie { ok, status, json } : corps métier seulement.
     const get = async ({ path, query } = {}) => {
       const p = String(path || "");
-      if (!PATHS.test(p)) return { ok: false, stage: "chatsvc", error: "chemin du service de chat non autorisé" };
+      if (!PATHS.test(p) && !THREAD_PATH.test(p)) return { ok: false, stage: "chatsvc", error: "chemin du service de chat non autorisé" };
       const qs = new URLSearchParams();
       for (const [k, v] of Object.entries(query || {})) if (QUERY_KEYS.has(k) && v != null) qs.set(k, String(v));
       const search = qs.toString() ? "?" + qs.toString() : "";
@@ -3084,6 +3086,44 @@
   // Cache de la recherche, PRIVÉ À LA PAGE (comme ce que Teams affiche) : jamais sérialisé.
   const searchCache = new Map(); // id de conversation -> { last, at, msgs }
 
+  // --- Nom d'un groupe sans sujet, d'après ses membres (comme Teams) ---
+  // Teams nomme un groupe sans sujet par ses membres (« Ana Lima, Marc Petit, Léa Roux +2 »).
+  // La liste du service ne les donne pas : un GET par fil (/v1/threads/{id}), cadencé, gardé
+  // en mémoire de la page une heure. Lecture seule.
+  const membersCache = new Map(); // id -> { at, name, count }
+  const chatMembers = async ({ ids } = {}) => {
+    const CONV_ID = /^19:[A-Za-z0-9_.:=-]{1,200}@thread\.(v2|skype|tacv2)$/;
+    const want = Array.from(new Set((ids || []).map(String).filter((c) => CONV_ID.test(c)))).slice(0, 60);
+    const me = chatsvc.me();
+    const fresh = want.filter((c) => {
+      const hit = membersCache.get(c);
+      return !(hit && Date.now() - hit.at < 60 * 60 * 1000);
+    });
+    const raw = new Map();
+    let failed = 0;
+    await paced(fresh, async (c) => {
+      const r = await chatsvc.get({ path: `/v1/threads/${encodeURIComponent(c)}`, query: { view: "msnp24Equivalent" } });
+      if (!r.ok) return void failed++;
+      const members = ((r.json && r.json.members) || [])
+        .map((m) => String((m && m.id) || ""))
+        .filter((m) => /^8:[A-Za-z0-9:._-]{3,120}$/.test(m) && m !== me);
+      raw.set(c, members);
+    });
+    const names = raw.size ? await chatsvc.people(Array.from(raw.values()).flat()) : {};
+    for (const [c, members] of raw) {
+      const known = members.map((m) => names[m]).filter(Boolean);
+      const shown = known.slice(0, 3).join(", ");
+      const more = members.length - Math.min(3, known.length);
+      membersCache.set(c, { at: Date.now(), name: shown ? (more > 0 ? `${shown} +${more}` : shown) : "", count: members.length });
+    }
+    const out = {};
+    for (const c of want) {
+      const hit = membersCache.get(c);
+      if (hit && hit.name) out[c] = { name: hit.name, count: hit.count };
+    }
+    return { ok: true, names: out, asked: fresh.length, failed };
+  };
+
   // --- Flux d'activité et appels, par le service de chat ---
   // Teams range son flux « Activité » (mentions, réponses, réactions à tes messages) dans la
   // conversation système 48:notifications et l'historique des appels dans 48:calllogs : deux
@@ -4307,6 +4347,7 @@
     graphtranscript: (args) => graphTranscript(args || {}),
     chatsearch: (args) => chatSearch(args || {}),
     chatactivity: (args) => chatActivity(args || {}),
+    chatmembers: (args) => chatMembers(args || {}),
     // Appel authentifié DEPUIS la page : fetch same-origin ou vers un service Teams que la
     // page interroge déjà, avec SES propres credentials. Ne renvoie que le corps métier parsé
     // et borné — jamais d'en-tête de réponse (hors type), jamais d'auth.

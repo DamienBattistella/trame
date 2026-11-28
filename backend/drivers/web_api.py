@@ -148,6 +148,10 @@ class _ChatState:
         # Reliées par le nom avec une preuve forte (texte, minute, ou soi-même) : seules celles-ci
         # (et celles dont l'id Teams est dans l'id de la page) reçoivent des gestes par le service.
         self.strong: set[str] = set()
+        # Groupes sans sujet nommés par leurs membres (id Teams -> « Ana, Marc +2 »), et ceux
+        # dont les membres n'ont rien donné (pas redemandés).
+        self.group_names: dict[str, str] = {}
+        self.group_tried: set[str] = set()
         self.presence_at = 0.0  # dernière lecture de la présence des tête-à-tête
         # Tête-à-tête ouverts par Trame sur le service (« Nouvelle conversation ») : thread_id de
         # Trame -> id Teams. Gardés à chaque relecture de la liste, même absents de la page ; l'id
@@ -453,14 +457,19 @@ class WebApiDriver:
                 k = str(r["name"]).casefold()
                 dm_count[k] = dm_count.get(k, 0) + 1
         words = self._fold(query).split()
+        ordered = sorted(list(st.rows.values()), key=lambda r: -((r.get("last") or {}).get("ts", 0) or 0))
+        self._learn_group_names(ordered)
         found: list[tuple[str, str, str, Surface, dict]] = []
-        for r in sorted(list(st.rows.values()), key=lambda r: -((r.get("last") or {}).get("ts", 0) or 0)):
+        for r in ordered:
             cid = str(r.get("id") or "")
             if not cid or cid in skip_cids or r.get("empty"):
                 continue
             kind, topic = r.get("kind"), str(r.get("topic") or "").strip()
             if kind in ("group", "meeting") and topic:
                 tid, name, surface = f"title-{cid}", topic, Surface.group
+            elif kind in ("group", "meeting") and st.group_names.get(cid):
+                # Sans sujet : nommé par ses membres, comme dans Teams ; sous l'id de sa conversation.
+                tid, name, surface = cid, st.group_names[cid], Surface.group
             elif kind == "dm" and r.get("name"):
                 name = str(r["name"]).strip()
                 # Homonymes : chacun sous l'id Teams de SA conversation (sans ambiguïté), la date
@@ -480,6 +489,27 @@ class WebApiDriver:
         return page, len(found)
 
     OLDER_PAGE = 100
+    # Groupes sans sujet nommés par appel de « Anciennes conversations » : les plus récents
+    # d'abord, la suite aux ouvertures suivantes (un appel par groupe, 8 par seconde au plus).
+    GROUP_NAMES_PER_CALL = 40
+
+    def _learn_group_names(self, rows: list[dict]) -> None:
+        learn = getattr(self._inner, "group_names_api", None)
+        if not callable(learn):
+            return
+        st = self._chat
+        want = [str(r["id"]) for r in rows
+                if r.get("kind") in ("group", "meeting") and not str(r.get("topic") or "").strip() and not r.get("empty")
+                and r.get("id") and str(r["id"]) not in st.group_names and str(r["id"]) not in st.group_tried]
+        want = want[:self.GROUP_NAMES_PER_CALL]
+        if not want:
+            return
+        try:
+            got = learn(want)
+        except Exception:
+            return
+        st.group_names.update(got)
+        st.group_tried.update(c for c in want if c not in got)
 
     def open_older(self, thread_id: str) -> Optional[WatchEntity]:
         """Relie une conversation de la dernière liste « Anciennes conversations » : lue et écrite
