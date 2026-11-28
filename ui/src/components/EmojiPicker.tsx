@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import raw from "@/data/emoji.json";
-import { REACTIONS, Reaction } from "@/types";
+import { REACTIONS, Reaction, teamsEmoticonUrl } from "@/types";
 import { cn } from "@/lib/utils";
 import { Emoji, EmojiCatalogData, SKIN_TONES, SkinTone, canvasCanDraw, decodeCatalog, drawable, emojiOfReaction, reactionKey, recentReactions, searchEmoji, withTone } from "@/lib/emoji";
 
@@ -54,7 +54,7 @@ export default function EmojiPicker({
     return recentReactions()
       .filter((k) => !quick.has(k))
       .map((k) => emojiOfReaction(all, k))
-      .filter((x): x is { emoji: string; key: string } => Boolean(x))
+      .filter((x): x is { emoji: string; key: string; image?: boolean } => Boolean(x))
       .slice(0, 9);
   }, [all, reactionOnly]);
 
@@ -180,12 +180,16 @@ export default function EmojiPicker({
                 key={r.key}
                 type="button"
                 title={mine.includes(r.key) ? "Cliquer pour retirer" : undefined}
-                aria-label={mine.includes(r.key) ? `Retirer la réaction ${r.emoji}` : `Réagir ${r.emoji}`}
+                aria-label={mine.includes(r.key) ? `Retirer la réaction ${r.emoji || r.key}` : `Réagir ${r.emoji || r.key}`}
                 aria-pressed={mine.includes(r.key)}
                 onClick={() => onPick({ emoji: r.emoji, key: r.key })}
                 className={cn("grid size-9 place-items-center rounded-md text-xl leading-none hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring", mine.includes(r.key) && "bg-primary/10")}
               >
-                {r.emoji}
+                {r.image ? (
+                  <img src={teamsEmoticonUrl(r.key)} alt={r.key} draggable={false} className="size-6" onError={(e) => (e.currentTarget.style.visibility = "hidden")} />
+                ) : (
+                  r.emoji
+                )}
               </button>
             ))}
           </div>

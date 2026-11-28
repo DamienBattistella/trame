@@ -3093,7 +3093,9 @@
   // une valeur : de quoi décider quoi lire. Un id de conversation ou de personne utilisé comme
   // nom de champ devient « <id> ».
   const chatShape = async ({ what } = {}) => {
-    const path = what === "drafts" ? "/v1/users/ME/drafts" : what === "properties" ? "/v1/users/ME/properties" : "";
+    // Les brouillons de Teams vivent dans la conversation système 48:drafts (relevé dans le code
+    // de Teams) ; /v1/users/ME/drafts répond 404.
+    const path = what === "drafts" ? "/v1/users/ME/conversations/48%3Adrafts/messages" : what === "properties" ? "/v1/users/ME/properties" : "";
     if (!path) return { ok: false, error: "sonde inconnue" };
     const r = await chatsvc.get({ path, query: what === "drafts" ? { view: "msnp24Equivalent", pageSize: 50 } : {} });
     if (!r.ok) return { ok: false, status: r.status || 0, error: r.error };

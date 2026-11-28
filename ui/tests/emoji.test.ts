@@ -66,7 +66,14 @@ test("réactions récentes de Teams : clé simple, clé avec teinte, clé inconn
   assert.deepEqual(emojiOfReaction(emoji, "like"), { emoji: "👍", key: "like" });
   const toned = emojiOfReaction(emoji, "yes-tone3");
   assert.ok(toned && toned.emoji === find("👍").skins![2], JSON.stringify(toned));
-  assert.equal(emojiOfReaction(emoji, "nexistepas"), null);
+  // « yes » : la clé de 👍 qui prend une teinte, sans teinte.
+  assert.equal(emojiOfReaction(emoji, "yes")?.emoji, "👍");
+  // Clé par code Unicode.
+  assert.equal(emojiOfReaction(emoji, "1f44b_wavinghand")?.emoji, "👋");
+  assert.equal(emojiOfReaction(emoji, "1f918_signofthehorns")?.emoji, "🤘");
+  // Réaction propre à Teams : une image, pas un emoji.
+  assert.deepEqual(emojiOfReaction(emoji, "coolrobot"), { emoji: "", key: "coolrobot", image: true });
+  assert.equal(emojiOfReaction(emoji, "BAD KEY"), null);
   setRecentReactions(["heart", "BAD KEY", "<script>", "like"]);
   assert.deepEqual(recentReactions(), ["heart", "like"]);
   setRecentReactions([]);

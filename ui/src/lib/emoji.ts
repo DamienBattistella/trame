@@ -36,14 +36,24 @@ export const recentReactions = () => recentKeys;
 
 /** L'emoji d'une clé de réaction Teams (« heart », « yes-tone3 »), dans la liste donnée ; null
  *  si la clé n'y est pas. */
-export function emojiOfReaction(list: Emoji[], key: string): { emoji: string; key: string } | null {
+export function emojiOfReaction(list: Emoji[], key: string): { emoji: string; key: string; image?: boolean } | null {
   const tone = /^(.+)-tone([1-5])$/.exec(key);
   if (tone) {
     const e = list.find((x) => x.toneKey === tone[1] && x.skins);
     return e && e.skins ? { emoji: e.skins[Number(tone[2]) - 1] || e.emoji, key } : null;
   }
-  const e = list.find((x) => x.teamsKey === key);
-  return e ? { emoji: e.emoji, key } : null;
+  const e = list.find((x) => x.teamsKey === key) || list.find((x) => x.toneKey === key); // « yes » : 👍 sans teinte
+  if (e) return { emoji: e.emoji, key };
+  // Clé Teams par code Unicode : « 1f44b_wavinghand », « 1f3f3-fe0f-200d-1f308_… ».
+  const code = /^([0-9a-f]{4,6}(?:-[0-9a-f]{4,6})*)_[a-z0-9]+$/.exec(key);
+  if (code) {
+    const ch = String.fromCodePoint(...code[1].split("-").map((h) => parseInt(h, 16)));
+    const bare = (s: string) => s.replace(/\uFE0F/g, "");
+    const hit = list.find((x) => x.emoji === ch || bare(x.emoji) === bare(ch) || (x.skins || []).includes(ch));
+    return { emoji: hit ? (hit.skins || []).find((s) => s === ch) || hit.emoji : ch, key };
+  }
+  // Réaction propre à Teams, sans emoji Unicode (« coolrobot ») : l'image que Teams sert.
+  return /^[a-z][a-z0-9]{1,40}$/.test(key) ? { emoji: "", key, image: true } : null;
 }
 
 /** 0 : sans teinte ; 1 à 5 : de la plus claire à la plus foncée (🏻 à 🏿). */
