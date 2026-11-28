@@ -817,6 +817,20 @@
       const r = await get({ path: "/v1/users/ME/conversations", query: { view: "msnp24Equivalent", pageSize: 1 } });
       lastTest = { ok: Boolean(r.ok), status: r.status || 0, stage: r.ok ? "ok" : r.stage || "chatsvc", region: r.region || "", at: Date.now() };
       if (!r.ok && r.error) lastTest.error = r.error;
+      // L'adresse qui n'est PAS en service est essayée aussi (même lecture minuscule) : la
+      // bascule ne se découvre pas le jour d'une panne. Statut seulement.
+      if (r.ok && session && session.bases.length > 1) {
+        const other = (preferred + 1) % session.bases.length;
+        try {
+          const res = await fetch(session.bases[other] + "/v1/users/ME/conversations?view=msnp24Equivalent&pageSize=1", {
+            credentials: "omit",
+            headers: { Authentication: `skypetoken=${session.token}`, Accept: "application/json" },
+          });
+          lastTest.backup = { index: other, ok: res.ok, status: res.status };
+        } catch (err) {
+          lastTest.backup = { index: other, ok: false, status: 0, error: "réseau" };
+        }
+      }
       return lastTest;
     };
     // Image d'un message servie par le stockage de Teams (AMS : *.asm.skype.com, ou asyncgw),

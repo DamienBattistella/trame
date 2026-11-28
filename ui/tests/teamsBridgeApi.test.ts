@@ -349,6 +349,9 @@ test("chatsvc ouvre la session dans la page et ne renvoie que le corps métier",
   assert.ok(!/SKYPE-CHAT-SECRET|MT-SECRET/.test(JSON.stringify(diag)), "jeton dans diagnose");
   assert.equal(diag.chatsvc_selftest.ok, true);
   assert.equal(diag.chatsvc_selftest.region, "emea");
+  // L'adresse de secours est essayée aussi, statut seulement.
+  assert.deepEqual(JSON.parse(JSON.stringify(diag.chatsvc_selftest.backup)), { index: 1, ok: true, status: 200 });
+  assert.ok(p.fetchCalls.some((c: any) => c.url.startsWith("https://teams.microsoft.com/api/chatsvc/emea/v1/users/ME/conversations")));
 });
 
 test("chatsvc réutilise la session : un seul authz pour plusieurs lectures", async () => {
