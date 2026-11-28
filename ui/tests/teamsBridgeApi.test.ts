@@ -436,6 +436,32 @@ test("chatsvc : un 429 partout avec Retry-After met les lectures en pause, sans 
   assert.ok((await p.run("diagnose")).result.chatsvc_routing.throttled_s > 0);
 });
 
+test("chatshape : la structure des propriétés, jamais une valeur ni un id", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  p.setResponse((url: string) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_BODY);
+    if (url.includes("/v1/users/ME/properties"))
+      return fakeResponse(JSON.stringify({
+        userPinnedChats: JSON.stringify(["19:secret-a@thread.v2", "19:secret-b@thread.v2"]),
+        "19:secret-c@thread.v2": { note: "TEXTE-PRIVE" },
+        theme: "TEXTE-PRIVE",
+        isOn: "true",
+      }));
+    return fakeResponse("{}", { status: 404 });
+  });
+  const r = (await p.run("chatshape", { what: "properties" })).result;
+  assert.equal(r.ok, true);
+  const dump = JSON.stringify(r);
+  assert.ok(!/secret|TEXTE-PRIVE/.test(dump), dump);
+  assert.equal(r.shape.userPinnedChats.json.array, 2);
+  assert.equal(r.shape.isOn, "str(bool)");
+  assert.equal(r.shape["<id>"].n, 1);
+  assert.equal((await p.run("chatshape", { what: "conversations" })).result.ok, false);
+  // Les deux chemins utilisateur seuls ; pas d'écriture ni de sous-chemin.
+  assert.equal((await p.run("chatsvc", { path: "/v1/users/ME/properties/x" })).result.ok, false);
+});
+
 test("chatmembers : un groupe sans sujet nommé par ses membres, comme Teams, puis gardé en mémoire", async () => {
   const p = teamsPage();
   await withTeamsBearer(p);

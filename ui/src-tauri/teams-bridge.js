@@ -598,6 +598,8 @@
     const PATHS = /^\/v1\/users\/ME\/conversations(\/(?!\.{1,2}(\/|$))(?![^/]*%(2[fF]|5[cC]))[A-Za-z0-9%._~-]+(\/messages(\/\d{1,20})?)?)?$/;
     // Un fil (« thread ») : ses membres, pour nommer un groupe sans sujet comme le fait Teams.
     const THREAD_PATH = /^\/v1\/threads\/(?!\.{1,2}$)(?![^/]*%(2[fF]|5[cC]))[A-Za-z0-9%._~-]+$/;
+    // Propriétés de l'utilisateur et brouillons de Teams : lecture seule.
+    const USER_PATH = /^\/v1\/users\/ME\/(properties|drafts)$/;
     const QUERY_KEYS = new Set(["view", "pageSize", "startTime", "targetType", "syncState"]);
     const baseOk = (raw) => {
       try {
@@ -768,7 +770,7 @@
     // GET sur un chemin permis. Renvoie { ok, status, json } : corps métier seulement.
     const get = async ({ path, query } = {}) => {
       const p = String(path || "");
-      if (!PATHS.test(p) && !THREAD_PATH.test(p)) return { ok: false, stage: "chatsvc", error: "chemin du service de chat non autorisé" };
+      if (!PATHS.test(p) && !THREAD_PATH.test(p) && !USER_PATH.test(p)) return { ok: false, stage: "chatsvc", error: "chemin du service de chat non autorisé" };
       const qs = new URLSearchParams();
       for (const [k, v] of Object.entries(query || {})) if (QUERY_KEYS.has(k) && v != null) qs.set(k, String(v));
       const search = qs.toString() ? "?" + qs.toString() : "";
@@ -3086,6 +3088,46 @@
   // Cache de la recherche, PRIVÉ À LA PAGE (comme ce que Teams affiche) : jamais sérialisé.
   const searchCache = new Map(); // id de conversation -> { last, at, msgs }
 
+  // --- Sonde de forme : propriétés de l'utilisateur et brouillons de Teams ---
+  // Rend la STRUCTURE seulement (noms de champs, types, longueurs, nombre d'éléments), jamais
+  // une valeur : de quoi décider quoi lire. Un id de conversation ou de personne utilisé comme
+  // nom de champ devient « <id> ».
+  const chatShape = async ({ what } = {}) => {
+    const path = what === "drafts" ? "/v1/users/ME/drafts" : what === "properties" ? "/v1/users/ME/properties" : "";
+    if (!path) return { ok: false, error: "sonde inconnue" };
+    const r = await chatsvc.get({ path, query: what === "drafts" ? { view: "msnp24Equivalent", pageSize: 50 } : {} });
+    if (!r.ok) return { ok: false, status: r.status || 0, error: r.error };
+    const keyOf = (k) => (/^(19:|8:|28:|48:)|@/.test(k) || /^[0-9a-f-]{20,}$/i.test(k) ? "<id>" : /^[A-Za-z][A-Za-z0-9_.:-]{0,60}$/.test(k) ? k : "<clé>");
+    const shape = (v, depth) => {
+      if (v === null || v === undefined) return "null";
+      if (Array.isArray(v)) return depth > 3 ? `array(${v.length})` : { array: v.length, first: v.length ? shape(v[0], depth + 1) : null };
+      if (typeof v === "object") {
+        if (depth > 3) return `object(${Object.keys(v).length})`;
+        const out = {};
+        for (const [k, x] of Object.entries(v).slice(0, 60)) {
+          const key = keyOf(k);
+          if (key === "<id>" && out["<id>"]) {
+            out["<id>"].n++;
+            continue;
+          }
+          out[key] = key === "<id>" ? { n: 1, value: shape(x, depth + 1) } : shape(x, depth + 1);
+        }
+        return out;
+      }
+      if (typeof v === "string") {
+        const t = v.trim();
+        if ((t.startsWith("{") || t.startsWith("[")) && depth <= 3) {
+          try {
+            return { json: shape(JSON.parse(t), depth + 1) };
+          } catch {}
+        }
+        return /^(true|false)$/i.test(t) ? "str(bool)" : /^\d{10,13}$/.test(t) ? "str(time)" : `str(${t.length})`;
+      }
+      return typeof v;
+    };
+    return { ok: true, status: r.status, shape: shape(r.json, 0) };
+  };
+
   // --- Nom d'un groupe sans sujet, d'après ses membres (comme Teams) ---
   // Teams nomme un groupe sans sujet par ses membres (« Ana Lima, Marc Petit, Léa Roux +2 »).
   // La liste du service ne les donne pas : un GET par fil (/v1/threads/{id}), cadencé, gardé
@@ -4353,6 +4395,7 @@
     chatsearch: (args) => chatSearch(args || {}),
     chatactivity: (args) => chatActivity(args || {}),
     chatmembers: (args) => chatMembers(args || {}),
+    chatshape: (args) => chatShape(args || {}),
     // Appel authentifié DEPUIS la page : fetch same-origin ou vers un service Teams que la
     // page interroge déjà, avec SES propres credentials. Ne renvoie que le corps métier parsé
     // et borné — jamais d'en-tête de réponse (hors type), jamais d'auth.
