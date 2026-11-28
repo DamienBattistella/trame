@@ -927,6 +927,8 @@ class WebApiDriver:
             elif tid not in pinned:
                 kind = ("canal" if cid.endswith(("@thread.tacv2", "@thread.skype")) else
                         "inconnue" if not row else "vide" if row.get("empty") else str(row.get("kind") or "autre"))
+                if row and kind in ("group", "meeting") and not str(row.get("topic") or "").strip():
+                    kind += " sans sujet" + (" (nommé)" if cid in self._chat.group_names else "")
                 unlinked[kind] = unlinked.get(kind, 0) + 1
         out = {"pinned": pinned, "pinned_total": len(raw["pinned"]), "pinned_unlinked": unlinked,
                "recent_reactions": raw["recent_reactions"]}
