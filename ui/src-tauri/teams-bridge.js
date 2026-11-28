@@ -3093,9 +3093,10 @@
   // une valeur : de quoi décider quoi lire. Un id de conversation ou de personne utilisé comme
   // nom de champ devient « <id> ».
   const chatShape = async ({ what } = {}) => {
-    // Les brouillons de Teams vivent dans la conversation système 48:drafts (relevé dans le code
-    // de Teams) ; /v1/users/ME/drafts répond 404.
-    const path = what === "drafts" ? "/v1/users/ME/conversations/48%3Adrafts/messages" : what === "properties" ? "/v1/users/ME/properties" : "";
+    // Brouillons : Teams ne les garde sur le serveur que si l'organisation active les brouillons
+    // itinérants (roamDraftToServerUIConfig) ; il les lit alors à /v1/users/ME/drafts. Ici 404 :
+    // désactivés (la conversation 48:drafts répond 400). La sonde dira s'ils s'activent.
+    const path = what === "drafts" ? "/v1/users/ME/drafts" : what === "properties" ? "/v1/users/ME/properties" : "";
     if (!path) return { ok: false, error: "sonde inconnue" };
     const r = await chatsvc.get({ path, query: what === "drafts" ? { view: "msnp24Equivalent", pageSize: 50 } : {} });
     if (!r.ok) return { ok: false, status: r.status || 0, error: r.error };

@@ -422,7 +422,15 @@ l'utilisateur, chacun en JSON dans une chaîne. La sonde `chatshape` (`GET
 longueurs ; un id en nom de champ devient `<id>`). Relevé en direct : `favorites` (id de
 conversation → ordre : les conversations épinglées dans Teams), `recentReactions` (48 clés),
 `readReceiptsEnabled`, réglages de notification, applications épinglées. `/v1/users/ME/drafts`
-répond 404 : les brouillons de Teams ne se lisent pas par ce chemin.
+répond 404, et la conversation système `48:drafts` répond 400. Le code de Teams ne range les
+brouillons sur le serveur (« brouillons itinérants », fil `StreamOfDrafts`) que si l'organisation
+active `roamDraftToServerUIConfig` ; il les lit alors à `/v1/users/ME/drafts`. Désactivés ici :
+il n'y a rien à lire, les brouillons restent dans le client Teams du poste. La sonde
+(`what=drafts`) dira s'ils s'activent.
+
+Réactions récentes : clés simples (`heart`), avec teinte (`yes-tone2`), la clé à teinte seule
+(`yes` : 👍), par code Unicode (`1f44b_wavinghand`) et propres à Teams (`coolrobot`, servies en
+image par le CDN de Teams). En direct : 44 sur 44 rendues (42 emoji, 2 images).
 
 `chatprefs` ne rend que les épinglées (ids vérifiés, dans l'ordre de Teams) et les réactions
 récentes (clés vérifiées). Le moteur les garde 5 minutes : `GET /api/teams/preferences`,
