@@ -599,6 +599,28 @@ class WebBridgeDriver(TeamsDriver):
         empty = {str(c) for c in (res.get("empty") or []) if str(c) in want and str(c) not in out}
         return out, empty
 
+    def starred_api(self, limit: int = 50) -> dict:
+        """Messages enregistrés dans Teams (48:starred), lus DANS la page : auteur, texte, date,
+        conversation et message d'origine quand la page les retrouve. Lève ApiError sur un refus."""
+        res = self._rpc("chatstarred", limit=max(1, min(200, int(limit))), timeout=30)
+        if not isinstance(res, dict) or not res.get("ok"):
+            raise self.ApiError((res or {}).get("error") if isinstance(res, dict) else "réponse illisible de la page")
+        out = []
+        for m in res.get("saved") or []:
+            if not isinstance(m, dict):
+                continue
+            try:
+                ts = int(m.get("ts") or 0)
+                at = datetime.fromtimestamp(ts / 1000).isoformat(timespec="seconds") if ts > 0 else None
+            except (TypeError, ValueError, OverflowError, OSError):
+                at = None
+            thread = str(m.get("thread") or "")
+            mid = str(m.get("message") or "")
+            out.append({"sender": _one_line(m.get("sender"), 200), "text": str(m.get("text") or "")[:4000], "at": at,
+                        "teams_id": thread if CHAT_ID.fullmatch(thread) else None,
+                        "message_id": mid if re.fullmatch(r"\d{10,20}", mid) else None})
+        return {"saved": out, "format": _one_line(res.get("format"), 120)}
+
     def teams_pin_api(self, thread_id: str, pinned: bool) -> dict:
         """Épingle (ou désépingle) la conversation dans Teams par le service de chat, DANS la
         page, prouvé par relecture. {ok} ; {attempted: False} rien n'est parti ; {uncertain}."""

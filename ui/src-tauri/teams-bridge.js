@@ -3241,6 +3241,56 @@
   // --- Préférences Teams de l'utilisateur : conversations épinglées, réactions récentes ---
   // Lues dans /v1/users/ME/properties (lecture seule) : « favorites » (JSON : id -> ordre) et
   // « recentReactions » (JSON : clés de réaction). Rien d'autre ne sort de la page.
+  // --- Messages enregistrés de Teams (« Enregistrés ») ---
+  // Teams les range dans la conversation système 48:starred : une copie de chaque message, et
+  // dans la propriété « starred » le lien vers l'original (conversation, message). Lecture seule.
+  const chatStarred = async ({ limit = 50 } = {}) => {
+    const n = Math.max(1, Math.min(200, Number(limit) || 50));
+    const r = await chatsvc.get({ path: "/v1/users/ME/conversations/48%3Astarred/messages", query: { view: "msnp24Equivalent", pageSize: n } });
+    if (!r.ok) return { ok: false, stage: r.stage, status: r.status || 0, error: r.error };
+    const me = chatsvc.me();
+    const CONV = /(19:[A-Za-z0-9_.:=-]{1,200}@(?:thread\.(?:v2|skype|tacv2)|unq\.gbl\.spaces)|48:notes)/;
+    const parse = (v) => {
+      if (v && typeof v === "object") return v;
+      const t = String(v || "").trim();
+      for (const cand of [t, (() => { try { return decodeURIComponent(t); } catch { return ""; } })()]) {
+        if (cand.startsWith("{")) {
+          try {
+            return JSON.parse(cand);
+          } catch {}
+        }
+      }
+      return null;
+    };
+    // Gabarit masqué de la propriété (lettres -> a, chiffres -> 9) : sa forme, jamais son contenu.
+    const mask = (v) => String(typeof v === "string" ? v : JSON.stringify(v) || "").replace(/[A-Za-z]/g, "a").replace(/[0-9]/g, "9").replace(/a{3,}/g, "aaa").replace(/9{3,}/g, "999").slice(0, 120);
+    const items = [];
+    let format = "";
+    for (const raw of (r.json && r.json.messages) || []) {
+      if (!raw || (raw.properties || {}).deletetime) continue;
+      const prop = (raw.properties || {}).starred;
+      if (!format && prop) format = mask(prop);
+      const obj = parse(prop);
+      const flat = typeof prop === "string" ? prop : JSON.stringify(prop || "");
+      let decoded = flat;
+      try {
+        decoded = decodeURIComponent(flat);
+      } catch {}
+      const src = (obj && (obj.conversationId || obj.sourceConversationId || obj.threadId)) || (CONV.exec(decoded) || [])[1] || "";
+      const mid = String((obj && (obj.messageId || obj.sourceMessageId)) || (/(?:messageid|message_id|messageId)\W{0,3}(\d{10,20})/.exec(decoded) || [])[1] || "");
+      const m = chatMessage.convert(raw, me, chatMessage.parseHtml, messageParts);
+      items.push({
+        sender: String(raw.imdisplayname || m.sender || "").trim(),
+        text: String(m.text || "").slice(0, 4000),
+        ts: Date.parse(raw.originalarrivaltime || raw.composetime || "") || 0,
+        thread: CONV.test(String(src)) && CONV.exec(String(src))[1] === String(src) ? String(src) : "",
+        message: /^\d{10,20}$/.test(mid) ? mid : "",
+      });
+    }
+    items.sort((a, b) => b.ts - a.ts);
+    return { ok: true, saved: items.slice(0, n), format };
+  };
+
   // --- Épingler / désépingler une conversation dans Teams (« Favoris ») ---
   // Comme Teams (setChatPinned) : relire « favorites » (JSON : id -> ordre), ajouter l'id en
   // dernier (ordre le plus grand + 1) ou le retirer, réécrire la propriété ENTIÈRE, puis relire
@@ -4573,6 +4623,7 @@
     chatshape: (args) => chatShape(args || {}),
     chatprefs: () => chatPrefs(),
     chatpin: (args) => chatPin(args || {}),
+    chatstarred: (args) => chatStarred(args || {}),
     // Appel authentifié DEPUIS la page : fetch same-origin ou vers un service Teams que la
     // page interroge déjà, avec SES propres credentials. Ne renvoie que le corps métier parsé
     // et borné — jamais d'en-tête de réponse (hors type), jamais d'auth.

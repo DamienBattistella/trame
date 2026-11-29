@@ -451,6 +451,11 @@ def create_app(
     def refresh_conversations():
         return {"ok": True, "count": watcher.refresh_conversations()}
 
+    @app.get("/api/teams/saved")
+    def teams_saved(limit: int = 50):
+        """Messages enregistrés dans Teams (lecture seule)."""
+        return {"ok": True, **watcher.saved_messages(max(1, min(200, limit)))}
+
     @app.get("/api/teams/preferences")
     def teams_preferences(fresh: bool = False):
         """Conversations épinglées dans Teams et réactions récentes (lecture seule)."""

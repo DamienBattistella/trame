@@ -203,3 +203,34 @@ def test_pinned_beyond_the_first_page_of_older_conversations_are_reachable():
     d = WebApiDriver(Page([SHOWN], rows))
     d.list_conversations()
     assert d.teams_preferences(fresh=True)["pinned"] == ["title-19:g140@thread.v2"]
+
+
+
+# --- Messages enregistrés (48:starred) -----------------------------------------------
+def test_saved_messages_are_checked_mapped_and_served(make_client):
+    d, seen = _bridge({"ok": True, "format": "{\"aaa\":\"99:aaa\"}", "saved": [
+        {"sender": "Ana\nMartin", "text": "Le mapping final", "ts": NOW, "thread": "19:recent@thread.v2", "message": "1795777000000"},
+        {"sender": "X", "text": "y", "ts": "nope", "thread": "javascript:x", "message": "1; drop"}]})
+    out = d.starred_api(500)
+    assert seen == [("chatstarred", {"limit": 200})]
+    first, bad = out["saved"]
+    assert first["sender"] == "Ana Martin" and first["teams_id"] == "19:recent@thread.v2" and first["at"]
+    assert bad["teams_id"] is None and bad["message_id"] is None and bad["at"] is None
+
+    class Page(ActivityPage):
+        def starred_api(self, limit=50):
+            b, _ = _bridge({"ok": True, "saved": [{"sender": "Ana", "text": "t", "ts": NOW, "thread": "19:recent@thread.v2", "message": "1795777000000"}]})
+            return b.starred_api(limit)
+    rows = [row("19:recent@thread.v2", "group", NOW, topic="Équipe Interop")]
+    api = WebApiDriver(Page([SHOWN], rows))
+    api.list_conversations()
+    got = api.saved_messages()["saved"][0]
+    assert got["thread_id"] == "title-19:recent@thread.v2" and got["conversation"] == "Équipe Interop"
+    assert api.routes()["saved"]["via"] == "api"
+    client, watcher, _ = make_client()
+    watcher.driver = api
+    r = client.get("/api/teams/saved").json()
+    assert r["ok"] and r["supported"] and r["saved"][0]["text"] == "t"
+    token = _enable(client)
+    res = _call(client, token, "tools/call", {"name": "list_saved_messages", "arguments": {}}).json()["result"]
+    assert json.loads(res["content"][0]["text"])["saved"][0]["conversation"] == "Équipe Interop"
