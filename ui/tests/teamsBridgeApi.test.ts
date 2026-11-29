@@ -525,6 +525,28 @@ test("chatpin : épingle en dernier comme Teams, réécrit « favorites » entie
   assert.equal(puts.length, 2);
 });
 
+test("chatlist : un canal d'équipe est un « channel », avec son équipe (spaceId, spaceThreadTopic)", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  p.setResponse((url: string) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_BODY);
+    if (url.includes("/v1/users/ME/conversations"))
+      return fakeResponse(JSON.stringify({ _metadata: {}, conversations: [
+        { id: "19:gen@thread.tacv2", threadProperties: { topic: "", spaceId: "19:gen@thread.tacv2", spaceThreadTopic: "Interop H10" }, properties: {} },
+        { id: "19:rec@thread.tacv2", threadProperties: { topic: "Recette", spaceId: "19:gen@thread.tacv2" }, properties: {} },
+        { id: "19:bad@thread.tacv2", threadProperties: { topic: "X", spaceId: "javascript:x" }, properties: {} },
+      ] }));
+    return fakeResponse("{}", { status: 404 });
+  });
+  const r = (await p.run("chatlist", {})).result;
+  const rows = JSON.parse(JSON.stringify(r.rows)).map((x: any) => [x.id, x.kind, x.space, x.team]);
+  assert.deepEqual(rows, [
+    ["19:gen@thread.tacv2", "channel", "19:gen@thread.tacv2", "Interop H10"],
+    ["19:rec@thread.tacv2", "channel", "19:gen@thread.tacv2", ""],
+    ["19:bad@thread.tacv2", "channel", "", ""],
+  ]);
+});
+
 test("chatstarred : messages enregistrés, conversation d'origine retrouvée, format masqué", async () => {
   const p = teamsPage();
   await withTeamsBearer(p);

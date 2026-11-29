@@ -473,6 +473,9 @@ class WebApiDriver:
             elif kind in ("group", "meeting") and st.group_names.get(cid):
                 # Sans sujet : nommé par ses membres, comme dans Teams ; sous l'id de sa conversation.
                 tid, name, surface = cid, st.group_names[cid], Surface.group
+            elif kind == "channel":
+                # Canal d'équipe : « Équipe › Canal », sous l'id de sa conversation.
+                tid, name, surface = cid, self._channel_name(r), Surface.channel
             elif kind == "dm" and r.get("name"):
                 name = str(r["name"]).strip()
                 # Homonymes : chacun sous l'id Teams de SA conversation (sans ambiguïté), la date
@@ -899,6 +902,8 @@ class WebApiDriver:
         if row.get("kind") == "dm" or cid.endswith("@unq.gbl.spaces"):
             nm = name or str(row.get("name") or "")
             return f"name:{nm}" if nm else None
+        if row.get("kind") == "channel":
+            return cid  # comme dans « Anciennes conversations »
         # Un groupe sans sujet, nommé par ses membres : sous l'id de sa conversation, comme dans
         # « Anciennes conversations ».
         if row and not str(row.get("topic") or "").strip() and cid in st.group_names:
@@ -968,11 +973,22 @@ class WebApiDriver:
         object.__setattr__(self, "_prefs_cache", (now, out))
         return out
 
+    def _channel_name(self, row: dict) -> str:
+        """« Équipe › Canal » : le canal par son sujet (« Général » sans sujet, comme Teams),
+        l'équipe par le nom porté sur son fil (spaceThreadTopic) quand la liste le connaît."""
+        channel = str(row.get("topic") or "").strip() or "Général"
+        space = str(row.get("space") or "")
+        team_row = self._chat.rows.get(space) or {} if space else {}
+        team = str(row.get("team") or team_row.get("team") or "").strip()
+        return f"{team} › {channel}" if team and team != channel else channel
+
     def _conversation_name(self, cid: Optional[str], tid: Optional[str]) -> str:
         """Nom d'une conversation tel que Trame le connaît : sujet du groupe, nom de l'autre
         personne, nom donné par les membres (groupe sans sujet), ou celui de la page."""
         st = self._chat
         row = st.rows.get(cid or "") or {}
+        if row.get("kind") == "channel":
+            return self._channel_name(row)
         name = str((row.get("name") if row.get("kind") == "dm" else row.get("topic")) or "").strip()
         if not name and cid:
             name = st.group_names.get(cid, "")
