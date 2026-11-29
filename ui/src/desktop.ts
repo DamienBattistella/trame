@@ -161,6 +161,18 @@ export async function setTrayBadge(count: number): Promise<void> {
   }
 }
 
+/**
+ * Son statut Teams dans la zone de notification (pastille de l'icône, sous-menu « Statut »).
+ * `canSet` faux : moteur injoignable ou statut non modifiable, le sous-menu est grisé.
+ */
+export async function setTrayStatus(presence: string | null, canSet: boolean): Promise<void> {
+  try {
+    await tauri()?.core?.invoke("set_tray_status", { presence, canSet });
+  } catch {
+    /* hors application, ou application plus ancienne sans menu de statut */
+  }
+}
+
 export function onTrayTogglePause(cb: () => void): () => void {
   let unlisten: (() => void) | undefined;
   tauri()?.event?.listen("tray-toggle-pause", cb).then((u) => (unlisten = u));

@@ -4181,7 +4181,42 @@
         .slice(0, Math.max(1, Math.min(25, Number(limit) || 8)));
       return { ok: true, people };
     };
-    const run = { me, of, note, search, force, reset };
+    // Photos de profil, demandées au middletier comme Teams (users/{mri}/profilepicturev2), sans
+    // « displayname » (avec, Teams peut dessiner des initiales ; Trame dessine déjà les siennes).
+    // Redessinées en size px (JPEG, data URL). Indépendant de la liste affichée par la page : une
+    // fenêtre Teams masquée ne charge pas les avatars de ses lignes.
+    const photos = async ({ mris, size = 64 } = {}) => {
+      const base = apiCapture.mtBase();
+      const bearer = await apiCapture.whenMtBearer();
+      if (!base || !bearer) return { ok: false, error: "middletier inconnu pour l'instant" };
+      const px = Math.max(32, Math.min(96, Number(size) || 64));
+      // « me » : sa propre photo, son identifiant lu par la page.
+      const mine = (mris || []).includes("me") ? await chatsvc.whoami() : "";
+      const want = Array.from(new Set((mris || []).map((m) => (m === "me" ? mine : String(m))).filter((m) => MRI.test(m)))).slice(0, 300);
+      const out = {};
+      let refused = 0;
+      const one = async (mri) => {
+        try {
+          const res = await fetch(`${base}beta/users/${mri}/profilepicturev2?size=HR${px}x${px}`, {
+            credentials: "omit",
+            headers: { Authorization: bearer, Accept: "image/*" },
+          });
+          if (res.status === 401 || res.status === 403) refused++;
+          const blob = res.ok ? await res.blob() : null;
+          if (!blob || !/^image\//.test(blob.type || "")) return;
+          const c = document.createElement("canvas");
+          c.width = c.height = px;
+          c.getContext("2d").drawImage(await createImageBitmap(blob), 0, 0, px, px);
+          out[mri] = c.toDataURL("image/jpeg", 0.85);
+        } catch {}
+      };
+      // Six à la fois, comme un navigateur sur un même hôte.
+      for (let i = 0; i < want.length; i += 6) await Promise.all(want.slice(i, i + 6).map(one));
+      if (want.length && refused === want.length) return { ok: false, status: 401, error: "photos refusées par Teams" };
+      if (mine && out[mine]) out.me = out[mine];
+      return { ok: true, photos: out };
+    };
+    const run = { me, of, note, search, force, reset, photos };
     const WRITES = ["note", "force", "reset"];
     return async (args) => {
       const kind = String((args && args.kind) || "");
