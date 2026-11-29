@@ -162,9 +162,10 @@ class Watcher:
         # chaque rendu de la liste des réunions).
         self._report_state_cache: dict[str, tuple[float, dict]] = {}
         self._sent_recent: dict[str, list[tuple[float, str]]] = {}
-        # Conversations started from Trame: kept in the list even unfollowed, until Teams
-        # lists them itself (a brand-new chat only shows up there after its first message).
-        self._started: set[str] = set()
+        # Conversations started or opened from Trame (« Nouvelle conversation », « Anciennes
+        # conversations ») : kept in the list even unfollowed. Saved with the list (« opened ») :
+        # in memory only, they vanished at the next restart (seen live: an opened channel).
+        self._started: set[str] = {str(t) for t in self.cfg.get("opened", []) if t}
         # File d'envoi : pièces jointes et mentions des messages en attente (hors de l'état
         # diffusé à l'interface), et réveil du renvoi.
         self._outbox_payload: dict[str, dict] = {}
@@ -2811,6 +2812,8 @@ class Watcher:
             cfg = dict(self.cfg)
             cfg["watchlist"] = [json.loads(w.model_dump_json(exclude={"rank", "last_activity", "unread", "is_self", "own_preview", "presence"}))
                                 for w in self.state.watchlist]
+            listed = {w.thread_id for w in self.state.watchlist}
+            cfg["opened"] = sorted(t for t in self._started if t in listed)[:500]
             self.cfg = cfg
             try:
                 cfgmod.save(cfg)
