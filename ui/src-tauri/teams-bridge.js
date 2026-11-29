@@ -2504,6 +2504,18 @@
       return root;
     };
     // raw : message du service de chat ; me : mri de l'utilisateur ; parse(html) → élément racine.
+    const threadRootOf = (raw) => {
+      const id = String(raw.id || "");
+      for (const v of [raw.parentMessageId, raw.replyChainId, (raw.properties || {}).replyChainId]) {
+        const s = String(v || "");
+        if (/^\d{10,20}$/.test(s) && s !== id) return s;
+      }
+      for (const v of [raw.conversationLink, raw.conversationid]) {
+        const m = /;messageid=(\d{10,20})/.exec(String(v || ""));
+        if (m && m[1] !== id) return m[1];
+      }
+      return null;
+    };
     const convert = (raw, me, parse, parts, now) => {
       const props = raw.properties || {};
       const ts = Date.parse(raw.originalarrivaltime || raw.composetime || "");
@@ -2526,6 +2538,9 @@
         mentions: deleted ? [] : p.mentions || [],
         // Modifié par son auteur : Teams affiche « Modifié » à côté de l'heure.
         edited: !deleted && Boolean(props.edittime || raw.skypeeditedid),
+        // Canal : la publication à laquelle ce message répond (« …;messageid=<publication> »
+        // dans son lien de conversation) ; null pour une publication ou hors canal.
+        threadRoot: threadRootOf(raw),
         ts: Number.isFinite(ts) ? ts : null,
       };
     };

@@ -137,6 +137,8 @@ class IncomingMessage(BaseModel):
     # Message cité (« Répondre » dans Teams) : son auteur, son heure, son extrait. Jamais
     # dans `text`, qui ne garde que la réponse.
     quote: Optional["QuoteRef"] = None
+    # Canal : id de la publication à laquelle ce message répond (None : publication, ou hors canal).
+    thread_root: Optional[str] = None
     # Modifié par son auteur après l'envoi (« Modifié » dans Teams).
     edited: bool = False
 

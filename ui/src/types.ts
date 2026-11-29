@@ -288,6 +288,8 @@ export interface ThreadMessage {
   mentions?: string[];
   /** Modifié par son auteur après l'envoi (« Modifié » dans Teams). */
   edited?: boolean;
+  /** Canal : id de la publication à laquelle ce message répond (absent pour une publication). */
+  thread_root?: string | null;
 }
 
 /** Le message cité au-dessus d'une réponse : auteur, heure telle que Teams l'affiche, extrait. */
