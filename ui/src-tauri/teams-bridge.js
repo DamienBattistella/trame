@@ -2696,24 +2696,40 @@
           : null,
       };
     };
-    return async ({ sync = "" } = {}) => {
+    // Suite de la liste (« back » : la page suivante, plus ancienne, que le service a indiquée) :
+    // seuls ces paramètres passent, en texte court.
+    const backQuery = (back) => {
+      if (!back || typeof back !== "object") return null;
+      const q = { view: "msnp24Equivalent" };
+      for (const k of ["pageSize", "startTime", "syncState"]) {
+        const v = back[k];
+        if (v != null && /^[A-Za-z0-9%._~:+=\/-]{1,1200}$/.test(String(v))) q[k] = String(v);
+      }
+      return q.startTime || q.syncState ? q : null;
+    };
+    return async ({ sync = "", back = null, pages = 0 } = {}) => {
       const path = "/v1/users/ME/conversations";
-      let query = sync ? { view: "msnp24Equivalent", syncState: sync } : { view: "msnp24Equivalent", pageSize: 100 };
+      const more = backQuery(back);
+      let query = more || (sync ? { view: "msnp24Equivalent", syncState: sync } : { view: "msnp24Equivalent", pageSize: 100 });
       const rows = [];
       let next = "";
-      for (let page = 0; page < (sync ? 1 : FULL_PAGES); page++) {
+      let cont = null;
+      const max = more ? Math.max(1, Math.min(5, Number(pages) || 2)) : sync ? 1 : FULL_PAGES;
+      for (let page = 0; page < max; page++) {
         const r = await chatsvc.get({ path, query });
         if (!r.ok) return { ok: false, stage: r.stage, status: r.status || 0, error: r.error || "liste refusée par le service de chat" };
         const me = chatsvc.me();
         for (const c of (r.json && r.json.conversations) || []) if (c && c.id) rows.push(row(c, me));
         const meta = (r.json && r.json._metadata) || {};
-        if (page === 0) next = syncOf(meta);
-        const back = meta.backwardLink;
-        if (sync || !back) break;
+        if (page === 0 && !more) next = syncOf(meta);
+        const link = meta.backwardLink;
+        cont = null;
+        if ((sync && !more) || !link) break;
         try {
-          const q = new URL(back).searchParams;
+          const q = new URL(link).searchParams;
           query = { view: "msnp24Equivalent" };
           for (const k of ["pageSize", "startTime", "syncState"]) if (q.get(k)) query[k] = q.get(k);
+          cont = { ...query };
         } catch {
           break;
         }
@@ -2722,7 +2738,8 @@
       // Sans nom chez Teams : celui que porte son dernier message, s'il vient de l'autre personne.
       for (const r of rows)
         r.name = r.kind === "dm" ? people[r.other] || (r.last && r.other && r.last.from === r.other ? r.last.sender : "") || "" : r.topic;
-      return { ok: true, me: chatsvc.me(), rows, sync: next, full: !sync };
+      // « back » : où reprendre pour les conversations plus anciennes (null : liste lue en entier).
+      return { ok: true, me: chatsvc.me(), rows, sync: more ? "" : next, full: !sync && !more, more: Boolean(more), back: cont };
     };
   })();
 

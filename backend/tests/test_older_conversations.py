@@ -193,3 +193,22 @@ def test_opened_conversations_survive_a_restart(make_client, fresh_home):
     _c2, w2, _d2 = make_client()
     kept = w2._merge([e for e in w2.state.watchlist if e.thread_id != CHAN] or [WatchEntity(thread_id="title-19:x@thread.v2", display_name="X", surface=Surface.group)])
     assert any(w.thread_id == CHAN and w.surface == Surface.channel for w in kept)
+
+
+def test_the_rest_of_the_list_is_read_in_the_background():
+    asked = []
+
+    class Paged(FakePage):
+        def chat_list(self, sync="", back=None, pages=2):
+            asked.append(back)
+            if back is None:
+                return {"full": True, "rows": _rows()[:2], "sync": "S", "me": "8:orgid:me", "back": {"startTime": "1", "pageSize": "100"}}
+            if back["startTime"] == "1":
+                return {"full": False, "rows": _rows()[2:5], "sync": "", "me": "8:orgid:me", "back": {"startTime": "2", "pageSize": "100"}}
+            return {"full": False, "rows": _rows()[5:], "sync": "", "me": "8:orgid:me", "back": None}
+    d = WebApiDriver(Paged([SHOWN], []))
+    d.MORE_GAP = 0
+    d.list_conversations()
+    d._more_loader.join(5)
+    assert len(d._chat.rows) == len(_rows()) and d._chat.back is None
+    assert asked[1:] == [{"startTime": "1", "pageSize": "100"}, {"startTime": "2", "pageSize": "100"}]

@@ -151,6 +151,8 @@ class _ChatState:
         # Groupes sans sujet nommés par leurs membres (id Teams -> « Ana, Marc +2 »), et ceux
         # dont les membres n'ont rien donné (pas redemandés).
         self.group_names: dict[str, str] = {}
+        # Où reprendre la lecture de la liste du service (conversations plus anciennes), None : lue.
+        self.back: Optional[dict] = None
         self.group_tried: set[str] = set()
         self.presence_at = 0.0  # dernière lecture de la présence des tête-à-tête
         # Tête-à-tête ouverts par Trame sur le service (« Nouvelle conversation ») : thread_id de
@@ -282,7 +284,46 @@ class WebApiDriver:
         st.sync = res.get("sync") or ""
         st.me = res.get("me") or st.me
         st.ok = True
+        if res.get("full"):
+            # La lecture complète ne rend que les premières pages : la suite, plus ancienne, se lit
+            # en arrière-plan (vu en direct : 289 conversations lues sur environ 2 100 un matin).
+            st.back = res.get("back")
+            self._load_older_rows_soon()
         return True
+
+    # Suite de la liste : MORE_PAGES pages par appel, une pause entre deux, au plus MORE_MAX pages.
+    MORE_PAGES = 2
+    MORE_GAP = 1.5
+    MORE_MAX = 40
+
+    def _load_older_rows_soon(self) -> Optional[threading.Thread]:
+        st = self._chat
+        read = getattr(self._inner, "chat_list", None)
+        if not st.back or not callable(read):
+            return None
+        running = getattr(self, "_more_loader", None)
+        if running is not None and running.is_alive():
+            return running
+
+        def run() -> None:
+            pages = 0
+            while st.back and pages < self.MORE_MAX:
+                try:
+                    res = read("", back=st.back, pages=self.MORE_PAGES)
+                except TypeError:
+                    return  # pilote sans suite de liste
+                except Exception:
+                    return  # refus : la prochaine lecture complète reprendra
+                for r in res.get("rows") or []:
+                    st.rows.setdefault(str(r.get("id")), r)
+                st.back = res.get("back")
+                pages += self.MORE_PAGES
+                time.sleep(self.MORE_GAP)
+
+        t = threading.Thread(target=run, name="trame-older-rows", daemon=True)
+        object.__setattr__(self, "_more_loader", t)
+        t.start()
+        return t
 
     def _chat_for(self, entity: WatchEntity, dm_names: dict[str, Optional[str]], preview: Optional[tuple]) -> Optional[str]:
         rows = self._chat.rows

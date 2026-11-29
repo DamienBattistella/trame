@@ -743,17 +743,23 @@ class WebBridgeDriver(TeamsDriver):
             raise self.ApiError(res.get("error") or "lecture refusée par le service de chat", status=res.get("status"))
         return self._messages(thread_id, res.get("messages") or []), bool(res.get("top"))
 
-    def chat_list(self, sync: str = "", timeout: float = 30.0) -> dict:
+    def chat_list(self, sync: str = "", timeout: float = 30.0, back: Optional[dict] = None, pages: int = 2) -> dict:
         """La liste des conversations sur le service de chat de Teams, lue DANS la page : complète
-        sans `sync`, sinon seulement ce qui a changé depuis. {rows, sync, full, me}. Lève ApiError
-        sur un refus : l'appelant garde alors la liste de la page."""
-        res = self._rpc("chatlist", sync=str(sync or ""), timeout=timeout)
+        sans `sync`, sinon seulement ce qui a changé depuis ; `back` : la suite, plus ancienne.
+        {rows, sync, full, me, back}. Lève ApiError sur un refus : l'appelant garde alors la liste de la page."""
+        args: dict[str, Any] = {"sync": str(sync or "")}
+        if back:
+            args.update(back={k: str(v) for k, v in back.items() if k in ("pageSize", "startTime", "syncState")}, pages=int(pages))
+        res = self._rpc("chatlist", timeout=timeout, **args)
         if not isinstance(res, dict):
             raise self.ApiError("réponse illisible de la page")
         if not res.get("ok"):
             raise self.ApiError(res.get("error") or "liste refusée par le service de chat", status=res.get("status"))
         rows = [r for r in (res.get("rows") or []) if isinstance(r, dict) and self.chat_id(str(r.get("id") or ""))]
-        return {"rows": rows, "sync": str(res.get("sync") or ""), "full": bool(res.get("full")), "me": str(res.get("me") or "")}
+        cont = res.get("back")
+        cont = {k: str(v)[:1200] for k, v in cont.items() if k in ("pageSize", "startTime", "syncState") and v} if isinstance(cont, dict) else None
+        return {"rows": rows, "sync": str(res.get("sync") or ""), "full": bool(res.get("full")), "me": str(res.get("me") or ""),
+                "back": cont or None}
 
     def chat_dm(self, mri: str, timeout: float = 20.0) -> dict:
         """Le tête-à-tête avec la personne `mri` sur le service de chat : trouvé par son id
