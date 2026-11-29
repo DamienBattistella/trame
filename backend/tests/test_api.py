@@ -150,7 +150,7 @@ def test_settings_get(make_client):
         "models": {"claude_model": "haiku", "claude_effort": "", "copilot_model": "gpt-6-luna", "copilot_effort": "low"},
         "github": {"enabled": True, "all_repos": True, "repos_allowlist": [], "knowledge": True,
                    "write": {"enabled": False, "all_repos": False, "repos_allowlist": [],
-                             "path_template": "docs/comptes-rendus/{date}-{slug}.md", "draft": True}},
+                             "path_template": "docs/comptes-rendus/{date}-{slug}.md", "draft": True, "auto_report": False}},
         "safety": {
             "auto_pause_on_screen_share": True,
             "selftest_gate": True,
@@ -291,6 +291,21 @@ def test_github_read_allowlist_and_knowledge_are_saved_and_kept(make_client, fre
     assert r.json()["settings"]["github"]["repos_allowlist"] == ["acme/doc", "acme/api"]
     saved = json.loads(path.read_text(encoding="utf-8"))["context"]["github"]
     assert saved["repos_allowlist"] == ["acme/doc", "acme/api"] and saved["knowledge"] is True
+
+
+def test_auto_report_is_off_by_default_saved_and_kept(make_client, fresh_home):
+    client, _watcher, _driver = make_client()
+    assert client.get("/api/settings").json()["settings"]["github"]["write"]["auto_report"] is False
+    r = client.put("/api/settings", json={"github": {"write": {"enabled": True, "auto_report": True}}})
+    assert r.json()["settings"]["github"]["write"]["auto_report"] is True
+    path = fresh_home / "config.json"
+    w = json.loads(path.read_text(encoding="utf-8"))["context"]["github"]["write"]
+    assert w["auto_report"] is True and "repo_map" in w
+    # Another save leaves it on.
+    assert client.put("/api/settings", json={"ui": {"theme": "light"}}).status_code == 200
+    assert json.loads(path.read_text(encoding="utf-8"))["context"]["github"]["write"]["auto_report"] is True
+    got = client.get("/api/github/auto-reports").json()
+    assert got["ok"] and got["recent"] == []
 
 
 def test_update_check_minutes_defaults_to_15_and_persists(make_client, fresh_home):

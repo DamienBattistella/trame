@@ -149,6 +149,21 @@ export interface GithubWriteSettings {
   reposAllowlist: string[];
   pathTemplate: string;
   draft: boolean;
+  /** Après chaque réunion transcrite : compte-rendu, contrôle et PR brouillon dans son dépôt. */
+  autoReport: boolean;
+}
+
+/** Une réunion traitée par les comptes-rendus automatiques. */
+export interface AutoReportRecord {
+  meetingId: string;
+  title: string;
+  date: string | null;
+  /** running | published | confirm | repo | review | stopped | blocked | already | error */
+  status: string;
+  message: string;
+  at: string;
+  url?: string;
+  repo?: string;
 }
 
 /** Une pull request ouverte pour publier un compte-rendu. */

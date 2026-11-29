@@ -29,6 +29,7 @@ import skills as skillsmod
 import telemetry
 import teams_check as teamscheck
 import transcripts as transcriptsmod
+import autoreport as autoreportmod
 from drivers import rail_label
 import settings as settingsmod
 from github import context as gh
@@ -164,6 +165,8 @@ class Watcher:
         # Brain's pick of a report's repo (by report id), and Markdown files per repo.
         self._repo_choices: dict[str, Optional[ghpublish.RepoGuess]] = {}
         self._md_paths: dict[str, tuple[float, list[str]]] = {}
+        # Set by the app to its GitHub sign-in status (the auto reports publish with it).
+        self.auto_reporter = autoreportmod.AutoReporter(self, cfgmod._home)
         self._sent_recent: dict[str, list[tuple[float, str]]] = {}
         # Conversations started or opened from Trame (« Nouvelle conversation », « Anciennes
         # conversations ») : kept in the list even unfollowed. Saved with the list (« opened ») :
@@ -267,6 +270,7 @@ class Watcher:
         threading.Thread(target=self._archive_loop, daemon=True).start()
         threading.Thread(target=self._pinned_loop, daemon=True).start()
         threading.Thread(target=self._skill_repos_loop, daemon=True).start()
+        threading.Thread(target=self._auto_report_loop, daemon=True).start()
 
     def stop(self) -> None:
         self._stop.set()
@@ -2731,6 +2735,25 @@ class Watcher:
                 done.append(w.thread_id)
         return done
 
+    def auto_reports_on(self) -> bool:
+        g = self.get_settings().github
+        return g.enabled and g.write.enabled and g.write.auto_report
+
+    def _auto_report_loop(self) -> None:
+        """Comptes-rendus automatiques (coupés par défaut) : un passage toutes les 15 min."""
+        while not self._stop.wait(autoreportmod.EVERY):
+            if not self.auto_reports_on():
+                self.auto_reporter.forget_since()
+                continue
+            if self.state.paused or not getattr(self.driver, "supports_transcripts", False):
+                continue
+            try:
+                self.auto_reporter.tick()
+            except ActionError as e:
+                self.log("warn", f"Comptes-rendus automatiques : {e.message}")
+            except Exception as e:
+                self.log("warn", f"Comptes-rendus automatiques : {e}")
+
     def _archive_loop(self) -> None:
         while not self._stop.wait(self.ARCHIVE_EVERY):
             try:
@@ -3402,8 +3425,8 @@ class Watcher:
         state = None
         if w.enabled and (gh_status is None or (gh_status.logged_in and self._scope_ok(gh_status.scopes))):
             repos = self._writable_repos(w)
-            if guess is None and s.report:
-                guess = self._choose_repo(s, repos)
+            if (guess is None or not guess.confident) and s.report:
+                guess = ghpublish.confirm_guess(guess, self._choose_repo(s, repos))
             if guess is not None:
                 path, path_reason = self._repo_path(guess.repo, path)
                 try:
