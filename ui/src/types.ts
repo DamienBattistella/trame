@@ -123,7 +123,7 @@ export interface Settings {
   mcp: { enabled: boolean; token: string; allowSend: boolean };
   teamsWeb: { enabled: boolean };
   /** Préférences d'interface, gardées dans config.json : une mise à jour ne les perd pas. */
-  ui: { conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme; notificationSound: NotificationSound; calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone };
+  ui: { conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme; notificationSound: NotificationSound; calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone; entourageView: EntourageView };
 }
 
 export type ConversationSort = "watched" | "recent" | "alpha";
@@ -131,6 +131,8 @@ export type Theme = "dark" | "light";
 /** Vue du calendrier : la semaine en colonnes, ou un seul jour. */
 /** « week » : 7 jours ; « work_week » : lundi au vendredi, comme Teams ; « day » : un jour. */
 export type CalendarView = "week" | "work_week" | "day";
+/** Réglages › Entourage : la liste alphabétique ou l'organigramme. */
+export type EntourageView = "list" | "org";
 /** Son des notifications Windows : « off » (muet) ou un son du système. */
 export type NotificationSound = "off" | "Default" | "IM" | "Mail" | "Reminder" | "SMS";
 export const NOTIFICATION_SOUNDS: readonly NotificationSound[] = ["off", "Default", "IM", "Mail", "Reminder", "SMS"];

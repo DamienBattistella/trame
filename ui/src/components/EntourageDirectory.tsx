@@ -1,11 +1,13 @@
 import { useMemo, useState } from "react";
-import { ChevronRight, Search } from "lucide-react";
+import { ChevronRight, Network, Search } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { GroupList, InitialsAvatar } from "@/components/kit";
+import { GroupList, InitialsAvatar, Segment } from "@/components/kit";
+import { EntourageOrgChart } from "@/components/EntourageOrgChart";
+import { buildOrg, fold as orgKey } from "@/lib/orgChart";
 import { cn } from "@/lib/utils";
-import { Person } from "@/types";
+import { EntourageView, Person } from "@/types";
 
 const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : one}`;
@@ -22,8 +24,6 @@ export function entourageStats(people: Person[]) {
     personalTone: people.filter((p) => p.tone && p.tone !== common).length,
     notes: people.filter((p) => p.note).length,
     personal: people.some((p) => p.tone || p.note),
-    managed: people.filter((p) => p.manager).length,
-    managers: new Set(people.map((p) => p.manager).filter(Boolean)).size,
   };
 }
 
@@ -46,10 +46,26 @@ function Detail({ label, children }: { label: string; children: React.ReactNode 
 }
 
 /** Réglages › Entourage : ce que contient le fichier, et ce que Trame dit de chacun au cerveau. */
-export function EntourageDirectory({ people }: { people: Person[] }) {
+export function EntourageDirectory({
+  people,
+  view,
+  onView,
+}: {
+  people: Person[];
+  view: EntourageView;
+  onView: (view: EntourageView) => void;
+}) {
   const [query, setQuery] = useState("");
   const [facetValue, setFacetValue] = useState("");
   const [open, setOpen] = useState<string | null>(null);
+  const org = useMemo(() => buildOrg(people), [people]);
+  // L'organigramme s'ouvre sur toi quand l'export dit qui tu es, sinon sur les sommets.
+  const [focus, setFocus] = useState<string | null>(() => org.me);
+  // Rattachements déduits (champ manager, relation à toi, responsable cité dans l'équipe).
+  const orgStats = useMemo(() => {
+    const persons = [...org.nodes.values()].filter((n) => n.kind === "person");
+    return { managers: persons.filter((n) => n.children.length > 0).length, managed: persons.filter((n) => n.parent).length };
+  }, [org]);
 
   const stats = useMemo(() => entourageStats(people), [people]);
   // Filtre par relation si l'export en donne, sinon par équipe (organigramme livré avec Trame).
@@ -71,6 +87,11 @@ export function EntourageDirectory({ people }: { people: Person[] }) {
   }, [people, query, facet, facetValue]);
 
   const filtered = Boolean(query.trim() || facetValue);
+  const hits = useMemo(() => (filtered ? new Set(shown.map((p) => orgKey(p.name))) : null), [filtered, shown]);
+  const showInOrg = (name: string) => {
+    setFocus(orgKey(name));
+    onView("org");
+  };
   const reset = () => {
     setQuery("");
     setFacetValue("");
@@ -88,14 +109,14 @@ export function EntourageDirectory({ people }: { people: Person[] }) {
           </>
         ) : (
           <>
-            <Tile label="Responsables" value={stats.managers} />
-            <Tile label="Avec un responsable" value={stats.managed} />
+            <Tile label="Responsables" value={orgStats.managers} />
+            <Tile label="Avec un responsable" value={orgStats.managed} />
           </>
         )}
       </div>
 
-      <div className="flex gap-2">
-        <div className="relative min-w-0 flex-1">
+      <div className="flex flex-wrap gap-2">
+        <div className="relative min-w-48 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <Input
             value={query}
@@ -118,9 +139,20 @@ export function EntourageDirectory({ people }: { people: Person[] }) {
             </option>
           ))}
         </select>
+        <Segment
+          label="Vue de l'entourage"
+          value={view}
+          onChange={onView}
+          options={[
+            { value: "list", label: "Liste" },
+            { value: "org", label: "Organigramme" },
+          ]}
+        />
       </div>
 
-      {shown.length === 0 ? (
+      {view === "org" && shown.length > 0 ? (
+        <EntourageOrgChart org={org} hits={hits} focus={focus} onFocus={setFocus} />
+      ) : shown.length === 0 ? (
         <GroupList>
           <div className="flex items-center justify-between gap-3 px-4 py-3">
             <span className="text-sm text-muted-foreground">Personne ne correspond à cette recherche.</span>
@@ -161,6 +193,12 @@ export function EntourageDirectory({ people }: { people: Person[] }) {
                     {p.manager && <Detail label="Rattaché à">{p.manager}</Detail>}
                     {p.note && <Detail label="Note">{p.note}</Detail>}
                     {p.aliases.length > 0 && <Detail label="Aussi connu comme">{p.aliases.join(", ")}</Detail>}
+                    <div>
+                      <Button size="sm" variant="ghost" className="-ml-2 h-7 rounded-full text-xs" onClick={() => showInOrg(p.name)}>
+                        <Network className="size-3.5" aria-hidden />
+                        Voir dans l'organigramme
+                      </Button>
+                    </div>
                   </dl>
                 )}
               </div>
