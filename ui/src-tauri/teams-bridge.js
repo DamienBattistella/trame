@@ -3192,6 +3192,40 @@
     return out;
   };
 
+  // Forme d'une conversation de CANAL (« @thread.tacv2 ») dans la liste du service : noms de
+  // champs de threadProperties et properties, et combien de canaux sur les pages lues.
+  const channelShape = async () => {
+    let query = { view: "msnp24Equivalent", pageSize: 100 };
+    let seen = 0;
+    let channels = 0;
+    let first = null;
+    for (let page = 0; page < 6; page++) {
+      const r = await chatsvc.get({ path: "/v1/users/ME/conversations", query });
+      if (!r.ok) return { ok: false, status: r.status || 0, error: r.error };
+      for (const c of (r.json && r.json.conversations) || []) {
+        seen++;
+        if (/@thread\.tacv2$/.test(String(c && c.id))) {
+          channels++;
+          if (!first) first = c;
+        }
+      }
+      const back = r.json && r.json._metadata && r.json._metadata.backwardLink;
+      if (!back) break;
+      try {
+        const q = new URL(back).searchParams;
+        query = { view: "msnp24Equivalent" };
+        for (const k of ["pageSize", "startTime", "syncState"]) if (q.get(k)) query[k] = q.get(k);
+      } catch {
+        break;
+      }
+    }
+    const keyNames = (o) => (o && typeof o === "object" ? Object.keys(o).filter((k) => /^[A-Za-z][A-Za-z0-9_.-]{0,60}$/.test(k)).sort() : []);
+    const tp = (first && first.threadProperties) || {};
+    // Longueur de chaque champ texte (jamais sa valeur) : de quoi repérer le nom du canal et de l'équipe.
+    const lengths = Object.fromEntries(keyNames(tp).map((k) => [k, typeof tp[k] === "string" ? `str(${tp[k].length})` : typeof tp[k]]));
+    return { ok: true, seen, channels, thread_properties: lengths, properties: keyNames(first && first.properties), top: keyNames(first) };
+  };
+
   // --- Sonde de forme : propriétés de l'utilisateur et brouillons de Teams ---
   // Rend la STRUCTURE seulement (noms de champs, types, longueurs, nombre d'éléments), jamais
   // une valeur : de quoi décider quoi lire. Un id de conversation ou de personne utilisé comme
@@ -3204,6 +3238,7 @@
     const SYSTEM = { starred: "48%3Astarred", reminders: "48%3Areminders" };
     const path = what === "drafts" ? "/v1/users/ME/drafts" : what === "properties" ? "/v1/users/ME/properties"
       : SYSTEM[what] ? `/v1/users/ME/conversations/${SYSTEM[what]}/messages` : "";
+    if (what === "channel") return channelShape();
     if (!path) return { ok: false, error: "sonde inconnue" };
     const r = await chatsvc.get({ path, query: what === "drafts" || SYSTEM[what] ? { view: "msnp24Equivalent", pageSize: 50 } : {} });
     if (!r.ok) return { ok: false, status: r.status || 0, error: r.error, ...(what === "drafts" ? { flags: await draftFlags() } : {}) };
