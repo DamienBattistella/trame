@@ -4068,7 +4068,7 @@
       return { ok: true, people };
     };
     // Photos de profil, demandées au middletier comme Teams (users/{mri}/profilepicturev2), sans
-    // « displayname » : sans photo, Teams répond par une erreur au lieu d'initiales dessinées.
+    // « displayname » (avec, Teams peut dessiner des initiales ; Trame dessine déjà les siennes).
     // Redessinées en size px (JPEG, data URL). Indépendant de la liste affichée par la page : une
     // fenêtre Teams masquée ne charge pas les avatars de ses lignes.
     const photos = async ({ mris, size = 64 } = {}) => {
