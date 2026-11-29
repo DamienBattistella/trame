@@ -900,6 +900,7 @@ class WebBridgeDriver(TeamsDriver):
                                         quote=None if deleted else _quote(m.get("quote")),
                                         mentions=[] if deleted else _mentions(m.get("mentions")),
                                         edited=not deleted and m.get("edited") is True,
+                                        thread_root=str(m["threadRoot"]) if re.fullmatch(r"\d{10,20}", str(m.get("threadRoot") or "")) else None,
                                         from_me=m.get("fromMe") if isinstance(m.get("fromMe"), bool) else None))
         return msgs
 

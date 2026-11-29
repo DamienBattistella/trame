@@ -30,6 +30,7 @@ import { jiraBases } from "@/lib/apps";
 import { layoutThread } from "@/lib/threadLayout";
 import { GithubLogo } from "@/brands";
 import { cn } from "@/lib/utils";
+import { threadOrder } from "@/lib/channelThreads";
 import { CANCELLED, DELETED_TEXT, Trame } from "@/api";
 import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, teamsEmoticonUrl } from "@/types";
 import { acceptOf, addFiles, humanSize, limitsShort, limitsText, pastedFiles } from "@/lib/attachments";
@@ -1075,8 +1076,11 @@ export function DiscussionView({
     if (!res.ok) toast.error("Ouverture dans Teams impossible", { description: res.error });
   };
 
-  const shown: ThreadMessage[] =
+  const read: ThreadMessage[] =
     messages ?? (draft ? [{ sender: draft.from, text: draft.incoming, at: draft.receivedAt, mine: false }] : []);
+  // Canal : les réponses sous leur publication, en retrait, comme dans Teams.
+  const threaded = c.surface === "channel" ? threadOrder(read) : { messages: read, reply: read.map(() => false) };
+  const shown = threaded.messages;
   const keys = keysOf(shown);
   const foundIndex = foundAt(shown, found);
   // La recherche dans l'excerpt surligne la même plage dans le message entier.
@@ -1325,6 +1329,7 @@ export function DiscussionView({
                       transition={{ delay: Math.min(i, 10) * 0.02 }}
                       className={cn(
                         "group relative rounded-xl",
+                        threaded.reply[i] && "ml-10 border-l-2 border-border/70 pl-3",
                         row.head ? (row.day ? "mt-2" : "mt-4") : "mt-0.5",
                         m.mine ? "flex flex-col items-end gap-1 pl-[20%]" : "-mx-2 grid grid-cols-[2rem_minmax(0,1fr)] gap-x-3 px-2 py-0.5",
                         !m.mine && isFound && "bg-warning/10 ring-1 ring-warning/50",

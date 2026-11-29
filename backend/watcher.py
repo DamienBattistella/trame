@@ -1772,7 +1772,8 @@ class Watcher:
                 "files": [f.model_dump() for f in m.files],
                 "images": [i.model_dump() for i in m.images], "seen": m.seen, "deleted": m.deleted,
                 "links": [link.model_dump() for link in m.links], "cards": [c.model_dump() for c in m.cards],
-                "quote": m.quote.model_dump() if m.quote else None, "mentions": list(m.mentions), "edited": m.edited}
+                "quote": m.quote.model_dump() if m.quote else None, "mentions": list(m.mentions), "edited": m.edited,
+                "thread_root": m.thread_root}
                for m in msgs]
         self._thread_cache[thread_id] = (time.monotonic(), out, last_n, top)
         return out, top
