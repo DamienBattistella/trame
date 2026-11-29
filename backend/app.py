@@ -126,6 +126,10 @@ class WatchBody(BaseModel):
     watch: bool
 
 
+class MuteBody(BaseModel):
+    muted: bool
+
+
 class FavoriteBody(BaseModel):
     favorite: bool
 
@@ -429,6 +433,11 @@ def create_app(
     @app.post("/api/favorite/{thread_id:path}")
     def set_favorite(thread_id: str, body: FavoriteBody):
         return {"ok": True, "favorites": watcher.set_favorite(thread_id, body.favorite)}
+
+    @app.post("/api/mute/{thread_id:path}")
+    def set_muted(thread_id: str, body: MuteBody):
+        """Coupe (ou rétablit) les notifications de la conversation dans Teams."""
+        return {"ok": True, "muted": watcher.set_muted(thread_id, body.muted)}
 
     @app.post("/api/archive/{thread_id:path}")
     def set_archived(thread_id: str, body: ArchiveBody):

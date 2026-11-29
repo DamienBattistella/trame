@@ -23,6 +23,8 @@ export interface WatchEntity {
   unread?: boolean;
   /** Statut lu dans Teams (conversation privée seulement) ; absent quand Teams ne le dit pas. */
   presence?: Presence | null;
+  /** Notifications coupées dans Teams. */
+  muted?: boolean;
 }
 
 export interface DraftItem {
