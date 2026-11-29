@@ -495,7 +495,10 @@ class LinkGh:
         kind, num, repo = args[0], args[2], args[4]
         path = "pull" if kind == "pr" else "issues"
         return json.dumps({"number": int(num), "title": f"Titre {num}", "state": self.state,
-                           "url": f"https://github.com/{repo}/{path}/{num}"})
+                           "url": f"https://github.com/{repo}/{path}/{num}",
+                           "body": "## Contexte\n\nLe **bouton** ne répond plus. <!-- modèle -->",
+                           "author": {"login": "octo"}, "labels": [{"name": "bug"}, {"name": "ui"}],
+                           "updatedAt": "2026-11-27T17:55:00Z"})
 
 
 def test_link_info_reads_title_and_state_once(monkeypatch):
@@ -505,7 +508,32 @@ def test_link_info_reads_title_and_state_once(monkeypatch):
     hit = gh.link_info("pr", "Dedalus-ERP-PAS/alliage", 4271)
     assert (hit.title, hit.state, hit.url) == ("Titre 4271", "merged", "https://github.com/Dedalus-ERP-PAS/alliage/pull/4271")
     assert gh.link_info("pr", "dedalus-erp-pas/alliage", 4271) == hit
-    assert stub.calls == [["pr", "view", "4271", "--repo", "Dedalus-ERP-PAS/alliage", "--json", "number,title,state,url"]]
+    assert stub.calls == [["pr", "view", "4271", "--repo", "Dedalus-ERP-PAS/alliage", "--json", "number,title,state,url,body,author,labels,updatedAt"]]
+
+
+def test_link_info_carries_summary_author_labels_and_update(monkeypatch):
+    monkeypatch.setattr(gh, "_gh", LinkGh())
+    monkeypatch.setattr(gh, "_link_cache", {})
+    hit = gh.link_info("issue", "acme/portail", 12)
+    assert hit.summary == "Contexte Le bouton ne répond plus."
+    assert (hit.author, hit.labels, hit.updated_at) == ("octo", ["bug", "ui"], "2026-11-27T17:55:00Z")
+
+
+def test_summarize_body_keeps_plain_text_only():
+    body = (
+        "<!-- Décris le bug -->\n### Étapes\n- [x] ouvrir [la fiche](https://x.test/a)\n"
+        "1. cliquer `Envoyer`\n![capture](https://x.test/i.png)\n```\ntrace\n```\n"
+        "| a | b |\n|---|---|\n> cité <b>gras</b>"
+    )
+    assert gh.summarize_body(body) == "Étapes ouvrir la fiche cliquer Envoyer a | b | cité gras"
+    assert gh.summarize_body(None) == ""
+    assert gh.summarize_body("  \n ") == ""
+
+
+def test_summarize_body_cuts_long_text_on_a_word():
+    out = gh.summarize_body("mot " * 200)
+    assert out.endswith(" …") and len(out) <= gh.SUMMARY_MAX + 2
+    assert "mo …" not in out
 
 
 def test_link_info_rejects_odd_input(monkeypatch):

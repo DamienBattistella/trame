@@ -251,6 +251,12 @@ export interface BriefGithubItem {
   state: GithubState | null;
   url: string;
   why: string;
+  /** Début de la description en texte simple (infobulle d'un lien), "" sinon. */
+  summary?: string;
+  author?: string;
+  labels?: string[];
+  /** Dernière mise à jour (ISO), null si inconnue. */
+  updatedAt?: string | null;
 }
 
 export interface Brief {

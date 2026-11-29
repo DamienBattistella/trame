@@ -5,41 +5,60 @@ import { ConfluenceLogo, FigmaLogo, GithubLogo, GitlabLogo, JiraLogo, TeamsLogo 
 import { APP_NAME, type App } from "@/lib/apps";
 import { blocksOf, codeSpans, mentionSpans, type Align } from "@/lib/blocks";
 import { linkify, linkLabel, type GithubRef, type Segment, type TextLink } from "@/lib/linkify";
+import { shortUrl, updatedLabel } from "@/lib/linkPreview";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { cn } from "@/lib/utils";
 import type { BriefGithubItem, GithubState } from "@/types";
 
 export type GithubLookup = (ref: GithubRef) => Promise<BriefGithubItem | null>;
 
-const STATE: Record<GithubState, { label: string; className: string }> = {
-  open: { label: "ouverte", className: "text-success" },
-  merged: { label: "fusionnée", className: "text-link" },
-  closed: { label: "fermée", className: "text-muted-foreground" },
+const STATE: Record<GithubState, { label: string; className: string; pill: string }> = {
+  open: { label: "ouverte", className: "text-success", pill: "bg-success/12 text-success" },
+  merged: { label: "fusionnée", className: "text-link", pill: "bg-link/12 text-link" },
+  closed: { label: "fermée", className: "text-muted-foreground", pill: "bg-muted text-muted-foreground" },
 };
 
 // Une seule question par PR / issue pour toute la session d'affichage, quel que soit le nombre de bulles.
+// Une réponse vide (GitHub coupé, `gh` injoignable) n'est pas gardée : le survol suivant redemande.
 const lookups = new Map<string, Promise<BriefGithubItem | null>>();
 function lookup(ref: GithubRef, fetch: GithubLookup) {
   const key = `${ref.kind}/${ref.owner}/${ref.repo}/${ref.number}`.toLowerCase();
   let p = lookups.get(key);
   if (!p) {
-    p = fetch(ref).catch(() => null);
-    lookups.set(key, p);
+    const asked: Promise<BriefGithubItem | null> = fetch(ref).catch(() => null);
+    p = asked;
+    lookups.set(key, asked);
+    void asked.then((i) => {
+      if (!i && lookups.get(key) === asked) lookups.delete(key);
+    });
   }
   return p;
 }
 
+/** Titre, état et résumé d'une PR / issue ; `loading` tant que la réponse n'est pas arrivée. */
 function useGithubInfo(ref: GithubRef | null, fetch: GithubLookup | undefined) {
   const [info, setInfo] = useState<BriefGithubItem | null>(null);
+  const [loading, setLoading] = useState(Boolean(ref && fetch));
+  // Redemande à l'ouverture de l'infobulle quand la première réponse était vide.
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!ref || !fetch) return;
     let alive = true;
-    lookup(ref, fetch).then((i) => alive && setInfo(i));
+    setLoading(true);
+    lookup(ref, fetch).then((i) => {
+      if (!alive) return;
+      setInfo(i);
+      setLoading(false);
+    });
     return () => {
       alive = false;
     };
     // `fetch` change à chaque rendu : hors dépendances, la réponse est de toute façon en cache.
-  }, [ref?.kind, ref?.owner, ref?.repo, ref?.number]);
-  return info;
+  }, [ref?.kind, ref?.owner, ref?.repo, ref?.number, attempt]);
+  const retry = () => {
+    if (ref && fetch && !info && !loading) setAttempt((n) => n + 1);
+  };
+  return { info, loading, retry };
 }
 
 /** Icône de l'application d'une pastille ; décorative (le nom de l'application est dans l'infobulle). */
@@ -53,6 +72,62 @@ const APP_ICON: Record<Exclude<App, "github">, React.ComponentType<{ className?:
   figma: FigmaLogo,
 };
 
+/** Infobulle d'une pastille : pour une PR / issue GitHub, dépôt, état, titre, début de la
+ *  description, étiquettes, auteur et dernière mise à jour ; sinon l'application, le titre
+ *  et l'adresse. Le texte vient de GitHub ou du message : rendu en texte, jamais en HTML. */
+function LinkPreview({ seg, info, loading, icon }: { seg: Extract<Segment, { type: "link" }>; info: BriefGithubItem | null; loading: boolean; icon: React.ReactNode }) {
+  const app = seg.app?.app ?? null;
+  const url = <p className="mt-2 truncate text-[11px] text-muted-foreground/80">{shortUrl(seg.url)}</p>;
+  if (info) {
+    const state = info.state ? STATE[info.state] : null;
+    const meta = [info.author ? `par ${info.author}` : "", updatedLabel(info.updatedAt, new Date())].filter(Boolean).join(" · ");
+    return (
+      <div className="flex flex-col gap-1.5 text-left">
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          {icon}
+          <span className="min-w-0 truncate">
+            {info.repo}#{info.number}
+          </span>
+          {state && <span className={cn("ml-auto shrink-0 rounded-full px-2 py-px text-[11px] font-medium", state.pill)}>{state.label}</span>}
+        </div>
+        <p className="line-clamp-3 text-sm leading-snug font-semibold text-foreground">{info.title}</p>
+        {info.summary ? (
+          <p className="line-clamp-4 text-xs leading-relaxed text-muted-foreground">{info.summary}</p>
+        ) : (
+          <p className="text-xs text-muted-foreground/80 italic">Aucune description.</p>
+        )}
+        {info.labels && info.labels.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {info.labels.map((l) => (
+              <span key={l} className="rounded-full bg-foreground/[0.06] px-1.5 py-px text-[11px] text-foreground/80 ring-1 ring-foreground/10 ring-inset">
+                {l}
+              </span>
+            ))}
+          </div>
+        )}
+        {meta && <p className="text-[11px] text-muted-foreground">{meta}</p>}
+        {url}
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-1 text-left">
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        {icon}
+        <span>{app ? APP_NAME[app] : "Lien"}</span>
+      </div>
+      <p className="line-clamp-3 text-sm leading-snug font-semibold text-foreground">{seg.title || seg.label}</p>
+      {loading && seg.github && (
+        <div aria-hidden className="mt-0.5 flex flex-col gap-1.5">
+          <span className="h-2.5 w-full animate-pulse rounded bg-muted" />
+          <span className="h-2.5 w-2/3 animate-pulse rounded bg-muted" />
+        </div>
+      )}
+      {url}
+    </div>
+  );
+}
+
 /** Pastille d'application : icône et libellé court, comme dans un outil de développement.
  *  Discrète (teinte du texte), lisible sur une bulle comme sur le fond. */
 const CHIP =
@@ -61,24 +136,19 @@ const CHIP =
 /** Lien cliquable : ouvert dans le navigateur du système, jamais dans la fenêtre de Trame.
  *  Application reconnue : pastille icône + libellé court ; adresse complète au survol. */
 function Link({ seg, github, interactive }: { seg: Extract<Segment, { type: "link" }>; github?: GithubLookup; interactive: boolean }) {
-  const info = useGithubInfo(seg.github, interactive ? github : undefined);
+  const { info, loading, retry } = useGithubInfo(seg.github, interactive ? github : undefined);
   const state = info?.state ? STATE[info.state] : null;
   const open = (e: React.MouseEvent) => {
     e.preventDefault();
     void openExternal(seg.url);
   };
   const app = seg.app?.app ?? null;
-  const title = info
-    ? `${info.kind === "pr" ? "PR" : "Issue"} ${info.repo}#${info.number}${state ? ` · ${state.label}` : ""}\n${info.title}\n${seg.url}`
-    : app
-      ? `${APP_NAME[app]} · ${seg.title || seg.label}\n${seg.url}`
-      : seg.url;
   // Le titre d'une PR / issue (GitHub) ou le résumé d'un ticket nommé (Jira) suit la pastille.
   const after = info && seg.label === linkLabel(seg.url) ? info.title : seg.title;
 
   let body: React.ReactNode;
+  let icon: React.ReactNode = null;
   if (app) {
-    let icon: React.ReactNode;
     if (app === "github") {
       const kind = seg.app!.kind;
       const Icon =
@@ -108,10 +178,26 @@ function Link({ seg, github, interactive }: { seg: Extract<Segment, { type: "lin
     );
   }
   if (!interactive) return <span className="break-words">{body}</span>;
-  return (
-    <a href={seg.url} title={title} onClick={open} onAuxClick={open} className="group/link break-words rounded-md focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring">
+  const anchor = (
+    <a
+      href={seg.url}
+      title={app ? undefined : seg.url}
+      onClick={open}
+      onAuxClick={open}
+      className="group/link break-words rounded-md focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+    >
       {body}
     </a>
+  );
+  // Adresse simple : son infobulle native suffit. Pastille : une vraie infobulle, avec le résumé.
+  if (!app) return anchor;
+  return (
+    <HoverCard onOpenChange={(o) => o && retry()}>
+      <HoverCardTrigger asChild>{anchor}</HoverCardTrigger>
+      <HoverCardContent>
+        <LinkPreview seg={seg} info={info} loading={loading} icon={icon} />
+      </HoverCardContent>
+    </HoverCard>
   );
 }
 

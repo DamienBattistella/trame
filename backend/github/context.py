@@ -110,6 +110,37 @@ LINK_CACHE_MAX = 200
 _REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 _link_cache: dict[tuple[str, str, int], tuple[float, Optional[GithubHit]]] = {}
 _link_lock = threading.Lock()
+LINK_FIELDS = "number,title,state,url,body,author,labels,updatedAt"
+MAX_LABELS = 6
+SUMMARY_MAX = 280
+
+_HTML_COMMENT = re.compile(r"<!--.*?(?:-->|$)", re.DOTALL)
+_FENCE = re.compile(r"```.*?(?:```|$)", re.DOTALL)
+_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_TAG = re.compile(r"</?[a-zA-Z][^>]*>")
+_LINE_MARK = re.compile(r"^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+|\|)", re.MULTILINE)
+_EMPHASIS = re.compile(r"(\*\*|__|~~|`)")
+
+
+def summarize_body(body) -> str:
+    """First lines of a PR / issue description as plain text, for the link's hover card:
+    Markdown marks, images, code blocks and template comments removed, cut on a word."""
+    if not isinstance(body, str) or not body.strip():
+        return ""
+    text = _HTML_COMMENT.sub(" ", body)
+    text = _FENCE.sub(" ", text)
+    text = _IMAGE.sub(" ", text)
+    text = _MD_LINK.sub(r"\1", text)
+    text = _TAG.sub(" ", text)
+    text = _LINE_MARK.sub("", text)
+    text = _EMPHASIS.sub("", text)
+    text = re.sub(r"^\s*[-=|: ]{3,}\s*$", " ", text, flags=re.MULTILINE)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) <= SUMMARY_MAX:
+        return text
+    cut = text[:SUMMARY_MAX].rsplit(" ", 1)[0].rstrip(" ,;:.-")
+    return cut + " …"
 
 
 def link_info(kind: str, repo: str, num: int) -> Optional[GithubHit]:
@@ -123,8 +154,15 @@ def link_info(kind: str, repo: str, num: int) -> Optional[GithubHit]:
         cached = _link_cache.get(key)
         if cached and now - cached[0] < LINK_TTL:
             return cached[1]
-    data = _json(_gh([kind, "view", str(num), "--repo", repo, "--json", "number,title,state,url"], timeout=CALL_TIMEOUT))
+    data = _json(_gh([kind, "view", str(num), "--repo", repo, "--json", LINK_FIELDS], timeout=CALL_TIMEOUT))
     hit = _hit(kind, repo, data, "Lien dans la conversation") if isinstance(data, dict) and data.get("url") else None
+    if hit:
+        hit.summary = summarize_body(data.get("body"))
+        author = data.get("author")
+        hit.author = str(author.get("login") or "") if isinstance(author, dict) else ""
+        labels = data.get("labels")
+        hit.labels = [str(l["name"]) for l in labels if isinstance(l, dict) and l.get("name")][:MAX_LABELS] if isinstance(labels, list) else []
+        hit.updated_at = str(data["updatedAt"]) if data.get("updatedAt") else None
     with _link_lock:
         if len(_link_cache) >= LINK_CACHE_MAX:
             _link_cache.pop(next(iter(_link_cache)))
