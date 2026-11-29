@@ -32,6 +32,7 @@ const GROUPS: { label: string; actions: Record<string, string> }[] = [
       start_chat: "Nouvelle conversation",
       hide: "Masquer dans Teams",
       pin: "Épingler dans Teams",
+      mute: "Couper les notifications",
       react: "Réactions",
       mark_read: "Marquer comme lu",
       delete: "Suppression",

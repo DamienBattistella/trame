@@ -34,6 +34,8 @@ class WatchEntity(BaseModel):
     # Teams presence of the other person of a 1:1 chat, None when Teams does not say
     # (or said it too long ago): never a guessed status.
     presence: Optional[Presence] = None
+    # Notifications coupées dans Teams (« Désactiver les notifications »), quand le service le dit.
+    muted: bool = False
 
 
 # Le petit jeu de réactions de Teams : clé stable côté moteur, emoji côté interface.

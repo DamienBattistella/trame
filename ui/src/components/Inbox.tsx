@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { DndContext, DragOverlay, PointerSensor, useDraggable, useDroppable, useSensor, useSensors, type CollisionDetection, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from "@dnd-kit/core";
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, AtSign, BellRing, Bot, CheckCheck, ChevronRight, Clock, EllipsisVertical, EyeOff, History, Inbox as InboxIcon, Loader2, MessagesSquare, PenLine, Search, SquarePen, Star, StarOff, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, AtSign, Bell, BellOff, BellRing, Bot, CheckCheck, ChevronRight, Clock, EllipsisVertical, EyeOff, History, Inbox as InboxIcon, Loader2, MessagesSquare, PenLine, Search, SquarePen, Star, StarOff, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -420,6 +420,12 @@ export function Inbox({
       action: { label: "Annuler", onClick: () => void trame.setArchived(c.threadId, false) },
     });
   };
+  /** Notifications de Teams coupées (ou rétablies) pour cette conversation, dans Teams même. */
+  const mute = async (c: WatchEntity, on: boolean) => {
+    const res = await trame.setMuted(c.threadId, on);
+    if (!res.ok) return void toast.error(on ? "Notifications non coupées" : "Notifications non rétablies", { description: res.error });
+    toast.success(on ? `Notifications coupées dans Teams : ${c.displayName}` : `Notifications rétablies dans Teams : ${c.displayName}`);
+  };
   const markRead = async (c: WatchEntity) => {
     const res = await trame.markRead(c.threadId);
     if (!res.ok) toast.error("Impossible de marquer comme lu", { description: res.error });
@@ -559,6 +565,10 @@ export function Inbox({
               <ContextMenuShortcut>Alt+M</ContextMenuShortcut>
             </ContextMenuItem>
           )}
+          <ContextMenuItem onSelect={() => void mute(c, !c.muted)}>
+            {c.muted ? <Bell /> : <BellOff />}
+            {c.muted ? "Réactiver les notifications Teams" : "Couper les notifications Teams"}
+          </ContextMenuItem>
           <ContextMenuSeparator />
           {c.threadId in archived ? (
             <ContextMenuItem onSelect={() => void archive(c, false)}>
