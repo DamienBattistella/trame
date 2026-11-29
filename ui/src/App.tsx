@@ -15,7 +15,19 @@ import { altLetter, isSwitcherKey, openShortcutsHelp, overlayOpen, requestSwitch
 import type { PaletteCommand } from "@/lib/commandPalette";
 import type { PanelTab } from "@/panel/Panel";
 import { toast } from "sonner";
-import { isDesktop, onDesktopEvent, onTrayTogglePause, restartBackend, setAutostart, setTrayBadge } from "@/desktop";
+import {
+  checkUpdate,
+  isDesktop,
+  notify,
+  onDesktopEvent,
+  onTrayTogglePause,
+  restartBackend,
+  setAutostart,
+  setAvailableUpdate,
+  setTrayBadge,
+  setTrayStatus,
+} from "@/desktop";
+import type { StatusChoice } from "@/types";
 import { cn } from "@/lib/utils";
 import { UndoAutoToasts } from "@/components/UndoAuto";
 
@@ -27,6 +39,9 @@ const Wizard = lazy(() => loadWizard().then((m) => ({ default: m.Wizard })));
 const Panel = lazy(() => loadPanel().then((m) => ({ default: m.Panel })));
 loadPanel();
 loadWizard();
+
+/** Ce que le sous-menu « Statut » de la zone de notification peut demander. */
+const TRAY_STATUS_CHOICES: StatusChoice[] = ["available", "busy", "dnd", "brb", "away", "offline", "reset"];
 
 function tauriWindow() {
   const w = (window as unknown as { __TAURI__?: any }).__TAURI__?.window;
@@ -77,6 +92,41 @@ export default function App() {
   // tant qu'elle est non lue ou qu'un brouillon est à relire. Moteur injoignable : éteinte.
   const pending = trame.connected ? pendingCount(trame.state.watchlist, trame.state.drafts) : 0;
   useEffect(() => void setTrayBadge(pending), [pending]);
+  // Statut Teams dans la zone de notification, comme Teams : pastille sur l'icône et
+  // sous-menu « Statut ». Le choix passe par le moteur, qui le vérifie dans Teams.
+  const myPresence = trame.state.myPresence;
+  const canSetStatus = trame.connected && trame.state.capabilities.ownStatus;
+  const trayStatusRef = useRef({ myPresence, canSetStatus, setMyStatus: trame.setMyStatus });
+  trayStatusRef.current = { myPresence, canSetStatus, setMyStatus: trame.setMyStatus };
+  useEffect(() => void setTrayStatus(myPresence, canSetStatus), [myPresence, canSetStatus]);
+  useEffect(
+    () =>
+      onDesktopEvent<string>("tray-set-status", async (choice) => {
+        const cur = trayStatusRef.current;
+        if (!cur.canSetStatus || !TRAY_STATUS_CHOICES.includes(choice as StatusChoice)) return;
+        const res = await cur.setMyStatus(choice as StatusChoice);
+        if (!res.ok) {
+          // Fenêtre souvent cachée : la notification Windows dit pourquoi rien n'a changé.
+          toast.error("Statut non changé", { description: res.error });
+          void notify("Statut non changé", res.error);
+        }
+        // Teams peut afficher autre chose que le choix : le menu reflète ce qu'il montre.
+        const after = trayStatusRef.current;
+        void setTrayStatus(res.ok ? (res.presence ?? null) : after.myPresence, after.canSetStatus);
+      }),
+    []
+  );
+  useEffect(
+    () =>
+      onDesktopEvent("tray-check-update", async () => {
+        const res = await checkUpdate();
+        if (!res.ok) return void toast.error("Recherche impossible", { description: res.error });
+        setAvailableUpdate(res.update);
+        if (res.update) toast.info(`Version ${res.update.version} disponible`, { description: "Installe-la depuis Réglages › Général." });
+        else toast.success("Trame est à jour");
+      }),
+    []
+  );
   // Mise à jour au lancement (faite par l'application de bureau) : on prévient, sans rien demander.
   // Celles trouvées ensuite (toutes les 15 min) allument l'icône de mise à jour de l'en-tête (UpdateLed).
   useEffect(() => {

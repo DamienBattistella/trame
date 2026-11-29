@@ -14,6 +14,7 @@ fn main() {
             "teams_type_trusted",
             "notify",
             "set_tray_badge",
+            "set_tray_status",
         ]),
     ))
     .expect("échec du build Tauri");
