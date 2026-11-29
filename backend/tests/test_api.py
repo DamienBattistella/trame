@@ -169,7 +169,7 @@ def test_settings_get(make_client):
         "telemetry": {"enabled": False, "endpoint": "", "include_content": False},
         "mcp": {"enabled": False, "token": "", "allow_send": False},
         "teams_web": {"enabled": True},
-        "ui": {"conversation_sort": "watched", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0},
+        "ui": {"conversation_sort": "watched", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list"},
     }
 
 
@@ -299,7 +299,7 @@ def test_update_check_minutes_defaults_to_15_and_persists(make_client, fresh_hom
     r = client.put("/api/settings", json={"ui": {"update_check_minutes": 60}})
     assert r.status_code == 200
     ui = r.json()["settings"]["ui"]
-    assert ui == {"conversation_sort": "watched", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0}
+    assert ui == {"conversation_sort": "watched", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["update_check_minutes"] == 60
     # 0: at launch only; values outside the offered choices are refused.
@@ -321,7 +321,7 @@ def test_theme_defaults_to_dark_and_persists_without_losing_other_ui_keys(make_c
     client.put("/api/settings", json={"ui": {"update_check_minutes": 60}})
     r = client.put("/api/settings", json={"ui": {"theme": "light", "notification_sound": "off"}})
     assert r.status_code == 200
-    assert r.json()["settings"]["ui"] == {"conversation_sort": "watched", "update_check_minutes": 60, "theme": "light", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0}
+    assert r.json()["settings"]["ui"] == {"conversation_sort": "watched", "update_check_minutes": 60, "theme": "light", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["theme"] == "light"
     assert saved["ui"]["update_check_minutes"] == 60
@@ -677,3 +677,19 @@ def test_countdown_zero_is_kept(make_client, fresh_home):
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["reply"]["auto_send_countdown_seconds"] == 0
     assert client.get("/api/settings").json()["settings"]["safety"]["countdown_seconds"] == 0
+
+
+def test_entourage_view_defaults_to_list_persists_and_keeps_other_ui_choices(make_client, fresh_home):
+    """La vue de l'entourage (liste ou organigramme) s'ajoute sans rien réécrire de ce qui est enregistré."""
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("ui", {}).update({"calendar_view": "day", "theme": "light", "future_option": 1})
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    client, _watcher, _driver = make_client()
+    assert client.get("/api/settings").json()["settings"]["ui"]["entourage_view"] == "list"
+    r = client.put("/api/settings", json={"ui": {"entourage_view": "org"}})
+    assert r.status_code == 200 and r.json()["settings"]["ui"]["entourage_view"] == "org"
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert saved["entourage_view"] == "org" and saved["calendar_view"] == "day"
+    assert saved["theme"] == "light" and saved["future_option"] == 1
+    assert client.put("/api/settings", json={"ui": {"entourage_view": "tree"}}).status_code == 422

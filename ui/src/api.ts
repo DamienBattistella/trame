@@ -52,6 +52,7 @@ import {
   NOTIFICATION_SOUNDS,
   type NotificationSound,
   type CalendarView,
+  type EntourageView,
   type CalendarEvent,
   type FileLink,
 } from "@/types";
@@ -399,6 +400,7 @@ function mapSettings(s: any): Settings {
       calendarView: toCalendarView(s?.ui?.calendar_view),
       calendarPersonal: s?.ui?.calendar_personal === true,
       emojiTone: toneOf(s?.ui?.emoji_tone),
+      entourageView: s?.ui?.entourage_view === "org" ? "org" : "list",
     },
   };
 }
@@ -651,6 +653,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.calendarView !== undefined) u.calendar_view = p.ui.calendarView;
     if (p.ui.calendarPersonal !== undefined) u.calendar_personal = p.ui.calendarPersonal;
     if (p.ui.emojiTone !== undefined) u.emoji_tone = p.ui.emojiTone;
+    if (p.ui.entourageView !== undefined) u.entourage_view = p.ui.entourageView;
     out.ui = u;
   }
   return out;
@@ -739,7 +742,7 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false },
   teamsWeb: { enabled: false },
-  ui: { conversationSort: "watched", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0 },
+  ui: { conversationSort: "watched", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list" },
 };
 const localBriefs = new Map<string, Brief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).
@@ -992,6 +995,7 @@ export function useTrame() {
   const [calendarView, setCalendarViewState] = useState<CalendarView>(localSettings.ui.calendarView);
   const [calendarPersonal, setCalendarPersonalState] = useState<boolean>(localSettings.ui.calendarPersonal);
   const [emojiTone, setEmojiToneState] = useState<SkinTone>(localSettings.ui.emojiTone);
+  const [entourageView, setEntourageViewState] = useState<EntourageView>(localSettings.ui.entourageView);
   const soundRef = useRef(notificationSound);
   soundRef.current = notificationSound;
   const applyPrefs = (s: Settings) => {
@@ -1001,6 +1005,7 @@ export function useTrame() {
     setCalendarViewState(s.ui.calendarView);
     setCalendarPersonalState(s.ui.calendarPersonal);
     setEmojiToneState(s.ui.emojiTone);
+    setEntourageViewState(s.ui.entourageView);
     setConversationSortState(s.ui.conversationSort);
     setUpdateCheckMinutesState(s.ui.updateCheckMinutes);
     void setDesktopUpdateCheckMinutes(s.ui.updateCheckMinutes);
@@ -1341,6 +1346,10 @@ export function useTrame() {
   const setEmojiTone = (next: SkinTone) => {
     setEmojiToneState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { emojiTone: next } });
+  };
+  const setEntourageView = (next: EntourageView) => {
+    setEntourageViewState(next);
+    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { entourageView: next } });
   };
   const themeRef = useRef(theme);
   themeRef.current = theme;
@@ -2541,6 +2550,8 @@ export function useTrame() {
     notificationSound,
     calendarView,
     setCalendarView,
+    entourageView,
+    setEntourageView,
     calendarPersonal,
     setCalendarPersonal,
     emojiTone,
