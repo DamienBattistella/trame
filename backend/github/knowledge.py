@@ -52,25 +52,58 @@ class Plan:
     queries: list[str] = field(default_factory=list)
 
 
+def describe_repo(description, topics) -> str:
+    """What the planner sees of a repo: its description, then its topics. A repo with no
+    description is still pickable when its topics say what it is about."""
+    names = []
+    for t in topics or []:
+        name = t.get("name") or (t.get("topic") or {}).get("name") if isinstance(t, dict) else t
+        if name and str(name) not in names:
+            names.append(str(name))
+    text = " ".join(str(description or "").split())[:140]
+    if names:
+        text = f"{text} [{', '.join(names[:8])}]".strip()
+    return text
+
+
+def _cached(key: str, load: Callable[[], list[tuple[str, str]]]) -> list[tuple[str, str]]:
+    now = time.monotonic()
+    hit = _catalog_cache.get(key)
+    if hit is None or now - hit[0] >= CATALOG_TTL:
+        items = load()
+        if items:
+            _catalog_cache[key] = (now, items)
+        hit = _catalog_cache.get(key, (now, []))
+    return hit[1]
+
+
+def _owner_repos(owner: str) -> list[tuple[str, str]]:
+    data = gh._json(gh._gh(["repo", "list", owner, "--no-archived", "--limit", "400",
+                            "--json", "nameWithOwner,description,repositoryTopics"], timeout=CALL_TIMEOUT))
+    return [(str(d["nameWithOwner"]), describe_repo(d.get("description"), d.get("repositoryTopics")))
+            for d in data if isinstance(d, dict) and d.get("nameWithOwner")] if isinstance(data, list) else []
+
+
+def _shared_repos() -> list[tuple[str, str]]:
+    """Repos the account was invited to as a collaborator: they belong to owners that are
+    neither the account nor one of its orgs, so no `gh repo list <owner>` finds them."""
+    data = gh._json(gh._gh(["api", "user/repos?affiliation=collaborator&per_page=100"], timeout=CALL_TIMEOUT))
+    return [(str(d["full_name"]), describe_repo(d.get("description"), d.get("topics")))
+            for d in data if isinstance(d, dict) and d.get("full_name") and not d.get("archived")]         if isinstance(data, list) else []
+
+
 def catalog(repos: list[str], all_repos: bool) -> list[tuple[str, str]]:
     """(owner/name, description) of the repos a reply may draw on: every non-archived repo
-    of the account and its orgs, or the allowlist (cached an hour per owner)."""
+    of the account, its orgs and the repos shared with it, or the allowlist (cached an hour
+    per owner)."""
     if not all_repos:
         return [(r, "") for r in repos if r.strip()]
     owners = list(dict.fromkeys([*gh.account_owners(), *(r.split("/", 1)[0] for r in repos if "/" in r)]))
     out: list[tuple[str, str]] = []
-    now = time.monotonic()
     for owner in owners[:gh.MAX_OWNERS]:
-        hit = _catalog_cache.get(owner)
-        if hit is None or now - hit[0] >= CATALOG_TTL:
-            data = gh._json(gh._gh(["repo", "list", owner, "--no-archived", "--limit", "400",
-                                    "--json", "nameWithOwner,description"], timeout=CALL_TIMEOUT))
-            items = [(str(d["nameWithOwner"]), " ".join(str(d.get("description") or "").split())[:140])
-                     for d in data if isinstance(d, dict) and d.get("nameWithOwner")] if isinstance(data, list) else []
-            if items:
-                _catalog_cache[owner] = (now, items)
-            hit = _catalog_cache.get(owner, (now, []))
-        out += hit[1]
+        out += _cached(owner, lambda owner=owner: _owner_repos(owner))
+    known = {name.lower() for name, _ in out}
+    out += [(name, desc) for name, desc in _cached(" shared", _shared_repos) if name.lower() not in known]
     return out
 
 
@@ -274,6 +307,14 @@ def excerpt(text: str, terms: list[str], budget: int = FILE_BUDGET) -> str:
         used += len(rest[i])
     parts = [head[: budget // 3]] + [rest[i] for i in sorted(keep)]
     return "\n\n[…]\n\n".join(p.strip() for p in parts if p.strip())
+
+
+_SOURCE_RE = re.compile(r"^=== (.+?) — (.+) ===$", re.MULTILINE)
+
+
+def sources_of(excerpts: str) -> list[dict]:
+    """The files a `gather` result quotes, in order: [{"repo", "path"}]."""
+    return [{"repo": repo, "path": path} for repo, path in _SOURCE_RE.findall(excerpts or "")]
 
 
 def with_knowledge(github_context: str, knowledge: str) -> str:

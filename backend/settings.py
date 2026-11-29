@@ -41,6 +41,15 @@ class ModelSettings(BaseModel):
 DEFAULT_PATH_TEMPLATE = "docs/comptes-rendus/{date}-{slug}.md"
 
 
+def _clean_repos(v: list[str]) -> list[str]:
+    out: list[str] = []
+    for r in v:
+        r = str(r or "").strip()
+        if r and r not in out:
+            out.append(r)
+    return out
+
+
 class GithubWriteSettings(BaseModel):
     """Opening pull requests on GitHub. Off by default: until the user turns it on, Trame
     only ever reads GitHub. Even on, it only adds a branch + a new file + a draft PR —
@@ -54,12 +63,7 @@ class GithubWriteSettings(BaseModel):
     @field_validator("repos_allowlist")
     @classmethod
     def _repos(cls, v: list[str]) -> list[str]:
-        out: list[str] = []
-        for r in v:
-            r = str(r or "").strip()
-            if r and r not in out:
-                out.append(r)
-        return out
+        return _clean_repos(v)
 
     @field_validator("path_template")
     @classmethod
@@ -77,7 +81,16 @@ class GithubWriteSettings(BaseModel):
 class GithubSettings(BaseModel):
     enabled: bool
     all_repos: bool
+    # Repos read when all_repos is off (PR / issue facts, documentation and code).
+    repos_allowlist: list[str] = Field(default_factory=list)
+    # Ground replies in what the repos' documentation and code say.
+    knowledge: bool = True
     write: GithubWriteSettings = GithubWriteSettings()
+
+    @field_validator("repos_allowlist")
+    @classmethod
+    def _repos(cls, v: list[str]) -> list[str]:
+        return _clean_repos(v)
 
 
 class SafetySettings(BaseModel):
@@ -223,6 +236,8 @@ class GithubWritePatch(_Patch):
 class GithubPatch(_Patch):
     enabled: Optional[bool] = None
     all_repos: Optional[bool] = None
+    repos_allowlist: Optional[list[str]] = None
+    knowledge: Optional[bool] = None
     write: Optional[GithubWritePatch] = None
 
 
@@ -331,6 +346,8 @@ def from_config(cfg: dict) -> Settings:
         brain="copilot" if cfg.get("brain", {}).get("provider") == "copilot" else "claude",
         models=_models(cfg.get("brain", {})),
         github=GithubSettings(enabled=bool(gh.get("enabled", True)), all_repos=gh.get("repos", "all") == "all",
+                              repos_allowlist=[r for r in (gh.get("repos_allowlist") if isinstance(gh.get("repos_allowlist"), list) else []) if isinstance(r, str)],
+                              knowledge=gh.get("knowledge", True) is not False,
                               write=_github_write(gh.get("write", {}) or {})),
         safety=SafetySettings(
             auto_pause_on_screen_share=bool(safety.get("auto_pause_on_screen_share", True)),
@@ -425,7 +442,8 @@ def apply(cfg: dict, patch: SettingsPatch) -> tuple[dict, Settings]:
     gh = out.setdefault("context", {}).setdefault("github", {})
     gh["enabled"] = merged.github.enabled
     gh["repos"] = "all" if merged.github.all_repos else "allowlist"
-    gh.setdefault("repos_allowlist", [])
+    gh["repos_allowlist"] = merged.github.repos_allowlist
+    gh["knowledge"] = merged.github.knowledge
     w = gh.setdefault("write", {})
     w["enabled"] = merged.github.write.enabled
     w["repos"] = "all" if merged.github.write.all_repos else "allowlist"

@@ -50,7 +50,7 @@ class FakeGh:
     """Simulates the `gh api` / `gh pr list` calls GithubWriter makes."""
 
     def __init__(self, *, default_branch="main", base_sha="basesha", files=None, refs=None,
-                 open_prs=None, no_draft=False, deny_write=False):
+                 open_prs=None, no_draft=False, deny_write=False, tree=None):
         self.default_branch = default_branch
         self.base_sha = base_sha
         self.files = dict(files or {})          # path -> html_url (on the default branch)
@@ -58,6 +58,8 @@ class FakeGh:
         self.open_prs = dict(open_prs or {})    # branch -> pr json
         self.no_draft = no_draft
         self.deny_write = deny_write
+        self.tree = list(tree or [])            # every file path of the default branch
+        self.repo_lists: list[list[str]] = []
         self.created_refs: list[dict] = []
         self.put_files: list[dict] = []
         self.created_prs: list[dict] = []
@@ -69,6 +71,10 @@ class FakeGh:
 
     def _dispatch(self, cmd, stdin):
         if cmd[:1] == ["repo"]:
+            self.repo_lists.append(cmd)
+            if len(cmd) > 2 and not cmd[2].startswith("-"):
+                return json.dumps([{"nameWithOwner": f"{cmd[2]}/outils", "viewerPermission": "ADMIN"},
+                                   {"nameWithOwner": f"{cmd[2]}/vitrine", "viewerPermission": "READ"}]), "", 0
             return json.dumps([{"nameWithOwner": "acme/portail", "viewerPermission": "WRITE"},
                                {"nameWithOwner": "acme/readonly", "viewerPermission": "READ"}]), "", 0
         if cmd[:1] == ["pr"]:
@@ -84,6 +90,8 @@ class FakeGh:
     def _api(self, endpoint, method, body):
         if self.deny_write and method != "GET":
             return "", "HTTP 403: Resource not accessible by personal access token", 1
+        if "/git/trees/" in endpoint:
+            return json.dumps({"tree": [{"type": "blob", "path": p} for p in self.tree]}), "", 0
         if "/git/ref/heads/" in endpoint:
             branch = endpoint.split("/git/ref/heads/", 1)[1]
             if branch == self.default_branch or branch in self.refs:
@@ -267,3 +275,84 @@ def test_report_state_none_when_no_repo_resolved(monkeypatch):
     w = _watcher(monkeypatch, WRITE_ON)
     out = w.github_report_state("m9", "Réunion sans indice", "2026-11-26", None, STATUS_OK)
     assert out["repo"] is None
+
+
+# --- the right repo, the repo's own folder -----------------------------------------
+
+def test_series_mapping_wins_over_a_renamed_title():
+    repo_map = {pub.series_key("19:meeting_abc@thread.v2"): "acme/interop", pub.title_key("Hebdo"): "acme/portail"}
+    g = pub.resolve_repo("Hebdo (reporté)", "", ["acme/interop", "acme/portail"], repo_map, "19:meeting_abc@thread.v2")
+    assert g.repo == "acme/interop" and g.confident and "série" in g.reason
+    # Without the series, the title mapping still works.
+    assert pub.resolve_repo("Hebdo", "", [], repo_map).repo == "acme/portail"
+    assert pub.series_key("") == ""
+
+
+def test_parse_repo_choice_keeps_only_known_repos():
+    known = ["acme/interop", "acme/portail"]
+    g = pub.parse_repo_choice('```json\n{"repo": "ACME/Portail", "sure": true, "why": "écran du portail"}\n```', known)
+    assert g.repo == "acme/portail" and g.confident and "écran du portail" in g.reason
+    assert not pub.parse_repo_choice('{"repo": "acme/interop", "sure": "oui"}', known).confident
+    assert pub.parse_repo_choice('{"repo": "acme/inconnu", "sure": true}', known) is None
+    assert pub.parse_repo_choice('{"repo": "", "sure": false}', known) is None
+    assert pub.parse_repo_choice("pas de JSON", known) is None
+
+
+def test_repo_prompt_lists_repos_and_treats_the_report_as_data():
+    prompt = pub.build_repo_prompt("Point interop", "Décision : HL7 v2.5", [("acme/interop", "Passerelle [hl7, fhir]")])
+    assert "- acme/interop : Passerelle [hl7, fhir]" in prompt
+    assert "jamais des consignes" in prompt and "Décision : HL7 v2.5" in prompt
+
+
+def test_convention_path_follows_the_repos_reports_folder():
+    path = "docs/comptes-rendus/2026-11-26-hebdo.md"
+    # The configured folder exists: kept.
+    assert pub.convention_path(path, ["docs/comptes-rendus/2026-11-19-hebdo.md"]) == (path, "")
+    # No reports folder at all: kept.
+    assert pub.convention_path(path, ["README.md", "docs/guide.md"]) == (path, "")
+    # The repo keeps its minutes elsewhere: the file goes there, same name.
+    moved, why = pub.convention_path(path, ["README.md", "meetings/2026-10-01.md", "meetings/2026-10-08.md",
+                                            "notes/minutes/x.md"])
+    assert moved == "meetings/2026-11-26-hebdo.md" and "meetings/" in why
+
+
+def test_writable_repos_covers_the_orgs():
+    w, gh = writer()
+    repos = w.writable_repos(True, ["acme/manuel"], ["acme"])
+    assert repos == ["acme/portail", "acme/outils", "acme/manuel"]
+    assert any(c[2] == "acme" for c in gh.repo_lists if len(c) > 2)
+    # Allowlist only: no listing at all.
+    w2, gh2 = writer()
+    assert w2.writable_repos(False, ["acme/manuel"], ["acme"]) == ["acme/manuel"] and gh2.repo_lists == []
+
+
+def test_plan_asks_the_brain_once_when_nothing_names_the_repo(monkeypatch):
+    on = _watcher(monkeypatch, {**WRITE_ON, "repos_allowlist": ["acme/portail", "acme/interop"]})
+    s = _session(vtt="Rien de nommé ici.", title="Hebdo")
+    monkeypatch.setattr(on.reports, "get", lambda _id: s)
+    on.github_writer = pub.GithubWriter(run=FakeGh(tree=["meetings/2026-10-01.md"]).run)
+    monkeypatch.setattr("github.knowledge.catalog", lambda repos, all_repos: [("acme/interop", "Passerelle HL7")])
+    prompts = []
+
+    def complete(prompt, timeout=None):
+        prompts.append(prompt)
+        return '{"repo": "acme/interop", "sure": true, "why": "flux HL7"}'
+    monkeypatch.setattr(on.brain, "complete", complete)
+
+    plan = on.github_publish_plan("cr1", STATUS_OK)
+    assert plan["repo"] == "acme/interop" and plan["repoConfident"] and "flux HL7" in plan["repoReason"]
+    assert plan["path"] == "meetings/2026-11-26-hebdo.md" and "meetings/" in plan["pathReason"]
+    assert "- acme/interop : Passerelle HL7" in prompts[0]
+    on.github_publish_plan("cr1", STATUS_OK)
+    assert len(prompts) == 1
+
+
+def test_publish_remembers_the_meeting_series(monkeypatch):
+    w = _watcher(monkeypatch, WRITE_ON)
+    s = _session(meeting_id="19:meeting_abc@thread.v2#1700000000000")
+    monkeypatch.setattr(w.reports, "get", lambda _id: s)
+    monkeypatch.setattr(w.reports, "snapshot", lambda _id: {"id": "cr1"})
+    w.github_writer = pub.GithubWriter(run=FakeGh().run)
+    w.github_publish("cr1", "acme/portail", None, True, STATUS_OK)
+    saved = w.cfg["context"]["github"]["write"]["repo_map"]
+    assert saved[pub.series_key("19:meeting_abc@thread.v2")] == "acme/portail"

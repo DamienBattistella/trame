@@ -17,7 +17,8 @@ CATALOG = [{"nameWithOwner": "acme/serveur", "description": "Serveur du produit"
 class RepoGh:
     """Stub of the read-only gh calls: account, repo list, code search, git tree, contents."""
 
-    def __init__(self, search=None, files=None, tree=None):
+    def __init__(self, search=None, files=None, tree=None, shared=None):
+        self.shared = shared or []
         self.search = search or {}
         self.files = files or {}
         self.tree = tree or {}
@@ -29,6 +30,8 @@ class RepoGh:
             return "me"
         if args[:2] == ["api", "user/orgs"]:
             return "acme"
+        if args[:2] == ["api", "user/repos?affiliation=collaborator&per_page=100"]:
+            return json.dumps(self.shared)
         if args[:2] == ["repo", "list"]:
             return json.dumps(CATALOG if args[2] == "acme" else [])
         if args[:2] == ["search", "code"]:
@@ -208,3 +211,68 @@ def test_turned_off_search_survives_a_settings_save(make_client):
     r = client.put("/api/settings", json={"github": {"all_repos": False}})
     assert r.status_code == 200, r.text
     assert watcher.cfg["context"]["github"]["knowledge"] is False
+
+
+def test_catalog_shows_topics_and_repos_shared_with_the_account(monkeypatch):
+    fake = RepoGh(shared=[{"full_name": "ailleurs/guide", "description": None, "topics": ["procedures", "faq"]},
+                          {"full_name": "acme/serveur", "description": "doublon"},
+                          {"full_name": "ailleurs/vieux", "archived": True}])
+    monkeypatch.setattr(gh, "_gh", fake)
+    monkeypatch.setattr(gh, "_owners_cache", None)
+    names = dict(kn.catalog([], True))
+    assert names["ailleurs/guide"] == "[procedures, faq]"
+    assert names["acme/serveur"] == "Serveur du produit"
+    assert "ailleurs/vieux" not in names
+    assert kn.describe_repo("Portail", [{"name": "patients"}]) == "Portail [patients]"
+    assert kn.describe_repo(None, None) == ""
+
+
+def test_sources_of_lists_the_files_read():
+    out = "=== acme/serveur — docs/a.md ===\nTexte.\n\n=== acme/portail — src/b.ts ===\ncode"
+    assert kn.sources_of(out) == [{"repo": "acme/serveur", "path": "docs/a.md"},
+                                  {"repo": "acme/portail", "path": "src/b.ts"}]
+    assert kn.sources_of("") == []
+
+
+def _ask_watcher(monkeypatch, github: dict):
+    from drivers.mock import MockTeamsDriver
+    from watcher import Watcher
+    w = Watcher(MockTeamsDriver(), FakeBrain())
+    cfg = json.loads(json.dumps(w.cfg))
+    cfg.setdefault("context", {})["github"] = {**cfg["context"].get("github", {}), **github}
+    w.cfg = cfg
+    return w
+
+
+def test_ask_repos_returns_excerpts_and_sources(monkeypatch):
+    from watcher import ActionError
+    w = _ask_watcher(monkeypatch, {"enabled": True, "repos": "allowlist", "repos_allowlist": ["acme/serveur"],
+                                   "knowledge": False})
+    seen = {}
+
+    def gather(complete, incoming, summary, repos, all_repos):
+        seen.update(incoming=incoming, repos=repos, all_repos=all_repos)
+        return "=== acme/serveur — docs/reset.md ===\nMenu **Sécurité**."
+    monkeypatch.setattr(kn, "gather", gather)
+    out = w.ask_repos("  Comment   réinitialiser un mot de passe ? ")
+    # The knowledge switch governs replies only: an explicit question still searches.
+    assert seen == {"incoming": "Comment réinitialiser un mot de passe ?", "repos": ["acme/serveur"], "all_repos": False}
+    assert out["sources"] == [{"repo": "acme/serveur", "path": "docs/reset.md"}]
+    with pytest.raises(ActionError) as e:
+        w.ask_repos("   ")
+    assert e.value.status == 422
+    empty = _ask_watcher(monkeypatch, {"enabled": True, "repos": "allowlist", "repos_allowlist": []})
+    with pytest.raises(ActionError) as e:
+        empty.ask_repos("question")
+    assert e.value.status == 409 and "Aucun dépôt" in e.value.message
+    off = _ask_watcher(monkeypatch, {"enabled": False})
+    with pytest.raises(ActionError) as e:
+        off.ask_repos("question")
+    assert e.value.status == 409
+
+
+def test_knowledge_switch_off_skips_replies(monkeypatch):
+    w = _ask_watcher(monkeypatch, {"enabled": True, "repos": "allowlist", "repos_allowlist": ["acme/serveur"],
+                                   "knowledge": False})
+    monkeypatch.setattr(kn, "gather", lambda *a: pytest.fail("no search when knowledge is off"))
+    assert w._knowledge("Comment faire ?", "") == ""
