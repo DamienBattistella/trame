@@ -23,6 +23,7 @@ import { OutboxItems } from "@/components/OutboxItems";
 import { UndoAutoBar } from "@/components/UndoAuto";
 import { FollowUpCards } from "@/components/FollowUpCard";
 import { JoinMeeting } from "@/components/JoinMeeting";
+import { PersonAvatar, usePeopleIndex } from "@/components/PersonCard";
 import { findFolded, fold } from "@/lib/textSearch";
 import { applyMention, matchPeople, mentionQuery, mentionsUsed } from "@/lib/mentions";
 import { wordDiff } from "@/lib/wordDiff";
@@ -595,7 +596,7 @@ export function DiscussionView({
   // Mentions : personnes choisies dans les suggestions « @ », et la liste ouverte.
   const [chosen, setChosen] = useState<string[]>([]);
   const [mentioning, setMentioning] = useState<{ at: number; query: string; index: number } | null>(null);
-  const [entourage, setEntourage] = useState<string[]>([]);
+  const { index: peopleIndex, list: entourageList } = usePeopleIndex(trame, c.threadId);
   // `base` : la proposition acceptée telle quelle dans la zone (vide sinon) ;
   // `seen` : la dernière proposition du moteur déjà prise en compte.
   const base = useRef("");
@@ -784,10 +785,7 @@ export function DiscussionView({
 
   // Qui mentionner : ceux qui ont écrit dans le fil (membres sûrs de la conversation),
   // la personne d'une conversation privée, puis l'entourage. Teams vérifie à l'envoi.
-  useEffect(() => {
-    if (!caps.mentions) return;
-    trame.listPeople().then((r) => r.ok && setEntourage(r.list.map((p) => p.name)));
-  }, [caps.mentions]);
+  const entourage = useMemo(() => (caps.mentions ? entourageList.map((p) => p.name) : []), [caps.mentions, entourageList]);
   const people = useMemo(() => {
     const seen = new Set<string>();
     const out: string[] = [];
@@ -1135,7 +1133,11 @@ export function DiscussionView({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex items-center gap-3 border-b px-5 py-3">
-        <InitialsAvatar name={c.displayName} presence={c.presence} className="size-9" />
+        {c.surface === "dm" ? (
+          <PersonAvatar name={c.displayName} presence={c.presence} className="size-9" people={peopleIndex} />
+        ) : (
+          <InitialsAvatar name={c.displayName} presence={c.presence} className="size-9" />
+        )}
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="truncate font-semibold">{c.displayName}</span>
           <span className="truncate text-xs text-muted-foreground">
@@ -1380,7 +1382,7 @@ export function DiscussionView({
                       ) : (
                         <>
                           {row.head ? (
-                            <InitialsAvatar name={m.sender} className="mt-0.5 size-8" />
+                            <PersonAvatar name={m.sender} className="mt-0.5 size-8" people={peopleIndex} side="right" />
                           ) : (
                             // Heure d'un message de la série : dans la marge, au survol.
                             <span className="pt-0.5 text-right text-2xs leading-6 text-muted-foreground tabular-nums opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">

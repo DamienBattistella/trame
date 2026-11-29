@@ -144,21 +144,30 @@ export function Dotted({ parts }: { parts: React.ReactNode[] }) {
  *  lue (lib/photos), ses initiales sinon. Avec une présence connue, la pastille Teams en
  *  bas à droite et son libellé au survol. */
 export function InitialsAvatar({ name, className, presence }: { name: string; className?: string; presence?: Presence | null }) {
-  const avatar = <PlainAvatar name={name} className={className} />;
-  if (!presence || !PRESENCE[presence]) return avatar;
-  const small = /\bsize-[5-7]\b/.test(className ?? "");
+  if (!presence || !PRESENCE[presence]) return <PlainAvatar name={name} className={className} />;
   return (
     <TooltipProvider delayDuration={300}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <span className="relative inline-flex shrink-0">
-            {avatar}
-            <PresenceBadge presence={presence} size={small ? "sm" : "md"} className="absolute -right-0.5 -bottom-0.5" />
-          </span>
+          <BadgedAvatar name={name} presence={presence} className={className} />
         </TooltipTrigger>
         <TooltipContent side="bottom">{PRESENCE[presence].label}</TooltipContent>
       </Tooltip>
     </TooltipProvider>
+  );
+}
+
+/** L'avatar et sa pastille de présence, sans infobulle : pour un déclencheur qui affiche
+ *  lui-même la présence (fiche de la personne). */
+export function BadgedAvatar({ name, presence, className, ...rest }: React.ComponentProps<"span"> & { name: string; presence?: Presence | null }) {
+  const small = /\bsize-[5-7]\b/.test(className ?? "");
+  return (
+    <span {...rest} className="relative inline-flex shrink-0 rounded-full">
+      <PlainAvatar name={name} className={className} />
+      {presence && PRESENCE[presence] && (
+        <PresenceBadge presence={presence} size={small ? "sm" : "md"} className="absolute -right-0.5 -bottom-0.5" />
+      )}
+    </span>
   );
 }
 
