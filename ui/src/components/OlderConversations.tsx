@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Loader2, Search, Users } from "lucide-react";
+import { AlertTriangle, Hash, Loader2, Search, Users } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -84,7 +84,7 @@ export function OlderConversations({
       <DialogContent className="flex max-h-[min(40rem,calc(100dvh-4rem))] flex-col gap-0 p-0 sm:max-w-md">
         <DialogHeader className="px-5 pt-5 pb-3">
           <DialogTitle>Anciennes conversations</DialogTitle>
-          <DialogDescription>Celles que Teams garde et que la liste ne montre pas, des plus récentes aux plus anciennes.</DialogDescription>
+          <DialogDescription>Celles que Teams garde et que la liste ne montre pas (canaux d'équipe compris), des plus récentes aux plus anciennes.</DialogDescription>
         </DialogHeader>
         <div className="px-5 pb-3">
           <div className="relative">
@@ -127,7 +127,7 @@ export function OlderConversations({
                   <InitialsAvatar name={c.displayName} className="size-8" />
                 ) : (
                   <span className="grid size-8 place-items-center rounded-full bg-secondary text-muted-foreground">
-                    <Users className="size-4" />
+                    {c.surface === "channel" ? <Hash className="size-4" /> : <Users className="size-4" />}
                   </span>
                 )}
                 <span className="min-w-0 flex-1 truncate">{c.displayName}</span>

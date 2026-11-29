@@ -158,3 +158,22 @@ def test_a_full_reread_completes_the_list_instead_of_shrinking_it():
     object.__setattr__(d, "_inner", FirstPageOnly([SHOWN], []))
     d._chat.ok = False  # un échec de lecture : la suivante repart d'une liste complète
     assert d.older_conversations(exclude=["name:Ana Martin"])[1] == total
+
+
+
+def test_channels_are_offered_as_team_and_channel():
+    rows = _rows() + [
+        {**row("19:team@thread.tacv2", "channel", NOW - 5 * DAY, topic=""), "space": "19:team@thread.tacv2", "team": "Interop H10"},
+        {**row("19:chan@thread.tacv2", "channel", NOW - 6 * DAY, topic="Recette"), "space": "19:team@thread.tacv2", "team": ""},
+        {**row("19:lost@thread.tacv2", "channel", NOW - 7 * DAY, topic="Orphelin"), "space": "", "team": ""}]
+    d = WebApiDriver(FakePage([SHOWN], rows))
+    d.list_conversations()
+    items, _ = d.older_conversations("", exclude=["name:Ana Martin"], limit=100)
+    chans = [(e.thread_id, e.display_name, e.surface) for e in items if e.surface == Surface.channel]
+    assert chans == [("19:team@thread.tacv2", "Interop H10 › Général", Surface.channel),
+                     ("19:chan@thread.tacv2", "Interop H10 › Recette", Surface.channel),
+                     ("19:lost@thread.tacv2", "Orphelin", Surface.channel)]
+    # Un canal s'ouvre sous l'id de sa conversation, lisible sans alias.
+    opened = d.open_older("19:chan@thread.tacv2")
+    assert opened.surface == Surface.channel and d._chat.mapped["19:chan@thread.tacv2"] == "19:chan@thread.tacv2"
+    assert d._tid_of("19:chan@thread.tacv2") == "19:chan@thread.tacv2"

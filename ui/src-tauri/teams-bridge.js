@@ -2632,6 +2632,7 @@
       id === "48:notes" ? "self"
       : /@unq\.gbl\.spaces$/.test(id) ? "dm"
       : /@thread\.(v2|skype)$/.test(id) ? (/meeting/i.test(String((tp && tp.productThreadType) || "")) || (tp && tp.meeting) ? "meeting" : "group")
+      : /@thread\.tacv2$/.test(id) ? "channel"
       : "other";
     // L'autre personne d'un tête-à-tête : « 19:<guid A>_<guid B>@unq.gbl.spaces ».
     const otherOf = (id, me) => {
@@ -2658,6 +2659,9 @@
         id: String(c.id || ""),
         kind: kindOf(String(c.id || ""), tp),
         topic: String(tp.topic || "").trim(),
+        // Canal : l'équipe (son fil, « spaceId ») et, sur le fil de l'équipe, son nom.
+        space: /^19:[A-Za-z0-9_.:=-]{1,200}@thread\.tacv2$/.test(String(tp.spaceId || "")) ? String(tp.spaceId) : "",
+        team: String(tp.spaceThreadTopic || "").trim(),
         hidden: String(tp.hidden || props.hidden || "") === "true",
         empty: String(props.isemptyconversation || "").toLowerCase() === "true",
         other: otherOf(String(c.id || ""), me),
