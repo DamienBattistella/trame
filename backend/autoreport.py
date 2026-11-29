@@ -62,6 +62,24 @@ def quality_issues(report: str) -> list[str]:
     return issues
 
 
+def notice_for(rec: dict) -> Optional[tuple[str, str]]:
+    """(titre, texte) de la notification d'une réunion traitée ; None quand il n'y a rien à
+    dire (en cours, déjà publiée)."""
+    title, message = rec.get("title") or "Réunion", rec.get("message") or ""
+    status = rec.get("status")
+    if status == "published":
+        return "Compte-rendu publié", f"« {title} » : pull request brouillon sur {rec.get('repo') or 'GitHub'}, à relire."
+    if status == "confirm":
+        return "Compte-rendu prêt", f"« {title} » : confirme le dépôt {rec.get('repo') or ''} dans Réunions pour publier.".replace("  ", " ")
+    if status == "repo":
+        return "Compte-rendu prêt", f"« {title} » : choisis son dépôt dans Réunions pour publier."
+    if status == "review":
+        return "Compte-rendu à relire", f"« {title} » : {message}."
+    if status in ("stopped", "blocked", "error"):
+        return "Compte-rendu automatique arrêté", f"« {title} » : {message}."
+    return None
+
+
 def ended_at(m: dict) -> Optional[datetime]:
     """Fin de la réunion en heure locale (date + heure de fin, sinon de début), ou None."""
     day, clock = m.get("date"), m.get("end") or m.get("start")
@@ -130,6 +148,9 @@ class AutoReporter:
             data = self.load()
             data["meetings"][str(meeting["meeting_id"])] = rec
             self._store(data)
+        announce = getattr(self.w, "announce_report", None)
+        if status != "running" and callable(announce):
+            announce(str(meeting["meeting_id"]), rec)
         return rec
 
     def since(self, now: datetime) -> datetime:

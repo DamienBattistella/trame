@@ -198,3 +198,32 @@ def test_tick_starts_from_activation_and_never_twice(tmp_path):
     # Coupé puis rallumé : repart du nouveau moment.
     r.forget_since()
     assert "since" not in json.loads((tmp_path / ar.STATE_FILE).read_text(encoding="utf-8"))
+
+
+def test_notice_says_what_to_do_and_stays_quiet_otherwise():
+    pub = ar.notice_for({"title": "Hebdo", "status": "published", "repo": "acme/interop"})
+    assert pub[0] == "Compte-rendu publié" and "acme/interop" in pub[1] and "« Hebdo »" in pub[1]
+    assert "confirme le dépôt acme/interop" in ar.notice_for({"title": "Hebdo", "status": "confirm", "repo": "acme/interop"})[1]
+    assert "choisis son dépôt" in ar.notice_for({"title": "Hebdo", "status": "repo"})[1]
+    assert ar.notice_for({"title": "Hebdo", "status": "review", "message": "contrôle qualité : trop court"})[0] == "Compte-rendu à relire"
+    assert ar.notice_for({"title": "Hebdo", "status": "error", "message": "Teams ne répond pas"})[0] == "Compte-rendu automatique arrêté"
+    assert ar.notice_for({"title": "Hebdo", "status": "running"}) is None
+    assert ar.notice_for({"title": "Hebdo", "status": "already"}) is None
+
+
+def test_each_outcome_reaches_the_state_once_not_the_running_step(tmp_path):
+    from conftest import FakeBrain
+    from drivers.mock import MockTeamsDriver
+    from watcher import Watcher
+    real = Watcher(MockTeamsDriver(), FakeBrain())
+    r, w = reporter(tmp_path)
+    w.announce_report = real.announce_report
+    r.process(meeting())
+    notices = real.state.report_notices
+    assert [n.status for n in notices] == ["published"]
+    assert notices[0].url.endswith("/pull/7") and notices[0].title == "Compte-rendu publié"
+    # Dans l'état envoyé à l'interface.
+    assert json.loads(real.state.model_dump_json(by_alias=True))["report_notices"][0]["status"] == "published"
+    for i in range(12):
+        real.announce_report(f"m{i}", {"title": "R", "status": "error", "message": "x", "at": str(i)})
+    assert len(real.state.report_notices) == Watcher.MAX_REPORT_NOTICES

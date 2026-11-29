@@ -30,6 +30,7 @@ import {
   Mode,
   MessageRef,
   Notice,
+  ReportNotice,
   SearchScope,
   Reaction,
   Settings,
@@ -61,7 +62,8 @@ import { demoSoulDetails, mapSoulDetails, SoulDetails } from "@/lib/persona";
 import { setRecentReactions, type SkinTone } from "@/lib/emoji";
 import { mockBrief, mockConversations, mockDrafts, mockFavorites, mockFollowUps, mockLogs } from "@/mockData";
 import { isDesktop, notificationsEnabled, notify, setUpdateCheckMinutes as setDesktopUpdateCheckMinutes } from "@/desktop";
-import { loadPrefs, toasts } from "@/lib/notifyPrefs";
+import { loadPrefs, reportToasts, toasts } from "@/lib/notifyPrefs";
+import { toast } from "sonner";
 import { DemoArchive, demoTeamsSearch } from "@/lib/textSearch";
 import type { GithubRef } from "@/lib/linkify";
 import { DEFAULT_LIMITS } from "@/lib/attachments";
@@ -97,6 +99,8 @@ export interface TrameState {
   drafts: DraftItem[];
   logs: LogItem[];
   notices: Notice[];
+  /** Issues des comptes-rendus automatiques (plus récentes d'abord). */
+  reportNotices: ReportNotice[];
   /** Gestes que le pilote Teams actif sait faire : réagir, répondre à un message précis. */
   capabilities: { react: boolean; reply: boolean; mentions: boolean; ownStatus: boolean; delete: boolean; edit: boolean };
   /** Son propre statut Teams, tel que Teams l'affiche ; null quand il ne le dit pas. */
@@ -301,6 +305,14 @@ function mapState(s: any): TrameState {
       surface: n.surface as Surface,
       mentioned: Boolean(n.mentioned),
       followed: Boolean(n.followed),
+    })),
+    reportNotices: (s.report_notices ?? []).map((n: any) => ({
+      id: String(n.id),
+      title: String(n.title ?? ""),
+      body: String(n.body ?? ""),
+      status: String(n.status ?? ""),
+      url: String(n.url ?? ""),
+      at: String(n.at ?? ""),
     })),
     capabilities: {
       react: Boolean(s.capabilities?.react),
@@ -692,7 +704,7 @@ export function mergeSettings(s: Settings, p: SettingsPatch): Settings {
  *  (jamais de fausses conversations à l'écran d'un vrai poste). */
 function mockState(): TrameState {
   if (isDesktop()) {
-    return { paused: false, screenSharing: false, brain: "claude", selftestOk: false, readiness: { page: "waiting", chat: "off", since: "" }, onboarded: false, watchlist: [], drafts: [], logs: [], notices: [], capabilities: { react: false, reply: false, mentions: false, ownStatus: false, delete: false, edit: false }, myPresence: null, myPhoto: null, photosRev: 0, outbox: [], threadUpdates: {}, undoable: [], autoToday: [], teamsCheck: null, followUps: [], favorites: [], archived: {} };
+    return { paused: false, screenSharing: false, brain: "claude", selftestOk: false, readiness: { page: "waiting", chat: "off", since: "" }, onboarded: false, watchlist: [], drafts: [], logs: [], notices: [], reportNotices: [], capabilities: { react: false, reply: false, mentions: false, ownStatus: false, delete: false, edit: false }, myPresence: null, myPhoto: null, photosRev: 0, outbox: [], threadUpdates: {}, undoable: [], autoToday: [], teamsCheck: null, followUps: [], favorites: [], archived: {} };
   }
   return {
     paused: false,
@@ -705,6 +717,7 @@ function mockState(): TrameState {
     drafts: mockDrafts.map((d) => ({ ...d })),
     logs: mockLogs.map((l) => ({ ...l })),
     notices: [],
+    reportNotices: [],
     capabilities: { react: true, reply: true, mentions: true, ownStatus: true, delete: true, edit: true },
     myPresence: "available",
     myPhoto: null,
@@ -1067,7 +1080,22 @@ export function useTrame() {
     // Les messages déjà annoncés. À la première trame après une connexion, tout ce qui
     // est là est ancien : on le note sans le rejouer.
     let announced: Set<string> | null = null;
+    let announcedReports: Set<string> | null = null;
+    // Comptes-rendus automatiques : notification Windows, ou simple toast quand Trame est
+    // au premier plan (la notification Windows passerait inaperçue).
+    const announceReports = (next: TrameState) => {
+      const fresh = announcedReports ? next.reportNotices.filter((n) => !announcedReports!.has(n.id)) : [];
+      announcedReports = new Set(next.reportNotices.map((n) => n.id));
+      if (!fresh.length) return;
+      const shown = reportToasts([...fresh].reverse(), loadPrefs(), new Date(), next.screenSharing);
+      if (document.hasFocus()) {
+        for (const t of shown) toast.info(t.title, { description: t.body });
+      } else if (notificationsEnabled()) {
+        for (const t of shown) notify(t.title, t.body, soundRef.current);
+      }
+    };
     const announce = (next: TrameState) => {
+      announceReports(next);
       const fresh = announced ? next.notices.filter((n) => !announced!.has(n.id)) : [];
       announced = new Set(next.notices.map((n) => n.id));
       // Trame au premier plan : la liste montre déjà le message.

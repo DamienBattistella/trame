@@ -53,3 +53,19 @@ test("présentation en cours : le texte est masqué", () => {
   assert.deepEqual(toasts([n({})], DEFAULT_PREFS, at(10), true), [{ title: "Lucas Bernard", body: "Nouveau message" }]);
   assert.deepEqual(toasts([n({}), n({})], DEFAULT_PREFS, at(10), true), [{ title: "Lucas Bernard", body: "2 nouveaux messages" }]);
 });
+
+test("comptes-rendus automatiques : heures calmes, regroupement et titres masqués en présentation", async () => {
+  const { reportToasts } = await import("../src/lib/notifyPrefs.ts");
+  const one = { id: "a", title: "Compte-rendu publié", body: "« Point hebdo » : pull request brouillon sur acme/interop, à relire." };
+  const noon = new Date(2026, 10, 26, 12, 0);
+  assert.deepEqual(reportToasts([one], DEFAULT_PREFS, noon), [{ title: one.title, body: one.body }]);
+  assert.equal(reportToasts([one], DEFAULT_PREFS, noon, true)[0].body.includes("Point hebdo"), false);
+  const quiet: NotifyPrefs = { scope: "mentions", quiet: { on: true, from: "19:00", to: "08:00" } };
+  assert.deepEqual(reportToasts([one], quiet, new Date(2026, 10, 26, 22, 0)), []);
+  // La portée des messages (mentions seulement) ne coupe pas les comptes-rendus.
+  assert.equal(reportToasts([one], quiet, noon).length, 1);
+  const three = reportToasts([one, { ...one, id: "b" }, { ...one, id: "c" }], DEFAULT_PREFS, noon);
+  assert.equal(three.length, 1);
+  assert.match(three[0].title, /3 comptes-rendus/);
+  assert.deepEqual(reportToasts([], DEFAULT_PREFS, noon), []);
+});

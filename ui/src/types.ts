@@ -43,6 +43,16 @@ export interface DraftItem {
 }
 
 /** Message tout juste reçu, annoncé par une notification Windows. */
+/** L'issue d'un compte-rendu automatique, à annoncer par une notification. */
+export interface ReportNotice {
+  id: string;
+  title: string;
+  body: string;
+  status: string;
+  url: string;
+  at: string;
+}
+
 export interface Notice {
   id: string;
   threadId: string;
