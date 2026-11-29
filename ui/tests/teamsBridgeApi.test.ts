@@ -547,6 +547,34 @@ test("chatlist : un canal d'équipe est un « channel », avec son équipe (spac
   ]);
 });
 
+test("chatlist : la lecture complète dit où reprendre, et « back » lit la suite sans toucher au syncState", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const asked: string[] = [];
+  p.setResponse((url: string) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_BODY);
+    if (url.includes("/v1/users/ME/conversations")) {
+      asked.push(new URL(url).search);
+      const n = asked.length;
+      return fakeResponse(JSON.stringify({ conversations: [{ id: `19:c${n}@thread.v2`, threadProperties: { topic: `T${n}` }, properties: {} }],
+        _metadata: { syncState: "https://x/conversations?syncState=SYNC", backwardLink: `https://x/v1/users/ME/conversations?view=msnp24Equivalent&pageSize=100&startTime=${n}` } }));
+    }
+    return fakeResponse("{}", { status: 404 });
+  });
+  const full = (await p.run("chatlist", {})).result;
+  assert.equal(full.rows.length, 3); // FULL_PAGES
+  assert.deepEqual(JSON.parse(JSON.stringify(full.back)), { view: "msnp24Equivalent", pageSize: "100", startTime: "3" });
+  assert.equal(full.sync, "SYNC");
+  const more = (await p.run("chatlist", { back: full.back, pages: 2 })).result;
+  assert.equal(more.rows.length, 2);
+  assert.equal(more.full, false);
+  assert.equal(more.sync, ""); // la suite ne change pas le point de synchro
+  assert.ok(asked[3].includes("startTime=3"), asked[3]);
+  // Paramètre inattendu ignoré ; sans startTime ni syncState : lecture normale.
+  const bad = (await p.run("chatlist", { back: { evil: "x" } })).result;
+  assert.equal(bad.full, true);
+});
+
 test("chatstarred : messages enregistrés, conversation d'origine retrouvée, format masqué", async () => {
   const p = teamsPage();
   await withTeamsBearer(p);
