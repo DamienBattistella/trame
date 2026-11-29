@@ -400,13 +400,15 @@ class Watcher:
         wait = self.PHOTO_REFRESH if self.state.my_photo else self.PHOTO_RETRY
         if not force and self._photo_at is not None and now - self._photo_at < wait:
             return
-        self._photo_at = now
         try:
             photo = self.driver.my_photo()
         except Exception:
-            return  # Teams unreachable: keep the photo already shown
+            return  # Teams not reachable yet: keep the photo shown, try again next round
+        self._photo_at = now
         with self._lock:
-            self.state.my_photo = photo
+            if self.state.my_photo != photo:
+                self.state.my_photo = photo
+                self.state.photos_rev += 1  # served under one's own name too
 
     def apply_people_photos(self, force: bool = False) -> None:
         """Photos of the people of 1:1 chats, for their avatars. A photo once read stays
@@ -415,12 +417,12 @@ class Watcher:
         if not force and self._people_photo_at is not None and now - self._people_photo_at < self.PEOPLE_PHOTO_NEW:
             return
         full = force or self._people_photo_all_at is None or now - self._people_photo_all_at >= self.PHOTO_REFRESH
-        self._people_photo_at = now
         known = () if full else tuple(self.people_photos)
         try:
             seen = self.driver.people_photos(known)
         except Exception:
-            return  # Teams unreachable: keep the photos already shown
+            return  # Teams not reachable yet: keep the photos shown, try again next round
+        self._people_photo_at = now
         if full:
             self._people_photo_all_at = now
         with self._lock:
@@ -433,7 +435,13 @@ class Watcher:
         """Display name -> photo, for every avatar of that person (list, thread, senders)."""
         with self._lock:
             names = {w.thread_id: w.display_name for w in self.state.watchlist}
-            return {names[t]: p for t, p in self.people_photos.items() if names.get(t)}
+            out = {names[t]: p for t, p in self.people_photos.items() if names.get(t)}
+            # One's own photo under one's own name: the chat with oneself, one's own messages.
+            if self.state.my_photo:
+                for w in self.state.watchlist:
+                    if w.is_self and w.display_name:
+                        out[w.display_name] = self.state.my_photo
+            return out
 
     def apply_own_status(self) -> None:
         """The user's own status, read on Teams' profile button (no menu opened)."""

@@ -155,6 +155,8 @@ class _ChatState:
         self.back: Optional[dict] = None
         self.group_tried: set[str] = set()
         self.presence_at = 0.0  # dernière lecture de la présence des tête-à-tête
+        self.dm_others: dict[str, str] = {}  # thread_id d'un tête-à-tête -> mri de la personne
+        self.photo_missing: dict[str, float] = {}  # mri sans photo -> heure du dernier essai
         # Tête-à-tête ouverts par Trame sur le service (« Nouvelle conversation ») : thread_id de
         # Trame -> id Teams. Gardés à chaque relecture de la liste, même absents de la page ; l'id
         # Teams contient l'identifiant de la personne choisie : la preuve est forte.
@@ -645,6 +647,9 @@ class WebApiDriver:
                 self._route("list", "api", f"{len(extra)} conversation(s) ajoutée(s) depuis le service de chat")
             # Après les ajouts : leurs tête-à-tête ont aussi leur présence.
             self._refresh_presence(entities, mapped)
+        # La personne de chaque tête-à-tête, pour sa photo.
+        st.dm_others = {e.thread_id: m for e in entities if e.surface == Surface.dm and not e.is_self
+                        and (m := self._dm_other(e.thread_id, mapped))}
         hook = getattr(inner, "on_conversations", None)
         if hook is not None and entities:
             try:
@@ -1329,6 +1334,82 @@ class WebApiDriver:
         cid = str(res["id"])
         st.rows.setdefault(cid, {"id": cid, "kind": "dm", "other": mri, "name": person})
         return person, cid
+
+    # --- Photos de profil, lues sur le middletier ---------------------------------------
+    # La page ne donne que les photos des lignes qu'elle a chargées : dans la fenêtre Teams
+    # masquée de Trame, aucune (vu en direct : 0 photo, ni la sienne). Le middletier les donne
+    # toutes, par l'identifiant de la personne que le service de chat a déjà rendu.
+    MAX_PHOTO_CHARS = 200_000
+    PHOTO_MISSING_AGAIN = 3600.0
+    _PHOTO_PREFIXES = ("data:image/png;base64,", "data:image/jpeg;base64,")
+
+    def _photos(self, mris: list[str], size: int) -> Optional[dict[str, str]]:
+        if not mris:
+            return {}
+        call = getattr(self._inner, "teams_people", None)
+        if not callable(call):
+            return None
+        try:
+            res = call("photos", mris=mris, size=size, timeout=40.0)
+        except Exception:
+            return None
+        if not res.get("ok"):
+            return None
+        got = res.get("photos") if isinstance(res.get("photos"), dict) else {}
+        return {str(m): p for m, p in got.items() if m in mris and isinstance(p, str)
+                and p.startswith(self._PHOTO_PREFIXES) and len(p) <= self.MAX_PHOTO_CHARS}
+
+    # Id Teams d'un tête-à-tête : « 19:{oid}_{oid}@unq.gbl.spaces », les deux personnes.
+    _ONE_TO_ONE = re.compile(r"19:([0-9a-f-]{36})_([0-9a-f-]{36})@unq\.gbl\.spaces")
+
+    def _dm_other(self, thread_id: str, mapped: dict[str, str]) -> Optional[str]:
+        """L'identifiant (mri) de l'autre personne d'un tête-à-tête : celui que le service de chat
+        a rendu pour la conversation reliée, sinon celui que porte l'id de la conversation."""
+        st = self._chat
+        other = str((st.rows.get(mapped.get(thread_id, "")) or {}).get("other") or "")
+        if not other:
+            m = self._ONE_TO_ONE.search(str(thread_id or ""))
+            mine = st.me[len("8:orgid:"):] if st.me.startswith("8:orgid:") else ""
+            if m and mine in m.groups():
+                other = "8:orgid:" + (m.group(2) if m.group(1) == mine else m.group(1))
+        return other if other and other != st.me else None
+
+    def people_photos(self, known: Iterable[str] = ()) -> dict[str, str]:
+        """Photos des tête-à-tête de la liste (thread_id -> data URL) ; repli sur la page quand le
+        middletier ne répond pas."""
+        st = self._chat
+        if not st.dm_others:
+            # Tête-à-tête pas encore repérés dans la liste : le tour suivant réessaie (rien n'est
+            # demandé à Teams d'ici là).
+            raise RuntimeError("tête-à-tête pas encore repérés")
+        skip = set(known)
+        now = time.time()
+        others: dict[str, str] = {}
+        for tid, other in st.dm_others.items():
+            # Sans photo au dernier essai : redemandée seulement au tour complet (known vide).
+            if tid in skip or (skip and now - st.photo_missing.get(other, 0.0) < self.PHOTO_MISSING_AGAIN):
+                continue
+            others[tid] = other
+        want = sorted(set(others.values()))
+        got = self._photos(want, 64) if want else {}
+        if got is None:
+            return self._inner.people_photos(known)
+        for m in want:
+            if m in got:
+                st.photo_missing.pop(m, None)
+            else:
+                st.photo_missing[m] = now
+        return {t: got[m] for t, m in others.items() if m in got}
+
+    def my_photo(self) -> Optional[str]:
+        # « me » : la page le résout elle-même (le moteur ne le connaît qu'après la liste).
+        got = self._photos(["me"], 96)
+        if got is None:
+            if not self._chat.ok:
+                # Session Teams pas encore prête : le tour suivant réessaie.
+                raise RuntimeError("session Teams pas encore prête")
+            return self._inner.my_photo()
+        return got.get("me")
 
     # --- Présence, statut, note et recherche de personnes ------------------------------
     def _people(self, action: str, kind: str, **args: Any) -> Optional[dict]:
