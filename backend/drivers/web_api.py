@@ -968,6 +968,19 @@ class WebApiDriver:
         object.__setattr__(self, "_prefs_cache", (now, out))
         return out
 
+    def _conversation_name(self, cid: Optional[str], tid: Optional[str]) -> str:
+        """Nom d'une conversation tel que Trame le connaît : sujet du groupe, nom de l'autre
+        personne, nom donné par les membres (groupe sans sujet), ou celui de la page."""
+        st = self._chat
+        row = st.rows.get(cid or "") or {}
+        name = str((row.get("name") if row.get("kind") == "dm" else row.get("topic")) or "").strip()
+        if not name and cid:
+            name = st.group_names.get(cid, "")
+        if not name and tid:
+            drawn = getattr(self._inner, "_names", None)
+            name = str((drawn or {}).get(tid) or (tid[len("name:"):] if tid.startswith("name:") else "")).strip()
+        return name
+
     @property
     def can_read_saved(self) -> bool:
         return callable(getattr(self._inner, "starred_api", None))
@@ -988,7 +1001,7 @@ class WebApiDriver:
             row = rows.get(cid or "") or {}
             tid = self._tid_of(cid, str(row.get("name") or "")) if cid else None
             m["thread_id"] = tid if tid in reachable else None
-            m["conversation"] = str((row.get("name") if row.get("kind") == "dm" else row.get("topic")) or "").strip()
+            m["conversation"] = self._conversation_name(cid, tid)
         return out
 
     def teams_activity(self, limit: int = 50, calls: bool = True) -> dict:
@@ -1004,9 +1017,7 @@ class WebApiDriver:
         rows = self._chat.rows
 
         def name_of(cid: Optional[str]) -> str:
-            # Nom de la conversation tel que la liste le connaît (sujet du groupe, nom de l'autre).
-            row = rows.get(cid or "") or {}
-            return str((row.get("name") if row.get("kind") == "dm" else row.get("topic")) or "").strip()
+            return self._conversation_name(cid, None)
 
         # Seules les conversations qu'un clic peut ouvrir gardent leur thread_id : celles de la
         # liste et celles des « Anciennes conversations ». Un canal ou un fil que la liste de
