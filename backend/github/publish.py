@@ -208,6 +208,16 @@ def parse_repo_choice(raw: str, known: list[str]) -> Optional[RepoGuess]:
     return None
 
 
+def confirm_guess(named: Optional[RepoGuess], chosen: Optional[RepoGuess]) -> Optional[RepoGuess]:
+    """A repo only named in the meeting, checked against the brain's pick from the subject:
+    the same repo picked with certainty makes it sure; a different pick leaves it to confirm."""
+    if named is None:
+        return chosen
+    if chosen is not None and chosen.confident and chosen.repo.lower() == named.repo.lower():
+        return RepoGuess(named.repo, f"{named.reason}, confirmé par le sujet de la réunion", confident=True)
+    return named
+
+
 _REPORT_DIR_RE = re.compile(r"compte|rendu|minutes|meeting|reunion|réunion|^cr$|^crs$", re.IGNORECASE)
 
 

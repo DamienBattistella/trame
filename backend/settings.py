@@ -59,6 +59,9 @@ class GithubWriteSettings(BaseModel):
     repos_allowlist: list[str] = Field(default_factory=list)
     path_template: str = DEFAULT_PATH_TEMPLATE
     draft: bool = True
+    # After a meeting with a transcript: fetch it, write the report with the meeting-report
+    # skill, check it, and open a draft PR in the repo it belongs to. Off until turned on.
+    auto_report: bool = False
 
     @field_validator("repos_allowlist")
     @classmethod
@@ -231,6 +234,7 @@ class GithubWritePatch(_Patch):
     repos_allowlist: Optional[list[str]] = None
     path_template: Optional[str] = None
     draft: Optional[bool] = None
+    auto_report: Optional[bool] = None
 
 
 class GithubPatch(_Patch):
@@ -390,6 +394,7 @@ def _github_write(w: dict) -> GithubWriteSettings:
             repos_allowlist=[r for r in w.get("repos_allowlist", []) if isinstance(r, str)],
             path_template=str(w.get("path_template") or DEFAULT_PATH_TEMPLATE),
             draft=bool(w.get("draft", True)),
+            auto_report=w.get("auto_report") is True,
         )
     except ValueError:
         return GithubWriteSettings()
@@ -450,6 +455,7 @@ def apply(cfg: dict, patch: SettingsPatch) -> tuple[dict, Settings]:
     w["repos_allowlist"] = merged.github.write.repos_allowlist
     w["path_template"] = merged.github.write.path_template
     w["draft"] = merged.github.write.draft
+    w["auto_report"] = merged.github.write.auto_report
     w.setdefault("repo_map", {})  # meeting title → repo, learned on publish; kept across edits
     reply = out.setdefault("reply", {})
     reply["selector_selftest_gate"] = merged.safety.selftest_gate

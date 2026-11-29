@@ -375,6 +375,7 @@ def create_app(
     app = FastAPI(title="Trame", lifespan=lifespan)
     app.state.watcher = watcher
     app.state.github_auth = gh_auth
+    watcher.auto_reporter.github_status = gh_auth.status
     # Loopback-only server. Allow the dev origin (Vite) and the packaged Tauri origin
     # (tauri://localhost, http(s)://tauri.localhost) — otherwise POST actions are
     # blocked by CORS in the installed app.
@@ -786,6 +787,10 @@ def create_app(
             return {"ok": True, "link": None}
         hit = ghctx.link_info(kind, repo, number)
         return {"ok": True, "link": hit.model_dump() if hit else None}
+
+    @app.get("/api/github/auto-reports")
+    def github_auto_reports():
+        return {"ok": True, "on": watcher.auto_reports_on(), "recent": watcher.auto_reporter.recent()}
 
     @app.post("/api/github/knowledge")
     def github_knowledge(body: AskReposBody):

@@ -47,6 +47,7 @@ import {
   ReportSession,
   PublishPlan,
   RepoAnswer,
+  AutoReportRecord,
   PublishedRef,
   GithubReportState,
   NOTIFICATION_SOUNDS,
@@ -355,6 +356,7 @@ function mapSettings(s: any): Settings {
         reposAllowlist: Array.isArray(g.write?.repos_allowlist) ? g.write.repos_allowlist : [],
         pathTemplate: String(g.write?.path_template ?? "docs/comptes-rendus/{date}-{slug}.md"),
         draft: g.write?.draft === undefined ? true : Boolean(g.write.draft),
+        autoReport: Boolean(g.write?.auto_report),
       },
     },
     safety: {
@@ -589,6 +591,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
       if (p.github.write.reposAllowlist !== undefined) w.repos_allowlist = p.github.write.reposAllowlist;
       if (p.github.write.pathTemplate !== undefined) w.path_template = p.github.write.pathTemplate;
       if (p.github.write.draft !== undefined) w.draft = p.github.write.draft;
+      if (p.github.write.autoReport !== undefined) w.auto_report = p.github.write.autoReport;
       g.write = w;
     }
     out.github = g;
@@ -719,7 +722,7 @@ let localSettings: Settings = {
     allRepos: true,
     reposAllowlist: [],
     knowledge: true,
-    write: { enabled: false, allRepos: false, reposAllowlist: ["Wifsimster/passerelle"], pathTemplate: "docs/comptes-rendus/{date}-{slug}.md", draft: true },
+    write: { enabled: false, allRepos: false, reposAllowlist: ["Wifsimster/passerelle"], pathTemplate: "docs/comptes-rendus/{date}-{slug}.md", draft: true, autoReport: false },
   },
   safety: {
     autoPauseOnScreenShare: true,
@@ -2371,6 +2374,20 @@ export function useTrame() {
     return request("POST", "/api/github/login/cancel");
   };
 
+  /** Les dernières réunions traitées par les comptes-rendus automatiques. */
+  const autoReports = async (): Promise<Result<{ on: boolean; recent: AutoReportRecord[] }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      return {
+        ok: true,
+        on: localSettings.github.write.autoReport,
+        recent: localSettings.github.write.autoReport
+          ? [{ meetingId: "demo#1", title: "Point hebdo interop", date: null, status: "published", message: `PR brouillon sur ${DEMO_WRITE_REPO}`, at: new Date().toISOString(), url: `https://github.com/${DEMO_WRITE_REPO}/pull/216`, repo: DEMO_WRITE_REPO }]
+          : [],
+      };
+    }
+    return request<{ on: boolean; recent: AutoReportRecord[] }>("GET", "/api/github/auto-reports");
+  };
   /** Ce que disent la documentation et le code des dépôts sur une question (lecture seule). */
   const askRepos = async (question: string): Promise<Result<RepoAnswer>> => {
     if (!connectedRef.current) {
@@ -2558,6 +2575,7 @@ export function useTrame() {
     cancelGithubLogin,
     githubPublishPlan,
     askRepos,
+    autoReports,
     githubPublish,
     githubReportState,
     saveWatchlist,

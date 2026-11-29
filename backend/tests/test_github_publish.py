@@ -347,6 +347,18 @@ def test_plan_asks_the_brain_once_when_nothing_names_the_repo(monkeypatch):
     assert len(prompts) == 1
 
 
+def test_a_named_repo_is_sure_only_when_the_brain_agrees():
+    named = pub.RepoGuess("acme/portail", "dépôt « portail » nommé dans la réunion", confident=False)
+    sure = pub.confirm_guess(named, pub.RepoGuess("ACME/portail", "choisi", confident=True))
+    assert sure.repo == "acme/portail" and sure.confident and "confirmé" in sure.reason
+    # The brain hesitates or picks another repo: still to confirm.
+    assert not pub.confirm_guess(named, pub.RepoGuess("acme/portail", "choisi", confident=False)).confident
+    assert pub.confirm_guess(named, pub.RepoGuess("acme/interop", "choisi", confident=True)) is named
+    assert pub.confirm_guess(named, None) is named
+    # Nothing named: the brain's pick as it is.
+    assert pub.confirm_guess(None, None) is None
+
+
 def test_publish_remembers_the_meeting_series(monkeypatch):
     w = _watcher(monkeypatch, WRITE_ON)
     s = _session(meeting_id="19:meeting_abc@thread.v2#1700000000000")

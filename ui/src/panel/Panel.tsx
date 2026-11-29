@@ -43,7 +43,7 @@ import { mergeSettings, Result, Trame } from "@/api";
 import { HealthPane } from "@/components/HealthPane";
 import { autostartEnabled, isDesktop, notificationsEnabled, notify, setAutostart, setNotificationsEnabled } from "@/desktop";
 import { loadPrefs, savePrefs, type NotifyPrefs, type NotifyScope } from "@/lib/notifyPrefs";
-import { DraftItem, RepoAnswer, Settings, SettingsPatch, Surface, NotificationSound, Theme, WatchEntity } from "@/types";
+import { AutoReportRecord, DraftItem, RepoAnswer, Settings, SettingsPatch, Surface, NotificationSound, Theme, WatchEntity } from "@/types";
 
 
 type OpenBrief = (t: BriefTarget) => void;
@@ -546,10 +546,19 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
                         checked={github.write.draft}
                         onChange={(draft) => update("github", { github: { ...github, write: { ...github.write, draft } } })}
                       />
+                      <ToggleRow
+                        label="Compte-rendu automatique après chaque réunion"
+                        hint="Dès que la transcription d'une réunion où tu étais invité est disponible : compte-rendu avec le skill meeting-report, contrôle, puis PR brouillon dans le dépôt de la réunion quand il est sûr. Sinon, tout attend ton clic dans Réunions."
+                        checked={github.write.autoReport}
+                        onChange={(autoReport) => update("github", { github: { ...github, write: { ...github.write, autoReport } } })}
+                      />
+                      {github.write.autoReport && <AutoReportsList trame={trame} />}
                       <div className="px-4 py-2.5 text-xs text-muted-foreground">
-                        Jamais automatique : seulement sur ton clic, après confirmation. Branche + fichier + PR brouillon ;
-                        jamais de push sur la branche par défaut, jamais d'écrasement, jamais de fusion. Le jeton GitHub doit
-                        avoir l'accès « repo » (reconnecte-toi si besoin).
+                        {github.write.autoReport
+                          ? "Automatique seulement pour les réunions terminées après l'activation, en brouillon, une fois par réunion. "
+                          : "Jamais automatique : seulement sur ton clic, après confirmation. "}
+                        Branche + fichier + PR ; jamais de push sur la branche par défaut, jamais d'écrasement, jamais de
+                        fusion. Le jeton GitHub doit avoir l'accès « repo » (reconnecte-toi si besoin).
                       </div>
                     </motion.div>
                   )}
@@ -1093,6 +1102,60 @@ function BlockedWords({ words, onChange }: { words: string[]; onChange: (w: stri
 }
 
 /** Dépôts où Trame a le droit d'ouvrir une pull request (quand « tous les dépôts » est coupé). */
+const AUTO_STATUS: Record<string, string> = {
+  running: "en cours",
+  published: "PR brouillon ouverte",
+  confirm: "dépôt à confirmer",
+  repo: "dépôt à choisir",
+  review: "à relire",
+  stopped: "arrêté",
+  blocked: "bloqué",
+  already: "déjà publié",
+  error: "erreur",
+};
+
+/** Les dernières réunions traitées automatiquement, et où en est chacune. */
+function AutoReportsList({ trame }: { trame: Trame }) {
+  const [recent, setRecent] = useState<AutoReportRecord[] | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      void trame.autoReports().then((res) => {
+        if (alive && res.ok) setRecent(res.recent);
+      });
+    load();
+    const id = window.setInterval(load, 60_000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [trame]);
+  return (
+    <div className="flex flex-col gap-1.5 px-4 py-3 text-xs text-muted-foreground">
+      <span className="text-sm text-foreground">Dernières réunions traitées</span>
+      {recent === null ? null : recent.length === 0 ? (
+        <p>Aucune pour l'instant : Trame regarde les réunions terminées toutes les 15 minutes.</p>
+      ) : (
+        <ul className="flex flex-col gap-1">
+          {recent.map((r) => (
+            <li key={r.meetingId} className="flex items-baseline gap-2">
+              <span className="truncate text-foreground">{r.title}</span>
+              <span className="shrink-0">· {AUTO_STATUS[r.status] ?? r.status}</span>
+              {r.url ? (
+                <a href={r.url} target="_blank" rel="noreferrer" className="shrink-0 hover:text-foreground hover:underline">
+                  voir
+                </a>
+              ) : (
+                r.message && r.status !== "published" && <span className="truncate">— {r.message}</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 /** Pose une question aux dépôts, comme Trame le fait avant de répondre : on voit quels fichiers il lit. */
 function AskRepos({ trame }: { trame: Trame }) {
   const [question, setQuestion] = useState("");

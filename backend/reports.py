@@ -104,6 +104,8 @@ class Session:
     pending_prompt: str = ""
     started_at: str = field(default_factory=lambda: datetime.now().strftime("%H:%M:%S"))
     rev: int = 0
+    # Written without anyone to answer (automatic reports): the skill is told not to ask.
+    autonomous: bool = False
     _cancelled: bool = False
 
     def as_dict(self, prompts: bool = True) -> dict:
@@ -120,6 +122,11 @@ class Session:
         }
 
 
+AUTONOMOUS_RULE = ("Mode automatique : personne ne lira ni ne répondra à une question pendant la rédaction. "
+                   "Ne pose aucune question : rédige directement le compte-rendu complet entre <compte-rendu> et "
+                   "</compte-rendu>, avec ses décisions et ses actions, et marque « (à vérifier) » ce qui reste incertain.")
+
+
 def build_prompt(s: Session) -> str:
     """The whole prompt of the next turn, exactly as sent."""
     parts = [MARK, RULES.replace("{name}", s.skill.name),
@@ -131,6 +138,8 @@ def build_prompt(s: Session) -> str:
     for ref in s.refs:
         parts += [f"\n--- Début du fichier {ref.rel} du skill « {s.skill.name} » ---", ref.text.strip(),
                   f"--- Fin du fichier {ref.rel} ---"]
+    if s.autonomous:
+        parts.append("\n" + AUTONOMOUS_RULE)
     parts += [f"\nRéunion : {s.title}", f"Fichier : {s.vtt_path.name} ({s.cues} prise(s) de parole)",
               "", VTT_START, s.vtt.strip(), VTT_END]
     history = [t for t in s.turns if t.text or t.report or t.question]
@@ -214,7 +223,7 @@ class Reports:
             return s.as_dict(prompts=False) if s else None
 
     # --- acting ---
-    def start(self, skill: skillsmod.Skill, vtt_path: Path, title: str, meeting_id: str) -> dict:
+    def start(self, skill: skillsmod.Skill, vtt_path: Path, title: str, meeting_id: str, autonomous: bool = False) -> dict:
         try:
             body = skillsmod.read_file(skill)
         except (ValueError, OSError) as e:
@@ -236,7 +245,8 @@ class Reports:
         brain = self._brain()
         s = Session(id=f"cr{next(self._ids)}", title=title or vtt_path.stem, meeting_id=meeting_id, skill=skill,
                     body=body, vtt_path=vtt_path, vtt=vtt, cues=cues,
-                    provider=getattr(brain, "label", "") or "cerveau", model=getattr(brain, "model", "") or "")
+                    provider=getattr(brain, "label", "") or "cerveau", model=getattr(brain, "model", "") or "",
+                    autonomous=autonomous)
         with self._lock:
             self._sessions.insert(0, s)
             del self._sessions[MAX_SESSIONS:]
