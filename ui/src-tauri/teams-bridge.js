@@ -329,6 +329,11 @@
         return creds.get(String(rawUrl)) || null;
       }
     };
+    // Un bearer encore valide pour cette URL ? (aucune valeur rendue, un booléen)
+    const signable = (rawUrl) => {
+      const c = credsFor(rawUrl);
+      return Boolean(c && c.authorization && !expired(c));
+    };
     // Bearer d'audience api.spaces.skype.com : celui que Teams pose sur ses appels middletier
     // (`/api/mt/…`). C'est le jeton que `authsvc/v1.0/authz` échange contre le jeton du service
     // de chat. Rendu à `chatsvc` UNIQUEMENT (dans la page), jamais sérialisé vers le moteur.
@@ -576,7 +581,7 @@
       }
       return b;
     };
-    return { note, noteSocket, noteFrame, authNames, rememberCreds, credsFor, credsSource, mtBearer, whenMtBearer, mtState, mtStamp, wanted: () => wantedAt, mtBase, summary, safeProbe: () => probeUrl };
+    return { note, noteSocket, noteFrame, authNames, rememberCreds, credsFor, signable, credsSource, mtBearer, whenMtBearer, mtState, mtStamp, wanted: () => wantedAt, mtBase, summary, safeProbe: () => probeUrl };
   })();
 
   // --- Service de chat de Teams (chatsvc), appelé DANS la page --------------------------
@@ -3813,9 +3818,103 @@
     const from = new Date(Number(a[1]), Number(a[2]) - 1, Number(a[3]));
     const to = new Date(Number(b[1]), Number(b[2]) - 1, Number(b[3]) + 1);
     if (!(to > from) || to - from > 62 * 86400000) return { ok: false, error: "période trop longue" };
+    // Graph n'est signable que si Teams l'a appelé dans cette page avec un jeton encore valide :
+    // ce n'est pas le cas après un rechargement (Teams ne repasse plus par Graph depuis la
+    // fenêtre). Le middletier de Teams, lui, sert l'agenda avec le jeton middletier que la page
+    // tient toujours : c'est la voie de Teams lui-même, prise quand Graph n'est pas signable ou
+    // refuse.
+    const viaGraph = apiCapture.signable(GRAPH_CALENDAR) ? await graphCalendar(from, to) : null;
+    if (viaGraph && viaGraph.ok) return viaGraph;
+    const viaMt = await mtCalendar(from, to);
+    if (viaMt.ok) return viaMt;
+    return { ok: false, error: (viaGraph && viaGraph.error) || viaMt.error };
+  };
+  const GRAPH_CALENDAR = "https://graph.microsoft.com/v1.0/me/calendarView";
+  const oneLine = (v, n) => String(v == null ? "" : v).replace(/\s+/g, " ").trim().slice(0, n);
+  const calendarEvent = (e, more) => {
+    const join = String(more.join || "");
+    const link = meetingLinkOf(join);
+    return {
+      id: oneLine(e.id, 300),
+      subject: oneLine(e.subject, 200),
+      start: more.start,
+      end: more.end,
+      all_day: more.allDay === true,
+      start_day: more.allDay === true ? more.startDay : "",
+      end_day: more.allDay === true ? more.endDay : "",
+      show_as: oneLine(more.showAs, 20),
+      private: more.private === true,
+      cancelled: more.cancelled === true,
+      online: Boolean(join) || more.online === true,
+      join_url: join.slice(0, 2000),
+      thread: link.thread,
+      root: link.root,
+      organizer: oneLine(more.organizer, 120),
+      location: oneLine(more.location, 160),
+      recurring: more.recurring === true,
+      response: oneLine(more.response, 30),
+    };
+  };
+  // Agenda par le middletier de Teams (`beta/me/calendarEvents`, l'appel de Teams lui-même),
+  // signé avec le jeton middletier. Les champs sont ramenés au vocabulaire de Graph.
+  const MT_SHOW_AS = ["free", "tentative", "busy", "oof", "workingElsewhere"];
+  const mtCalendar = async (from, to) => {
+    const base = apiCapture.mtBase();
+    const bearer = apiCapture.mtBearer();
+    if (!base || !bearer) return { ok: false, error: "Teams n'a pas encore posé de jeton dans cette session : réessaie dans un instant" };
+    const url = `${base}beta/me/calendarEvents?StartDate=${encodeURIComponent(from.toISOString())}&EndDate=${encodeURIComponent(to.toISOString())}`;
+    let res, body;
+    try {
+      res = await fetch(url, { method: "GET", credentials: "omit", headers: { Authorization: bearer, Accept: "application/json" } });
+      body = res.ok ? JSON.parse(await res.text()) : null;
+    } catch (e) {
+      return { ok: false, error: `agenda illisible : ${String((e && e.message) || e)}` };
+    }
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    const list = Array.isArray(body) ? body : body && Array.isArray(body.value) ? body.value : null;
+    if (!list) return { ok: false, error: "agenda illisible" };
+    const at = (v) => {
+      const t = Date.parse(String(v || ""));
+      return Number.isFinite(t) ? `${new Date(t).toISOString().slice(0, 19)}Z` : "";
+    };
+    const localDay = (v) => {
+      const t = Date.parse(String(v || ""));
+      if (!Number.isFinite(t)) return "";
+      const d = new Date(t);
+      const z = (n) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+    };
+    const showAs = (v) => (typeof v === "number" ? MT_SHOW_AS[v] || "" : String(v || "").replace(/^./, (c) => c.toLowerCase()));
+    const events = [];
+    for (const e of list.slice(0, 500)) {
+      if (!e || typeof e !== "object") continue;
+      const start = at(e.startTime);
+      const end = at(e.endTime);
+      if (!start || !end) continue;
+      const kind = String(e.eventType || "").toLowerCase();
+      events.push(calendarEvent({ id: e.objectId || e.id, subject: e.subject }, {
+        start,
+        end,
+        allDay: e.isAllDayEvent === true,
+        startDay: localDay(e.startTime),
+        endDay: localDay(e.endTime),
+        showAs: showAs(e.showAs),
+        private: e.isPrivate === true || ["private", "personal", "confidential"].includes(String(e.sensitivity || "").toLowerCase()),
+        cancelled: e.isCancelled === true,
+        online: e.isOnlineMeeting === true,
+        join: e.skypeTeamsMeetingUrl || (e.onlineMeeting && (e.onlineMeeting.JoinUrl || e.onlineMeeting.joinUrl)) || "",
+        organizer: e.organizerName,
+        location: typeof e.location === "string" ? e.location : e.location && (e.location.displayName || e.location.DisplayName),
+        recurring: kind === "occurrence" || kind === "exception",
+        response: showAs(e.myResponseType),
+      }));
+    }
+    events.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+    return { ok: true, events };
+  };
+  const graphCalendar = async (from, to) => {
     const select = "subject,start,end,isAllDay,showAs,sensitivity,isCancelled,isOnlineMeeting,onlineMeeting,organizer,location,type,responseStatus";
-    let url = `https://graph.microsoft.com/v1.0/me/calendarView?startDateTime=${encodeURIComponent(from.toISOString())}&endDateTime=${encodeURIComponent(to.toISOString())}&$select=${select}&$top=100&$orderby=start/dateTime`;
-    const s = (v, n) => String(v == null ? "" : v).replace(/\s+/g, " ").trim().slice(0, n);
+    let url = `${GRAPH_CALENDAR}?startDateTime=${encodeURIComponent(from.toISOString())}&endDateTime=${encodeURIComponent(to.toISOString())}&$select=${select}&$top=100&$orderby=start/dateTime`;
     const utc = (x) => {
       const v = String((x && x.dateTime) || "").replace(/Z$/, "");
       return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v) ? `${v.slice(0, 19)}Z` : "";
@@ -3837,29 +3936,23 @@
         const startAt = utc(e.start);
         const endAt = utc(e.end);
         if (!startAt || !endAt) continue;
-        const join = String((e.onlineMeeting && e.onlineMeeting.joinUrl) || "");
-        const link = meetingLinkOf(join);
-        events.push({
-          id: s(e.id, 300),
-          subject: s(e.subject, 200),
+        // Sur la journée : la date affichée par Teams, sans fuseau (« 2026-11-25 »).
+        events.push(calendarEvent(e, {
           start: startAt,
           end: endAt,
-          // Sur la journée : la date affichée par Teams, sans fuseau (« 2026-11-25 »).
-          all_day: e.isAllDay === true,
-          start_day: e.isAllDay === true ? String((e.start && e.start.dateTime) || "").slice(0, 10) : "",
-          end_day: e.isAllDay === true ? String((e.end && e.end.dateTime) || "").slice(0, 10) : "",
-          show_as: s(e.showAs, 20),
+          allDay: e.isAllDay === true,
+          startDay: String((e.start && e.start.dateTime) || "").slice(0, 10),
+          endDay: String((e.end && e.end.dateTime) || "").slice(0, 10),
+          showAs: e.showAs,
           private: ["private", "personal", "confidential"].includes(String(e.sensitivity || "")),
           cancelled: e.isCancelled === true,
-          online: Boolean(join) || e.isOnlineMeeting === true,
-          join_url: join.slice(0, 2000),
-          thread: link.thread,
-          root: link.root,
-          organizer: s(e.organizer && e.organizer.emailAddress && e.organizer.emailAddress.name, 120),
-          location: s(e.location && e.location.displayName, 160),
+          online: e.isOnlineMeeting === true,
+          join: (e.onlineMeeting && e.onlineMeeting.joinUrl) || "",
+          organizer: e.organizer && e.organizer.emailAddress && e.organizer.emailAddress.name,
+          location: e.location && e.location.displayName,
           recurring: e.type === "occurrence" || e.type === "exception",
-          response: s(e.responseStatus && e.responseStatus.response, 30),
-        });
+          response: e.responseStatus && e.responseStatus.response,
+        }));
       }
       const next = String(r.json["@odata.nextLink"] || "");
       url = next.startsWith("https://graph.microsoft.com/") ? next : "";
