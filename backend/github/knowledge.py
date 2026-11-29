@@ -3,6 +3,7 @@ import base64
 import json
 import re
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Callable
 from urllib.parse import quote
@@ -30,7 +31,8 @@ CATALOG_TTL = 3600.0
 
 _DOC_EXT = (".md", ".mdx", ".rst", ".txt", ".adoc")
 _CODE_EXT = (".py", ".ts", ".tsx", ".js", ".vue", ".go", ".java", ".cs", ".sql", ".yml", ".yaml", ".json", ".sh")
-_NOISE = re.compile(r"(^|/)(changelog|node_modules|vendor|dist|build|archive|fixtures?|__snapshots__)(/|\.|$)|"
+_NOISE = re.compile(r"(^|/)(changelog|node_modules|vendor|dist|build|archive|fixtures?|__snapshots__|licen[cs]e|"
+                    r"requirements[\w.-]*\.txt|\.github)(/|\.|$)|"
                     r"(\.lock|\.min\.js|package-lock\.json)$", re.IGNORECASE)
 _TESTS = re.compile(r"(^|/)(tests?|__tests__|spec|e2e)(/|$)|\.(test|spec)\.", re.IGNORECASE)
 
@@ -172,10 +174,13 @@ def build_select_prompt(incoming: str, candidates: list[Source]) -> str:
     listing = "\n".join(f"{i}. {s.repo} — {s.path}" for i, s in enumerate(candidates, 1))
     return "\n".join([
         "Un collègue pose une question sur Microsoft Teams. Voici des fichiers des dépôts GitHub de "
-        "l'équipe : la documentation des dépôts concernés et les résultats d'une recherche de code.",
-        f"Choisis les {MAX_FILES} au plus dont le contenu répond le plus probablement à la question "
-        "(documentation de la procédure ou de l'écran concerné d'abord, puis le code qui l'implémente). "
-        "Écarte les comptes rendus, roadmaps, changelogs et fichiers sans rapport.",
+        "l'équipe : ceux dont le chemin parle du sujet (documentation et code), puis la documentation "
+        "générale des dépôts concernés.",
+        f"Choisis les {MAX_FILES} au plus dont le contenu répond le plus probablement à la question : "
+        "la documentation de la procédure ou de l'écran concerné ; pour une question sur le "
+        "fonctionnement d'un outil (comment il fait, où, quelle règle), le fichier de code qui "
+        "l'implémente, plutôt qu'un README ou un guide général. "
+        "Écarte les comptes rendus, roadmaps, changelogs, tests et fichiers sans rapport.",
         "",
         "Réponds UNIQUEMENT avec un objet JSON, sans texte autour, de la forme :",
         '{"files": [3, 1]}',
@@ -256,8 +261,14 @@ def search_code(queries: list[str], repos: list[str], all_repos: bool, deadline:
     return sorted(found.values(), key=lambda s: s.score, reverse=True)
 
 
-def doc_paths(repo: str) -> list[str]:
-    """Documentation files of a repo's default branch (one git tree call, cached an hour)."""
+MAX_TREE_FILES = 5000
+MAX_MATCHES_PER_REPO = 80
+MAX_UNMATCHED_DOCS = 40
+
+
+def repo_files(repo: str) -> list[str]:
+    """Documentation and code files of a repo's default branch, noise left out (one git
+    tree call, cached an hour)."""
     now = time.monotonic()
     hit = _tree_cache.get(repo.lower())
     if hit and now - hit[0] < CATALOG_TTL:
@@ -267,13 +278,129 @@ def doc_paths(repo: str) -> list[str]:
     if not isinstance(tree, list):
         return []
     paths = [str(t["path"]) for t in tree if isinstance(t, dict) and t.get("type") == "blob" and t.get("path")
-             and str(t["path"]).lower().endswith(_DOC_EXT) and not _NOISE.search(str(t["path"]))]
-    paths = sorted(paths, key=lambda p: -rank_path(p))[:MAX_DOCS_PER_REPO]
+             and str(t["path"]).lower().endswith(_DOC_EXT + _CODE_EXT) and not _NOISE.search(str(t["path"]))]
+    paths = paths[:MAX_TREE_FILES]
     _tree_cache[repo.lower()] = (now, paths)
     return paths
 
 
+def doc_paths(repo: str) -> list[str]:
+    """Documentation files of a repo, the most useful first."""
+    docs = [p for p in repo_files(repo) if p.lower().endswith(_DOC_EXT)]
+    return sorted(docs, key=lambda p: -rank_path(p))[:MAX_DOCS_PER_REPO]
+
+
+_STOP = frozenset("""
+avec dans pour comment quoi quel quelle quels quelles est sont faire fait une des les aux par sur sous plus
+moins tout tous toute toutes elle ils nous vous leur leurs cette ces son ses mon mes ton tes qui que dont
+pas peut peux doit lors entre chez the and for how what with from this that does into when where which
+""".split())
+
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii").lower()
+
+
+def words(*texts: str) -> list[str]:
+    """Search words of a question and the planner's queries: de-accented, 3 letters or more,
+    common words left out ; « compte-rendu » also gives « compte » and « rendu »."""
+    out: list[str] = []
+    for text in texts:
+        for raw in re.findall(r"[\w-]{3,}", _fold(text or "")):
+            for w in [raw, *raw.split("-")]:
+                if len(w) >= 3 and w not in _STOP and not w.isdigit() and w not in out:
+                    out.append(w)
+    return out
+
+
+def _path_tokens(path: str) -> list[str]:
+    spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", path)
+    return [t for t in re.split(r"[^a-z0-9]+", _fold(spaced)) if len(t) >= 3]
+
+
+def path_score(path: str, terms: list[str]) -> float:
+    """How well a file's path names the subject: each search word found as a path word
+    (or sharing its first 5 letters: publie / publish) counts, the file name more."""
+    tokens = _path_tokens(path)
+    if not tokens or not terms:
+        return 0.0
+    name = set(_path_tokens(path.rsplit("/", 1)[-1]))
+    score = 0.0
+    for term in terms:
+        best = 0.0
+        for tok in tokens:
+            if tok == term:
+                hit = 1.0
+            elif len(term) >= 5 and len(tok) >= 5 and tok[:5] == term[:5]:
+                hit = 0.7
+            else:
+                continue
+            best = max(best, hit * (1.5 if tok in name else 1.0))
+        score += best
+    return score
+
+
+FOLLOW_FILES = 3
+MAX_REFERENCED = 20
+_GENERIC_STEMS = frozenset("index main utils util types type test tests init setup config readme app api lib "
+                           "common helpers helper base core models model constants".split())
+
+
+def referenced(text: str, files: list[str], skip: set[str]) -> list[str]:
+    """Files of the repo a file names (imports, `from watcher import …`, `./safety`): the
+    module a test exercises or a screen calls often holds the answer under a plain name."""
+    by_stem: dict[str, list[str]] = {}
+    for p in files:
+        stem = p.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        if len(stem) >= 4 and stem.lower() not in _GENERIC_STEMS and not _TESTS.search(p):
+            by_stem.setdefault(stem, []).append(p)
+    found = set(re.findall(r"[A-Za-z_][\w-]{3,}", text or ""))
+    out: list[str] = []
+    for stem, paths in by_stem.items():
+        # A stem shared by many files (`Panel`, `client`) says nothing about which one.
+        if stem in found and len(paths) <= 2:
+            out += [p for p in paths if p not in skip and p not in out]
+    return sorted(out, key=lambda p: -rank_path(p))[:MAX_REFERENCED]
+
+
+def tree_candidates(repo: str, terms: list[str], seen: set[tuple[str, str]]) -> list[Source]:
+    """Files of a chosen repo worth showing to the brain: those whose path names the
+    subject (code included: GitHub code search misses unindexed repos), then the main
+    documentation."""
+    files = [p for p in repo_files(repo) if (repo.lower(), p) not in seen]
+    scored = sorted(((path_score(p, terms) * rank_path(p), p) for p in files), key=lambda x: -x[0])
+    matched = [Source(repo=repo, path=p, score=s) for s, p in scored if s > 0][:MAX_MATCHES_PER_REPO]
+    taken = {s.path for s in matched}
+    # Follow what the best-named files point to (one read each, kept for later).
+    follow: list[str] = []
+    for src in matched[:FOLLOW_FILES]:
+        follow += [p for p in referenced(fetch_file(repo, src.path), files, taken | set(follow)) if p not in follow]
+    linked = [Source(repo=repo, path=p) for p in follow[:MAX_REFERENCED]]
+    matched = matched[:FOLLOW_FILES] + linked + matched[FOLLOW_FILES:]
+    taken |= set(follow)
+    docs = [Source(repo=repo, path=p) for p in sorted((p for p in files if p.lower().endswith(_DOC_EXT)),
+                                                       key=lambda p: -rank_path(p)) if p not in taken]
+    return matched + docs[:MAX_UNMATCHED_DOCS]
+
+
+_file_cache: dict[tuple[str, str], tuple[float, str]] = {}
+FILE_TTL = 600.0
+
+
 def fetch_file(repo: str, path: str) -> str:
+    """A file's text (cached 10 min: a file followed for its references is often read next)."""
+    key, now = (repo.lower(), path), time.monotonic()
+    hit = _file_cache.get(key)
+    if hit and now - hit[0] < FILE_TTL:
+        return hit[1]
+    text = _fetch_file(repo, path)
+    if len(_file_cache) >= 200:
+        _file_cache.pop(next(iter(_file_cache)))
+    _file_cache[key] = (now, text)
+    return text
+
+
+def _fetch_file(repo: str, path: str) -> str:
     data = gh._json(gh._gh(["api", f"repos/{repo}/contents/{quote(path)}"], timeout=CALL_TIMEOUT))
     if not isinstance(data, dict) or data.get("encoding") != "base64":
         return ""
@@ -353,8 +480,9 @@ def gather(complete: Callable[[str, float], str], incoming: str, thread_summary:
     # Code search inside the chosen repos; across everything when none was chosen.
     hits = search_code(plan.queries, plan.repos or repos, not plan.repos and all_repos, deadline)
     seen = {(h.repo.lower(), h.path) for h in hits}
-    docs = [Source(repo=r, path=p) for r in plan.repos for p in doc_paths(r) if (r.lower(), p) not in seen]
-    candidates = (hits + docs)[:MAX_CANDIDATES]
+    terms = words(incoming, *plan.queries)
+    tree = [src for r in plan.repos for src in tree_candidates(r, terms, seen)]
+    candidates = (hits + tree)[:MAX_CANDIDATES]
     if not candidates:
         return ""
     # Paths say a lot (`docs/guides/reset-password.fr.md`): the brain picks among

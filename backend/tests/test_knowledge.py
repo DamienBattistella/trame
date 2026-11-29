@@ -55,6 +55,7 @@ class RepoGh:
 def _fresh_caches(monkeypatch):
     monkeypatch.setattr(kn, "_catalog_cache", {})
     monkeypatch.setattr(kn, "_tree_cache", {})
+    monkeypatch.setattr(kn, "_file_cache", {})
 
 
 def brain(plan: dict, files=None, prompts=None):
@@ -276,3 +277,52 @@ def test_knowledge_switch_off_skips_replies(monkeypatch):
                                    "knowledge": False})
     monkeypatch.setattr(kn, "gather", lambda *a: pytest.fail("no search when knowledge is off"))
     assert w._knowledge("Comment faire ?", "") == ""
+
+
+# --- choix des fichiers sans recherche de code (dépôts non indexés par GitHub) ------------
+
+def test_words_fold_accents_split_compounds_and_drop_common_words():
+    assert kn.words("Comment publie-t-on un compte-rendu ?", "report publish") == \
+        ["publie-t-on", "publie", "compte-rendu", "compte", "rendu", "report", "publish"]
+    assert kn.words("Où sont les réglages ?") == ["reglages"]
+
+
+def test_path_score_matches_path_words_and_shared_stems():
+    terms = kn.words("publie un compte-rendu", "publish")
+    assert kn.path_score("backend/github/publish.py", terms) > kn.path_score("backend/github/auth.py", terms) == 0
+    # « publie » / « publish » : mêmes 5 premières lettres.
+    assert kn.path_score("src/Publication.ts", ["publie"]) > 0
+    # Le nom du fichier compte plus que le dossier ; camelCase découpé.
+    assert kn.path_score("src/reportDialog.tsx", ["report"]) > kn.path_score("report/x.tsx", ["report"])
+    assert kn.path_score("a.py", []) == 0
+
+
+def test_referenced_follows_imports_to_plainly_named_modules():
+    files = ["backend/watcher.py", "backend/safety.py", "backend/index.py", "ui/a/Panel.tsx", "ui/b/Panel.tsx",
+             "ui/c/Panel.tsx", "backend/tests/test_guards.py"]
+    text = "from watcher import Watcher\nimport safety\nfrom index import x\nPanel"
+    assert kn.referenced(text, files, set()) == ["backend/watcher.py", "backend/safety.py"]
+    assert kn.referenced(text, files, {"backend/safety.py"}) == ["backend/watcher.py"]
+    assert kn.referenced("", files, set()) == []
+
+
+def test_gather_finds_code_by_path_and_its_imports_when_code_search_is_empty(monkeypatch):
+    stub = RepoGh(tree={"acme/serveur": ["README.md", "requirements.txt", "LICENSE.md", "src/watcher.py", "src/safety.py",
+                                         "src/github/publish.py", "tests/test_auto_guards.py", "src/other.py"]},
+                  files={"tests/test_auto_guards.py": "from watcher import Watcher\nfrom safety import guard\n",
+                         "src/safety.py": "def guard(): ...\n", "src/watcher.py": "class Watcher: ...\n"})
+    monkeypatch.setattr(gh, "_gh", stub)
+    prompts: list[str] = []
+    out = kn.gather(brain({"repos": ["acme/serveur"], "queries": ["auto guards"]}, [2], prompts),
+                    "Comment marchent les garde-fous du mode auto ?", "", [], True)
+    listing = prompts[1]
+    # Le test trouvé par son nom, puis les modules qu'il importe, puis la documentation.
+    assert "1. acme/serveur — tests/test_auto_guards.py" in listing
+    assert "acme/serveur — src/watcher.py" in listing and "acme/serveur — src/safety.py" in listing
+    assert "README.md" in listing and "src/other.py" not in listing
+    # Le bruit n'est jamais proposé.
+    assert "requirements.txt" not in listing and "LICENSE" not in listing
+    assert kn.sources_of(out)
+    # Un fichier lu pour suivre ses imports n'est pas relu ensuite.
+    reads = [c for c in stub.calls if c[0] == "api" and "/contents/" in c[1]]
+    assert len(reads) == len({c[1] for c in reads})
