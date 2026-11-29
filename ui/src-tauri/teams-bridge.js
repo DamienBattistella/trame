@@ -3200,9 +3200,12 @@
     // Brouillons : Teams ne les garde sur le serveur que si l'organisation active les brouillons
     // itinérants (roamDraftToServerUIConfig) ; il les lit alors à /v1/users/ME/drafts. Ici 404 :
     // désactivés (la conversation 48:drafts répond 400). La sonde dira s'ils s'activent.
-    const path = what === "drafts" ? "/v1/users/ME/drafts" : what === "properties" ? "/v1/users/ME/properties" : "";
+    // Conversations système de Teams relevées dans son code : messages enregistrés, rappels.
+    const SYSTEM = { starred: "48%3Astarred", reminders: "48%3Areminders" };
+    const path = what === "drafts" ? "/v1/users/ME/drafts" : what === "properties" ? "/v1/users/ME/properties"
+      : SYSTEM[what] ? `/v1/users/ME/conversations/${SYSTEM[what]}/messages` : "";
     if (!path) return { ok: false, error: "sonde inconnue" };
-    const r = await chatsvc.get({ path, query: what === "drafts" ? { view: "msnp24Equivalent", pageSize: 50 } : {} });
+    const r = await chatsvc.get({ path, query: what === "drafts" || SYSTEM[what] ? { view: "msnp24Equivalent", pageSize: 50 } : {} });
     if (!r.ok) return { ok: false, status: r.status || 0, error: r.error, ...(what === "drafts" ? { flags: await draftFlags() } : {}) };
     const keyOf = (k) => (/^(19:|8:|28:|48:)|@/.test(k) || /^[0-9a-f-]{20,}$/i.test(k) ? "<id>" : /^[A-Za-z][A-Za-z0-9_.:-]{0,60}$/.test(k) ? k : "<clé>");
     const shape = (v, depth) => {
