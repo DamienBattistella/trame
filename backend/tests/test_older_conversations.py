@@ -2,6 +2,7 @@
 pas, parcourues à la demande, et ouvertes dans la liste seulement sur un clic."""
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -177,3 +178,18 @@ def test_channels_are_offered_as_team_and_channel():
     opened = d.open_older("19:chan@thread.tacv2")
     assert opened.surface == Surface.channel and d._chat.mapped["19:chan@thread.tacv2"] == "19:chan@thread.tacv2"
     assert d._tid_of("19:chan@thread.tacv2") == "19:chan@thread.tacv2"
+
+
+def test_opened_conversations_survive_a_restart(make_client, fresh_home):
+    from models import Surface, WatchEntity
+    CHAN = "19:chan@thread.tacv2"
+
+    client, watcher, driver = make_client()
+    driver.open_older = lambda tid: WatchEntity(thread_id=tid, display_name="Interop H10 › Recette", surface=Surface.channel)
+    watcher.open_older(CHAN)
+    saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
+    assert CHAN in saved["opened"]
+    # Redémarrage : une nouvelle instance relit la liste ; la page ne montre pas le canal.
+    _c2, w2, _d2 = make_client()
+    kept = w2._merge([e for e in w2.state.watchlist if e.thread_id != CHAN] or [WatchEntity(thread_id="title-19:x@thread.v2", display_name="X", surface=Surface.group)])
+    assert any(w.thread_id == CHAN and w.surface == Surface.channel for w in kept)
