@@ -70,8 +70,10 @@ def test_edited_drafts_teach_the_learned_section(make_client):
         draft = w.state.drafts[0]
         client.post(f"/api/drafts/{draft.id}/dismiss") if i == 2 else \
             client.post(f"/api/drafts/{draft.id}/send", json={"text": "Je regarde."})
-    for _ in range(50):
-        if any(v["source"] == "appris" for v in client.get("/api/soul/details").json()["history"]):
+    # Attendre la fin de la leçon (version écrite, puis copie de secours, journal et état).
+    for _ in range(100):
+        got = client.get("/api/soul/details").json()
+        if any(v["source"] == "appris" for v in got["history"]) and not got["learning"]["running"]:
             break
         time.sleep(0.05)
     details = client.get("/api/soul/details").json()
@@ -211,8 +213,9 @@ def test_overdue_exchanges_are_learned_without_a_new_one(make_client):
     lines = [json.loads(x) for x in persona._signals_path().read_text(encoding="utf-8").splitlines()]
     persona._signals_path().write_text("".join(json.dumps({**x, "at": old}) + "\n" for x in lines), encoding="utf-8")
     assert w._learn_if_due()
-    for _ in range(50):
-        if client.get("/api/soul/details").json()["journal"]:
+    for _ in range(100):
+        got = client.get("/api/soul/details").json()
+        if got["journal"] and not got["learning"]["running"]:
             break
         time.sleep(0.05)
     assert client.get("/api/soul/details").json()["journal"][0]["kind"] == "leçon"
