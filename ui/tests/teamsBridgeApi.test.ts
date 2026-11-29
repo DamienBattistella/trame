@@ -2287,7 +2287,7 @@ test("calendarevents : l'agenda de la période, signé avec le jeton Graph de Te
 
 // Agenda tel que le middletier de Teams le rend (beta/me/calendarEvents).
 const MT_AGENDA = (meet: string) => [
-  { objectId: "m1", subject: "Weekly Hexaflux", startTime: "2026-11-25T08:45:00Z", endTime: "2026-11-25T09:15:00Z",
+  { objectId: "m1", subject: "Point hebdo", startTime: "2026-11-25T08:45:00Z", endTime: "2026-11-25T09:15:00Z",
     isOnlineMeeting: true, skypeTeamsMeetingUrl: `https://teams.microsoft.com/l/meetup-join/${encodeURIComponent(meet)}/0?context=%7b%7d`,
     organizerName: "Ana Martin", organizerAddress: "ana@x.test", showAs: "Busy", eventType: "Occurrence", myResponseType: "Accepted", location: "Salle 3" },
   { objectId: "m2", subject: "Congés", startTime: "2026-11-24T23:00:00Z", endTime: "2026-11-25T23:00:00Z", isAllDayEvent: true, showAs: 3, isPrivate: true },
