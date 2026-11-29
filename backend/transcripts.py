@@ -320,9 +320,8 @@ def check_vtt_file(raw: str) -> Path:
     return path
 
 
-def default_dir() -> Path:
-    """Documents\\Trame\\Transcriptions (le dossier Documents réel, même redirigé vers OneDrive)."""
-    docs: Optional[Path] = None
+def documents_dir() -> Path:
+    """Le dossier Documents réel de l'utilisateur, même redirigé vers OneDrive."""
     if os.name == "nt":
         try:
             import ctypes
@@ -331,10 +330,15 @@ def default_dir() -> Path:
             buf = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
             # CSIDL_PERSONAL = 5 : le dossier Documents tel que Windows le résout.
             if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0 and buf.value:
-                docs = Path(buf.value)
+                return Path(buf.value)
         except Exception:
-            docs = None
-    return (docs or Path.home() / "Documents") / "Trame" / "Transcriptions"
+            pass
+    return Path.home() / "Documents"
+
+
+def default_dir() -> Path:
+    """Documents\\Trame\\Transcriptions."""
+    return documents_dir() / "Trame" / "Transcriptions"
 
 
 def _memo(home: Path) -> Path:

@@ -348,6 +348,11 @@ class SoulLearningBody(BaseModel):
     every: Optional[int] = None
 
 
+class SoulBackupBody(BaseModel):
+    enabled: Optional[bool] = None
+    dir: Optional[str] = None
+
+
 class SoulBody(BaseModel):
     filename: str
     content: str
@@ -912,6 +917,11 @@ def create_app(
     @app.post("/api/soul/learning")
     def soul_learning(body: SoulLearningBody):
         watcher.set_soul_learning(body.enabled, body.every)
+        return {"ok": True, **watcher.soul_details()}
+
+    @app.post("/api/soul/backup")
+    def soul_backup(body: SoulBackupBody):
+        watcher.set_soul_backup(body.enabled, body.dir)
         return {"ok": True, **watcher.soul_details()}
 
     @app.post("/api/soul/signals/forget")

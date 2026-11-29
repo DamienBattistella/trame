@@ -426,7 +426,7 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
       wide: true,
       label: "Persona",
       icon: Fingerprint,
-      desc: "Ton SOUL.md : ce que Trame en lit, l'éditer, ses versions, et ce qu'il apprend de tes réponses.",
+      desc: "Ton SOUL.md : ce que Trame en lit, ce qu'il apprend tout seul de tes réponses, et l'historique de tout ce qui change.",
       body: <SoulSettings trame={trame} />,
     },
     {

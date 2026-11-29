@@ -91,6 +91,11 @@ def fresh_home(monkeypatch):
     shutil.rmtree(home / "soul_history", ignore_errors=True)
     (home / "soul_signals.jsonl").unlink(missing_ok=True)
     (home / "soul_learning.json").unlink(missing_ok=True)
+    (home / "soul_journal.jsonl").unlink(missing_ok=True)
+    # La copie de secours du persona, jamais dans les vrais Documents.
+    shutil.rmtree(home / "persona-backup", ignore_errors=True)
+    import persona as personamod
+    monkeypatch.setattr(personamod, "default_backup_dir", lambda: home / "persona-backup")
     monkeypatch.setattr(gh, "_gh", lambda args, timeout=20: "")
     monkeypatch.setattr(gh, "_run", _no_process)
     gh._sso_blocked.clear()

@@ -1648,6 +1648,7 @@ export function useTrame() {
   const learnSoul = () => soulCall("POST", "/api/soul/learn");
   const setSoulLearning = (patch: { enabled?: boolean; every?: number }) => soulCall("POST", "/api/soul/learning", patch);
   const forgetSoulSignals = () => soulCall("POST", "/api/soul/signals/forget");
+  const setSoulBackup = (patch: { enabled?: boolean; dir?: string }) => soulCall("POST", "/api/soul/backup", patch);
   const getSoulVersion = async (id: string): Promise<Result<{ content: string }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
@@ -2662,6 +2663,7 @@ export function useTrame() {
     learnSoul,
     setSoulLearning,
     forgetSoulSignals,
+    setSoulBackup,
     getPeople,
     listPeople,
     searchPeople,
