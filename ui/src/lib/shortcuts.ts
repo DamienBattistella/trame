@@ -20,6 +20,40 @@ export const isSwitcherKey = (e: KeyboardEvent) =>
 export const isFavoriteKey = (e: KeyboardEvent) =>
   e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "f" || e.key === "F" || e.code === "KeyF");
 
+/**
+ * Lettre d'un raccourci Alt+lettre (sans Ctrl, Maj ni Cmd), en minuscule ; null sinon.
+ * La lettre tapée compte, pas la position : en AZERTY, Alt+A est bien la touche A. Sur macOS,
+ * Option change le caractère : on retombe alors sur le code de la touche.
+ */
+export function altLetter(e: KeyboardEvent): string | null {
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return null;
+  if (/^[a-z]$/i.test(e.key)) return e.key.toLowerCase();
+  const m = /^Key([A-Z])$/.exec(e.code);
+  return m ? m[1].toLowerCase() : null;
+}
+
+/** Ctrl (ou Cmd) + une lettre, sans autre modificateur. */
+const ctrlLetter = (e: KeyboardEvent, letter: string) =>
+  (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === letter;
+
+/** Ctrl+N : nouvelle conversation. */
+export const isNewConversationKey = (e: KeyboardEvent) => ctrlLetter(e, "n");
+
+/** Ctrl+F : rechercher dans les discussions (un éditeur qui a son propre Ctrl+F le garde). */
+export const isSearchKey = (e: KeyboardEvent) => ctrlLetter(e, "f");
+
+/** Alt+lettre sur la conversation visée (celle qui a le focus dans la liste, sinon l'ouverte). */
+export const CONVERSATION_KEYS = { f: "favorite", s: "follow", m: "read", a: "archive" } as const;
+export type ConversationAction = (typeof CONVERSATION_KEYS)[keyof typeof CONVERSATION_KEYS];
+export function conversationActionFromKey(e: KeyboardEvent): ConversationAction | null {
+  const l = altLetter(e);
+  return l && l in CONVERSATION_KEYS ? CONVERSATION_KEYS[l as keyof typeof CONVERSATION_KEYS] : null;
+}
+
+/** Ouvre l'aide des raccourcis depuis ailleurs que le clavier (la palette, par exemple). */
+export const SHORTCUTS_HELP_EVENT = "trame:shortcuts-help";
+export const openShortcutsHelp = () => window.dispatchEvent(new Event(SHORTCUTS_HELP_EVENT));
+
 /** Ctrl+/ (pavé numérique ou Maj+: en AZERTY), ou ? hors d'un champ : l'aide des raccourcis. */
 export const isHelpKey = (e: KeyboardEvent) =>
   ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "/" || e.code === "Slash" || e.code === "NumpadDivide")) ||
@@ -57,7 +91,9 @@ export const SHORTCUTS: ShortcutGroup[] = [
     items: [
       { keys: [["Ctrl", "1"], ["Ctrl", "2"], ["Ctrl", "3"], ["Ctrl", "4"]], label: "Discussions, Réunions, Calendrier, Journal" },
       { keys: [["Ctrl", ","]], label: "Réglages" },
-      { keys: [["Ctrl", "K"]], label: "Aller à une conversation" },
+      { keys: [["Ctrl", "K"]], label: "Palette : aller à une conversation, ou « > » pour les commandes" },
+      { keys: [["Ctrl", "F"]], label: "Rechercher une discussion ou un message" },
+      { keys: [["Ctrl", "N"]], label: "Nouvelle conversation" },
       { keys: [["Alt", "↓"], ["Alt", "↑"]], label: "Conversation non lue ou à relire suivante / précédente" },
       { keys: [["Alt", "Maj", "↓"], ["Alt", "Maj", "↑"]], label: "Conversation suivante / précédente dans la liste" },
       { keys: [["↓"], ["↑"]], label: "Parcourir la liste (une fois dedans)" },
@@ -65,9 +101,12 @@ export const SHORTCUTS: ShortcutGroup[] = [
     ],
   },
   {
-    title: "Favoris",
+    title: "Conversation",
     items: [
       { keys: [["Alt", "F"]], label: "Épingler ou retirer la conversation des favoris" },
+      { keys: [["Alt", "S"]], label: "Suivre ou ne plus suivre la conversation" },
+      { keys: [["Alt", "M"]], label: "Marquer la conversation comme lue" },
+      { keys: [["Alt", "A"]], label: "Archiver ou désarchiver la conversation" },
       { keys: [["Ctrl", "Maj", "↑"], ["Ctrl", "Maj", "↓"]], label: "Monter / descendre le favori (dans la liste)" },
       { keys: [["Maj", "F10"]], label: "Menu de la conversation : favoris, suivre, marquer comme lu, archiver" },
     ],
@@ -87,6 +126,8 @@ export const SHORTCUTS: ShortcutGroup[] = [
     title: "Général",
     items: [
       { keys: [["Ctrl", "/"], ["?"]], label: "Afficher cette aide" },
+      { keys: [["Alt", "R"]], label: "Rattraper les non-lus" },
+      { keys: [["Alt", "P"]], label: "Mettre l'agent en pause / le reprendre" },
       { keys: [["Alt", "D"]], label: "Thème clair / sombre" },
     ],
   },
