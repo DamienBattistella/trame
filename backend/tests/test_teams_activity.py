@@ -246,3 +246,30 @@ def test_conversation_names_use_member_names_and_the_page():
     page._names = {"name:Marc Petit": "Marc Petit"}
     assert d._conversation_name("19:untitled@thread.v2", "19:untitled@thread.v2") == "Ana Martin, Marc Petit"
     assert d._conversation_name("19:p_q@unq.gbl.spaces", "name:Marc Petit") == "Marc Petit"
+
+
+# --- Sourdine dans Teams (« alerts ») ------------------------------------------------
+def test_mute_goes_through_the_service_and_shows_in_the_list(make_client):
+    rows = [{**row("19:recent@thread.v2", "group", NOW, topic="Équipe Interop"), "muted": True},
+            row("19:p_q@unq.gbl.spaces", "dm", NOW, name="Marc Petit")]
+    gestures = []
+
+    class Page(ActivityPage):
+        @staticmethod
+        def chat_id(t):
+            return t[len("title-"):] if t.startswith("title-") else None
+
+        def chat_gesture(self, kind, thread_id, **args):
+            gestures.append((kind, thread_id, args))
+            return {"ok": True}
+    d = WebApiDriver(Page([SHOWN], rows))
+    listed = {e.thread_id: e.muted for e in d.list_conversations()}
+    assert listed["title-19:recent@thread.v2"] is True and listed["name:Ana Martin"] is False
+    client, watcher, _ = make_client()
+    watcher.driver = d
+    watcher.state.watchlist = d.list_conversations()
+    r = client.post("/api/mute/" + "title-19:recent@thread.v2", json={"muted": False}).json()
+    assert r == {"ok": True, "muted": False}
+    assert gestures == [("mute", "title-19:recent@thread.v2", {"muted": False})]
+    assert d.routes()["mute"]["via"] == "api"
+    assert d.list_conversations()[[e.thread_id for e in d.list_conversations()].index("title-19:recent@thread.v2")].muted is False

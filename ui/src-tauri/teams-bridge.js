@@ -743,6 +743,8 @@
       send: (c) => ["POST", `/v1/users/ME/conversations/${encodeURIComponent(c)}/messages`, ""],
       // Masquer / réafficher une conversation dans la liste de Teams (propriété « hidden »).
       hide: (c) => ["PUT", `/v1/users/ME/conversations/${encodeURIComponent(c)}/properties`, "?name=unpinnedTime"],
+      // Notifications coupées / rétablies (propriété « alerts » : "false" coupe, comme Teams).
+      mute: (c) => ["PUT", `/v1/users/ME/conversations/${encodeURIComponent(c)}/properties`, "?name=alerts"],
       // Création d'un tête-à-tête (c : son id calculé, jamais mis dans le chemin).
       thread: () => ["POST", "/v1/threads", ""],
     };
@@ -2679,6 +2681,7 @@
         team: String(tp.spaceThreadTopic || "").trim(),
         hidden: String(tp.hidden || props.hidden || "") === "true",
         empty: String(props.isemptyconversation || "").toLowerCase() === "true",
+        muted: String(props.alerts || "") === "false",
         other: otherOf(String(c.id || ""), me),
         horizon: Number(String(props.consumptionhorizon || "").split(";")[0]) || 0,
         last: last.id
@@ -3071,7 +3074,25 @@
       });
       return ok ? { ok: true } : uncertain(`${want === "true" ? "masquage" : "réaffichage"} non confirmé par le service de chat`);
     };
-    const run = { markread, react, delete: remove, send, edit, hide };
+    // Couper (ou rétablir) les notifications de la conversation, comme son menu « Désactiver
+    // les notifications » : Teams (setChatConversationMuteStatus) écrit la propriété de
+    // conversation « alerts » = "false" pour couper, "true" pour rétablir (relevé dans son code).
+    const isMuted = (json) => String(((json && json.properties) || {}).alerts || "") === "false";
+    const mute = async ({ thread, muted }) => {
+      const want = muted !== false;
+      const r = await getConv(thread);
+      if (!r.ok || !r.json) return notSent(r.error || "conversation introuvable sur le service de chat");
+      if (isMuted(r.json) === want) return { ok: true, already: true };
+      const w = await chatsvc.write("mute", thread, null, { alerts: want ? "false" : "true" });
+      if (!w.sent) return notSent(w.error);
+      if (!w.ok && !w.unknown) return { ok: false, attempted: true, error: `${want ? "sourdine" : "réactivation"} refusée (HTTP ${w.status})` };
+      const ok = await proven(async () => {
+        const v = await getConv(thread);
+        return v.ok && isMuted(v.json) === want;
+      });
+      return ok ? { ok: true } : uncertain(`${want ? "sourdine" : "réactivation"} non confirmée par le service de chat`);
+    };
+    const run = { markread, react, delete: remove, send, edit, hide, mute };
     return async (args) => {
       const kind = String((args && args.kind) || "");
       if (!run[kind]) return notSent("geste inconnu");

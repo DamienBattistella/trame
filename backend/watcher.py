@@ -2646,6 +2646,23 @@ class Watcher:
     # --- archivage ---
     ARCHIVE_EVERY = 600.0
 
+    def set_muted(self, thread_id: str, muted: bool) -> bool:
+        """Coupe (ou rétablit) les notifications de la conversation dans Teams (« Désactiver les
+        notifications »), par le service de chat, prouvé par relecture."""
+        with self._lock:
+            entity = self._entity(thread_id)
+        setter = getattr(self.driver, "set_muted", None)
+        if setter is None or not getattr(self.driver, "can_mute_chat", False):
+            raise ActionError(409, "Le pilote Teams actuel ne sait pas couper les notifications.")
+        try:
+            setter(thread_id, muted)
+        except Exception as e:
+            raise ActionError(502, f"Teams : notifications non {'coupées' if muted else 'rétablies'} ({e})")
+        with self._lock:
+            entity.muted = bool(muted)
+        self.log("info", f"Notifications Teams {'coupées' if muted else 'rétablies'} : {entity.display_name}")
+        return entity.muted
+
     def set_archived(self, thread_id: str, archived: bool) -> dict:
         """Archiver (ou désarchiver) à la main. Rien n'est supprimé ; dans Teams, la
         conversation n'est masquée que si l'option est active et le service de chat joignable."""
@@ -2836,7 +2853,7 @@ class Watcher:
     def _persist_watchlist(self) -> None:
         with self._lock:
             cfg = dict(self.cfg)
-            cfg["watchlist"] = [json.loads(w.model_dump_json(exclude={"rank", "last_activity", "unread", "is_self", "own_preview", "presence"}))
+            cfg["watchlist"] = [json.loads(w.model_dump_json(exclude={"rank", "last_activity", "unread", "is_self", "own_preview", "presence", "muted"}))
                                 for w in self.state.watchlist]
             listed = {w.thread_id for w in self.state.watchlist}
             cfg["opened"] = sorted(t for t in self._started if t in listed)[:500]

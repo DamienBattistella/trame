@@ -176,14 +176,14 @@ class _ChatState:
 # Actions suivies, dans l'ordre d'affichage. Libellés côté UI (ApiTeamsWebSettings).
 ACTIONS = ("list", "read", "watch", "unread", "presence", "my_status", "search_people",
            "search_messages", "mark_read", "react", "delete", "edit", "set_status", "set_note",
-           "send", "start_chat", "hide", "meetings", "transcript", "activity", "preferences", "pin", "saved")
+           "send", "start_chat", "hide", "meetings", "transcript", "activity", "preferences", "pin", "saved", "mute")
 
 
 class WebApiDriver:
     # Actions déjà câblées sur le service de chat (les autres restent sur la page).
     API_ACTIONS = frozenset({"read", "watch", "unread", "mark_read", "react", "delete", "edit", "send",
                              "presence", "my_status", "set_status", "set_note", "search_people", "start_chat",
-                             "search_messages", "hide", "meetings", "activity", "preferences", "pin", "saved"})
+                             "search_messages", "hide", "meetings", "activity", "preferences", "pin", "saved", "mute"})
     # Présence des tête-à-tête : relue sur le service au plus toutes les PRESENCE_EVERY secondes.
     PRESENCE_EVERY = 60.0
     # Note de statut sans échéance : « jamais ». Teams écrit minuit le 31/12/9999 en heure locale
@@ -608,7 +608,15 @@ class WebApiDriver:
         page = self._inner.list_all_conversations()
         if not self._chat.ok:
             self._refresh_chat()
-        return page + self._service_entities(page, len(page))
+        return self._with_muted(page + self._service_entities(page, len(page)))
+
+    def _with_muted(self, entities: list[WatchEntity]) -> list[WatchEntity]:
+        """Sourdine de Teams sur chaque conversation reliée au service (lue dans la liste)."""
+        st = self._chat
+        for e in entities:
+            if isinstance(e, WatchEntity):
+                e.muted = bool(self._row_of(e.thread_id).get("muted"))
+        return entities
 
     def list_conversations(self, deep: bool = False) -> list[WatchEntity]:
         page = self._inner.list_conversations(deep)
@@ -617,7 +625,7 @@ class WebApiDriver:
         extra = self._service_entities(page, len(page))
         if extra:
             self._route("list", "api", f"{len(extra)} conversation(s) ajoutée(s) depuis le service de chat")
-        return page + extra
+        return self._with_muted(page + extra)
 
     def watch_tick(self, on_message: Callable[[IncomingMessage], None]) -> None:
         """Un coup d'œil : la liste de la page (noms, ordre, présence), complétée par le service de
@@ -821,6 +829,29 @@ class WebApiDriver:
         else:
             self._route("pin", "page", "repli sur la page : conversation sans identifiant Teams prouvé")
         return self._inner.set_teams_favorite(thread_id, favorite)
+
+    @property
+    def can_mute_chat(self) -> bool:
+        return callable(getattr(self._inner, "chat_gesture", None))
+
+    def set_muted(self, thread_id: str, muted: bool) -> bool:
+        """Coupe (ou rétablit) les notifications de la conversation dans Teams, par le service de
+        chat, puis relit. Pas de repli sur la page : son menu n'est pas piloté."""
+        res = self._gesture("mute", "mute", thread_id, muted=bool(muted))
+        if res is None:
+            raise RuntimeError("conversation sans identifiant Teams prouvé")
+        if not res.get("ok"):
+            raise RuntimeError(res.get("error") or "non confirmé par Teams")
+        row = self._row_of(thread_id)
+        if row:
+            row["muted"] = bool(muted)
+        return True
+
+    def _row_of(self, thread_id: str) -> dict:
+        """Ligne du service de chat d'une conversation de Trame (reliée, ou id dans son thread_id)."""
+        st = self._chat
+        cid = st.mapped.get(thread_id) or (thread_id[len("title-"):] if thread_id.startswith("title-") else thread_id)
+        return st.rows.get(cid) or {}
 
     def hide_chat(self, thread_id: str, hide: bool) -> bool:
         """Masque (ou réaffiche) la conversation dans la liste de Teams, par le service de chat,

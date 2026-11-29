@@ -258,6 +258,7 @@ function mapWatch(w: any): WatchEntity {
     lastActivity: w.last_activity ?? null,
     unread: Boolean(w.unread),
     presence: w.presence ?? null,
+    muted: Boolean(w.muted),
   };
 }
 function mapDraft(d: any): DraftItem {
@@ -850,7 +851,7 @@ const DEMO_TEAMS_API: TeamsApiStatus = {
   driver: "WebApiDriver",
   routes: Object.fromEntries(
     ["list", "read", "watch", "unread", "presence", "my_status", "search_people", "search_messages", "meetings", "transcript", "activity", "preferences", "saved",
-      "send", "start_chat", "hide", "pin", "react", "mark_read", "delete", "edit", "set_status", "set_note"].map((k) => [
+      "send", "start_chat", "hide", "pin", "mute", "react", "mark_read", "delete", "edit", "set_status", "set_note"].map((k) => [
       k,
       k === "read"
         ? { via: "api" as const, reason: null, at: "10:02:11", tried: true }
@@ -2171,6 +2172,13 @@ export function useTrame() {
     return request("POST", `/api/threads/${encodeURIComponent(threadId)}/edit`, { message: messageRef(target), text });
   };
   /** Marque la conversation comme lue dans Teams, sans l'ouvrir. */
+  /** Coupe (ou rétablit) les notifications de la conversation dans Teams. */
+  const setMuted = async (threadId: string, muted: boolean): Promise<Result> => {
+    if (!connectedRef.current) return demo(200, {});
+    const res = await request<{ muted: boolean }>("POST", `/api/mute/${encodeURIComponent(threadId)}`, { muted });
+    if (res.ok) setState((s) => ({ ...s, watchlist: s.watchlist.map((w) => (w.threadId === threadId ? { ...w, muted } : w)) }));
+    return res;
+  };
   const markRead = async (threadId: string): Promise<Result> => {
     if (!connectedRef.current) return demo(200, {});
     return request("POST", `/api/threads/${encodeURIComponent(threadId)}/read`);
@@ -2621,6 +2629,7 @@ export function useTrame() {
     cancelReflection,
     showInTeams,
     markRead,
+    setMuted,
     clearCompose,
     cancelQueued,
     health,

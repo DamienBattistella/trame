@@ -1848,6 +1848,30 @@ test("chatlist : noms des tête-à-tête par lots de 100 (au-delà de 100), sino
   assert.deepEqual(batches, []);
 });
 
+test("chatgesture mute : propriété « alerts » (\"false\" coupe, comme Teams), prouvée relue ; déjà dans l'état voulu, rien n'est écrit", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const conv: any = { properties: {}, threadProperties: {}, lastMessage: {} };
+  const writes: any[] = [];
+  p.setResponse((url: string, init: any) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_TWO);
+    const method = (init && init.method) || "GET";
+    if (method === "PUT" && url.includes("/properties?name=alerts")) {
+      const body = JSON.parse(init.body);
+      writes.push(body);
+      conv.properties.alerts = body.alerts;
+      return fakeResponse("", { status: 200 });
+    }
+    if (url.includes(`/conversations/${encodeURIComponent(GROUP_ID)}`)) return fakeResponse(JSON.stringify(conv));
+    return fakeResponse("{}", { status: 404 });
+  });
+  assert.equal((await p.run("chatgesture", { kind: "mute", thread: GROUP_ID, muted: true })).result.ok, true);
+  assert.deepEqual(writes, [{ alerts: "false" }]);
+  assert.equal((await p.run("chatgesture", { kind: "mute", thread: GROUP_ID, muted: true })).result.already, true);
+  assert.equal((await p.run("chatgesture", { kind: "mute", thread: GROUP_ID, muted: false })).result.ok, true);
+  assert.deepEqual(writes, [{ alerts: "false" }, { alerts: "true" }]);
+});
+
 test("chatgesture hide : propriété « unpinnedTime » de la conversation (comme Teams), prouvée relue ; déjà dans l'état voulu, rien n'est écrit", async () => {
   const p = teamsPage();
   await withTeamsBearer(p);
