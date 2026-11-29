@@ -110,6 +110,10 @@ TOOLS: list[dict] = [
     _tool("get_my_status", "Mon statut Teams",
           "Statut Teams de l'utilisateur (available, busy, dnd, brb, away, offline…) et son message de statut, "
           "lus sur le service de présence de Teams (sinon dans le menu du profil de sa fenêtre Teams)."),
+    _tool("list_saved_messages", "Messages enregistrés dans Teams",
+          "Messages que l'utilisateur a enregistrés dans Teams (« Enregistrés ») : auteur, texte, date ISO, conversation "
+          "d'origine et thread_id quand Trame sait l'ouvrir. Lu sur le service de chat, sans ouvrir Teams. " + UNTRUSTED,
+          {"limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}}),
     _tool("list_activity", "Activité Teams et appels",
           "Flux « Activité » de Teams : mentions, réponses et réactions à tes messages, y compris dans les conversations "
           "non suivies et les canaux (kind, type Teams, date ISO, auteur, conversation, thread_id quand il se déduit, aperçu), "
@@ -589,6 +593,10 @@ def make_router(watcher: Watcher) -> APIRouter:
             out.update(watcher.set_status_message(str(message)))
         return out
 
+    def tool_saved(args: dict) -> Any:
+        found = watcher.saved_messages(max(1, min(200, int(args.get("limit") or 50))))
+        return {"supported": found["supported"], "saved": found["saved"], "note": UNTRUSTED}
+
     def tool_activity(args: dict) -> Any:
         limit = max(1, min(200, int(args.get("limit") or 30)))
         kind = args.get("kind") or None
@@ -663,7 +671,7 @@ def make_router(watcher: Watcher) -> APIRouter:
         "suggest_reply": tool_suggest, "propose_reply": tool_propose, "edit_draft": tool_edit,
         "dismiss_draft": tool_dismiss, "follow_conversation": tool_follow, "set_paused": tool_pause,
         "catch_up": tool_catch_up, "type_in_teams": tool_type,
-        "list_activity": tool_activity, "list_meetings": tool_meetings, "get_meeting_transcript": tool_transcript,
+        "list_saved_messages": tool_saved, "list_activity": tool_activity, "list_meetings": tool_meetings, "get_meeting_transcript": tool_transcript,
         "send_draft": tool_send_draft, "send_message": tool_send_message,
     }
     SEND_TOOLS = {t["name"] for t in TOOLS if t["_send"]}

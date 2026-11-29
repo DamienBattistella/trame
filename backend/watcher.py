@@ -2348,6 +2348,17 @@ class Watcher:
                 "teams_search": bool(self.driver.can_search_people), "teams_error": teams_error,
                 "unsupported": None if self.driver.can_start_chat else self.driver.start_chat_unsupported}
 
+    def saved_messages(self, limit: int = 50) -> dict:
+        """Messages enregistrés dans Teams (« Enregistrés »), lus sur le service de chat."""
+        read = getattr(self.driver, "saved_messages", None)
+        if read is None or not getattr(self.driver, "can_read_saved", False):
+            return {"supported": False, "saved": []}
+        try:
+            out = read(limit)
+        except Exception as e:
+            raise ActionError(503, f"Messages enregistrés indisponibles : {e}")
+        return {"supported": True, "saved": out["saved"], "format": out.get("format") or ""}
+
     def teams_preferences(self, fresh: bool = False) -> dict:
         """Conversations épinglées dans Teams et réactions récentes de l'utilisateur, lues sur le
         service de chat (lecture seule : les favoris de Trame ne changent pas)."""

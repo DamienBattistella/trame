@@ -444,6 +444,15 @@ récentes (clés vérifiées). Le moteur les garde 5 minutes : `GET /api/teams/p
 `pinned_in_teams` dans l'outil MCP `list_conversations` (les favoris de Trame ne changent pas),
 et le sélecteur de réactions affiche « Récentes dans Teams » en tête.
 
+### 15. Messages enregistrés — op `chatstarred`
+
+Teams range les messages enregistrés (« Enregistrés ») dans la conversation système `48:starred` :
+une copie de chaque message (auteur, contenu, date) et, dans la propriété `starred`, le lien vers
+l'original. La page convertit chaque message comme un fil, retrouve la conversation et le message
+d'origine (objet JSON ou texte encodé), et rend un gabarit masqué de la propriété (lettres → a,
+chiffres → 9) pour ajuster la lecture. `GET /api/teams/saved`, outil MCP `list_saved_messages`,
+filtre « Enregistrés » du panneau Activité Teams. `48:reminders` répond 404.
+
 ### Anciennes conversations, à la demande
 
 La liste ne montre que les conversations récentes (celles de la page, complétées par les groupes et

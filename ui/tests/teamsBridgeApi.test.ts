@@ -525,6 +525,32 @@ test("chatpin : épingle en dernier comme Teams, réécrit « favorites » entie
   assert.equal(puts.length, 2);
 });
 
+test("chatstarred : messages enregistrés, conversation d'origine retrouvée, format masqué", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  p.setResponse((url: string) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_BODY);
+    if (url.includes("48%3Astarred"))
+      return fakeResponse(JSON.stringify({ messages: [
+        { id: "1795777000001", messagetype: "RichText/Html", content: "<p>Le mapping final</p>", imdisplayname: "Ana Lima",
+          originalarrivaltime: "2026-11-20T10:00:00Z", properties: { starred: JSON.stringify({ conversationId: "19:abc@thread.v2", messageId: "1795777000000" }) } },
+        { id: "1795777000002", messagetype: "RichText/Html", content: "<p>Plus récent</p>", imdisplayname: "Marc",
+          originalarrivaltime: "2026-11-21T10:00:00Z", properties: { starred: "conversationid=19%3Ax_y%40unq.gbl.spaces;messageid=1795777000009" } },
+        { id: "3", content: "<p>supprimé</p>", properties: { deletetime: "1" } },
+      ] }));
+    return fakeResponse("{}", { status: 404 });
+  });
+  const r = (await p.run("chatstarred", { limit: 10 })).result;
+  assert.equal(r.ok, true);
+  const saved = JSON.parse(JSON.stringify(r.saved));
+  assert.deepEqual(saved.map((m: any) => [m.sender, m.thread, m.message]), [
+    ["Marc", "19:x_y@unq.gbl.spaces", "1795777000009"],
+    ["Ana Lima", "19:abc@thread.v2", "1795777000000"],
+  ]);
+  assert.equal(saved[1].text, "Le mapping final");
+  assert.ok(!/abc|1795/.test(r.format), r.format); // gabarit : aucune valeur
+});
+
 test("chatprefs : épinglées dans l'ordre de Teams et réactions récentes, rien d'autre", async () => {
   const p = teamsPage();
   await withTeamsBearer(p);

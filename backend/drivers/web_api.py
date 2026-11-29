@@ -174,14 +174,14 @@ class _ChatState:
 # Actions suivies, dans l'ordre d'affichage. Libellés côté UI (ApiTeamsWebSettings).
 ACTIONS = ("list", "read", "watch", "unread", "presence", "my_status", "search_people",
            "search_messages", "mark_read", "react", "delete", "edit", "set_status", "set_note",
-           "send", "start_chat", "hide", "meetings", "transcript", "activity", "preferences", "pin")
+           "send", "start_chat", "hide", "meetings", "transcript", "activity", "preferences", "pin", "saved")
 
 
 class WebApiDriver:
     # Actions déjà câblées sur le service de chat (les autres restent sur la page).
     API_ACTIONS = frozenset({"read", "watch", "unread", "mark_read", "react", "delete", "edit", "send",
                              "presence", "my_status", "set_status", "set_note", "search_people", "start_chat",
-                             "search_messages", "hide", "meetings", "activity", "preferences", "pin"})
+                             "search_messages", "hide", "meetings", "activity", "preferences", "pin", "saved"})
     # Présence des tête-à-tête : relue sur le service au plus toutes les PRESENCE_EVERY secondes.
     PRESENCE_EVERY = 60.0
     # Note de statut sans échéance : « jamais ». Teams écrit minuit le 31/12/9999 en heure locale
@@ -966,6 +966,29 @@ class WebApiDriver:
         out = {"pinned": pinned, "pinned_total": len(raw["pinned"]), "pinned_unlinked": unlinked,
                "recent_reactions": raw["recent_reactions"]}
         object.__setattr__(self, "_prefs_cache", (now, out))
+        return out
+
+    @property
+    def can_read_saved(self) -> bool:
+        return callable(getattr(self._inner, "starred_api", None))
+
+    def saved_messages(self, limit: int = 50) -> dict:
+        """Messages enregistrés dans Teams, chacun avec le thread_id de Trame de sa conversation
+        quand Trame sait l'ouvrir (liste ou anciennes conversations). Lève si le service refuse."""
+        try:
+            out = self._inner.starred_api(limit)
+        except Exception as e:
+            self._route("saved", "page", f"service indisponible : {e}")
+            raise
+        self._route("saved", "api")
+        rows = self._chat.rows
+        reachable = self._reachable()
+        for m in out["saved"]:
+            cid = m.pop("teams_id", None)
+            row = rows.get(cid or "") or {}
+            tid = self._tid_of(cid, str(row.get("name") or "")) if cid else None
+            m["thread_id"] = tid if tid in reachable else None
+            m["conversation"] = str((row.get("name") if row.get("kind") == "dm" else row.get("topic")) or "").strip()
         return out
 
     def teams_activity(self, limit: int = 50, calls: bool = True) -> dict:

@@ -822,6 +822,8 @@ export type TeamsActivityItem = {
   threadId: string | null;
   preview: string;
 };
+/** Un message enregistré dans Teams. */
+export type SavedMessage = { sender: string; text: string; at: string | null; conversation: string; threadId: string | null };
 /** Un appel de l'historique Teams. */
 export type TeamsCall = { direction: "incoming" | "outgoing"; missed: boolean; at: string | null; durationS: number; with: string; threadId: string | null };
 // signature des appels API (le jeton reste dans la page, docs/teams-web-api.md).
@@ -834,7 +836,7 @@ export type TeamsApiStatus = { driver: string; routes: Record<string, ApiRoute>;
 const DEMO_TEAMS_API: TeamsApiStatus = {
   driver: "WebApiDriver",
   routes: Object.fromEntries(
-    ["list", "read", "watch", "unread", "presence", "my_status", "search_people", "search_messages", "meetings", "transcript", "activity", "preferences",
+    ["list", "read", "watch", "unread", "presence", "my_status", "search_people", "search_messages", "meetings", "transcript", "activity", "preferences", "saved",
       "send", "start_chat", "hide", "pin", "react", "mark_read", "delete", "edit", "set_status", "set_note"].map((k) => [
       k,
       k === "read"
@@ -1474,6 +1476,23 @@ export function useTrame() {
     // Visible tout de suite, sans attendre la prochaine trame du flux d'état.
     setState((s) => (s.watchlist.some((w) => w.threadId === conversation.threadId) ? s : { ...s, watchlist: [conversation, ...s.watchlist] }));
     return { ok: true, conversation };
+  };
+  /** Messages enregistrés dans Teams (« Enregistrés »). */
+  const savedMessages = async (): Promise<Result<{ supported: boolean; saved: SavedMessage[] }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      return { ok: true, supported: false, saved: [] };
+    }
+    const res = await request<{ supported: boolean; saved: any[] }>("GET", "/api/teams/saved?limit=100");
+    if (!res.ok) return res;
+    const saved: SavedMessage[] = (res.saved ?? []).map((m) => ({
+      sender: String(m.sender ?? ""),
+      text: String(m.text ?? ""),
+      at: m.at ?? null,
+      conversation: String(m.conversation ?? ""),
+      threadId: m.thread_id ?? null,
+    }));
+    return { ok: true, supported: Boolean(res.supported), saved };
   };
   /** Flux « Activité » de Teams (mentions, réponses, réactions) et derniers appels. */
   const teamsActivity = async (): Promise<Result<{ supported: boolean; activity: TeamsActivityItem[]; calls: TeamsCall[] }>> => {
@@ -2579,6 +2598,7 @@ export function useTrame() {
     olderConversations,
     openOlder,
     teamsActivity,
+    savedMessages,
     uploadPeople,
     removePeople,
     selftest,

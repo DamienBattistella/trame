@@ -364,6 +364,15 @@ class MockTeamsDriver(TeamsDriver):
         hits = [n for n in _TEAMS_PEOPLE if all(any(t.startswith(w) for t in _fold(n).split()) for w in words)]
         return hits[:limit]
 
+    # Messages enregistrés fictifs (démo et aperçu).
+    can_read_saved = True
+
+    def saved_messages(self, limit: int = 50) -> dict:
+        at = (datetime.now() - timedelta(days=2)).isoformat(timespec="seconds")
+        return {"saved": [{"sender": "Sofia Marino", "text": "Le mapping PID final est dans le wiki, section 4.", "at": at,
+                           "message_id": "1", "thread_id": "19:cc33@thread.v2", "conversation": "Équipe Interop"}][:limit],
+                "format": ""}
+
     # Préférences Teams fictives : épinglées et réactions récentes (démo et aperçu).
     can_read_preferences = True
 

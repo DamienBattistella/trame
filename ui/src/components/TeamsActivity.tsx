@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, AtSign, Bell, Loader2, Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, Reply, SmilePlus } from "lucide-react";
+import { AlertTriangle, AtSign, Bell, Bookmark, Loader2, Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, Reply, SmilePlus } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import { Trame, TeamsActivityItem, TeamsCall } from "@/api";
+import { SavedMessage, Trame, TeamsActivityItem, TeamsCall } from "@/api";
 
-type Filter = "all" | "mentions" | "reactions" | "calls";
+type Filter = "all" | "mentions" | "reactions" | "calls" | "saved";
 const FILTERS: Array<{ key: Filter; label: string }> = [
   { key: "all", label: "Tout" },
   { key: "mentions", label: "Mentions et réponses" },
   { key: "reactions", label: "Réactions" },
   { key: "calls", label: "Appels" },
+  { key: "saved", label: "Enregistrés" },
 ];
 
 /** « 14:05 » aujourd'hui, sinon « 27/11 14:05 ». */
@@ -31,7 +32,8 @@ export function callDuration(s: number): string {
 
 type Row =
   | { type: "activity"; at: string | null; item: TeamsActivityItem }
-  | { type: "call"; at: string | null; item: TeamsCall };
+  | { type: "call"; at: string | null; item: TeamsCall }
+  | { type: "saved"; at: string | null; item: SavedMessage };
 
 /** Le volet « Activité » de Teams lu par Trame : mentions, réponses et réactions à tes messages,
  *  dans toutes les conversations, et derniers appels. Un clic ouvre la conversation dans la liste
@@ -50,6 +52,7 @@ export function TeamsActivity({
   const [filter, setFilter] = useState<Filter>("all");
   const [activity, setActivity] = useState<TeamsActivityItem[]>([]);
   const [calls, setCalls] = useState<TeamsCall[]>([]);
+  const [saved, setSaved] = useState<SavedMessage[]>([]);
   const [supported, setSupported] = useState(true);
   const [loading, setLoading] = useState(false);
   const [opening, setOpening] = useState<string | null>(null);
@@ -71,6 +74,9 @@ export function TeamsActivity({
       setActivity(res.activity);
       setCalls(res.calls);
     });
+    void trame.savedMessages().then((res) => {
+      if (alive && res.ok) setSaved(res.saved);
+    });
     return () => {
       alive = false;
     };
@@ -81,8 +87,10 @@ export function TeamsActivity({
       .filter((a) => (filter === "mentions" ? a.kind === "mention" || a.kind === "reply" : filter === "reactions" ? a.kind === "reaction" : filter === "all"))
       .map((item) => ({ type: "activity", at: item.at, item }));
     const cs: Row[] = filter === "all" || filter === "calls" ? calls.map((item) => ({ type: "call", at: item.at, item })) : [];
-    return [...acts, ...cs].sort((a, b) => String(b.at ?? "").localeCompare(String(a.at ?? "")));
-  }, [activity, calls, filter]);
+    // Les enregistrés gardent leur propre filtre : ce sont des messages choisis, pas du flux.
+    const sv: Row[] = filter === "saved" ? saved.map((item) => ({ type: "saved", at: item.at, item })) : [];
+    return [...acts, ...cs, ...sv].sort((a, b) => String(b.at ?? "").localeCompare(String(a.at ?? "")));
+  }, [activity, calls, saved, filter]);
 
   const choose = async (threadId: string | null) => {
     if (!threadId || opening) return;
@@ -106,7 +114,7 @@ export function TeamsActivity({
       <DialogContent className="flex max-h-[min(42rem,calc(100dvh-4rem))] flex-col gap-0 p-0 sm:max-w-lg">
         <DialogHeader className="px-5 pt-5 pb-3">
           <DialogTitle>Activité Teams</DialogTitle>
-          <DialogDescription>Mentions, réponses et réactions à tes messages, dans toutes tes conversations, et derniers appels.</DialogDescription>
+          <DialogDescription>Mentions, réponses et réactions à tes messages, dans toutes tes conversations, derniers appels et messages enregistrés.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-wrap gap-1.5 px-5 pb-3" role="tablist" aria-label="Filtrer l'activité">
           {FILTERS.map((f) => (
@@ -159,10 +167,18 @@ export function TeamsActivity({
                     className="flex w-full items-start gap-3 rounded-xl px-3 py-2 text-left hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent"
                   >
                     <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full bg-secondary text-muted-foreground">
-                      {busy ? <Loader2 className="size-4 animate-spin" /> : r.type === "call" ? <CallIcon call={r.item} /> : <ActivityIcon kind={r.item.kind} />}
+                      {busy ? (
+                        <Loader2 className="size-4 animate-spin" />
+                      ) : r.type === "call" ? (
+                        <CallIcon call={r.item} />
+                      ) : r.type === "saved" ? (
+                        <Bookmark className="size-4 text-primary" />
+                      ) : (
+                        <ActivityIcon kind={r.item.kind} />
+                      )}
                     </span>
                     <span className="min-w-0 flex-1">
-                      {r.type === "call" ? <CallText call={r.item} /> : <ActivityText item={r.item} />}
+                      {r.type === "call" ? <CallText call={r.item} /> : r.type === "saved" ? <SavedText item={r.item} /> : <ActivityText item={r.item} />}
                     </span>
                     <span className="shrink-0 pt-0.5 text-xs text-muted-foreground tabular-nums">{activityTime(r.at)}</span>
                   </button>
@@ -203,6 +219,18 @@ function ActivityText({ item }: { item: TeamsActivityItem }) {
         {item.conversation && <span className="text-muted-foreground"> · {item.conversation}</span>}
       </span>
       {item.preview && <span className="block truncate text-xs text-muted-foreground">{item.preview}</span>}
+    </>
+  );
+}
+
+function SavedText({ item }: { item: SavedMessage }) {
+  return (
+    <>
+      <span className="block truncate text-sm">
+        <span className="font-medium">{item.sender || "Message enregistré"}</span>
+        {item.conversation && <span className="text-muted-foreground"> · {item.conversation}</span>}
+      </span>
+      {item.text && <span className="line-clamp-2 text-xs text-muted-foreground">{item.text}</span>}
     </>
   );
 }
