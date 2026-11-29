@@ -43,7 +43,7 @@ import { mergeSettings, Result, Trame } from "@/api";
 import { HealthPane } from "@/components/HealthPane";
 import { autostartEnabled, isDesktop, notificationsEnabled, notify, setAutostart, setNotificationsEnabled } from "@/desktop";
 import { loadPrefs, savePrefs, type NotifyPrefs, type NotifyScope } from "@/lib/notifyPrefs";
-import { DraftItem, Settings, SettingsPatch, Surface, NotificationSound, Theme, WatchEntity } from "@/types";
+import { DraftItem, RepoAnswer, Settings, SettingsPatch, Surface, NotificationSound, Theme, WatchEntity } from "@/types";
 
 
 type OpenBrief = (t: BriefTarget) => void;
@@ -475,10 +475,36 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
                 />
                 <ToggleRow
                   label="Chercher dans tous mes dépôts"
+                  hint="Les tiens, ceux de tes organisations et ceux partagés avec toi. Sinon, seulement la liste ci-dessous."
                   checked={github.allRepos}
                   disabled={!github.enabled}
                   onChange={(allRepos) => update("github", { github: { ...github, allRepos } })}
                 />
+                <AnimatePresence initial={false}>
+                  {github.enabled && !github.allRepos && (
+                    <motion.div
+                      key="github-read-repos"
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{ height: "auto", opacity: 1 }}
+                      exit={{ height: 0, opacity: 0 }}
+                      className="overflow-hidden"
+                    >
+                      <RepoAllowlist
+                        label="Dépôts lus"
+                        repos={github.reposAllowlist}
+                        onChange={(repos) => update("github", { github: { ...github, reposAllowlist: repos } })}
+                      />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+                <ToggleRow
+                  label="Répondre avec la documentation et le code des dépôts"
+                  hint="Trame choisit les dépôts et les fichiers utiles à la question, les lit et s'appuie dessus. Lecture seule."
+                  checked={github.knowledge}
+                  disabled={!github.enabled}
+                  onChange={(knowledge) => update("github", { github: { ...github, knowledge } })}
+                />
+                {github.enabled && <AskRepos trame={trame} />}
                 <div className="px-4 py-2.5 text-xs text-muted-foreground">Consulté seulement quand le message le justifie.</div>
               </GroupList>
 
@@ -1067,7 +1093,74 @@ function BlockedWords({ words, onChange }: { words: string[]; onChange: (w: stri
 }
 
 /** Dépôts où Trame a le droit d'ouvrir une pull request (quand « tous les dépôts » est coupé). */
-function RepoAllowlist({ repos, onChange }: { repos: string[]; onChange: (r: string[]) => void }) {
+/** Pose une question aux dépôts, comme Trame le fait avant de répondre : on voit quels fichiers il lit. */
+function AskRepos({ trame }: { trame: Trame }) {
+  const [question, setQuestion] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [answer, setAnswer] = useState<RepoAnswer | null>(null);
+  const ask = async () => {
+    const q = question.trim();
+    if (!q || busy) return;
+    setBusy(true);
+    const res = await trame.askRepos(q);
+    setBusy(false);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
+    setAnswer(res);
+  };
+  return (
+    <div className="flex flex-col gap-2 px-4 py-3">
+      <span className="text-sm">Tester la base de connaissance</span>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void ask();
+        }}
+        className="flex items-center gap-2"
+      >
+        <Input
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+          placeholder="Une question qu'un collègue pourrait te poser"
+          aria-label="Question aux dépôts"
+          className="h-8 text-sm"
+        />
+        <Button type="submit" size="sm" variant="secondary" disabled={busy || !question.trim()}>
+          {busy ? <Loader2 className="size-4 animate-spin" /> : "Chercher"}
+        </Button>
+      </form>
+      {answer && (
+        <div className="text-xs text-muted-foreground">
+          {answer.sources.length === 0 ? (
+            <p>Rien trouvé dans les dépôts pour cette question.</p>
+          ) : (
+            <>
+              <p>Fichiers lus :</p>
+              <ul className="mt-1 flex flex-col gap-0.5">
+                {answer.sources.map((s) => (
+                  <li key={`${s.repo}/${s.path}`} className="font-mono">
+                    <a
+                      href={`https://github.com/${s.repo}/blob/HEAD/${s.path}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="hover:text-foreground hover:underline"
+                    >
+                      {s.repo} — {s.path}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RepoAllowlist({ repos, onChange, label = "Dépôts autorisés" }: { repos: string[]; onChange: (r: string[]) => void; label?: string }) {
   const [draft, setDraft] = useState("");
   const controls = useAnimationControls();
   const add = () => {
@@ -1088,7 +1181,7 @@ function RepoAllowlist({ repos, onChange }: { repos: string[]; onChange: (r: str
   };
   return (
     <div className="flex flex-col gap-2.5 px-4 py-3">
-      <span className="text-sm">Dépôts autorisés</span>
+      <span className="text-sm">{label}</span>
       <div className="flex flex-wrap items-center gap-1.5">
         <AnimatePresence initial={false} mode="popLayout">
           {repos.map((r) => (

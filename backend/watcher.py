@@ -161,6 +161,9 @@ class Watcher:
         # État « déjà publié ? » d'une réunion, mis en cache court (évite d'interroger gh à
         # chaque rendu de la liste des réunions).
         self._report_state_cache: dict[str, tuple[float, dict]] = {}
+        # Brain's pick of a report's repo (by report id), and Markdown files per repo.
+        self._repo_choices: dict[str, Optional[ghpublish.RepoGuess]] = {}
+        self._md_paths: dict[str, tuple[float, list[str]]] = {}
         self._sent_recent: dict[str, list[tuple[float, str]]] = {}
         # Conversations started or opened from Trame (« Nouvelle conversation », « Anciennes
         # conversations ») : kept in the list even unfollowed. Saved with the list (« opened ») :
@@ -2928,21 +2931,45 @@ class Watcher:
         any failure means a reply written without it."""
         prefs = self.get_settings()
         gh_cfg = self.cfg.get("context", {}).get("github", {})
-        if not prefs.github.enabled or not gh_cfg.get("knowledge", True) or not text.strip():
+        if not prefs.github.enabled or not prefs.github.knowledge or not text.strip():
             return ""
         try:
-            repos = gh.list_repos() if prefs.github.all_repos else gh_cfg.get("repos_allowlist", [])
+            repos = gh.list_repos() if prefs.github.all_repos else list(prefs.github.repos_allowlist)
             with telemetry.span("github.knowledge", repos=len(repos)) as sp:
                 out = ghknow.gather(lambda p, t: self.brain.complete(p, timeout=t), text, summary,
                                     repos, prefs.github.all_repos)
                 telemetry.set_attrs(sp, chars=len(out))
             if out:
-                read = [line[4:-4] for line in out.splitlines() if line.startswith("=== ") and line.endswith(" ===")]
+                read = [f"{s['repo']} — {s['path']}" for s in ghknow.sources_of(out)]
                 reflection.step(f"Dépôts lus : {', '.join(read)}")
             return out
         except Exception as e:
             self.log("warn", f"Recherche dans les dépôts impossible : {e}")
             return ""
+
+    MAX_QUESTION = 2000
+
+    def ask_repos(self, question: str) -> dict:
+        """What the repos say about a question, on demand (settings test box, MCP): the
+        same read-only search a reply uses, with the files it read. GitHub must be on;
+        the « knowledge » switch only governs replies."""
+        question = " ".join(str(question or "").split())[: self.MAX_QUESTION]
+        if not question:
+            raise ActionError(422, "Question vide.")
+        prefs = self.get_settings()
+        if not prefs.github.enabled:
+            raise ActionError(409, "GitHub est désactivé (Réglages › GitHub).")
+        repos = gh.list_repos() if prefs.github.all_repos else list(prefs.github.repos_allowlist)
+        if not prefs.github.all_repos and not repos:
+            raise ActionError(409, "Aucun dépôt à lire : ajoute des dépôts à la liste, ou cherche dans tous tes dépôts.")
+        try:
+            with telemetry.span("github.knowledge", repos=len(repos), purpose="Question") as sp:
+                out = ghknow.gather(lambda p, t: self.brain.complete(p, timeout=t), question, "",
+                                    repos, prefs.github.all_repos)
+                telemetry.set_attrs(sp, chars=len(out))
+        except Exception as e:
+            raise ActionError(502, f"Recherche dans les dépôts impossible : {e}")
+        return {"question": question, "sources": ghknow.sources_of(out), "excerpts": out}
 
     def _github_facts(self, text: str) -> str:
         """State of the PR / issues the message names, read-only; "" when GitHub is off."""
@@ -3367,17 +3394,18 @@ class Watcher:
         s = self._report(report_id)
         w, raw = self._write_cfg()
         repo_map = raw.get("repo_map", {}) if isinstance(raw.get("repo_map"), dict) else {}
-        guess = ghpublish.resolve_repo(s.title, s.vtt, self._match_repos(w), repo_map)
+        guess = ghpublish.resolve_repo(s.title, s.vtt, self._match_repos(w), repo_map, self._series(s.meeting_id))
         path = ghpublish.report_path(w.path_template, self._date_of(s), s.title)
+        path_reason = ""
         blocked = self._publish_blocked(w, gh_status, bool(s.report))
         repos: list[str] = []
         state = None
         if w.enabled and (gh_status is None or (gh_status.logged_in and self._scope_ok(gh_status.scopes))):
-            try:
-                repos = self.github_writer.writable_repos(w.all_repos, w.repos_allowlist)
-            except Exception:
-                repos = list(w.repos_allowlist)
+            repos = self._writable_repos(w)
+            if guess is None and s.report:
+                guess = self._choose_repo(s, repos)
             if guess is not None:
+                path, path_reason = self._repo_path(guess.repo, path)
                 try:
                     state = self.github_writer.report_state(guess.repo, path)
                 except ghpublish.PublishError:
@@ -3386,8 +3414,56 @@ class Watcher:
             report_id=s.id, write_enabled=w.enabled,
             repo=guess.repo if guess else None, repo_reason=guess.reason if guess else "",
             repo_confident=bool(guess and guess.confident), path=path,
-            branch=ghpublish.branch_for(path), base="", draft=w.draft, repos=repos, state=state, blocked=blocked)
+            branch=ghpublish.branch_for(path), base="", draft=w.draft, repos=repos, state=state, blocked=blocked,
+            path_reason=path_reason)
         return plan.as_dict()
+
+    @staticmethod
+    def _series(meeting_id: str) -> str:
+        """The chat of a meeting (shared by every occurrence of a recurring one)."""
+        try:
+            return transcriptsmod.split_meeting_id(meeting_id)[0] if meeting_id else ""
+        except transcriptsmod.TranscriptError:
+            return ""
+
+    def _writable_repos(self, w: settingsmod.GithubWriteSettings) -> list[str]:
+        try:
+            owners = gh.account_owners() if w.all_repos else []
+            return self.github_writer.writable_repos(w.all_repos, w.repos_allowlist, owners)
+        except Exception:
+            return list(w.repos_allowlist)
+
+    def _choose_repo(self, s, repos: list[str]) -> Optional[ghpublish.RepoGuess]:
+        """Nothing named the repo: the brain picks it among the writable ones from the
+        report's subject and each repo's description and topics. Asked once per report."""
+        if s.id in self._repo_choices:
+            return self._repo_choices[s.id]
+        guess = None
+        if repos:
+            try:
+                described = dict(ghknow.catalog(repos, True)) if len(repos) > 1 else {}
+                listing = [(r, described.get(r, "")) for r in repos]
+                with telemetry.span("github.repo_choice", repos=len(listing)):
+                    raw = self.brain.complete(ghpublish.build_repo_prompt(s.title, s.report, listing),
+                                              timeout=ghknow.PLAN_TIMEOUT)
+                guess = ghpublish.parse_repo_choice(raw, repos)
+            except Exception as e:
+                self.log("warn", f"Choix du dépôt du compte-rendu impossible : {e}")
+                return None
+        self._repo_choices[s.id] = guess
+        return guess
+
+    def _repo_path(self, repo: str, path: str) -> tuple[str, str]:
+        """The configured path, moved into the repo's own reports folder when it has one."""
+        now = time.monotonic()
+        cached = self._md_paths.get(repo.lower())
+        if cached is None or now - cached[0] >= 600.0:
+            try:
+                cached = (now, self.github_writer.markdown_paths(repo))
+            except Exception:
+                cached = (now, [])
+            self._md_paths[repo.lower()] = cached
+        return ghpublish.convention_path(path, cached[1])
 
     def github_publish(self, report_id: str, repo: str, path: Optional[str], draft: Optional[bool], gh_status=None) -> dict:
         s = self._report(report_id)
@@ -3411,7 +3487,7 @@ class Watcher:
             result = self.github_writer.create_report_pr(repo, target, s.title, s.report, draft=use_draft, pr_body=body)
         except ghpublish.PublishError as e:
             raise ActionError(e.status, e.message)
-        self._remember_repo(s.title, repo)
+        self._remember_repo(s.title, repo, self._series(s.meeting_id))
         published = {"url": result["url"], "number": result.get("number"), "draft": result["draft"],
                      "repo": repo, "path": result["path"], "branch": result["branch"]}
         with self._lock:
@@ -3440,11 +3516,11 @@ class Watcher:
                     transcript = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 transcript = ""
-        guess = ghpublish.resolve_repo(title, transcript, self._match_repos(w), repo_map)
+        guess = ghpublish.resolve_repo(title, transcript, self._match_repos(w), repo_map, self._series(meeting_id))
         if guess is None:
             result = {"repo": None, "reason": "", "repoConfident": False}
         else:
-            target = ghpublish.report_path(w.path_template, date, title)
+            target, _why = self._repo_path(guess.repo, ghpublish.report_path(w.path_template, date, title))
             try:
                 state = self.github_writer.report_state(guess.repo, target)
                 result = {**state.as_dict(), "repoConfident": guess.confident, "repoReason": guess.reason}
@@ -3454,9 +3530,11 @@ class Watcher:
             self._report_state_cache[meeting_id] = (now, result)
         return result
 
-    def _remember_repo(self, title: str, repo: str) -> None:
-        key = ghpublish.title_key(title)
-        if not key:
+    def _remember_repo(self, title: str, repo: str, thread_id: str = "") -> None:
+        """Remember where this meeting's reports go: by title, and by meeting series (its
+        chat), so the next occurrence lands in the same repo even when renamed."""
+        keys = [k for k in (ghpublish.title_key(title), ghpublish.series_key(thread_id)) if k]
+        if not keys:
             return
         with self._lock:
             cfg = json.loads(json.dumps(self.cfg))
@@ -3464,7 +3542,8 @@ class Watcher:
             repo_map = write.get("repo_map")
             if not isinstance(repo_map, dict):
                 repo_map = {}
-            repo_map[key] = repo
+            for key in keys:
+                repo_map[key] = repo
             write["repo_map"] = repo_map
             try:
                 cfgmod.save(cfg)

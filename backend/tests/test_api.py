@@ -148,7 +148,7 @@ def test_settings_get(make_client):
         "onboarded": False,
         "brain": "claude",
         "models": {"claude_model": "haiku", "claude_effort": "", "copilot_model": "gpt-6-luna", "copilot_effort": "low"},
-        "github": {"enabled": True, "all_repos": True,
+        "github": {"enabled": True, "all_repos": True, "repos_allowlist": [], "knowledge": True,
                    "write": {"enabled": False, "all_repos": False, "repos_allowlist": [],
                              "path_template": "docs/comptes-rendus/{date}-{slug}.md", "draft": True}},
         "safety": {
@@ -272,6 +272,25 @@ def test_settings_save_keeps_keys_it_does_not_know(make_client, fresh_home):
         assert saved[name]["future_option"] == name
     assert saved["ui"]["conversation_sort"] == "alpha"
     assert saved["ui"]["design_system"] == "shadcn"
+
+
+def test_github_read_allowlist_and_knowledge_are_saved_and_kept(make_client, fresh_home):
+    """The read allowlist and the knowledge switch, once in config.json, survive any save."""
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    gh = cfg.setdefault("context", {}).setdefault("github", {})
+    gh["repos_allowlist"], gh["knowledge"], gh["future_option"] = ["acme/doc"], False, 1
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    client, _watcher, _driver = make_client()
+    got = client.get("/api/settings").json()["settings"]["github"]
+    assert got["repos_allowlist"] == ["acme/doc"] and got["knowledge"] is False
+    assert client.put("/api/settings", json={"ui": {"theme": "light"}}).status_code == 200
+    saved = json.loads(path.read_text(encoding="utf-8"))["context"]["github"]
+    assert saved["repos_allowlist"] == ["acme/doc"] and saved["knowledge"] is False and saved["future_option"] == 1
+    r = client.put("/api/settings", json={"github": {"repos_allowlist": [" acme/doc ", "acme/api", "acme/api"], "knowledge": True}})
+    assert r.json()["settings"]["github"]["repos_allowlist"] == ["acme/doc", "acme/api"]
+    saved = json.loads(path.read_text(encoding="utf-8"))["context"]["github"]
+    assert saved["repos_allowlist"] == ["acme/doc", "acme/api"] and saved["knowledge"] is True
 
 
 def test_update_check_minutes_defaults_to_15_and_persists(make_client, fresh_home):

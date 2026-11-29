@@ -496,7 +496,10 @@ function PublishDialog({ trame, s, onPublished, onClose }: { trame: Trame; s: Re
               ) : null}
 
               <Field label="Branche"><span className="font-mono text-sm break-all">{plan.branch}</span></Field>
-              <Field label="Fichier"><span className="font-mono text-sm break-all">{plan.path}</span></Field>
+              <Field label="Fichier">
+                <span className="font-mono text-sm break-all">{plan.path}</span>
+                {plan.pathReason && <p className="text-xs text-muted-foreground">{plan.pathReason}.</p>}
+              </Field>
 
               <label className="flex items-center justify-between gap-3">
                 <span className="text-sm">Ouvrir en brouillon (draft)</span>

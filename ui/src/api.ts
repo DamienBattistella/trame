@@ -46,6 +46,7 @@ import {
   SkillsSummary,
   ReportSession,
   PublishPlan,
+  RepoAnswer,
   PublishedRef,
   GithubReportState,
   NOTIFICATION_SOUNDS,
@@ -346,6 +347,8 @@ function mapSettings(s: any): Settings {
     github: {
       enabled: Boolean(g.enabled),
       allRepos: Boolean(g.all_repos),
+      reposAllowlist: Array.isArray(g.repos_allowlist) ? g.repos_allowlist : [],
+      knowledge: g.knowledge === undefined ? true : Boolean(g.knowledge),
       write: {
         enabled: Boolean(g.write?.enabled),
         allRepos: Boolean(g.write?.all_repos),
@@ -577,6 +580,8 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     const g: Record<string, unknown> = {};
     if (p.github.enabled !== undefined) g.enabled = p.github.enabled;
     if (p.github.allRepos !== undefined) g.all_repos = p.github.allRepos;
+    if (p.github.reposAllowlist !== undefined) g.repos_allowlist = p.github.reposAllowlist;
+    if (p.github.knowledge !== undefined) g.knowledge = p.github.knowledge;
     if (p.github.write) {
       const w: Record<string, unknown> = {};
       if (p.github.write.enabled !== undefined) w.enabled = p.github.write.enabled;
@@ -712,6 +717,8 @@ let localSettings: Settings = {
   github: {
     enabled: true,
     allRepos: true,
+    reposAllowlist: [],
+    knowledge: true,
     write: { enabled: false, allRepos: false, reposAllowlist: ["Wifsimster/passerelle"], pathTemplate: "docs/comptes-rendus/{date}-{slug}.md", draft: true },
   },
   safety: {
@@ -2364,6 +2371,20 @@ export function useTrame() {
     return request("POST", "/api/github/login/cancel");
   };
 
+  /** Ce que disent la documentation et le code des dépôts sur une question (lecture seule). */
+  const askRepos = async (question: string): Promise<Result<RepoAnswer>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(600);
+      return {
+        ok: true,
+        question,
+        sources: [{ repo: DEMO_WRITE_REPO, path: "docs/guides/resultats-labo.md" }],
+        excerpts: `=== ${DEMO_WRITE_REPO} — docs/guides/resultats-labo.md ===\nLes résultats arrivent en ORU^R01 ; le mapping est décrit dans **Paramètres › Interfaces**.`,
+      };
+    }
+    return request<RepoAnswer>("POST", "/api/github/knowledge", { question });
+  };
   /** Ce que « Publier sur GitHub » ferait pour ce compte-rendu : dépôt lié, branche, chemin, état déjà-présent. Ne publie rien. */
   const githubPublishPlan = async (reportId: string): Promise<Result<{ plan: PublishPlan }>> => {
     if (!connectedRef.current) {
@@ -2536,6 +2557,7 @@ export function useTrame() {
     githubLogin,
     cancelGithubLogin,
     githubPublishPlan,
+    askRepos,
     githubPublish,
     githubReportState,
     saveWatchlist,

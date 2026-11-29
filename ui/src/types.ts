@@ -90,7 +90,15 @@ export interface Settings {
   brain: Brain;
   /** Vide : le réglage par défaut de Claude Code ou de Copilot. */
   models: { claudeModel: string; claudeEffort: Effort; copilotModel: string; copilotEffort: Effort };
-  github: { enabled: boolean; allRepos: boolean; write: GithubWriteSettings };
+  github: {
+    enabled: boolean;
+    allRepos: boolean;
+    /** Dépôts lus quand « Chercher dans tous mes dépôts » est coupé. */
+    reposAllowlist: string[];
+    /** Appuyer les réponses sur la documentation et le code des dépôts. */
+    knowledge: boolean;
+    write: GithubWriteSettings;
+  };
   safety: {
     autoPauseOnScreenShare: boolean;
     selftestGate: boolean;
@@ -169,7 +177,16 @@ export interface GithubReportState {
 }
 
 /** Ce que publierait un « Publier sur GitHub » : dépôt cible, branche, chemin, état déjà-présent, blocage éventuel. */
+/** Ce que disent les dépôts sur une question : extraits lus et leurs sources. */
+export interface RepoAnswer {
+  question: string;
+  sources: { repo: string; path: string }[];
+  excerpts: string;
+}
+
 export interface PublishPlan {
+  /** Pourquoi le chemin diffère du modèle des réglages (dossier des comptes-rendus du dépôt). */
+  pathReason?: string;
   reportId: string;
   writeEnabled: boolean;
   repo: string | null;
@@ -193,7 +210,7 @@ export interface SettingsPatch {
   onboarded?: boolean;
   brain?: Brain;
   models?: Partial<Settings["models"]>;
-  github?: { enabled?: boolean; allRepos?: boolean; write?: Partial<GithubWriteSettings> };
+  github?: { enabled?: boolean; allRepos?: boolean; reposAllowlist?: string[]; knowledge?: boolean; write?: Partial<GithubWriteSettings> };
   safety?: Partial<Settings["safety"]>;
   brief?: Partial<Settings["brief"]>;
   followUps?: Partial<Settings["followUps"]>;

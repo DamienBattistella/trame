@@ -184,6 +184,10 @@ class PublishPlanBody(BaseModel):
     report_id: str = Field(max_length=100)
 
 
+class AskReposBody(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+
+
 class PublishBody(BaseModel):
     report_id: str = Field(max_length=100)
     repo: str = Field(max_length=200)
@@ -782,6 +786,10 @@ def create_app(
             return {"ok": True, "link": None}
         hit = ghctx.link_info(kind, repo, number)
         return {"ok": True, "link": hit.model_dump() if hit else None}
+
+    @app.post("/api/github/knowledge")
+    def github_knowledge(body: AskReposBody):
+        return {"ok": True, **watcher.ask_repos(body.question)}
 
     @app.post("/api/github/login")
     def github_login():
