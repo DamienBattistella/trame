@@ -50,10 +50,17 @@ export function EntourageDirectory({
   people,
   view,
   onView,
+  orgDepth,
+  onOrgDepth,
+  myPhoto,
 }: {
   people: Person[];
   view: EntourageView;
   onView: (view: EntourageView) => void;
+  /** Niveaux de l'organigramme sous la personne ouverte. */
+  orgDepth: number;
+  onOrgDepth: (depth: number) => void;
+  myPhoto: string | null;
 }) {
   const [query, setQuery] = useState("");
   const [facetValue, setFacetValue] = useState("");
@@ -151,7 +158,7 @@ export function EntourageDirectory({
       </div>
 
       {view === "org" && shown.length > 0 ? (
-        <EntourageOrgChart org={org} hits={hits} focus={focus} onFocus={setFocus} />
+        <EntourageOrgChart org={org} hits={hits} focus={focus} onFocus={setFocus} depth={orgDepth} onDepth={onOrgDepth} myPhoto={myPhoto} />
       ) : shown.length === 0 ? (
         <GroupList>
           <div className="flex items-center justify-between gap-3 px-4 py-3">

@@ -169,7 +169,7 @@ def test_settings_get(make_client):
         "telemetry": {"enabled": False, "endpoint": "", "include_content": False},
         "mcp": {"enabled": False, "token": "", "allow_send": False},
         "teams_web": {"enabled": True},
-        "ui": {"conversation_sort": "watched", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list"},
+        "ui": {"conversation_sort": "watched", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3},
     }
 
 
@@ -314,7 +314,7 @@ def test_update_check_minutes_defaults_to_15_and_persists(make_client, fresh_hom
     r = client.put("/api/settings", json={"ui": {"update_check_minutes": 60}})
     assert r.status_code == 200
     ui = r.json()["settings"]["ui"]
-    assert ui == {"conversation_sort": "watched", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list"}
+    assert ui == {"conversation_sort": "watched", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["update_check_minutes"] == 60
     # 0: at launch only; values outside the offered choices are refused.
@@ -336,7 +336,7 @@ def test_theme_defaults_to_dark_and_persists_without_losing_other_ui_keys(make_c
     client.put("/api/settings", json={"ui": {"update_check_minutes": 60}})
     r = client.put("/api/settings", json={"ui": {"theme": "light", "notification_sound": "off"}})
     assert r.status_code == 200
-    assert r.json()["settings"]["ui"] == {"conversation_sort": "watched", "update_check_minutes": 60, "theme": "light", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list"}
+    assert r.json()["settings"]["ui"] == {"conversation_sort": "watched", "update_check_minutes": 60, "theme": "light", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["theme"] == "light"
     assert saved["ui"]["update_check_minutes"] == 60
@@ -708,3 +708,23 @@ def test_entourage_view_defaults_to_list_persists_and_keeps_other_ui_choices(mak
     assert saved["entourage_view"] == "org" and saved["calendar_view"] == "day"
     assert saved["theme"] == "light" and saved["future_option"] == 1
     assert client.put("/api/settings", json={"ui": {"entourage_view": "tree"}}).status_code == 422
+
+
+def test_org_depth_defaults_to_three_persists_and_keeps_other_ui_choices(make_client, fresh_home):
+    """Les niveaux de l'organigramme s'ajoutent sans rien réécrire ; une valeur hors bornes revient au défaut."""
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("ui", {}).update({"entourage_view": "org", "theme": "light", "future_option": 1})
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    client, _watcher, _driver = make_client()
+    assert client.get("/api/settings").json()["settings"]["ui"]["org_depth"] == 3
+    r = client.put("/api/settings", json={"ui": {"org_depth": 5}})
+    assert r.status_code == 200 and r.json()["settings"]["ui"]["org_depth"] == 5
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert saved["org_depth"] == 5 and saved["entourage_view"] == "org"
+    assert saved["theme"] == "light" and saved["future_option"] == 1
+    assert client.put("/api/settings", json={"ui": {"org_depth": 9}}).status_code == 422
+    saved["org_depth"] = 0
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "ui": saved}), encoding="utf-8")
+    client, _watcher, _driver = make_client()
+    assert client.get("/api/settings").json()["settings"]["ui"]["org_depth"] == 3

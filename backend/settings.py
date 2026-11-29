@@ -184,6 +184,8 @@ CALENDAR_VIEWS = ("week", "work_week", "day")
 EmojiTone = Literal[0, 1, 2, 3, 4, 5]
 # Réglages › Entourage : la liste alphabétique ou l'organigramme.
 EntourageView = Literal["list", "org"]
+# Organigramme : niveaux affichés sous la personne ouverte.
+OrgDepth = Literal[1, 2, 3, 4, 5, 6]
 
 
 class UiSettings(BaseModel):
@@ -198,6 +200,7 @@ class UiSettings(BaseModel):
     # Teinte de peau des emoji (0 : sans ; 1 à 5 : 🏻 à 🏿), messages et réactions.
     emoji_tone: EmojiTone = 0
     entourage_view: EntourageView = "list"
+    org_depth: OrgDepth = 3
 
 
 class Settings(BaseModel):
@@ -302,6 +305,7 @@ class UiPatch(_Patch):
     calendar_personal: Optional[bool] = None
     emoji_tone: Optional[EmojiTone] = None
     entourage_view: Optional[EntourageView] = None
+    org_depth: Optional[OrgDepth] = None
 
 
 class SettingsPatch(_Patch):
@@ -416,6 +420,7 @@ def _ui(u: dict) -> UiSettings:
         calendar_personal=u.get("calendar_personal") is True,
         emoji_tone=tone if type(tone := u.get("emoji_tone")) is int and 0 <= tone <= 5 else 0,
         entourage_view="org" if u.get("entourage_view") == "org" else "list",
+        org_depth=depth if type(depth := u.get("org_depth")) is int and 1 <= depth <= 6 else 3,
     )
 
 
