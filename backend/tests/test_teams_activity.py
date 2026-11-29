@@ -234,3 +234,15 @@ def test_saved_messages_are_checked_mapped_and_served(make_client):
     token = _enable(client)
     res = _call(client, token, "tools/call", {"name": "list_saved_messages", "arguments": {}}).json()["result"]
     assert json.loads(res["content"][0]["text"])["saved"][0]["conversation"] == "Équipe Interop"
+
+
+
+def test_conversation_names_use_member_names_and_the_page():
+    rows = [row("19:untitled@thread.v2", "group", NOW, topic=""), row("19:p_q@unq.gbl.spaces", "dm", NOW, name="")]
+    page = ActivityPage([SHOWN], rows)
+    d = WebApiDriver(page)
+    d.list_conversations()
+    d._chat.group_names["19:untitled@thread.v2"] = "Ana Martin, Marc Petit"
+    page._names = {"name:Marc Petit": "Marc Petit"}
+    assert d._conversation_name("19:untitled@thread.v2", "19:untitled@thread.v2") == "Ana Martin, Marc Petit"
+    assert d._conversation_name("19:p_q@unq.gbl.spaces", "name:Marc Petit") == "Marc Petit"
