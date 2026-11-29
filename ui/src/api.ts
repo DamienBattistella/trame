@@ -416,12 +416,17 @@ function mapSettings(s: any): Settings {
       calendarPersonal: s?.ui?.calendar_personal === true,
       emojiTone: toneOf(s?.ui?.emoji_tone),
       entourageView: s?.ui?.entourage_view === "org" ? "org" : "list",
+      orgDepth: orgDepthOf(s?.ui?.org_depth),
     },
   };
 }
 /** Copie locale du thème, pour le premier rendu avant la réponse du moteur. */
 const THEME_KEY = "trame.theme";
 const toCalendarView = (v: unknown): CalendarView => (v === "day" || v === "work_week" ? v : "week");
+/** Niveaux de l'organigramme, 1 à 6 ; 3 par défaut. */
+export const ORG_DEPTH_MAX = 6;
+export const orgDepthOf = (v: unknown): number =>
+  typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= ORG_DEPTH_MAX ? v : 3;
 const toneOf = (v: unknown): SkinTone => (typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 5 ? (v as SkinTone) : 0);
 const toSound = (v: unknown): NotificationSound => (NOTIFICATION_SOUNDS.includes(v as NotificationSound) ? (v as NotificationSound) : "off");
 const toSort = (v: unknown): ConversationSort => (v === "recent" || v === "alpha" ? v : "watched");
@@ -674,6 +679,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.calendarPersonal !== undefined) u.calendar_personal = p.ui.calendarPersonal;
     if (p.ui.emojiTone !== undefined) u.emoji_tone = p.ui.emojiTone;
     if (p.ui.entourageView !== undefined) u.entourage_view = p.ui.entourageView;
+    if (p.ui.orgDepth !== undefined) u.org_depth = p.ui.orgDepth;
     out.ui = u;
   }
   return out;
@@ -763,7 +769,7 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false },
   teamsWeb: { enabled: false },
-  ui: { conversationSort: "watched", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list" },
+  ui: { conversationSort: "watched", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3 },
 };
 const localBriefs = new Map<string, Brief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).
@@ -1017,6 +1023,7 @@ export function useTrame() {
   const [calendarPersonal, setCalendarPersonalState] = useState<boolean>(localSettings.ui.calendarPersonal);
   const [emojiTone, setEmojiToneState] = useState<SkinTone>(localSettings.ui.emojiTone);
   const [entourageView, setEntourageViewState] = useState<EntourageView>(localSettings.ui.entourageView);
+  const [orgDepth, setOrgDepthState] = useState<number>(localSettings.ui.orgDepth);
   const soundRef = useRef(notificationSound);
   soundRef.current = notificationSound;
   const applyPrefs = (s: Settings) => {
@@ -1027,6 +1034,7 @@ export function useTrame() {
     setCalendarPersonalState(s.ui.calendarPersonal);
     setEmojiToneState(s.ui.emojiTone);
     setEntourageViewState(s.ui.entourageView);
+    setOrgDepthState(s.ui.orgDepth);
     setConversationSortState(s.ui.conversationSort);
     setUpdateCheckMinutesState(s.ui.updateCheckMinutes);
     void setDesktopUpdateCheckMinutes(s.ui.updateCheckMinutes);
@@ -1386,6 +1394,12 @@ export function useTrame() {
   const setEntourageView = (next: EntourageView) => {
     setEntourageViewState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { entourageView: next } });
+  };
+  /** Niveaux de l'organigramme sous la personne ouverte : enregistrés aussi. */
+  const setOrgDepth = (next: number) => {
+    const depth = orgDepthOf(next);
+    setOrgDepthState(depth);
+    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { orgDepth: depth } });
   };
   const themeRef = useRef(theme);
   themeRef.current = theme;
@@ -2617,6 +2631,8 @@ export function useTrame() {
     setCalendarView,
     entourageView,
     setEntourageView,
+    orgDepth,
+    setOrgDepth,
     calendarPersonal,
     setCalendarPersonal,
     emojiTone,

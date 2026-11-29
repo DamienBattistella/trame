@@ -119,7 +119,16 @@ export function EntourageSection({ trame }: { trame: Trame }) {
           pour répondre juste à chacun ; rien d'autre n'en sort.
         </div>
       </GroupList>
-      {people?.loaded && list.length > 0 && <EntourageDirectory people={list} view={trame.entourageView} onView={trame.setEntourageView} />}
+      {people?.loaded && list.length > 0 && (
+        <EntourageDirectory
+          people={list}
+          view={trame.entourageView}
+          onView={trame.setEntourageView}
+          orgDepth={trame.orgDepth}
+          onOrgDepth={trame.setOrgDepth}
+          myPhoto={trame.state.myPhoto}
+        />
+      )}
     </motion.div>
   );
 }
