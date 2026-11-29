@@ -12,6 +12,7 @@ import json
 import os
 import re
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional
@@ -26,8 +27,17 @@ MAX_TEXT = 600
 MAX_BULLETS = 12
 MAX_BULLET = 220
 LEARN_EVERY = 8
+# Au moins une leçon par jour : deux échanges parlants (une règle en exige deux) attendant
+# depuis LEARN_AFTER_HOURS suffisent, même si le seuil n'est pas atteint.
+LEARN_AFTER_HOURS = 24
+LEARN_MIN = 2
+MAX_JOURNAL = 300
+MAX_BACKUPS = 30
 
-Source = Literal["initial", "manuel", "appris", "restauré", "assistant"]
+Source = Literal["initial", "manuel", "appris", "restauré", "assistant", "externe"]
+# Versions écrites par une personne : gardées en priorité quand l'historique déborde.
+HUMAN_SOURCES = ("initial", "manuel", "restauré", "externe")
+JournalKind = Literal["leçon", "rien", "reporté", "sauvegarde"]
 SignalKind = Literal["corrigé", "accepté", "rejeté", "écrit"]
 # Ce qui dit vraiment quelque chose de la voix : une réponse validée telle quelle
 # confirme seulement, elle ne déclenche pas d'apprentissage à elle seule.
@@ -49,15 +59,32 @@ def _state_path() -> Path:
     return cfgmod.HOME / "soul_learning.json"
 
 
+def _journal_path() -> Path:
+    return cfgmod.HOME / "soul_journal.jsonl"
+
+
 def _now() -> datetime:
     return datetime.now()
 
 
+_WRITE_LOCK = threading.Lock()
+
+
 def _write(path: Path, text: str) -> None:
+    """Écriture atomique. Sous Windows, remplacer un fichier qu'un autre fil lit au même
+    instant échoue (accès refusé) : on retente brièvement."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    with _WRITE_LOCK:
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
 
 
 # --- lecture ---
@@ -120,6 +147,15 @@ def with_learned(content: str, rules: list[str]) -> str:
 
 
 # --- versions ---
+def _oldest_to_drop(index: list[dict]) -> dict:
+    """La version à oublier quand l'historique déborde : la plus ancienne apprise, pour
+    que l'apprentissage automatique ne chasse jamais ce qu'une personne a écrit. La
+    version actuelle (index[0]) n'est jamais oubliée."""
+    older = index[1:]
+    learned = [v for v in older if v.get("source") not in HUMAN_SOURCES]
+    return (learned or older)[-1]
+
+
 class History:
     """Versions successives du SOUL.md, les plus récentes d'abord, MAX_VERSIONS au plus."""
 
@@ -165,9 +201,11 @@ class History:
             entry = {"id": version_id, "at": now.isoformat(timespec="seconds"), "source": source,
                      "note": note[:200], "size": len(content.encode("utf-8"))}
             index.insert(0, entry)
-            for old in index[MAX_VERSIONS:]:
+            while len(index) > MAX_VERSIONS:
+                old = _oldest_to_drop(index)
+                index.remove(old)
                 (_history_dir() / f"{old['id']}.md").unlink(missing_ok=True)
-            _write(self._index_path(), json.dumps(index[:MAX_VERSIONS], ensure_ascii=False, indent=1))
+            _write(self._index_path(), json.dumps(index, ensure_ascii=False, indent=1))
             return entry
 
     def clear(self) -> None:
@@ -209,6 +247,75 @@ class Signals:
     def clear(self) -> None:
         with self._lock:
             _signals_path().unlink(missing_ok=True)
+
+
+class Journal:
+    """Ce que l'apprentissage a fait, une ligne par événement : leçon tirée (règles
+    ajoutées et retirées), rien de nouveau, apprentissage reporté, sauvegarde en échec."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def all(self) -> list[dict]:
+        try:
+            lines = _journal_path().read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        out = []
+        for line in lines:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+        return out
+
+    def add(self, kind: JournalKind, text: str = "", **extra) -> dict:
+        entry = {"at": _now().isoformat(timespec="seconds"), "kind": kind, "text": text[:300], **extra}
+        with self._lock:
+            keep = self.all()[-(MAX_JOURNAL - 1):]
+            _write(_journal_path(), "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in [*keep, entry]))
+        return entry
+
+    def clear(self) -> None:
+        with self._lock:
+            _journal_path().unlink(missing_ok=True)
+
+
+def due(signals: list[dict], every: int, now: Optional[datetime] = None) -> bool:
+    """L'heure d'apprendre : assez d'échanges parlants, ou des échanges qui attendent
+    depuis LEARN_AFTER_HOURS (au moins une leçon par jour d'activité)."""
+    useful = [s for s in signals if s.get("kind") in INFORMATIVE]
+    if len(useful) >= every:
+        return True
+    if len(useful) < LEARN_MIN:
+        return False
+    try:
+        oldest = datetime.fromisoformat(str(useful[0].get("at")))
+    except ValueError:
+        return False
+    return ((now or _now()) - oldest).total_seconds() >= LEARN_AFTER_HOURS * 3600
+
+
+# --- copie de secours, hors du dossier de Trame ---
+def default_backup_dir() -> Path:
+    """Documents\\Trame\\Persona : sur ce poste, hors de %APPDATA%, et suivi par OneDrive
+    quand Documents y est redirigé."""
+    from transcripts import documents_dir
+    return documents_dir() / "Trame" / "Persona"
+
+
+def backup(content: str, folder: Path, version_id: str) -> Path:
+    """Le SOUL.md actuel dans `folder`, plus une copie datée dans `folder/versions`
+    (les MAX_BACKUPS plus récentes). Un dossier synchronisé (OneDrive) l'emporte hors du
+    poste ; une réinitialisation ou une désinstallation de Trame n'y touche pas."""
+    versions = folder / "versions"
+    versions.mkdir(parents=True, exist_ok=True)
+    _write(folder / "SOUL.md", content)
+    if _VERSION_ID.match(version_id or ""):
+        _write(versions / f"SOUL-{version_id}.md", content)
+    for old in sorted(versions.glob("SOUL-*.md"), reverse=True)[MAX_BACKUPS:]:
+        old.unlink(missing_ok=True)
+    return folder / "SOUL.md"
 
 
 def load_state() -> dict:

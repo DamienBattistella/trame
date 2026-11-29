@@ -8,7 +8,7 @@ export type SoulSection = {
   learned: boolean;
 };
 export type SoulSource =
-  "initial" | "manuel" | "appris" | "restauré" | "assistant";
+  "initial" | "manuel" | "appris" | "restauré" | "assistant" | "externe";
 export type SoulVersion = {
   id: string;
   at: string;
@@ -23,9 +23,28 @@ export type SoulSignal = {
   proposal: string;
   final: string;
 };
+/** Ce que l'apprentissage a fait : leçon tirée, rien de nouveau, reporté, sauvegarde en échec. */
+export type SoulJournalEntry = {
+  at: string;
+  kind: "leçon" | "rien" | "reporté" | "sauvegarde";
+  text: string;
+  added?: string[];
+  removed?: string[];
+  signals?: number;
+  version?: string;
+};
+export type SoulBackup = {
+  enabled: boolean;
+  dir: string;
+  custom: boolean;
+  defaultDir: string;
+  lastAt: string | null;
+  error: string;
+};
 export type SoulLearning = {
   enabled: boolean;
   every: number;
+  learnAfterHours: number;
   running: boolean;
   pending: number;
   informative: number;
@@ -47,10 +66,13 @@ export type SoulDetails = {
   sections: SoulSection[];
   history: SoulVersion[];
   learning: SoulLearning;
+  journal: SoulJournalEntry[];
+  backup: SoulBackup;
 };
 
 export function mapSoulDetails(raw: any): SoulDetails {
   const l = raw?.learning ?? {};
+  const b = raw?.backup ?? {};
   return {
     content: String(raw?.content ?? ""),
     custom: Boolean(raw?.custom),
@@ -60,6 +82,7 @@ export function mapSoulDetails(raw: any): SoulDetails {
     learning: {
       enabled: l.enabled !== false,
       every: Number(l.every ?? 8),
+      learnAfterHours: Number(l.learn_after_hours ?? 24),
       running: Boolean(l.running),
       pending: Number(l.pending ?? 0),
       informative: Number(l.informative ?? 0),
@@ -69,7 +92,44 @@ export function mapSoulDetails(raw: any): SoulDetails {
       lastResult: l.last_result ?? null,
       recent: (l.recent ?? []) as SoulSignal[],
     },
+    journal: (raw?.journal ?? []) as SoulJournalEntry[],
+    backup: {
+      enabled: b.enabled !== false,
+      dir: String(b.dir ?? ""),
+      custom: Boolean(b.custom),
+      defaultDir: String(b.default_dir ?? ""),
+      lastAt: b.last_at ?? null,
+      error: String(b.error ?? ""),
+    },
   };
+}
+
+/** Un fil unique de ce qui arrive au persona, du plus récent au plus ancien. */
+export type SoulEvent =
+  | { type: "signal"; at: string; signal: SoulSignal }
+  | { type: "journal"; at: string; entry: SoulJournalEntry }
+  | { type: "version"; at: string; version: SoulVersion; current: boolean };
+
+export function soulTimeline(d: SoulDetails): SoulEvent[] {
+  // Une version apprise est montrée par sa leçon, qui dit ce qui a changé.
+  const lessons = new Set(d.journal.map((j) => j.version).filter(Boolean));
+  const events: SoulEvent[] = [
+    ...d.learning.recent.map((signal) => ({ type: "signal" as const, at: signal.at, signal })),
+    ...d.journal.map((entry) => ({ type: "journal" as const, at: entry.at, entry })),
+    ...d.history
+      .filter((v) => !(v.source === "appris" && lessons.has(v.id)))
+      .map((version) => ({
+        type: "version" as const,
+        at: version.at,
+        version,
+        current: version.id === d.history[0]?.id,
+      })),
+  ];
+  // À la même seconde, la leçon passe avant les échanges qui l'ont nourrie.
+  const rank = { journal: 0, version: 1, signal: 2 } as const;
+  return events.sort((a, b) =>
+    a.at === b.at ? rank[a.type] - rank[b.type] : a.at < b.at ? 1 : -1,
+  );
 }
 
 /** Lignes ajoutées et retirées entre deux versions (plus longue sous-suite commune). */
@@ -159,6 +219,7 @@ export function demoSoulDetails(): SoulDetails {
     learning: {
       enabled: true,
       every: 8,
+      learnAfterHours: 24,
       running: false,
       pending: 3,
       informative: 3,
@@ -194,6 +255,28 @@ export function demoSoulDetails(): SoulDetails {
           final: "",
         },
       ],
+    },
+    journal: [
+      {
+        at: day(1),
+        kind: "leçon",
+        text: "2 ajoutée(s), 0 retirée(s), d'après 9 échange(s)",
+        added: [
+          "Réponses d'une ou deux phrases, sans formule d'ouverture.",
+          "« Merci ! » pour clore plutôt que « Cordialement ».",
+        ],
+        removed: [],
+        signals: 9,
+        version: "20261126-180000-000",
+      },
+    ],
+    backup: {
+      enabled: true,
+      dir: String.raw`C:\Users\toi\Documents\Trame\Persona`,
+      custom: false,
+      defaultDir: String.raw`C:\Users\toi\Documents\Trame\Persona`,
+      lastAt: day(1),
+      error: "",
     },
   };
 }

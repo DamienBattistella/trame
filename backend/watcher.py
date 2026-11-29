@@ -107,8 +107,19 @@ class Watcher:
         # Versions du SOUL.md et ce que Trame apprend de tes réponses (sur ce poste).
         self.soul_history = personamod.History()
         self.soul_signals = personamod.Signals()
-        if not self.soul_history.list():
-            self.soul_history.snapshot(self.soul, "initial", "Version trouvée au démarrage")
+        self.soul_journal = personamod.Journal()
+        # État de la copie de secours : en mémoire, refait à chaque démarrage.
+        self._backup_info: dict = {}
+        # Un SOUL.md retouché hors de Trame (éditeur, copie) devient une version à part
+        # entière, restaurable comme les autres ; puis la copie de secours est rafraîchie.
+        try:
+            if not self.soul_history.list():
+                entry = self.soul_history.snapshot(self.soul, "initial", "Version trouvée au démarrage")
+            else:
+                entry = self.soul_history.snapshot(self.soul, "externe", "Modifié hors de Trame")
+        except OSError:
+            entry = None
+        self._backup_soul(self.soul, entry)
         self._proposed: dict[str, str] = {}
         # Thread id of a 1:1 chat -> the person's photo (data URL), kept out of the state.
         self.people_photos: dict[str, str] = {}
@@ -267,6 +278,7 @@ class Watcher:
             self._check_wake.set()
         threading.Thread(target=self._check_loop, daemon=True).start()
         threading.Thread(target=self._follow_up_loop, daemon=True).start()
+        threading.Thread(target=self._soul_learning_loop, daemon=True).start()
         threading.Thread(target=self._archive_loop, daemon=True).start()
         threading.Thread(target=self._pinned_loop, daemon=True).start()
         threading.Thread(target=self._skill_repos_loop, daemon=True).start()
@@ -3656,10 +3668,12 @@ class Watcher:
             if new_brain is not None:
                 self.brain = new_brain
             self.soul = cfgmod.load_soul()
-            self.soul_history.clear()
+            # Les versions survivent : le persona d'avant reste restaurable après coup.
             self.soul_signals.clear()
+            self.soul_journal.clear()
             personamod.save_state({})
-            self.soul_history.snapshot(self.soul, "initial", "Persona par défaut (réinitialisation)")
+            entry = self.soul_history.snapshot(self.soul, "initial", "Persona par défaut (réinitialisation)")
+            self._backup_soul(self.soul, entry)
             self.people = peoplemod.restore_default()
             self._briefs.clear()
             self._history.clear()
@@ -3696,10 +3710,12 @@ class Watcher:
                 cfgmod.save(cfg)
                 self.cfg = cfg
             self.soul = content
+            entry = None
             try:
-                self.soul_history.snapshot(content, source, note)
+                entry = self.soul_history.snapshot(content, source, note)
             except OSError as e:
                 self.log("warn", f"Version du persona non conservée : {e}")
+            self._backup_soul(content, entry)
         self.log("info", "Persona appris des conversations" if source == "appris" else "Persona mis à jour")
 
     # --- persona : lecture, versions, apprentissage ---
@@ -3714,11 +3730,64 @@ class Watcher:
             every = personamod.LEARN_EVERY
         return bool(learning.get("enabled", True)), every
 
+    def _backup_cfg(self) -> tuple[bool, Path, bool]:
+        """Copie de secours : active par défaut, dans Documents\\Trame\\Persona sauf dossier choisi."""
+        backup = (self.cfg.get("persona") or {}).get("backup") or {}
+        raw = backup.get("dir") if isinstance(backup, dict) else None
+        chosen = isinstance(raw, str) and Path(raw).is_absolute()
+        folder = Path(raw) if chosen else personamod.default_backup_dir()
+        return (backup.get("enabled", True) is not False) if isinstance(backup, dict) else True, folder, chosen
+
+    def _backup_soul(self, content: str, entry: Optional[dict]) -> None:
+        """Recopie le SOUL.md hors du dossier de Trame. Un échec n'empêche rien : il est
+        noté dans l'état et le journal, et retenté au prochain changement."""
+        enabled, folder, _ = self._backup_cfg()
+        if not enabled:
+            return
+        if entry is None:
+            latest = self.soul_history.list()
+            entry = latest[0] if latest else None
+        before = self._backup_info
+        now = datetime.now().isoformat(timespec="seconds")
+        try:
+            personamod.backup(content, folder, str((entry or {}).get("id", "")))
+            self._backup_info = {"at": now, "dir": str(folder), "error": ""}
+        except OSError as e:
+            self._backup_info = {**before, "dir": str(folder), "error": str(e)[:200]}
+            if before.get("error") != self._backup_info["error"]:
+                self._journal_quietly("sauvegarde", f"Copie de secours impossible : {self._backup_info['error']}")
+
+    def set_soul_backup(self, enabled: Optional[bool] = None, folder: Optional[str] = None) -> None:
+        with self._lock:
+            cfg = json.loads(json.dumps(self.cfg))
+            persona = cfg.get("persona") if isinstance(cfg.get("persona"), dict) else {}
+            backup = persona.get("backup") if isinstance(persona.get("backup"), dict) else {}
+            if enabled is not None:
+                backup["enabled"] = bool(enabled)
+            if folder is not None:
+                if folder.strip():
+                    try:
+                        backup["dir"] = str(transcriptsmod.check_dir(folder))
+                    except transcriptsmod.TranscriptError as e:
+                        raise ActionError(422, str(e))
+                else:
+                    backup.pop("dir", None)
+            persona["backup"] = backup
+            cfg["persona"] = persona
+            try:
+                cfgmod.save(cfg)
+            except Exception as e:
+                raise ActionError(500, f"Sauvegarde des réglages impossible: {e}")
+            self.cfg = cfg
+        self._backup_soul(self.soul, None)
+
     def soul_details(self) -> dict:
         enabled, every = self._learning_cfg()
+        backup_on, backup_dir, backup_chosen = self._backup_cfg()
         state = personamod.load_state()
         signals = self.soul_signals.all()
         waiting = personamod.pending(signals, str(state.get("last_at", "")))
+        last_backup = self._backup_info
         return {
             "content": self.soul,
             "custom": cfgmod.soul_is_custom(),
@@ -3729,8 +3798,16 @@ class Watcher:
                 "pending": len(waiting), "informative": personamod.informative(waiting),
                 "total": len(signals), "last_at": state.get("last_at"), "last_run_at": state.get("last_run_at"),
                 "last_result": state.get("last_result"),
+                "learn_after_hours": personamod.LEARN_AFTER_HOURS,
                 "recent": [{k: s.get(k, "") for k in ("at", "kind", "conversation", "proposal", "final")}
-                           for s in reversed(signals[-10:])],
+                           for s in reversed(signals[-60:])],
+            },
+            "journal": list(reversed(self.soul_journal.all()[-100:])),
+            "backup": {
+                "enabled": backup_on, "dir": str(backup_dir), "custom": backup_chosen,
+                "default_dir": str(personamod.default_backup_dir()),
+                "last_at": last_backup.get("at"),
+                "error": last_backup.get("error", "") if last_backup.get("dir") == str(backup_dir) else "",
             },
         }
 
@@ -3788,24 +3865,53 @@ class Watcher:
 
     def _observe(self, kind: personamod.SignalKind, conversation: str, incoming: str, proposal: str, final: str) -> None:
         """Garde ce que tu as fait d'une réponse, puis apprend quand assez s'est accumulé."""
-        enabled, every = self._learning_cfg()
+        enabled, _every = self._learning_cfg()
         if not enabled:
             return
         try:
             self.soul_signals.add(kind, conversation, incoming, proposal, final)
         except OSError:
             return
+        self._learn_if_due()
+
+    SOUL_LEARNING_FIRST = 60.0
+    SOUL_LEARNING_EVERY = 1800.0
+
+    def _soul_learning_loop(self) -> None:
+        """Le délai d'une leçon par jour court aussi sans nouvel échange, et une leçon en
+        retard (Trame fermé entre-temps) est tirée peu après le démarrage."""
+        delay = self.SOUL_LEARNING_FIRST
+        while not self._stop.wait(delay):
+            self._learn_if_due()
+            delay = self.SOUL_LEARNING_EVERY
+
+    def _learn_if_due(self) -> bool:
+        enabled, every = self._learning_cfg()
+        if not enabled or self._learning:
+            return False
         waiting = personamod.pending(self.soul_signals.all(), str(personamod.load_state().get("last_at", "")))
-        if personamod.informative(waiting) >= every and not self._learning:
-            threading.Thread(target=self._learn_quietly, daemon=True).start()
+        if not personamod.due(waiting, every):
+            return False
+        threading.Thread(target=self._learn_quietly, daemon=True).start()
+        return True
 
     def _learn_quietly(self) -> None:
         try:
             self.learn_soul()
         except ActionError as e:
+            if e.status == 409:  # déjà en cours, ou plus rien à apprendre : rien à signaler
+                return
             self.log("warn", f"Persona : apprentissage reporté ({e.message})")
+            self._journal_quietly("reporté", e.message)
         except Exception as e:  # pragma: no cover - dernier filet du fil d'arrière-plan
             self.log("warn", f"Persona : apprentissage reporté ({e})")
+            self._journal_quietly("reporté", str(e))
+
+    def _journal_quietly(self, kind: personamod.JournalKind, text: str = "", **extra) -> None:
+        try:
+            self.soul_journal.add(kind, text, **extra)
+        except OSError:
+            pass
 
     def learn_soul(self) -> dict:
         """Met à jour la section « Appris des conversations » d'après ce que tu as fait des
@@ -3837,6 +3943,12 @@ class Watcher:
                     updated = personamod.with_learned(self.soul, rules)
                 note = f"{len(added)} ajoutée(s), {len(removed)} retirée(s), d'après {len(batch)} échange(s)"
                 self.set_soul(updated, "appris", note)
+                version = (self.soul_history.list() or [{}])[0].get("id", "")
+                self._journal_quietly("leçon", note, added=added, removed=removed, signals=len(batch),
+                                      version=version)
+            else:
+                self._journal_quietly("rien", f"Rien de nouveau d'après {len(batch)} échange(s)",
+                                      signals=len(batch))
             now = datetime.now().isoformat(timespec="seconds")
             personamod.save_state({**state, "last_at": batch[-1]["at"], "last_run_at": now,
                                    "last_result": {k: result[k] for k in ("changed", "added", "removed", "signals")}})
