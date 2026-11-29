@@ -3,8 +3,6 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
@@ -12,11 +10,9 @@ use tauri_plugin_shell::ShellExt;
 use tauri_plugin_updater::UpdaterExt;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
-struct Backend(Mutex<Option<CommandChild>>);
+mod tray;
 
-/// Icône de la zone de notification sans pastille (variante essai comprise), d'où
-/// `set_tray_badge` repart à chaque changement.
-struct TrayBase(Mutex<Option<tauri::image::Image<'static>>>);
+struct Backend(Mutex<Option<CommandChild>>);
 
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
@@ -34,7 +30,7 @@ impl Drop for UpdateGuard {
     }
 }
 
-fn show_main(app: &AppHandle) {
+pub(crate) fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -105,7 +101,7 @@ const TRIAL_SUFFIX: &str = ".essai";
 /// Engine port of the trial instance. Must match VITE_TRAME_PORT in ui/.env.essai.
 const TRIAL_PORT: &str = "8732";
 
-fn is_trial(app: &AppHandle) -> bool {
+pub(crate) fn is_trial(app: &AppHandle) -> bool {
     app.config().identifier.ends_with(TRIAL_SUFFIX)
 }
 
@@ -148,58 +144,6 @@ fn trial_icon(icon: &tauri::image::Image<'_>) -> tauri::image::Image<'static> {
         px[2] = (l / 8) as u8;
     }
     tauri::image::Image::new_owned(rgba, icon.width(), icon.height())
-}
-
-/// Pastille rouge en haut à droite, comme Teams quand un message attend : un disque
-/// d'environ 40 % de l'icône, lissé sur ses bords, cerclé d'un liseré transparent pour
-/// se détacher du logo sur toutes les couleurs de barre des tâches.
-fn badge_icon(icon: &tauri::image::Image<'_>) -> tauri::image::Image<'static> {
-    let (w, h) = (icon.width() as usize, icon.height() as usize);
-    let mut rgba = icon.rgba().to_vec();
-    let r = w.min(h) as f32 * 0.21;
-    let ring = (w.min(h) as f32 * 0.06).max(1.0);
-    let (cx, cy) = (w as f32 - r - 0.5, r + 0.5);
-    let (red, green, blue) = (0xC4u8, 0x31u8, 0x4Bu8);
-    for y in 0..h {
-        for x in 0..w {
-            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
-            let px = &mut rgba[(y * w + x) * 4..(y * w + x) * 4 + 4];
-            // Liseré : on efface le logo autour du disque.
-            let clear = (r + ring + 0.5 - d).clamp(0.0, 1.0);
-            px[3] = (px[3] as f32 * (1.0 - clear)) as u8;
-            // Disque : couverture anti-crénelée, composée par-dessus ce qui reste.
-            let cover = (r + 0.5 - d).clamp(0.0, 1.0);
-            if cover > 0.0 {
-                let a = px[3] as f32 / 255.0;
-                let out = cover + a * (1.0 - cover);
-                let mix = |c: u8, b: u8| ((c as f32 * cover + b as f32 * a * (1.0 - cover)) / out) as u8;
-                px[0] = mix(red, px[0]);
-                px[1] = mix(green, px[1]);
-                px[2] = mix(blue, px[2]);
-                px[3] = (out * 255.0) as u8;
-            }
-        }
-    }
-    tauri::image::Image::new_owned(rgba, icon.width(), icon.height())
-}
-
-/// Pastille de l'icône de la zone de notification : allumée tant qu'au moins une
-/// conversation attend (non lue ou brouillon à relire), avec le compte dans l'infobulle.
-#[tauri::command]
-fn set_tray_badge(app: AppHandle, count: u32) -> Result<(), String> {
-    let base = app.state::<TrayBase>().0.lock().map_err(|e| e.to_string())?.clone();
-    let (Some(base), Some(tray)) = (base, app.tray_by_id("main")) else {
-        return Ok(());
-    };
-    let icon = if count > 0 { badge_icon(&base) } else { base };
-    tray.set_icon(Some(icon)).map_err(|e| e.to_string())?;
-    let name = if is_trial(&app) { "Trame (essai)" } else { "Trame" };
-    let tip = match count {
-        0 => name.to_string(),
-        1 => format!("{name} · 1 conversation en attente"),
-        n => format!("{name} · {n} conversations en attente"),
-    };
-    tray.set_tooltip(Some(tip)).map_err(|e| e.to_string())
 }
 
 /// Start the Python engine (sidecar). A missing or quarantined engine must not take
@@ -539,7 +483,7 @@ fn notify(app: AppHandle, title: String, body: String, sound: Option<String>) ->
     toast.show().map_err(|e| e.to_string())
 }
 
-fn quit(app: &AppHandle) {
+pub(crate) fn quit(app: &AppHandle) {
     let _ = app.save_window_state(StateFlags::all());
     stop_backend(app);
     app.exit(0);
@@ -562,7 +506,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .manage(Backend(Mutex::new(None)))
-        .manage(TrayBase(Mutex::new(None)))
+        .manage(tray::Tray::new())
         .invoke_handler(tauri::generate_handler![
             restart_backend,
             check_update,
@@ -576,16 +520,11 @@ fn main() {
             teams_bridge_reply,
             teams_type_trusted,
             notify,
-            set_tray_badge
+            tray::set_tray_badge,
+            tray::set_tray_status
         ])
         .setup(|app| {
             spawn_backend(app.handle());
-
-            let show = MenuItem::with_id(app, "show", "Ouvrir Trame", true, None::<&str>)?;
-            let pause = MenuItem::with_id(app, "pause", "Pause / reprise", true, None::<&str>)?;
-            let sep = PredefinedMenuItem::separator(app)?;
-            let exit = MenuItem::with_id(app, "quit", "Quitter", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &pause, &sep, &exit])?;
 
             let mut icon = app.default_window_icon().unwrap().clone();
             if is_trial(app.handle()) {
@@ -594,32 +533,7 @@ fn main() {
                     let _ = w.set_icon(icon.clone());
                 }
             }
-            *app.state::<TrayBase>().0.lock().unwrap() =
-                Some(tauri::image::Image::new_owned(icon.rgba().to_vec(), icon.width(), icon.height()));
-            TrayIconBuilder::with_id("main")
-                .icon(icon)
-                .tooltip(if is_trial(app.handle()) { "Trame (essai)" } else { "Trame" })
-                .menu(&menu)
-                .menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id().as_ref() {
-                    "show" => show_main(app),
-                    "pause" => {
-                        let _ = app.emit("tray-toggle-pause", ());
-                    }
-                    "quit" => quit(app),
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        show_main(tray.app_handle());
-                    }
-                })
-                .build(app)?;
+            tray::build(app, tauri::image::Image::new_owned(icon.rgba().to_vec(), icon.width(), icon.height()))?;
 
             tauri::async_runtime::spawn(update_on_launch(app.handle().clone()));
             tauri::async_runtime::spawn(watch_updates(app.handle().clone()));

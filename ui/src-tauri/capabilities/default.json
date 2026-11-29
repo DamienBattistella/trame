@@ -39,6 +39,7 @@
     "allow-teams-web-close",
     "allow-teams-web-eval",
     "allow-notify",
-    "allow-set-tray-badge"
+    "allow-set-tray-badge",
+    "allow-set-tray-status"
   ]
 }
