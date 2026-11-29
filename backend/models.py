@@ -241,6 +241,17 @@ class Draft(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class ReportNotice(BaseModel):
+    """Outcome of an automatic meeting report: the UI turns it into a Windows notification
+    (a toast when Trame is in front)."""
+    id: str
+    title: str
+    body: str
+    status: str
+    url: str = ""
+    at: str
+
+
 class Notice(BaseModel):
     """A message just received, whatever the conversation: the UI turns it into a
     Windows notification."""
@@ -301,6 +312,7 @@ class AppState(BaseModel):
     drafts: list[Draft] = Field(default_factory=list)
     logs: list[LogItem] = Field(default_factory=list)
     notices: list[Notice] = Field(default_factory=list)
+    report_notices: list[ReportNotice] = Field(default_factory=list)
     capabilities: Capabilities = Field(default_factory=Capabilities)
     # Son propre statut Teams, tel que Teams l'affiche ; None quand il ne le dit pas.
     my_presence: Optional[Presence] = None

@@ -71,6 +71,26 @@ export function toasts(fresh: NoticeLike[], prefs: NotifyPrefs, now: Date, hideT
   });
 }
 
+/** L'issue d'un compte-rendu automatique (publié, à confirmer, à relire, arrêté). */
+export interface ReportNoticeLike {
+  id: string;
+  title: string;
+  body: string;
+}
+
+/**
+ * Les notifications des comptes-rendus automatiques arrivés d'un coup. Les heures calmes
+ * comptent ; la portée (messages directs, mentions) ne concerne que les messages. Plus de
+ * deux d'un coup : un seul résumé. `hideText` : titres de réunion masqués (présentation).
+ */
+export function reportToasts(fresh: ReportNoticeLike[], prefs: NotifyPrefs, now: Date, hideText = false): Toast[] {
+  if (!fresh.length || inQuietHours(prefs, now)) return [];
+  if (fresh.length > 2) {
+    return [{ title: `${fresh.length} comptes-rendus automatiques`, body: "Le détail est dans Réglages › GitHub." }];
+  }
+  return fresh.map((n) => ({ title: n.title, body: hideText ? "Le détail est dans Réglages › GitHub." : n.body }));
+}
+
 const KEY = "trame.notifications.prefs";
 
 export function loadPrefs(): NotifyPrefs {

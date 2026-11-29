@@ -36,7 +36,7 @@ from github import context as gh
 from github import knowledge as ghknow
 from github import publish as ghpublish
 from models import (DELETED_TEXT, REACTION_KEY, REACTIONS, reaction_emoji, AppState, Archived, Brief, BriefSources, Capabilities, CardRef, Claim, Draft, FactCheck,
-                    FactCheckSources, FollowUp, IncomingMessage, LinkRef, LogItem, MessageRef, Notice, QueuedSend, QuoteRef, Surface,
+                    FactCheckSources, FollowUp, IncomingMessage, LinkRef, LogItem, MessageRef, Notice, QueuedSend, ReportNotice, QuoteRef, Surface,
                     UndoableSend, WatchEntity, AutoSent, brain_text)
 from drivers.base import DeleteUncertain, EditUncertain, Focus, NeedsView, NotSupported, ReactUncertain, SendUncertain, TeamsDriver, same_message
 from attachments import Attachment
@@ -2764,6 +2764,18 @@ class Watcher:
                 done.append(w.thread_id)
         return done
 
+    MAX_REPORT_NOTICES = 10
+
+    def announce_report(self, meeting_id: str, rec: dict) -> None:
+        """Notification Windows de l'issue d'un compte-rendu automatique."""
+        said = autoreportmod.notice_for(rec)
+        if said is None:
+            return
+        notice = ReportNotice(id=f"{meeting_id}|{rec.get('status')}|{rec.get('at')}", title=said[0], body=said[1],
+                              status=str(rec.get("status")), url=str(rec.get("url") or ""), at=str(rec.get("at") or ""))
+        with self._lock:
+            self.state.report_notices = [notice, *self.state.report_notices][: self.MAX_REPORT_NOTICES]
+
     def auto_reports_on(self) -> bool:
         g = self.get_settings().github
         return g.enabled and g.write.enabled and g.write.auto_report
@@ -3684,6 +3696,7 @@ class Watcher:
             self.state.follow_ups = []
             self.state.drafts = []
             self.state.notices = []
+            self.state.report_notices = []
             self.state.logs = []
             self.journal.clear()
             self.state.paused = False
