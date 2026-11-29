@@ -393,6 +393,11 @@ class GithubHit(BaseModel):
     state: Optional[Literal["open", "closed", "merged"]] = None
     url: str
     why: str
+    # Survol d'un lien dans une conversation : résumé du corps, auteur, étiquettes, dernière mise à jour.
+    summary: str = ""
+    author: str = ""
+    labels: list[str] = []
+    updated_at: Optional[str] = None
 
 
 class BriefSources(BaseModel):

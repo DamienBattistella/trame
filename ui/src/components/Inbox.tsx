@@ -21,7 +21,8 @@ import { useMedia } from "@/lib/useMedia";
 import { Trame } from "@/api";
 import { MessageText } from "@/components/MessageText";
 import { QuickSwitcher } from "@/components/QuickSwitcher";
-import { isFavoriteKey, isSwitcherKey, isTyping, overlayOpen, takeSwitcherRequest } from "@/lib/shortcuts";
+import { conversationActionFromKey, isNewConversationKey, isSearchKey, isSwitcherKey, isTyping, overlayOpen, takeSwitcherRequest, altLetter, type ConversationAction } from "@/lib/shortcuts";
+import type { PaletteCommand } from "@/lib/commandPalette";
 import { DraftItem, MessageHit, WatchEntity } from "@/types";
 import type { BriefTarget } from "@/components/BriefSheet";
 
@@ -46,7 +47,16 @@ const byRecent = (a: WatchEntity, b: WatchEntity) =>
   a.displayName.replace(/^#/, "").localeCompare(b.displayName.replace(/^#/, ""), "fr", { sensitivity: "base" });
 
 /** Discussions : barre latérale regroupée par statut, discussion choisie à droite. */
-export function Inbox({ trame, onBrief }: { trame: Trame; onBrief: (t: BriefTarget) => void }) {
+export function Inbox({
+  trame,
+  onBrief,
+  appCommands = [],
+}: {
+  trame: Trame;
+  onBrief: (t: BriefTarget) => void;
+  /** Commandes de l'application (sections, thème, pause…) ajoutées à la palette Ctrl+K. */
+  appCommands?: PaletteCommand[];
+}) {
   const { watchlist, drafts, followUps, favorites, archived } = trame.state;
   const favIndex = useMemo(() => new Map(favorites.map((t, i) => [t, i])), [favorites]);
   const isFavorite = (threadId: string) => favIndex.has(threadId);
@@ -155,6 +165,7 @@ export function Inbox({ trame, onBrief }: { trame: Trame; onBrief: (t: BriefTarg
   // ── Clavier ────────────────────────────────────────────────────────────
   const [switching, setSwitching] = useState(takeSwitcherRequest);
   const sidebar = useRef<HTMLElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const discussion = useRef<HTMLElement>(null);
   const itemButton = (threadId: string) =>
     sidebar.current?.querySelector<HTMLButtonElement>(`[data-conv="${CSS.escape(threadId)}"]`) ?? null;
@@ -219,6 +230,50 @@ export function Inbox({ trame, onBrief }: { trame: Trame; onBrief: (t: BriefTarg
     const id = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-conv]")?.dataset.conv;
     return (id && items.find((c) => c.threadId === id)) || current;
   };
+  /** Suivre ou ne plus suivre, sans toucher aux favoris. */
+  const toggleFollow = (c: WatchEntity) => {
+    trame.setWatchMany([c.threadId], !c.watch).then((r) => {
+      if (!r.ok) return toast.error("Modification impossible", { description: r.error });
+      toast.success(c.watch ? `${c.displayName} n'est plus suivie` : `${c.displayName} suivie`);
+    });
+  };
+  /** Ce que font Alt+F, Alt+S, Alt+M et Alt+A, et leurs commandes dans la palette. */
+  const runOn = (c: WatchEntity, action: ConversationAction) => {
+    if (action === "favorite") toggleFavorite(c);
+    else if (action === "follow") toggleFollow(c);
+    else if (action === "read") {
+      if (c.unread) void markRead(c);
+      else toast.info(`${c.displayName} est déjà lue`);
+    } else void archive(c, !(c.threadId in archived));
+  };
+  const focusSearch = () => {
+    searchInput.current?.focus();
+    searchInput.current?.select();
+  };
+
+  // ── Palette Ctrl+K ─────────────────────────────────────────────────────
+  const commands: PaletteCommand[] = [];
+  if (current) {
+    const c = current;
+    const g = c.displayName;
+    commands.push(
+      { id: "conv:favorite", group: g, label: isFavorite(c.threadId) ? "Retirer des favoris" : "Ajouter aux favoris", keys: ["Alt", "F"], keywords: ["épingler"], run: () => runOn(c, "favorite") },
+      { id: "conv:follow", group: g, label: c.watch ? "Ne plus suivre" : "Suivre", keys: ["Alt", "S"], run: () => runOn(c, "follow") },
+      ...(c.unread ? [{ id: "conv:read", group: g, label: "Marquer comme lu", keys: ["Alt", "M"], run: () => runOn(c, "read") }] : []),
+      { id: "conv:archive", group: g, label: c.threadId in archived ? "Désarchiver" : "Archiver", keys: ["Alt", "A"], run: () => runOn(c, "archive") },
+      ...(trame.briefPrefs.enabled
+        ? [{ id: "conv:brief", group: g, label: "Résumé de la conversation", keywords: ["brief", "synthèse"], run: () => (wide ? setDock("brief") : onBrief({ threadId: c.threadId, displayName: c.displayName })) }]
+        : []),
+    );
+  }
+  commands.push(
+    { id: "new", group: "Discussions", label: "Nouvelle conversation", keys: ["Ctrl", "N"], keywords: ["écrire", "message"], run: () => setStarting(true) },
+    { id: "search", group: "Discussions", label: "Rechercher un message", keys: ["Ctrl", "F"], run: focusSearch },
+    { id: "catchup", group: "Discussions", label: "Rattraper les non-lus", keys: ["Alt", "R"], run: () => void catchUp() },
+    { id: "older", group: "Discussions", label: "Anciennes conversations", keywords: ["historique"], run: () => setBrowsingOlder(true) },
+    { id: "activity", group: "Discussions", label: "Activité Teams", keywords: ["mentions", "réactions", "appels"], run: () => setBrowsingActivity(true) },
+    ...appCommands,
+  );
 
   const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   onKeyRef.current = (e) => {
@@ -246,11 +301,27 @@ export function Inbox({ trame, onBrief }: { trame: Trame; onBrief: (t: BriefTarg
       step(e.key === "ArrowDown" ? 1 : -1, e.shiftKey);
       return;
     }
-    if (isFavoriteKey(e) && !isTyping(e)) {
-      const target = targeted();
-      if (!target) return;
+    if (isNewConversationKey(e)) {
       e.preventDefault();
-      toggleFavorite(target);
+      setStarting(true);
+      return;
+    }
+    if (isSearchKey(e)) {
+      e.preventDefault();
+      focusSearch();
+      return;
+    }
+    if (isTyping(e)) return;
+    if (altLetter(e) === "r") {
+      e.preventDefault();
+      if (!catching) void catchUp();
+      return;
+    }
+    const action = conversationActionFromKey(e);
+    const target = action && targeted();
+    if (action && target) {
+      e.preventDefault();
+      runOn(target, action);
     }
   };
   useEffect(() => {
@@ -478,17 +549,20 @@ export function Inbox({ trame, onBrief }: { trame: Trame; onBrief: (t: BriefTarg
             <ContextMenuItem onSelect={() => void moveTo(c, "others")}>
               <EyeOff />
               Ne plus suivre
+              <ContextMenuShortcut>Alt+S</ContextMenuShortcut>
             </ContextMenuItem>
           ) : (
             <ContextMenuItem onSelect={() => void moveTo(c, "followed")}>
               <MessagesSquare />
               Suivre
+              <ContextMenuShortcut>Alt+S</ContextMenuShortcut>
             </ContextMenuItem>
           )}
           {c.unread && (
             <ContextMenuItem onSelect={() => void markRead(c)}>
               <CheckCheck />
               Marquer comme lu
+              <ContextMenuShortcut>Alt+M</ContextMenuShortcut>
             </ContextMenuItem>
           )}
           <ContextMenuItem onSelect={() => void mute(c, !c.muted)}>
@@ -500,11 +574,13 @@ export function Inbox({ trame, onBrief }: { trame: Trame; onBrief: (t: BriefTarg
             <ContextMenuItem onSelect={() => void archive(c, false)}>
               <ArchiveRestore />
               Désarchiver
+              <ContextMenuShortcut>Alt+A</ContextMenuShortcut>
             </ContextMenuItem>
           ) : (
             <ContextMenuItem onSelect={() => void archive(c, true)}>
               <Archive />
               Archiver
+              <ContextMenuShortcut>Alt+A</ContextMenuShortcut>
             </ContextMenuItem>
           )}
         </ContextMenuContent>
@@ -527,6 +603,7 @@ export function Inbox({ trame, onBrief }: { trame: Trame; onBrief: (t: BriefTarg
         open={switching}
         onOpenChange={setSwitching}
         items={everything}
+        commands={commands}
         status={(c) => (draftOf.has(c.threadId) ? "review" : c.unread ? "unread" : null)}
         favorite={(c) => isFavorite(c.threadId)}
         onPick={(threadId) => {
@@ -540,6 +617,7 @@ export function Inbox({ trame, onBrief }: { trame: Trame; onBrief: (t: BriefTarg
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
+              ref={searchInput}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Rechercher"

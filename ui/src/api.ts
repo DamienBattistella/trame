@@ -469,6 +469,10 @@ function mapGithub(g: any): BriefGithubItem {
     state: g.state ?? null,
     url: g.url,
     why: g.why ?? "",
+    summary: typeof g.summary === "string" ? g.summary : "",
+    author: typeof g.author === "string" ? g.author : "",
+    labels: Array.isArray(g.labels) ? g.labels.filter((l: unknown) => typeof l === "string") : [],
+    updatedAt: typeof g.updated_at === "string" ? g.updated_at : null,
   };
 }
 const DEMO_LINK_STATES: GithubState[] = ["open", "merged", "closed"];
@@ -1748,6 +1752,13 @@ export function useTrame() {
         state: DEMO_LINK_STATES[ref.number % DEMO_LINK_STATES.length],
         url: `https://github.com/${ref.owner}/${ref.repo}/${path}/${ref.number}`,
         why: "Lien dans la conversation",
+        summary:
+          ref.kind === "pr"
+            ? "Corrige l'envoi des documents quand le service distant répond lentement : nouvelle tentative, délai configurable et message clair en cas d'échec."
+            : "Depuis la dernière version, l'envoi des documents échoue sans message. Attendu : l'envoi part comme avant, sans remplacer le paquet déployé.",
+        author: "demo",
+        labels: ref.kind === "pr" ? ["correctif"] : ["bug", "prioritaire"],
+        updatedAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
       };
     }
     const query = new URLSearchParams({ kind: ref.kind, repo: `${ref.owner}/${ref.repo}`, number: String(ref.number) });

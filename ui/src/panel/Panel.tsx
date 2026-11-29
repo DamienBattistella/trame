@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useId, useRef, useState } from "react";
+import type { PaletteCommand } from "@/lib/commandPalette";
 import { AnimatePresence, motion, useAnimationControls } from "motion/react";
 import { Brain, HeartPulse, AlertTriangle, BellRing, BookOpenText, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, Plug, Puzzle, SlidersHorizontal, Trash2, Users, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -80,10 +81,13 @@ export type PanelTab = "inbox" | "meetings" | "calendar" | "logs" | "settings";
 export function Panel({
   trame,
   tab,
+  appCommands,
   onRestartSetup,
 }: {
   trame: Trame;
   tab: PanelTab;
+  /** Commandes de l'application pour la palette Ctrl+K des discussions. */
+  appCommands?: PaletteCommand[];
   onRestartSetup: () => void;
 }) {
   const { state } = trame;
@@ -149,7 +153,7 @@ export function Panel({
         {/* Une section à la fois, choisie dans le rail (App) ; les autres ne sont pas montées. */}
         {tab === "inbox" && (
           <div className="min-h-0 flex-1 overflow-hidden">
-            <Inbox trame={trame} onBrief={setBriefFor} />
+            <Inbox trame={trame} onBrief={setBriefFor} appCommands={appCommands} />
           </div>
         )}
         {tab === "meetings" && (

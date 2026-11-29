@@ -104,6 +104,7 @@ def test_brief_literal_number_lookup(make_client, fake_gh):
     assert b["github"] == [{
         "kind": "pr", "repo": "acme/interop", "number": 214, "title": "Mapping HL7 OBX vers FHIR",
         "state": "merged", "url": "https://github.com/acme/interop/pull/214", "why": "#214 cité dans la conversation",
+        "summary": "", "author": "", "labels": [], "updated_at": None,
     }]
     assert ["pr", "view", "214", "--repo", "acme/interop"] == fake_gh.calls[1][:5]
 
