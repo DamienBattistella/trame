@@ -260,6 +260,7 @@ export function Inbox({
       { id: "conv:favorite", group: g, label: isFavorite(c.threadId) ? "Retirer des favoris" : "Ajouter aux favoris", keys: ["Alt", "F"], keywords: ["épingler"], run: () => runOn(c, "favorite") },
       { id: "conv:follow", group: g, label: c.watch ? "Ne plus suivre" : "Suivre", keys: ["Alt", "S"], run: () => runOn(c, "follow") },
       ...(c.unread ? [{ id: "conv:read", group: g, label: "Marquer comme lu", keys: ["Alt", "M"], run: () => runOn(c, "read") }] : []),
+      { id: "conv:mute", group: g, label: c.muted ? "Réactiver les notifications Teams" : "Couper les notifications Teams", keywords: ["sourdine", "silence", "muet"], run: () => void mute(c, !c.muted) },
       { id: "conv:archive", group: g, label: c.threadId in archived ? "Désarchiver" : "Archiver", keys: ["Alt", "A"], run: () => runOn(c, "archive") },
       ...(trame.briefPrefs.enabled
         ? [{ id: "conv:brief", group: g, label: "Résumé de la conversation", keywords: ["brief", "synthèse"], run: () => (wide ? setDock("brief") : onBrief({ threadId: c.threadId, displayName: c.displayName })) }]
