@@ -2285,6 +2285,73 @@ test("calendarevents : l'agenda de la période, signé avec le jeton Graph de Te
   assert.equal(urls.length, 2);
 });
 
+// Agenda tel que le middletier de Teams le rend (beta/me/calendarEvents).
+const MT_AGENDA = (meet: string) => [
+  { objectId: "m1", subject: "Point hebdo", startTime: "2026-11-25T08:45:00Z", endTime: "2026-11-25T09:15:00Z",
+    isOnlineMeeting: true, skypeTeamsMeetingUrl: `https://teams.microsoft.com/l/meetup-join/${encodeURIComponent(meet)}/0?context=%7b%7d`,
+    organizerName: "Ana Martin", organizerAddress: "ana@x.test", showAs: "Busy", eventType: "Occurrence", myResponseType: "Accepted", location: "Salle 3" },
+  { objectId: "m2", subject: "Congés", startTime: "2026-11-24T23:00:00Z", endTime: "2026-11-25T23:00:00Z", isAllDayEvent: true, showAs: 3, isPrivate: true },
+  { objectId: "m0", subject: "Annulée", startTime: "2026-11-24T08:00:00Z", endTime: "2026-11-24T09:00:00Z", isCancelled: true, showAs: "Free" },
+];
+
+test("calendarevents : sans jeton Graph dans la page, l'agenda passe par le middletier de Teams, signé du jeton middletier", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const MEET = "19:meeting_abc@thread.v2";
+  const calls: { url: string; auth: string }[] = [];
+  p.setResponse((url: string, init: any) => {
+    if (url.startsWith("https://graph.microsoft.com/")) calls.push({ url, auth: "graph" });
+    if (url.includes("/beta/me/calendarEvents")) {
+      calls.push({ url, auth: (init && init.headers && init.headers.Authorization) || "" });
+      return fakeResponse(JSON.stringify(MT_AGENDA(MEET)));
+    }
+    return fakeResponse("{}", { status: 404 });
+  });
+  const r = (await p.run("calendarevents", { start: "2026-11-23", end: "2026-11-29" })).result;
+  assert.equal(r.ok, true);
+  // Graph n'est pas appelé sans jeton (il répondrait 401) ; le middletier l'est, une fois.
+  assert.equal(calls.map((c) => c.auth).join(","), "Bearer MT-SECRET");
+  assert.ok(calls[0].url.startsWith("https://teams.cloud.microsoft/api/mt/part/emea-03/beta/me/calendarEvents?StartDate="));
+  assert.ok(!/MT-SECRET/.test(JSON.stringify(r)));
+  // Triés par début, au vocabulaire de Graph.
+  assert.equal(r.events.map((e: any) => e.id).join(","), "m0,m2,m1");
+  const [cancelled, off, weekly] = r.events;
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(cancelled.show_as, "free");
+  assert.equal(weekly.start, "2026-11-25T08:45:00Z");
+  assert.equal(weekly.thread, MEET);
+  assert.equal(weekly.online, true);
+  assert.equal(weekly.show_as, "busy");
+  assert.equal(weekly.organizer, "Ana Martin");
+  assert.equal(weekly.location, "Salle 3");
+  assert.equal(weekly.recurring, true);
+  assert.equal(weekly.response, "accepted");
+  assert.ok(!("organizerAddress" in weekly) && !/ana@x\.test/.test(JSON.stringify(r)));
+  assert.equal(off.all_day, true);
+  assert.equal(off.show_as, "oof");
+  assert.equal(off.private, true);
+  assert.match(off.start_day, /^2026-11-2[45]$/);
+});
+
+test("calendarevents : Graph refuse (jeton révoqué) → l'agenda du middletier ; les deux refusent → l'erreur de Graph", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  await p.ctx.window.fetch("https://graph.microsoft.com/v1.0/me/events", { headers: { authorization: "Bearer GRAPH-SECRET" } });
+  await new Promise((r) => setImmediate(r));
+  let mt = 200;
+  p.setResponse((url: string) => {
+    if (url.startsWith("https://graph.microsoft.com/v1.0/me/calendarView")) return fakeResponse("{}", { status: 401 });
+    if (url.includes("/beta/me/calendarEvents")) return mt === 200 ? fakeResponse(JSON.stringify({ value: MT_AGENDA("19:meeting_abc@thread.v2") })) : fakeResponse("{}", { status: mt });
+    return fakeResponse("{}", { status: 404 });
+  });
+  const r = (await p.run("calendarevents", { start: "2026-11-23", end: "2026-11-29" })).result;
+  assert.equal(r.ok, true);
+  assert.equal(r.events.length, 3);
+  mt = 403;
+  const both = (await p.run("calendarevents", { start: "2026-11-23", end: "2026-11-29" })).result;
+  assert.equal(JSON.stringify(both), JSON.stringify({ ok: false, error: "HTTP 401" }));
+});
+
 test("chatmeetings : réunion de canal, lue dans le fil de sa publication (« canal;messageid=… »)", async () => {
   const p = teamsPage();
   await withTeamsBearer(p);
