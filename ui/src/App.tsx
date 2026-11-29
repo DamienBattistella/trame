@@ -11,7 +11,8 @@ import { WhatsNew } from "@/components/Changelog";
 import { UpdateLed } from "@/components/UpdateLed";
 import { AppRail } from "@/components/AppRail";
 import { ShortcutsHelp } from "@/components/ShortcutsHelp";
-import { isSwitcherKey, overlayOpen, requestSwitcher, sectionFromKey } from "@/lib/shortcuts";
+import { altLetter, isSwitcherKey, openShortcutsHelp, overlayOpen, requestSwitcher, sectionFromKey } from "@/lib/shortcuts";
+import type { PaletteCommand } from "@/lib/commandPalette";
 import type { PanelTab } from "@/panel/Panel";
 import { toast } from "sonner";
 import { isDesktop, onDesktopEvent, onTrayTogglePause, restartBackend, setAutostart, setTrayBadge } from "@/desktop";
@@ -141,6 +142,10 @@ export default function App() {
       if (e.altKey && !e.shiftKey && (e.key === "d" || e.key === "D")) {
         e.preventDefault();
         toggleTheme.current();
+      } else if (altLetter(e) === "p" && !e.defaultPrevented && configuredRef.current) {
+        // Alt+P : pause ou reprise de l'agent, comme l'icône de la zone de notification.
+        e.preventDefault();
+        togglePauseRef.current(!pausedRef.current);
       } else if (isSwitcherKey(e) && !e.defaultPrevented && switchToInbox.current()) {
         e.preventDefault();
       } else {
@@ -151,6 +156,20 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  const configuredRef = useRef(configured);
+  configuredRef.current = configured;
+
+  // Ce que la palette Ctrl+K sait faire hors des discussions : sections, agent, affichage.
+  const appCommands: PaletteCommand[] = [
+    { id: "go:meetings", group: "Aller à", label: "Réunions", keys: ["Ctrl", "2"], keywords: ["comptes-rendus", "transcriptions"], run: () => setPanelTab("meetings") },
+    { id: "go:calendar", group: "Aller à", label: "Calendrier", keys: ["Ctrl", "3"], keywords: ["agenda"], run: () => setPanelTab("calendar") },
+    { id: "go:logs", group: "Aller à", label: "Journal", keys: ["Ctrl", "4"], keywords: ["logs"], run: () => setPanelTab("logs") },
+    { id: "go:settings", group: "Aller à", label: "Réglages", keys: ["Ctrl", ","], keywords: ["paramètres", "options"], run: () => setPanelTab("settings") },
+    { id: "agent:pause", group: "Agent", label: paused ? "Reprendre l'agent" : "Mettre l'agent en pause", keys: ["Alt", "P"], keywords: ["pause", "reprise"], run: () => void togglePause(!paused) },
+    { id: "ui:theme", group: "Affichage", label: "Thème clair / sombre", keys: ["Alt", "D"], keywords: ["mode sombre", "dark"], run: () => trame.toggleTheme() },
+    { id: "ui:help", group: "Aide", label: "Raccourcis clavier", keys: ["Ctrl", "/"], run: openShortcutsHelp },
+  ];
 
   const railShown = configured && !booting && !engineDown;
   const noDrag = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
@@ -202,6 +221,7 @@ export default function App() {
                     <Panel
                       trame={trame}
                       tab={panelTab}
+                      appCommands={appCommands}
                       onRestartSetup={() => {
                         firstRun.current = false;
                         setPanelTab("inbox");

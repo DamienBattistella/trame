@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
-import { SHORTCUTS, isHelpKey } from "@/lib/shortcuts";
+import { SHORTCUTS, SHORTCUTS_HELP_EVENT, isHelpKey } from "@/lib/shortcuts";
 
 /** Aide des raccourcis : Ctrl+/ partout, ou ? hors d'un champ. */
 export function ShortcutsHelp() {
@@ -12,8 +12,13 @@ export function ShortcutsHelp() {
       e.preventDefault();
       setOpen((o) => !o);
     };
+    const onAsk = () => setOpen(true);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener(SHORTCUTS_HELP_EVENT, onAsk);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener(SHORTCUTS_HELP_EVENT, onAsk);
+    };
   }, []);
 
   return (
@@ -21,7 +26,7 @@ export function ShortcutsHelp() {
       <DialogContent className="max-h-[min(40rem,calc(100dvh-4rem))] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>Raccourcis clavier</DialogTitle>
-          <DialogDescription>Hors d'un champ de saisie, sauf les sections (Ctrl+1 à 3, Ctrl+,), Ctrl+K, Échap et cette aide, qui marchent partout.</DialogDescription>
+          <DialogDescription>Hors d'un champ de saisie, sauf ceux avec Ctrl, Échap, Alt+D et Alt+P, qui marchent partout. Tout se retrouve aussi dans la palette (Ctrl+K, puis « &gt; »).</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-5">
           {SHORTCUTS.map((g) => (
