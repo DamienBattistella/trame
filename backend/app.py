@@ -960,8 +960,8 @@ def create_app(
     def teams_web_shape(what: str):
         """Structure (noms de champs, types, longueurs ; jamais une valeur) des propriétés de
         l'utilisateur ou des brouillons sur le service de chat de Teams. Diagnostic."""
-        if what not in ("properties", "drafts"):
-            raise ActionError(400, "what : properties ou drafts.")
+        if what not in ("properties", "drafts", "starred", "reminders"):
+            raise ActionError(400, "what : properties, drafts, starred ou reminders.")
         res = _bridge()._rpc("chatshape", what=what, timeout=30)
         return {"ok": True, "shape": res}
 
