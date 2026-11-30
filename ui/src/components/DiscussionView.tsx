@@ -861,6 +861,12 @@ export function DiscussionView({
       ? await trame.sendDraft(draft.id, body, target, mentions, files, force)
       : await trame.sendInThread(c.threadId, body, target, mentions, files, force);
     setBusy("idle");
+    // Après l'envoi, le curseur reste dans la zone de saisie (envoi par Entrée comme par le
+    // bouton), sauf si l'utilisateur est allé ailleurs entre-temps.
+    requestAnimationFrame(() => {
+      const at = document.activeElement;
+      if (!at || at === document.body || at === composer.current || at.closest("[data-send-button]")) composer.current?.focus();
+    });
     if (!res.ok) {
       const kept = files.length ? "Ton message et tes fichiers sont conservés." : "Ton message est conservé.";
       // Le même envoi, resté « non confirmé », est déjà dans le fil : rien n'est renvoyé
@@ -1636,9 +1642,12 @@ export function DiscussionView({
                   setGhostHidden(true);
                 }
               }}
-              disabled={busy === "send" || busy === "correct"}
+              // En lecture seule pendant l'envoi, pas désactivée : une zone désactivée perd le focus.
+              readOnly={busy === "send"}
+              aria-busy={busy === "send"}
+              disabled={busy === "correct"}
               rows={2}
-              className="field-sizing-content max-h-48 min-h-14 resize-none rounded-2xl border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+              className="field-sizing-content read-only:opacity-60 max-h-48 min-h-14 resize-none rounded-2xl border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
             />
             {showGhost && (
               <div
@@ -1765,7 +1774,7 @@ export function DiscussionView({
                   </TooltipTrigger>
                   <TooltipContent>{replyTo ? "Proposer une réponse à ce message" : draft ? "Proposer une autre réponse" : "Proposer une réponse dans ta voix"}</TooltipContent>
                 </Tooltip>
-                <Button size="sm" className="min-w-24 rounded-full" disabled={busy !== "idle" || (!text.trim() && !files.length) || !!review} onClick={() => send()}>
+                <Button size="sm" data-send-button className="min-w-24 rounded-full" disabled={busy !== "idle" || (!text.trim() && !files.length) || !!review} onClick={() => send()}>
                   {busy === "send" ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
                   Envoyer
                 </Button>
