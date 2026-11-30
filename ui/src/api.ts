@@ -1965,13 +1965,13 @@ export function useTrame() {
     return res.ok ? { ok: true, events: res.events.map(mapEvent), meetings: res.meetings.map(mapMeeting), directory: res.directory } : res;
   };
   /** La boîte de réception Outlook (au plus 50 mails), lue sur Graph dans la page Teams : lecture seule. */
-  const mailInbox = async (): Promise<Result<{ messages: MailMessage[]; me: MailPerson }>> => {
+  const mailInbox = async (): Promise<Result<{ messages: MailMessage[]; me: MailPerson; canSend: boolean }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
-      return demo(300, { messages: demoMail(), me: DEMO_ME });
+      return demo(300, { messages: demoMail(), me: DEMO_ME, canSend: true });
     }
-    const res = await request<{ messages: any[]; me?: any }>("GET", "/api/mail");
-    return res.ok ? { ok: true, messages: res.messages.map(mapMail), me: mailPerson(res.me) } : res;
+    const res = await request<{ messages: any[]; me?: any; can_send?: boolean }>("GET", "/api/mail");
+    return res.ok ? { ok: true, messages: res.messages.map(mapMail), me: mailPerson(res.me), canSend: res.can_send === true } : res;
   };
   /** Une réponse au dernier mail reçu du fil, rédigée par le cerveau : rien n'est écrit dans Outlook. */
   const mailPropose = async (conversationId: string, replyAll: boolean): Promise<Result<{ text: string; messageId: string }>> => {

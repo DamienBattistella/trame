@@ -4037,7 +4037,21 @@
   // boîte : ni lu/non lu, ni brouillon, ni envoi.
   const GRAPH_ME = "https://graph.microsoft.com/v1.0/me";
   const MAIL_FIELDS =
-    "id,conversationId,subject,from,toRecipients,ccRecipients,receivedDateTime,isRead,bodyPreview,hasAttachments,importance,inferenceClassification,sensitivity,isDraft";
+    "id,conversationId,subject,from,toRecipients,ccRecipients,receivedDateTime,isRead,bodyPreview,hasAttachments,importance,inferenceClassification,isDraft";
+  // Un message Graph n'a pas de champ `sensitivity` (seul un événement en a un) : la sensibilité
+  // d'un mail est la propriété MAPI PidTagSensitivity (0x0036 : 0 normal, 1 personnel, 2 privé,
+  // 3 confidentiel), lue en propriété étendue.
+  const MAIL_SENSITIVITY = "Integer 0x0036";
+  const MAIL_EXPAND = `$expand=${encodeURIComponent(`singleValueExtendedProperties($filter=id eq '${MAIL_SENSITIVITY}')`)}`;
+  const SENSITIVITY = ["normal", "personal", "private", "confidential"];
+  const mailSensitivity = (m) => {
+    const props = Array.isArray(m.singleValueExtendedProperties) ? m.singleValueExtendedProperties : [];
+    const p = props.find((x) => x && /^integer\s+0x0*36$/i.test(String(x.id || "").trim()));
+    return (p && SENSITIVITY[Number(p.value)]) || "normal";
+  };
+  // Le jeton Graph de Teams permet-il d'envoyer (Mail.Send) ? Sinon, la réponse reste un brouillon.
+  const mailCanSend = () =>
+    apiCapture.grants().some((g) => /graph\.microsoft\.com/i.test(g.aud) && g.state === "valid" && g.scopes.includes("Mail.Send"));
   const MAIL_CONVERSATION = /^[A-Za-z0-9+/=_-]{8,400}$/;
   const mailWho = (r) => {
     const a = (r && r.emailAddress) || {};
@@ -4061,7 +4075,7 @@
     attachments: m.hasAttachments === true,
     importance: oneLine(m.importance, 10),
     focused: String(m.inferenceClassification || "") !== "other",
-    sensitivity: oneLine(m.sensitivity, 20),
+    sensitivity: mailSensitivity(m),
     draft: m.isDraft === true,
   });
   // Corps en texte (Graph le convertit) : sauts de ligne gardés, lignes vides en série réduites.
@@ -4077,12 +4091,18 @@
     reason: "no_graph_token",
     error: "Pas de jeton Graph dans cette session Teams : Trame ne peut pas lire la boîte.",
   };
+  const graphDetail = (r) => {
+    const e = r && r.json && r.json.error;
+    if (!e || typeof e !== "object") return "";
+    const detail = [oneLine(e.code, 60), oneLine(e.message, 200)].filter(Boolean).join(" : ");
+    return detail ? ` (${detail})` : "";
+  };
   const mailFailure = (r, what) =>
     r && r.status === 403
       ? { ok: false, reason: "forbidden", error: "Le jeton de Teams n'a pas le droit de lire les mails (Graph répond 403)." }
       : r && r.status === 401
         ? { ok: false, reason: "expired", error: "Le jeton Graph de Teams a expiré : Trame ne peut pas lire la boîte." }
-        : { ok: false, reason: "error", error: `${what} : ${(r && (r.error || (r.status && `HTTP ${r.status}`))) || "réponse illisible"}` };
+        : { ok: false, reason: "error", error: `${what} : ${(r && (r.error || (r.status && `HTTP ${r.status}${graphDetail(r)}`))) || "réponse illisible"}` };
   const mailGet = async (url, headers = null) => {
     try {
       return await ops.webfetch({ url, method: "GET", sign: true, json: true, cookies: false, headers });
@@ -4136,6 +4156,8 @@
     if (!MAIL_ID.test(mid) || !MAIL_CONVERSATION.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
     if (!["read", "archive", "draft", "send"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
     if ((action === "draft" || action === "send") && !String(text || "").trim()) return { ok: false, reason: "error", error: "réponse vide" };
+    if (action === "send" && !mailCanSend())
+      return { ok: false, reason: "forbidden", error: "Le jeton de Teams n'a pas le droit d'envoyer un mail (Mail.Send) : dépose un brouillon et envoie-le depuis Outlook." };
     const target = `${GRAPH_ME}/messages/${encodeURIComponent(mid)}`;
     if (!apiCapture.signable(target)) return NO_GRAPH;
     const seen = await mailGet(`${target}?$select=id,conversationId,isRead,subject`);
@@ -4190,11 +4212,11 @@
   // dans `focused`. Graph refuse souvent un filtre combiné au tri : le tri seul, le reste ici.
   const mailList = async ({ top = 50 } = {}) => {
     const n = Math.max(1, Math.min(100, Math.floor(Number(top)) || 50));
-    const url = `${GRAPH_ME}/mailFolders/inbox/messages?$select=${MAIL_FIELDS}&$orderby=${encodeURIComponent("receivedDateTime desc")}&$top=${n}`;
+    const url = `${GRAPH_ME}/mailFolders/inbox/messages?$select=${MAIL_FIELDS}&${MAIL_EXPAND}&$orderby=${encodeURIComponent("receivedDateTime desc")}&$top=${n}`;
     if (!apiCapture.signable(url)) return NO_GRAPH;
     const r = await mailGet(url);
     if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return mailFailure(r, "boîte de réception illisible");
-    return { ok: true, messages: r.json.value.filter((m) => m && typeof m === "object").map(mailItem), me: await mailWhoAmI() };
+    return { ok: true, messages: r.json.value.filter((m) => m && typeof m === "object").map(mailItem), me: await mailWhoAmI(), can_send: mailCanSend() };
   };
   // Un fil : tous les mails d'une conversation (reçus, envoyés), du plus ancien au plus récent,
   // avec la partie propre à chacun (`uniqueBody`, sans la citation des précédents) en texte.
@@ -4202,7 +4224,7 @@
     const id = String(conversationId || "");
     if (!MAIL_CONVERSATION.test(id)) return { ok: false, reason: "error", error: "conversation de mail illisible" };
     const filter = encodeURIComponent(`conversationId eq '${id}'`);
-    const url = `${GRAPH_ME}/messages?$filter=${filter}&$select=${MAIL_FIELDS},uniqueBody&$top=50`;
+    const url = `${GRAPH_ME}/messages?$filter=${filter}&$select=${MAIL_FIELDS},uniqueBody&${MAIL_EXPAND}&$top=50`;
     if (!apiCapture.signable(url)) return NO_GRAPH;
     const r = await mailGet(url, { Prefer: 'outlook.body-content-type="text"' });
     if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return mailFailure(r, "fil de mails illisible");

@@ -658,7 +658,8 @@ class Watcher:
         except Exception as e:
             raise self._mail_failed(e, "Boîte de réception non lue")
         me = self.driver.mail_me() if callable(getattr(self.driver, "mail_me", None)) else {"name": "", "address": ""}
-        return {"messages": messages, "me": me}
+        can_send = bool(self.driver.mail_can_send()) if callable(getattr(self.driver, "mail_can_send", None)) else False
+        return {"messages": messages, "me": me, "can_send": can_send}
 
     def mail_thread(self, conversation_id: str) -> dict:
         """Les mails d'une conversation, du plus ancien au plus récent, en texte."""

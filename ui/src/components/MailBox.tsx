@@ -35,9 +35,10 @@ const FOCUS: readonly { value: MailFocus; label: string }[] = [
 ];
 
 /** La boîte lue pendant la session, et les fils ouverts : revenir sur Mails ne relit pas Graph. */
-const memory: { inbox: MailMessage[] | null; me: MailPerson | null; threads: Map<string, MailMessage[]>; drafts: Map<string, string> } = {
+const memory: { inbox: MailMessage[] | null; me: MailPerson | null; canSend: boolean; threads: Map<string, MailMessage[]>; drafts: Map<string, string> } = {
   inbox: null,
   me: null,
+  canSend: false,
   threads: new Map(),
   drafts: new Map(),
 };
@@ -85,6 +86,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     }
     memory.inbox = res.messages;
     memory.me = res.me.address || res.me.name ? res.me : memory.me;
+    memory.canSend = res.canSend;
     memory.threads.clear();
     setInbox(res.messages);
     setMe(memory.me);
@@ -314,6 +316,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                     conversationId={open}
                     thread={thread}
                     me={me}
+                    canSend={memory.canSend}
                     onSent={() => {
                       memory.drafts.delete(open);
                       void readThread(open, true);
@@ -338,12 +341,14 @@ function Composer({
   conversationId,
   thread,
   me,
+  canSend,
   onSent,
 }: {
   trame: Trame;
   conversationId: string;
   thread: MailMessage[];
   me: MailPerson | null;
+  canSend: boolean;
   onSent: () => void;
 }) {
   const [text, setTextState] = useState(() => memory.drafts.get(conversationId) ?? "");
@@ -427,10 +432,21 @@ function Composer({
           {busy === "draft" ? <Loader2 className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
           Déposer dans Brouillons
         </Button>
-        <Button size="sm" variant="outline" disabled={!text.trim() || busy !== "idle"} onClick={() => setConfirm(true)}>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={!canSend || !text.trim() || busy !== "idle"}
+          onClick={() => setConfirm(true)}
+          title={canSend ? undefined : "Le jeton de Teams n'a pas le droit d'envoyer un mail : dépose un brouillon et envoie-le depuis Outlook."}
+        >
           <Send className="size-4" /> Envoyer…
         </Button>
       </div>
+      {!canSend && (
+        <p className="text-xs text-muted-foreground">
+          Envoi depuis Trame indisponible : le jeton de Teams ne porte pas le droit d'envoyer (Mail.Send). Dépose un brouillon, puis envoie-le depuis Outlook.
+        </p>
+      )}
       <Dialog open={confirm} onOpenChange={(o) => busy === "idle" && setConfirm(o)}>
         <DialogContent>
           <DialogHeader>
