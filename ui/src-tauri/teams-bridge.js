@@ -4090,6 +4090,102 @@
       return { ok: false, error: String((e && e.message) || e) };
     }
   };
+  // Qui je suis côté Outlook (nom, adresse), gardé le temps de la page : sert à reconnaître mes
+  // propres mails et les destinataires extérieurs. Meilleur effort : absent, rien n'est bloqué.
+  let mailMe = null;
+  const mailWhoAmI = async () => {
+    if (mailMe) return mailMe;
+    const r = await mailGet(`${GRAPH_ME}?$select=displayName,mail,userPrincipalName`);
+    if (r && r.ok && r.json) mailMe = { name: oneLine(r.json.displayName, 120), address: oneLine(r.json.mail || r.json.userPrincipalName, 200) };
+    return mailMe || { name: "", address: "" };
+  };
+  const MAIL_ID = /^[A-Za-z0-9+/=_-]{8,400}$/;
+  const mailSend = async (url, method, body) => {
+    try {
+      return await ops.webfetch({ url, method, body, sign: true, json: true, cookies: false, headers: { "Content-Type": "application/json" } });
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e) };
+    }
+  };
+  const escapeHtml = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  // Le texte de la réponse en HTML (paragraphes, sauts de ligne), placé en tête du corps que
+  // Graph a préparé (signature et citation du mail d'origine gardées en dessous).
+  const replyHtml = (text) =>
+    String(text)
+      .replace(/\r\n?/g, "\n")
+      .trim()
+      .split(/\n{2,}/)
+      .map((para) => `<p>${escapeHtml(para).replace(/\n/g, "<br>")}</p>`)
+      .join("");
+  const withReply = (html, text) => {
+    const ours = `<div>${replyHtml(text)}</div>`;
+    const body = String(html || "");
+    const m = /<body[^>]*>/i.exec(body);
+    return m ? body.slice(0, m.index + m[0].length) + ours + body.slice(m.index + m[0].length) : ours + body;
+  };
+  const mailFlat = (t) => String(t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  // Un geste sur un mail : vérifier la cible (le mail existe, même conversation), agir une fois,
+  // puis prouver le résultat en relisant. Jamais rejoué : en cas de doute, « uncertain ».
+  //   read     : marquer lu (read=true) ou non lu ;
+  //   archive  : déplacer dans Archive ;
+  //   draft    : créer la réponse (ou « répondre à tous ») dans Brouillons, avec le texte en tête ;
+  //   send     : la même, puis l'envoyer ; prouvé dans Éléments envoyés.
+  const mailGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true } = {}) => {
+    const mid = String(id || "");
+    const conv = String(conversationId || "");
+    if (!MAIL_ID.test(mid) || !MAIL_CONVERSATION.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
+    if (!["read", "archive", "draft", "send"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
+    if ((action === "draft" || action === "send") && !String(text || "").trim()) return { ok: false, reason: "error", error: "réponse vide" };
+    const target = `${GRAPH_ME}/messages/${encodeURIComponent(mid)}`;
+    if (!apiCapture.signable(target)) return NO_GRAPH;
+    const seen = await mailGet(`${target}?$select=id,conversationId,isRead,subject`);
+    if (!seen || !seen.ok || !seen.json) return mailFailure(seen, "mail introuvable");
+    if (String(seen.json.conversationId || "") !== conv) return { ok: false, reason: "error", error: "ce mail n'est plus dans cette conversation" };
+
+    if (action === "read") {
+      const want = read !== false;
+      const r = await mailSend(target, "PATCH", { isRead: want });
+      if (!r || !r.ok) return mailFailure(r, want ? "mail non marqué lu" : "mail non marqué non lu");
+      const back = await mailGet(`${target}?$select=isRead`);
+      if (!back || !back.ok || !back.json || back.json.isRead !== want) return { ok: false, reason: "uncertain", error: "Outlook ne montre pas encore le changement" };
+      return { ok: true, read: want };
+    }
+    if (action === "archive") {
+      const r = await mailSend(`${target}/move`, "POST", { destinationId: "archive" });
+      if (!r || !r.ok || !r.json || !r.json.id) return mailFailure(r, "mail non archivé");
+      return { ok: true, moved_to: oneLine(r.json.id, 400) };
+    }
+    // Réponse : un brouillon d'abord (createReply / createReplyAll), le texte en tête du corps.
+    const started = Date.now();
+    const created = await mailSend(`${target}/${all ? "createReplyAll" : "createReply"}`, "POST", {});
+    if (!created || !created.ok || !created.json || !MAIL_ID.test(String(created.json.id || ""))) return mailFailure(created, "brouillon non créé");
+    const draftId = String(created.json.id);
+    const draft = `${GRAPH_ME}/messages/${encodeURIComponent(draftId)}`;
+    const bodyHtml = (created.json.body && created.json.body.content) || "";
+    const patched = await mailSend(draft, "PATCH", { body: { contentType: "HTML", content: withReply(bodyHtml, text) } });
+    if (!patched || !patched.ok) return { ...mailFailure(patched, "texte non posé dans le brouillon"), draft_left: true };
+    const check = await mailGet(`${draft}?$select=id,isDraft,bodyPreview,webLink,toRecipients,ccRecipients`);
+    const head = mailFlat(text).slice(0, 40);
+    if (!check || !check.ok || !check.json || check.json.isDraft !== true || !mailFlat(check.json.bodyPreview).startsWith(head.slice(0, Math.min(head.length, 30))))
+      return { ok: false, reason: "uncertain", error: "le brouillon n'a pas pu être relu", draft_left: true };
+    const recipients = { to: mailPeople(check.json.toRecipients), cc: mailPeople(check.json.ccRecipients) };
+    const link = String(check.json.webLink || "");
+    const webLink = /^https:\/\/outlook\.(office365|office)\.com\//.test(link) ? link.slice(0, 2000) : "";
+    if (action === "draft") return { ok: true, draft_id: draftId, web_link: webLink, ...recipients };
+    const sent = await mailSend(`${draft}/send`, "POST", null);
+    if (!sent || !sent.ok) return { ...mailFailure(sent, "mail non envoyé"), draft_left: true, web_link: webLink };
+    // Preuve : un mail de cette conversation dans Éléments envoyés, parti après le clic.
+    const filter = encodeURIComponent(`conversationId eq '${conv}'`);
+    for (let i = 0; i < 4; i++) {
+      await sleep(1500);
+      const box = await mailGet(`${GRAPH_ME}/mailFolders/sentitems/messages?$filter=${filter}&$select=id,sentDateTime&$top=10`);
+      const hit = box && box.ok && box.json && Array.isArray(box.json.value)
+        ? box.json.value.find((m) => Date.parse(String(m.sentDateTime || "")) >= started - 60000)
+        : null;
+      if (hit) return { ok: true, sent: true, ...recipients };
+    }
+    return { ok: false, reason: "uncertain", error: "envoyé, mais pas encore vu dans Éléments envoyés : vérifie avant de renvoyer", ...recipients };
+  };
   // Les derniers mails reçus (au plus 100), du plus récent au plus ancien ; Prioritaire/Autres
   // dans `focused`. Graph refuse souvent un filtre combiné au tri : le tri seul, le reste ici.
   const mailList = async ({ top = 50 } = {}) => {
@@ -4098,7 +4194,7 @@
     if (!apiCapture.signable(url)) return NO_GRAPH;
     const r = await mailGet(url);
     if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return mailFailure(r, "boîte de réception illisible");
-    return { ok: true, messages: r.json.value.filter((m) => m && typeof m === "object").map(mailItem) };
+    return { ok: true, messages: r.json.value.filter((m) => m && typeof m === "object").map(mailItem), me: await mailWhoAmI() };
   };
   // Un fil : tous les mails d'une conversation (reçus, envoyés), du plus ancien au plus récent,
   // avec la partie propre à chacun (`uniqueBody`, sans la citation des précédents) en texte.
@@ -5015,6 +5111,8 @@
     // La boîte de réception et un fil de mails, lus sur Graph (jeton que Teams a posé), en lecture seule.
     maillist: (args) => mailList(args || {}),
     mailthread: (args) => mailThread(args || {}),
+    // Un geste sur un mail (lu, archive, brouillon de réponse, envoi), vérifié puis prouvé.
+    mailgesture: (args) => mailGesture(args || {}),
     chatsearch: (args) => chatSearch(args || {}),
     chatactivity: (args) => chatActivity(args || {}),
     chatmembers: (args) => chatMembers(args || {}),

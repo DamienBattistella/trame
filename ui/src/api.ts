@@ -1038,6 +1038,17 @@ const DEMO_MAIL: { conv: string; from: MailPerson; subject: string; body: string
   { conv: "demo-conv-news", from: { name: "Lettre Tech Hebdo", address: "news@lettre-tech.exemple" }, subject: "Les nouveautés de la semaine",
     body: "Au sommaire cette semaine : bases de données, observabilité et une sélection d'articles.", hoursAgo: 20, read: false, focused: false },
 ];
+const DEMO_ME: MailPerson = { name: "Damien", address: "damien@exemple.fr" };
+/** Un geste sur un mail, côté interface. */
+export type MailGesture = {
+  action: "read" | "archive" | "draft" | "send";
+  messageId: string;
+  conversationId: string;
+  text?: string;
+  replyAll?: boolean;
+  read?: boolean;
+  subject?: string;
+};
 function demoMail(): MailMessage[] {
   const now = Date.now();
   return DEMO_MAIL.map((d, i) => ({
@@ -1938,13 +1949,39 @@ export function useTrame() {
     return res.ok ? { ok: true, events: res.events.map(mapEvent), meetings: res.meetings.map(mapMeeting), directory: res.directory } : res;
   };
   /** La boîte de réception Outlook (au plus 50 mails), lue sur Graph dans la page Teams : lecture seule. */
-  const mailInbox = async (): Promise<Result<{ messages: MailMessage[] }>> => {
+  const mailInbox = async (): Promise<Result<{ messages: MailMessage[]; me: MailPerson }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
-      return demo(300, { messages: demoMail() });
+      return demo(300, { messages: demoMail(), me: DEMO_ME });
     }
-    const res = await request<{ messages: any[] }>("GET", "/api/mail");
-    return res.ok ? { ok: true, messages: res.messages.map(mapMail) } : res;
+    const res = await request<{ messages: any[]; me?: any }>("GET", "/api/mail");
+    return res.ok ? { ok: true, messages: res.messages.map(mapMail), me: mailPerson(res.me) } : res;
+  };
+  /** Une réponse au dernier mail reçu du fil, rédigée par le cerveau : rien n'est écrit dans Outlook. */
+  const mailPropose = async (conversationId: string, replyAll: boolean): Promise<Result<{ text: string; messageId: string }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      const last = demoMailThread(conversationId).pop();
+      return demo(1400, { text: `Bonjour ${last?.from.name.split(" ")[0] ?? ""},\n\nMerci pour ton message, je regarde et je reviens vers toi dans la journée.\n\nDamien`, messageId: last?.id ?? "" });
+    }
+    const res = await request<{ text: string; message_id: string }>("POST", "/api/mail/propose", { conversation_id: conversationId, reply_all: replyAll });
+    return res.ok ? { ok: true, text: res.text, messageId: String(res.message_id || "") } : res;
+  };
+  /** Un geste sur un mail dans Outlook (lu / non lu, archive, brouillon de réponse, envoi), vérifié puis prouvé. */
+  const mailGesture = async (g: MailGesture): Promise<Result<{ webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(700);
+      if (g.action === "draft" || g.action === "send") return { ok: false, error: "Démo : le brouillon et l'envoi se font quand Trame est relié à Teams." };
+      return { ok: true };
+    }
+    const res = await request<{ web_link?: string; to?: any[]; cc?: any[]; sent?: boolean }>("POST", "/api/mail/gesture", {
+      action: g.action, message_id: g.messageId, conversation_id: g.conversationId, text: g.text ?? null,
+      reply_all: Boolean(g.replyAll), read: g.read ?? true, subject: g.subject ?? null,
+    });
+    return res.ok
+      ? { ok: true, webLink: res.web_link || undefined, to: (res.to || []).map(mailPerson), cc: (res.cc || []).map(mailPerson), sent: res.sent }
+      : res;
   };
   /** Les mails d'une conversation Outlook, du plus ancien au plus récent, en texte. */
   const mailThread = async (conversationId: string): Promise<Result<{ messages: MailMessage[] }>> => {
@@ -2757,6 +2794,8 @@ export function useTrame() {
     setMailFocus,
     mailInbox,
     mailThread,
+    mailPropose,
+    mailGesture,
     emojiTone,
     setEmojiTone,
     setNotificationSound,

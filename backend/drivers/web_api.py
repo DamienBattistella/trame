@@ -1251,6 +1251,16 @@ class WebApiDriver:
         """Les mails d'une conversation, du plus ancien au plus récent."""
         return self._inner.mail_thread_api(conversation_id)
 
+    def mail_me(self) -> dict:
+        """Mon nom et mon adresse côté Outlook (vides tant que la boîte n'a pas été lue)."""
+        me = getattr(self._inner, "mail_me_api", None)
+        return me() if callable(me) else {"name": "", "address": ""}
+
+    def mail_gesture(self, action: str, message_id: str, conversation_id: str, text: str = "",
+                     reply_all: bool = False, read: bool = True) -> dict:
+        """Lu / non lu, archive, brouillon de réponse ou envoi, vérifié puis prouvé dans la page."""
+        return self._inner.mail_gesture_api(action, message_id, conversation_id, text, reply_all, read)
+
     # Fil d'une réunion de canal : le canal et la publication qui l'annonce.
     CHANNEL_MEETING = re.compile(r"19:[A-Za-z0-9_.=-]{1,200}@thread\.tacv2;messageid=\d{1,20}")
 

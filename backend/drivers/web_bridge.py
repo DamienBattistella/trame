@@ -249,7 +249,7 @@ class WebBridgeDriver(TeamsDriver):
                 self._pending.pop(cid, None)
 
     # Opérations sans geste dans Teams : leur échec ne dit rien des repères.
-    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailthread"})
+    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailthread", "mailgesture"})
 
     def _page_failed(self) -> None:
         hook = self.on_page_failure
@@ -811,7 +811,9 @@ class WebBridgeDriver(TeamsDriver):
         return out
 
     # --- Mails Outlook (lecture seule, Graph signé dans la page) ---
-    MAIL_REASONS = ("no_graph_token", "forbidden", "expired")
+    MAIL_REASONS = ("no_graph_token", "forbidden", "expired", "uncertain")
+    MAIL_ACTIONS = ("read", "archive", "draft", "send")
+    _mail_me: Optional[dict] = None
 
     @staticmethod
     def _mail_who(v: Any) -> dict:
@@ -839,14 +841,46 @@ class WebBridgeDriver(TeamsDriver):
             "draft": m.get("draft") is True,
         }
 
-    def _mail_rpc(self, op: str, **args: Any) -> list[dict]:
-        res = self._rpc(op, timeout=30, **args)
+    def _mail_call(self, op: str, timeout: float = 30, **args: Any) -> dict:
+        res = self._rpc(op, timeout=timeout, **args)
         if not isinstance(res, dict) or not res.get("ok"):
             err = self.ApiError((res or {}).get("error") if isinstance(res, dict) else "réponse illisible de la page")
             reason = res.get("reason") if isinstance(res, dict) else None
             err.reason = reason if reason in self.MAIL_REASONS else "error"
+            err.draft_left = isinstance(res, dict) and res.get("draft_left") is True
             raise err
+        return res
+
+    def _mail_rpc(self, op: str, **args: Any) -> list[dict]:
+        res = self._mail_call(op, **args)
+        if isinstance(res.get("me"), dict):
+            self._mail_me = self._mail_who(res["me"])
         return [m for m in res.get("messages") or [] if isinstance(m, dict)]
+
+    def mail_me_api(self) -> dict:
+        """Mon nom et mon adresse côté Outlook, tels que la dernière lecture de la boîte les a donnés."""
+        return dict(self._mail_me or {"name": "", "address": ""})
+
+    def mail_gesture_api(self, action: str, message_id: str, conversation_id: str, text: str = "",
+                         reply_all: bool = False, read: bool = True) -> dict:
+        """Un geste sur un mail, fait DANS la page : le mail est vérifié (même conversation) avant,
+        le résultat relu après. Lève ApiError (`reason` « uncertain » quand on ne peut pas prouver)."""
+        if action not in self.MAIL_ACTIONS:
+            raise ValueError(f"geste inconnu : {action}")
+        res = self._mail_call("mailgesture", timeout=60, action=action, id=str(message_id),
+                              conversationId=str(conversation_id), text=str(text or ""), all=bool(reply_all), read=bool(read))
+        out: dict = {"ok": True}
+        if action == "read":
+            out["read"] = res.get("read") is True
+        if action in ("draft", "send"):
+            out["to"] = [self._mail_who(p) for p in (res.get("to") if isinstance(res.get("to"), list) else [])[:30]]
+            out["cc"] = [self._mail_who(p) for p in (res.get("cc") if isinstance(res.get("cc"), list) else [])[:30]]
+        if action == "draft":
+            link = str(res.get("web_link") or "")
+            out["web_link"] = link[:2000] if re.match(r"^https://outlook\.(office365|office)\.com/", link) else ""
+        if action == "send":
+            out["sent"] = res.get("sent") is True
+        return out
 
     def mail_list_api(self, top: int = 50) -> list[dict]:
         """Les derniers mails de la boîte de réception, lus DANS la page sur Graph avec le jeton

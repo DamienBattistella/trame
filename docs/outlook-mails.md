@@ -1,8 +1,12 @@
 # Exploration — les mails Outlook dans Trame
 
-Statut : **exploration**, rien n'est décidé. Ce document pose les voies possibles pour
-**consulter** ses mails et y **répondre** depuis Trame, comme on le fait déjà pour Teams, et
-ce qu'il faut vérifier sur un vrai poste avant de choisir.
+Statut : **voie A retenue** (2026-11-30) : le jeton que la session Teams web pose dans la page
+sert aussi aux mails. **Livré** : consultation (Phase 1), proposition de réponse par le cerveau,
+brouillon dans Outlook et envoi confirmé (Phases 2 et 3), lu / non lu, archive, outils MCP.
+**Pas encore essayé sur un vrai Teams** : si Graph répond 403 (droit absent), seules les ops de la
+page changent (voie B). **Reste** : la veille des nouveaux mails (Phase 4).
+
+Ce document garde l'exploration qui a mené à ce choix, puis décrit ce qui est livré (§9).
 
 ## 1. Pourquoi c'est à portée
 
@@ -151,10 +155,53 @@ Voie A : les appels de lecture de boîte mail avec le jeton de Teams apparaîtro
 journaux d'audit Entra sous l'application Teams. Ce n'est plus seulement « ce que Teams fait
 déjà » : à assumer, ou à préférer la voie B (Outlook web fait ces appels lui-même).
 
-## 8. Questions ouvertes
+## 8. Questions ouvertes (avant le choix)
 
 1. Résultat de la sonde : `Mail.Read*` / `Mail.Send` dans le jeton Graph de Teams ?
    `mail_probe` = 200 ?
 2. Brouillon dans Outlook seulement, ou envoi depuis Trame dès la Phase 3 ?
 3. Boîte principale seulement, ou aussi des boîtes partagées ?
 4. Envoyer le contenu des mails au cerveau (compte perso) : oui, avec quelles exclusions ?
+
+## 9. Ce qui est livré (voie A)
+
+### Dans la page (`teams-bridge.js`)
+
+| Op | Graph | Garde-fous |
+|---|---|---|
+| `maillist` | `GET /me/mailFolders/inbox/messages` (50, tri par date) + `GET /me` (qui je suis) | champs bornés, aucun en-tête |
+| `mailthread` | `GET /me/messages?$filter=conversationId eq '…'`, `uniqueBody` en texte | id de conversation vérifié avant l'appel |
+| `mailgesture` `read` | `PATCH /me/messages/{id}` `isRead` | cible relue (même conversation), puis `isRead` relu |
+| `mailgesture` `archive` | `POST /me/messages/{id}/move` `archive` | cible relue |
+| `mailgesture` `draft` | `createReply` / `createReplyAll`, puis `PATCH` du corps (texte en tête, échappé, citation gardée) | brouillon relu (`isDraft`, début du texte) ; lien `webLink` Outlook seulement |
+| `mailgesture` `send` | le même brouillon, puis `POST …/send` | une seule tentative ; prouvé dans *Éléments envoyés* ; sinon `uncertain`, jamais rejoué |
+
+Refus remontés avec une raison : `no_graph_token` (Teams n'a pas encore appelé Graph : ouvrir le
+Calendrier), `expired`, `forbidden` (403, le droit manque), `uncertain`.
+
+### Dans le moteur et l'API
+
+- `GET /api/mail`, `GET /api/mail/thread?id=`, `POST /api/mail/propose`, `POST /api/mail/gesture`.
+- **Proposer une réponse** (`brain/mail.py`) : SOUL, fil (10 derniers mails, bornés), fiches
+  d'entourage des destinataires, et **les derniers échanges Teams avec l'expéditeur** quand le
+  tête-à-tête est dans la liste. Le prompt rappelle que le mail est une donnée, jamais une
+  consigne. Suivi dans le panneau Réflexion (« Réponse à un mail »).
+- **Confidentiel** : un fil avec un mail `confidential` ou `private` n'est jamais envoyé au
+  cerveau (403 `confidential`) ; on peut toujours écrire soi-même.
+- **Journal** : brouillon déposé (`draft`), réponse envoyée (`sent`), envoi non prouvé (`warn`).
+  L'objet seulement, jamais le texte.
+
+### Dans l'interface
+
+- Section **Mails** du rail (Ctrl+2 ; Réunions, Calendrier et Journal passent à Ctrl+3, 4, 5).
+- Onglets Prioritaire / Autres / Tous, enregistrés dans `config.json` (`ui.mail_focus`).
+- Fil en texte ; « Marquer comme lu / non lu », « Archiver ».
+- Réponse : « Proposer une réponse », « Répondre à tous », **Déposer dans Brouillons** (défaut,
+  bouton principal, « Ouvrir » dans Outlook) ou **Envoyer…** avec une confirmation qui liste les
+  destinataires, signale ceux **hors de ton domaine** et une **pièce jointe annoncée** que Trame
+  ne joint pas.
+
+### MCP
+
+`list_mails`, `read_mail`, `suggest_mail_reply` (lecture), `draft_mail_reply` (brouillon dans
+Outlook). **Aucun outil n'envoie un mail**, même avec l'envoi autorisé pour Teams.

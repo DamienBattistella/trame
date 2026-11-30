@@ -2624,3 +2624,127 @@ test("maillist : sans jeton Graph, rien n'est appelé ; Graph 403, la raison rem
   assert.equal(denied.ok, false);
   assert.equal(denied.reason, "forbidden");
 });
+
+
+// --- Mails Outlook : gestes (lu, archive, brouillon, envoi), vérifiés puis prouvés ----------
+const MAIL_ID = "AAMkADAwATM0MDAAMS1iNjc0LTVjZjQtMDACLTAwCgBGAAAD";
+const DRAFT_ID = "AAMkADAwATM0MDAAMS1iNjc0LTVjZjQtMDACLTAwDRAFT01";
+const mailPage = async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.ReadWrite Mail.Send", 3600, "GRAPH"));
+  return p;
+};
+const jsonRes = (o: any, status = 200) => fakeResponse(JSON.stringify(o), { status });
+// Une boîte Outlook factice : le mail visé, un brouillon, Éléments envoyés.
+const outlook = (over: { conv?: string; sentAt?: string; preview?: string } = {}) => {
+  const state = { isRead: false, draftBody: "", sent: false, patched: [] as any[] };
+  return {
+    state,
+    route: (url: string, init: any) => {
+      const method = (init && init.method) || "GET";
+      const body = init && init.body ? JSON.parse(init.body) : null;
+      if (url.includes(`/messages/${DRAFT_ID}/send`)) {
+        state.sent = true;
+        return fakeResponse("", { status: 202, contentType: "" });
+      }
+      if (url.includes(`/messages/${DRAFT_ID}`) && method === "PATCH") {
+        state.draftBody = body.body.content;
+        return jsonRes({ id: DRAFT_ID });
+      }
+      if (url.includes(`/messages/${DRAFT_ID}`))
+        return jsonRes({ id: DRAFT_ID, isDraft: true, bodyPreview: over.preview ?? "Merci Ana, je valide le lot 2. Ana Martin a écrit…",
+          webLink: "https://outlook.office365.com/owa/?ItemID=x", toRecipients: [{ emailAddress: { name: "Ana Martin", address: "ana@ex.fr" } }], ccRecipients: [] });
+      if (url.includes("/createReply"))
+        return jsonRes({ id: DRAFT_ID, body: { contentType: "html", content: "<html><body><p>Signature</p><blockquote>origine</blockquote></body></html>" } }, 201);
+      if (url.includes(`/messages/${MAIL_ID}/move`)) return jsonRes({ id: "NEWID", parentFolderId: "archive" }, 201);
+      if (url.includes(`/messages/${MAIL_ID}`) && method === "PATCH") {
+        state.isRead = body.isRead;
+        state.patched.push(body);
+        return jsonRes({ id: MAIL_ID });
+      }
+      if (url.includes(`/messages/${MAIL_ID}`)) return jsonRes({ id: MAIL_ID, conversationId: over.conv ?? MAIL_CONV, isRead: state.isRead, subject: "Devis" });
+      if (url.includes("/sentitems/"))
+        return jsonRes({ value: state.sent ? [{ id: "S1", sentDateTime: over.sentAt ?? new Date().toISOString() }] : [] });
+      return jsonRes({});
+    },
+  };
+};
+
+test("mailgesture read : marque lu, puis relit pour le prouver", async () => {
+  const p = await mailPage();
+  const o = outlook();
+  p.setResponse(o.route);
+  const r = (await p.run("mailgesture", { action: "read", id: MAIL_ID, conversationId: MAIL_CONV, read: true })).result;
+  assert.equal(r.ok, true);
+  assert.equal(o.state.isRead, true);
+});
+
+test("mailgesture : un mail qui n'est plus dans la conversation n'est pas touché", async () => {
+  const p = await mailPage();
+  const o = outlook({ conv: "AUTRECONVERSATIONXX" });
+  p.setResponse(o.route);
+  const r = (await p.run("mailgesture", { action: "read", id: MAIL_ID, conversationId: MAIL_CONV })).result;
+  assert.equal(r.ok, false);
+  assert.equal(o.state.patched.length, 0);
+  assert.ok(!p.fetchCalls.some((c: any) => c.init && c.init.method === "PATCH"));
+});
+
+test("mailgesture draft : le texte en tête du corps préparé, échappé, signature et citation gardées", async () => {
+  const p = await mailPage();
+  const o = outlook();
+  p.setResponse(o.route);
+  const r = (await p.run("mailgesture", { action: "draft", id: MAIL_ID, conversationId: MAIL_CONV, text: "Merci Ana, je valide le lot 2.\n\n<b>Damien</b>" })).result;
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.draft_id, DRAFT_ID);
+  assert.match(r.web_link, /^https:\/\/outlook\.office365\.com\//);
+  assert.match(o.state.draftBody, /<body><div><p>Merci Ana, je valide le lot 2\.<\/p><p>&lt;b&gt;Damien&lt;\/b&gt;<\/p><\/div><p>Signature<\/p><blockquote>origine<\/blockquote>/);
+  assert.equal(o.state.sent, false);
+  assert.ok(p.fetchCalls.some((c: any) => c.url.endsWith(`/messages/${MAIL_ID}/createReply`)));
+});
+
+test("mailgesture draft all : répondre à tous passe par createReplyAll", async () => {
+  const p = await mailPage();
+  const o = outlook();
+  p.setResponse(o.route);
+  await p.run("mailgesture", { action: "draft", id: MAIL_ID, conversationId: MAIL_CONV, text: "Merci Ana, je valide le lot 2.", all: true });
+  assert.ok(p.fetchCalls.some((c: any) => c.url.endsWith(`/messages/${MAIL_ID}/createReplyAll`)));
+});
+
+test("mailgesture send : envoyé une fois, prouvé dans Éléments envoyés", async () => {
+  const p = await mailPage();
+  const o = outlook();
+  p.setResponse(o.route);
+  const r = (await p.run("mailgesture", { action: "send", id: MAIL_ID, conversationId: MAIL_CONV, text: "Merci Ana, je valide le lot 2." })).result;
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.sent, true);
+  assert.equal(p.fetchCalls.filter((c: any) => c.url.endsWith("/send")).length, 1);
+});
+
+test("mailgesture send : pas vu dans Éléments envoyés, « uncertain » et jamais renvoyé", async () => {
+  const p = await mailPage();
+  const o = outlook({ sentAt: "2020-01-01T00:00:00Z" });
+  p.setResponse(o.route);
+  const r = (await p.run("mailgesture", { action: "send", id: MAIL_ID, conversationId: MAIL_CONV, text: "Merci Ana, je valide le lot 2." })).result;
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "uncertain");
+  assert.equal(p.fetchCalls.filter((c: any) => c.url.endsWith("/send")).length, 1);
+});
+
+test("mailgesture draft : un brouillon qui ne relit pas le texte n'est pas déclaré prêt", async () => {
+  const p = await mailPage();
+  const o = outlook({ preview: "Autre chose" });
+  p.setResponse(o.route);
+  const r = (await p.run("mailgesture", { action: "draft", id: MAIL_ID, conversationId: MAIL_CONV, text: "Merci Ana, je valide le lot 2." })).result;
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "uncertain");
+  assert.equal(r.draft_left, true);
+});
+
+test("mailgesture archive : déplacé dans Archive", async () => {
+  const p = await mailPage();
+  p.setResponse(outlook().route);
+  const r = (await p.run("mailgesture", { action: "archive", id: MAIL_ID, conversationId: MAIL_CONV })).result;
+  assert.equal(r.ok, true);
+  const move = p.fetchCalls.find((c: any) => c.url.endsWith("/move"));
+  assert.equal(JSON.parse(move.init.body).destinationId, "archive");
+});
