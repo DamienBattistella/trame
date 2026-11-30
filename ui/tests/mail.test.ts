@@ -29,7 +29,8 @@ test("pièce jointe annoncée et conseils selon le refus de Graph", () => {
   assert.ok(announcesAttachment("Tu trouveras ci-joint le devis"));
   assert.ok(announcesAttachment("voir la pièce jointe"));
   assert.ok(!announcesAttachment("Je joins mes forces aux tiennes"));
-  assert.match(mailHint({ code: "no_graph_token" }), /Calendrier/);
+  assert.match(mailHint({ code: "no_graph_token" }), /token_grants/);
+  assert.doesNotMatch(mailHint({ code: "no_graph_token" }), /Calendrier/);
   assert.match(mailHint({ code: "forbidden" }), /Outlook web/);
   assert.match(mailHint({ status: 501 }), /Teams intégré/);
 });
