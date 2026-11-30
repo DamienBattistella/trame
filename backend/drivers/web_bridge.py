@@ -129,7 +129,9 @@ def _reaction_counts(raw: Any) -> list[ReactionCount]:
             count = max(1, min(9999, int(r.get("count") or 1)))
         except (TypeError, ValueError):
             count = 1
-        out.append(ReactionCount(key=key, emoji=reaction_emoji(key), count=count, mine=bool(r.get("mine"))))
+        people = [_one_line(p, 120) for p in (r.get("people") if isinstance(r.get("people"), list) else [])[:50]]
+        out.append(ReactionCount(key=key, emoji=reaction_emoji(key), count=count, mine=bool(r.get("mine")),
+                                 people=list(dict.fromkeys(p for p in people if p))))
     return out
 
 

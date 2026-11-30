@@ -956,6 +956,39 @@ test("chatread remonte l'échec du service pour que le moteur lise la page", asy
   assert.equal(r.result.status, 403);
 });
 
+test("chatread : qui a réagi, nommé par les auteurs du fil puis le middletier, sans mri en sortie", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const T = Date.UTC(2026, 10, 30, 8, 0);
+  const u = (i: number) => `8:orgid:00000000-0000-0000-0000-0000000000a${i}`;
+  const emotions = JSON.stringify([
+    { key: "surprised", users: [1, 2, 3].map((i) => ({ mri: u(i), time: T })) },
+    { key: "like", users: [{ mri: u(9), time: T }] },
+  ]);
+  const page = { messages: [
+    msg(T + 2000, "off today", { properties: { emotions } }),
+    msg(T + 1000, "bonjour", { imdisplayname: "Gilles Hortion", from: `https://emea.ng.msg.teams.microsoft.com/v1/users/ME/contacts/${u(2)}` }),
+  ], _metadata: {} };
+  const asked: string[][] = [];
+  p.setResponse((url: string, init: any) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_BODY);
+    if (url.includes("fetchShortProfile")) {
+      asked.push(JSON.parse(init.body));
+      return fakeResponse(JSON.stringify({ value: [{ mri: u(1), displayName: "Santiago Monteagudo" }, { mri: u(3), displayName: "Marion Guernoté" }] }));
+    }
+    return fakeResponse(JSON.stringify(page));
+  });
+  const r = await p.run("chatread", { thread: "19:a@thread.v2", last: 10 });
+  const off = r.result.messages.find((m: any) => m.text === "off today");
+  assert.deepEqual(JSON.parse(JSON.stringify(off.reactionCounts)), [
+    { key: "surprised", count: 3, mine: false, people: ["Santiago Monteagudo", "Gilles Hortion", "Marion Guernoté"] },
+    { key: "like", count: 1, mine: false, people: [] },
+  ]);
+  // Gilles est connu par son message : seuls les autres sont demandés au middletier.
+  assert.ok(asked.length >= 1 && !asked.flat().includes(u(2)), JSON.stringify(asked));
+  assert.ok(!JSON.stringify(r.result).includes("0000000000a"));
+});
+
 test("chatread : une vidéo jointe porte kind « video », un document non", async () => {
   const p = teamsPage();
   await withTeamsBearer(p);
@@ -1962,8 +1995,9 @@ test("chatread : toutes les réactions du message, avec leur nombre et la mienne
   const m = r.messages[0];
   assert.deepEqual(JSON.parse(JSON.stringify(m.reactions)), ["like"]);
   assert.deepEqual(JSON.parse(JSON.stringify(m.reactionCounts)), [
-    { key: "like", count: 2, mine: true },
-    { key: "1f44f_clappinghands", count: 1, mine: false },
+    // people : les autres, nommés d'après le fil (toi jamais, « mine » le dit).
+    { key: "like", count: 2, mine: true, people: ["Ana Martin"] },
+    { key: "1f44f_clappinghands", count: 1, mine: false, people: ["Ana Martin"] },
   ]);
 });
 

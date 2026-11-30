@@ -33,7 +33,7 @@ import { GithubLogo } from "@/brands";
 import { cn } from "@/lib/utils";
 import { threadOrder } from "@/lib/channelThreads";
 import { CANCELLED, DELETED_TEXT, Trame } from "@/api";
-import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, teamsEmoticonUrl } from "@/types";
+import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionTitle, teamsEmoticonUrl } from "@/types";
 import { acceptOf, addFiles, humanSize, limitsShort, limitsText, pastedFiles } from "@/lib/attachments";
 import type { BriefTarget } from "@/components/BriefSheet";
 
@@ -1284,7 +1284,6 @@ export function DiscussionView({
                       {tally.map((t) => {
                         const r = t.key;
                         const label = REACTIONS.find((x) => x.key === r)?.label ?? reactionGlyph(r, t.emoji);
-                        const who = t.mine ? (t.count > 1 ? `Toi et ${t.count - 1} autre${t.count > 2 ? "s" : ""}` : "Toi") : `${t.count} personne${t.count > 1 ? "s" : ""}`;
                         return (
                           <motion.button
                             key={r}
@@ -1293,7 +1292,7 @@ export function DiscussionView({
                             animate={{ scale: 1, opacity: 1 }}
                             exit={{ scale: 0.4, opacity: 0 }}
                             transition={{ type: "spring", stiffness: 500, damping: 22 }}
-                            title={`${who} : ${label}${canReact ? (t.mine ? " · cliquer pour retirer" : " · cliquer pour réagir aussi") : ""}`}
+                            title={reactionTitle(t, label, canReact ? (t.mine ? "cliquer pour retirer" : "cliquer pour réagir aussi") : "")}
                             aria-label={t.mine ? `Retirer la réaction : ${label}` : `Réagir aussi : ${label}`}
                             aria-pressed={t.mine}
                             disabled={!canReact || Boolean(reacting)}

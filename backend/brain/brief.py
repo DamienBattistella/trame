@@ -55,6 +55,8 @@ def build_brief_prompt(display_name: str, transcript: str) -> str:
         "- search_queries : 0 à 5 requêtes courtes (2 à 5 mots-clés) pour retrouver dans GitHub "
         "les PR, issues ou commits liés. Liste vide si la conversation ne parle pas de code.",
         "",
+        "Les réactions Teams sont notées entre crochets après un message (un pouce ou un cœur vaut "
+        "souvent accord ou bonne réception).",
         "Conversation (du plus ancien au plus récent) :",
         transcript,
     ])

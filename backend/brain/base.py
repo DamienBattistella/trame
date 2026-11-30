@@ -74,6 +74,8 @@ def build_prompt(soul: str, thread_summary: str, incoming: str, github_context: 
             f"{people_context}"
         )
     if thread_summary:
+        if "[réactions : " in thread_summary:
+            parts.append("\nLes réactions Teams sont notées entre crochets après un message : qui a réagi et comment.")
         parts.append(f"\nContexte du fil (derniers messages) :\n{thread_summary}")
     if images:
         parts.append(f"\n{images_note(images)}")

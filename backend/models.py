@@ -99,11 +99,22 @@ def reaction_emoji(key: str) -> str:
 
 
 class ReactionCount(BaseModel):
-    """Une réaction sur un message : sa clé, son emoji, combien l'ont mise, et si tu en fais partie."""
+    """Une réaction sur un message : sa clé, son emoji, combien l'ont mise, si tu en fais partie,
+    et le nom des autres quand Teams les donne (people peut être plus court que count)."""
     key: str
     emoji: str = ""
     count: int = 1
     mine: bool = False
+    people: list[str] = Field(default_factory=list)
+
+
+def reactions_note(counts: "list[ReactionCount]") -> str:
+    """« [réactions : 😮 ×5 (Santiago, Gilles…)] » à la suite d'un message, pour le cerveau ; "" sans réaction."""
+    parts = []
+    for r in counts:
+        who = (["moi"] if r.mine else []) + list(r.people)
+        parts.append(f"{r.emoji or ':' + r.key + ':'} ×{r.count}" + (f" ({', '.join(who)})" if who else ""))
+    return f" [réactions : {' ; '.join(parts)}]" if parts else ""
 
 # Ce que Teams affiche à la place d'un message supprimé.
 DELETED_TEXT = "Ce message a été supprimé."

@@ -291,7 +291,21 @@ export interface ReactionCount {
   emoji: string;
   count: number;
   mine: boolean;
+  /** Les autres qui ont réagi, nommés quand Teams les donne (peut être plus court que count). */
+  people?: string[];
 }
+/** L'infobulle d'une réaction, comme la liste de Teams au survol : l'emoji, puis les noms un
+ *  par ligne quand Teams les donne (le reste compté) ; sinon « Toi et 2 autres » / « 3 personnes ». */
+export const reactionTitle = (t: ReactionCount, label: string, hint = ""): string => {
+  const people = t.people ?? [];
+  if (!people.length) {
+    const who = t.mine ? (t.count > 1 ? `Toi et ${t.count - 1} autre${t.count > 2 ? "s" : ""}` : "Toi") : `${t.count} personne${t.count > 1 ? "s" : ""}`;
+    return `${who} : ${label}${hint ? ` · ${hint}` : ""}`;
+  }
+  const names = [...(t.mine ? ["Toi"] : []), ...people];
+  const rest = t.count - names.length;
+  return [label, ...names, ...(rest > 0 ? [`et ${rest} autre${rest > 1 ? "s" : ""}`] : []), ...(hint ? [hint] : [])].join("\n");
+};
 export const REACTIONS: { key: Reaction; emoji: string; label: string }[] = [
   { key: "like", emoji: "👍", label: "J'aime" },
   { key: "heart", emoji: "❤️", label: "Cœur" },

@@ -37,7 +37,7 @@ from github import knowledge as ghknow
 from github import publish as ghpublish
 from models import (DELETED_TEXT, REACTION_KEY, REACTIONS, reaction_emoji, AppState, Archived, Brief, BriefSources, Capabilities, CardRef, Claim, Draft, FactCheck,
                     FactCheckSources, FollowUp, IncomingMessage, LinkRef, LogItem, MessageRef, Notice, QueuedSend, ReportNotice, QuoteRef, Surface,
-                    UndoableSend, WatchEntity, AutoSent, brain_text)
+                    UndoableSend, WatchEntity, AutoSent, brain_text, reactions_note)
 from drivers.base import DeleteUncertain, EditUncertain, Focus, NeedsView, NotSupported, ReactUncertain, SendUncertain, TeamsDriver, same_message
 from attachments import Attachment
 from brain.base import Brain
@@ -2192,7 +2192,7 @@ class Watcher:
         if not theirs:
             raise ActionError(409, "Aucun message à qui répondre dans cette conversation.")
         last = theirs[-1]
-        summary = "\n".join(f"{m.sender}: {m.text}" for m in msgs[:-1])
+        summary = "\n".join(f"{m.sender}: {m.text}{reactions_note(m.reaction_counts)}" for m in msgs[:-1])
         people = self._people_context(last, summary, entity)
         reflection.step(_gathered(len(msgs), people) + _images_seen(images))
         self._brain_call(f"réponse au dernier message de {last.sender}")
@@ -2942,7 +2942,7 @@ class Watcher:
         if not msgs:
             self.log("warn", f"Résumé impossible pour {name} : aucun message lisible")
             raise ActionError(502, "Aucun message lisible dans cette conversation : rien n'a été résumé.")
-        transcript = "\n".join(f"[{m.received_at}] {m.sender}: {m.text}" if m.received_at else f"{m.sender}: {m.text}" for m in msgs)
+        transcript = "\n".join((f"[{m.received_at}] " if m.received_at else "") + f"{m.sender}: {m.text}{reactions_note(m.reaction_counts)}" for m in msgs)
 
         try:
             raw = self.brain.ask(build_brief_prompt(name, transcript),
@@ -4019,7 +4019,7 @@ class Watcher:
         self.archive.add(thread_id, msgs)
         self._track(thread_id, msgs)
         seen, images = self._brain_view([m for m in msgs if m.text or m.files or m.images or m.cards])
-        text = "\n".join(f"{m.sender}: {m.text}" for m in seen)
+        text = "\n".join(f"{m.sender}: {m.text}{reactions_note(m.reaction_counts)}" for m in seen)
         if text:
             self._history[thread_id] = (time.monotonic(), text)
         self._history_images[thread_id] = images if text else []

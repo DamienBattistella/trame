@@ -2433,7 +2433,9 @@
         const key = String((e && e.key) || "");
         const users = ((e && e.users) || []).filter((u) => u && u.mri);
         if (!EMOTION_KEY.test(key) || !users.length) continue;
-        out.push({ key, count: users.length, mine: Boolean(me) && users.some((u) => u.mri === me) });
+        // who : les mri de ceux qui ont réagi (hors toi), nommés par chatThread avant de sortir de la page.
+        const who = users.map((u) => String(u.mri)).filter((m) => m !== me && /^8:[A-Za-z0-9:._-]{3,120}$/.test(m)).slice(0, 50);
+        out.push({ key, count: users.length, mine: Boolean(me) && users.some((u) => u.mri === me), who });
       }
       return out.slice(0, 30);
     };
@@ -2593,12 +2595,27 @@
         m.images = out;
       }
     };
+    // Qui a réagi : les mri des réactions deviennent des noms (auteurs du fil, sinon le
+    // middletier comme pour les tête-à-tête). Un inconnu est omis : le nombre reste juste.
+    const reactors = async (messages, authors) => {
+      const counts = messages.flatMap((m) => m.reactionCounts || []);
+      const unknown = Array.from(new Set(counts.flatMap((r) => r.who || []))).filter((m) => !authors.has(m));
+      let looked = {};
+      try {
+        looked = unknown.length ? await chatsvc.people(unknown) : {};
+      } catch {}
+      for (const r of counts) {
+        r.people = Array.from(new Set((r.who || []).map((m) => authors.get(m) || looked[m]).filter(Boolean)));
+        delete r.who;
+      }
+    };
     // Les `last` derniers messages (au plus), ou ceux plus récents que `since` (epoch ms).
     // `top` : le début de la conversation est atteint (plus rien d'ancien à lire).
     return async ({ thread, last = 30, since = null }) => {
       const path = "/v1/users/ME/conversations/" + encodeURIComponent(String(thread || "")) + "/messages";
       let query = { view: "msnp24Equivalent", pageSize: PAGE };
       const acc = new Map();
+      const authors = new Map(); // mri -> nom affiché, d'après les messages lus
       let top = false;
       for (let page = 0; page < MAX_PAGES; page++) {
         const r = await chatsvc.get({ path, query });
@@ -2613,6 +2630,8 @@
           if (!chatMessage.isUser(raw)) continue;
           // « fromMe » : écrit par l'utilisateur (son identifiant, pas son nom) ; jamais signalé comme reçu.
           if (!acc.has(raw.id)) acc.set(raw.id, { ...convert(raw, me), fromMe: Boolean(me) && String(raw.from || "").endsWith(`/contacts/${me}`) });
+          const author = /\/contacts\/(8:[A-Za-z0-9:._-]{3,120})$/.exec(String(raw.from || ""));
+          if (author && raw.imdisplayname) authors.set(author[1], String(raw.imdisplayname).trim());
         }
         const back = r.json && r.json._metadata && r.json._metadata.backwardLink;
         if (!list.length || !back) {
@@ -2636,6 +2655,7 @@
         .sort((a, b) => (a.ts || 0) - (b.ts || 0) || Number(a.id) - Number(b.id));
       const shownMsgs = ordered.slice(-last);
       await pictures(shownMsgs);
+      await reactors(shownMsgs, authors);
       return { ok: true, messages: shownMsgs.map(({ ts, ...m }) => m), top: top && shownMsgs.length === ordered.length };
     };
   })();
