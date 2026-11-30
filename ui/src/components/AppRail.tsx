@@ -8,6 +8,8 @@ import { spring } from "@/components/kit";
 import type { Trame } from "@/api";
 import type { PanelTab } from "@/panel/Panel";
 import { cn } from "@/lib/utils";
+import { useSyncExternalStore } from "react";
+import { mailWatchState, subscribeMailWatch } from "@/lib/mailWatch";
 
 const SECTIONS: { id: Exclude<PanelTab, "settings">; label: string; icon: React.ElementType; key: string }[] = [
   { id: "inbox", label: "Discussions", icon: MessagesSquare, key: "1" },
@@ -55,6 +57,8 @@ export function AppRail({
   onTab: (t: PanelTab) => void;
 }) {
   const drafts = trame.state.drafts.length;
+  // Fils Prioritaire non lus, à la dernière lecture de la boîte (veille ou section Mails).
+  const mailUnread = useSyncExternalStore(subscribeMailWatch, () => mailWatchState().unread);
   // Conversations non lues (hors sourdines, comme Teams) : une LED sur Discussions quand aucun
   // brouillon n'attend ; s'il y en a, le compteur des réponses à relire suffit.
   const unread = trame.connected || trame.demoMode ? trame.state.watchlist.filter((c) => c.unread && !c.muted).length : 0;
@@ -64,11 +68,12 @@ export function AppRail({
         {SECTIONS.map((s) => {
           const Icon = s.icon;
           const active = tab === s.id;
-          const count = s.id === "inbox" ? drafts : 0;
+          const count = s.id === "inbox" ? drafts : s.id === "mail" ? mailUnread : 0;
           const led = s.id === "inbox" && count === 0 && unread > 0;
           const label = [
             s.label,
-            count ? `${count} réponse${count > 1 ? "s" : ""} à relire` : null,
+            count && s.id === "inbox" ? `${count} réponse${count > 1 ? "s" : ""} à relire` : null,
+            count && s.id === "mail" ? `${count} fil${count > 1 ? "s" : ""} non lu${count > 1 ? "s" : ""}` : null,
             s.id === "inbox" && unread ? `${unread} conversation${unread > 1 ? "s" : ""} non lue${unread > 1 ? "s" : ""}` : null,
           ]
             .filter(Boolean)

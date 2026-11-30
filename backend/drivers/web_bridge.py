@@ -249,7 +249,7 @@ class WebBridgeDriver(TeamsDriver):
                 self._pending.pop(cid, None)
 
     # Opérations sans geste dans Teams : leur échec ne dit rien des repères.
-    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailthread", "mailgesture"})
+    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailthread", "mailgesture", "mailready"})
 
     def _page_failed(self) -> None:
         hook = self.on_page_failure
@@ -860,6 +860,14 @@ class WebBridgeDriver(TeamsDriver):
         if "can_send" in res:
             self._mail_can_send = res.get("can_send") is True
         return [m for m in res.get("messages") or [] if isinstance(m, dict)]
+
+    def mail_ready_api(self) -> dict:
+        """La boîte est-elle lisible maintenant, et l'envoi possible ? Lu dans la page, sans appel réseau."""
+        res = self._rpc("mailready", timeout=5)
+        if not isinstance(res, dict):
+            return {"ready": False, "can_send": False}
+        self._mail_can_send = res.get("can_send") is True
+        return {"ready": res.get("ready") is True, "can_send": self._mail_can_send}
 
     def mail_can_send_api(self) -> bool:
         """Le jeton Graph de Teams porte-t-il Mail.Send (vu à la dernière lecture de la boîte) ?"""

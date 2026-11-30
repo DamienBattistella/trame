@@ -652,6 +652,11 @@ def create_app(
         """La boîte de réception Outlook, lue sur Graph dans la page Teams : lecture seule."""
         return {"ok": True, **watcher.mail_inbox()}
 
+    @app.get("/api/mail/ready")
+    def mail_ready():
+        """Les mails sont-ils lisibles maintenant ? Sans appel à Graph, sans journal."""
+        return {"ok": True, **watcher.mail_ready()}
+
     @app.get("/api/mail/thread")
     def mail_thread(id: str):
         """Les mails d'une conversation Outlook, en texte : lecture seule."""

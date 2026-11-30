@@ -26,6 +26,7 @@ import { InitialsAvatar, Segment } from "@/components/kit";
 import { openExternal } from "@/desktop";
 import { cn } from "@/lib/utils";
 import { useMedia } from "@/lib/useMedia";
+import { setMailWatch, unreadFocused } from "@/lib/mailWatch";
 import { announcesAttachment, isSecret, mailHint, outsiders, replyRecipients, replyTarget, samePerson } from "@/lib/mail";
 
 const FOCUS: readonly { value: MailFocus; label: string }[] = [
@@ -85,6 +86,7 @@ export function MailBox({ trame }: { trame: Trame }) {
       return;
     }
     memory.inbox = res.messages;
+    setMailWatch({ unread: unreadFocused(res.messages), ready: true, canSend: res.canSend });
     memory.me = res.me.address || res.me.name ? res.me : memory.me;
     memory.canSend = res.canSend;
     memory.threads.clear();
@@ -94,6 +96,22 @@ export function MailBox({ trame }: { trame: Trame }) {
   useEffect(() => {
     if (!memory.inbox) void load();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Pas encore de jeton Graph : on demande à la page toutes les 15 s (sans appel à Graph ni
+  // journal), et la boîte est lue dès que Teams en a posé un.
+  const waiting = failure?.code === "no_graph_token" || failure?.code === "expired";
+  useEffect(() => {
+    if (!waiting) return;
+    let stopped = false;
+    const timer = window.setInterval(async () => {
+      const r = await trame.mailReady();
+      if (!stopped && r.ok && r.ready) void load();
+    }, 15_000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [waiting]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const readThread = async (conversationId: string, fresh = false) => {
     const known = fresh ? undefined : memory.threads.get(conversationId);
@@ -151,6 +169,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     }
     memory.inbox = inbox ? [...inbox] : inbox;
     setInbox(memory.inbox);
+    setMailWatch({ unread: unreadFocused(memory.inbox ?? []) });
   };
   const archive = async (conv: string) => {
     for (const m of inboxOf(conv)) {
@@ -162,6 +181,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     }
     memory.inbox = (inbox ?? []).filter((m) => m.conversationId !== conv);
     setInbox(memory.inbox);
+    setMailWatch({ unread: unreadFocused(memory.inbox) });
     setOpen(null);
     toast.success("Archivé dans Outlook");
   };
@@ -177,6 +197,10 @@ export function MailBox({ trame }: { trame: Trame }) {
           {unread > 0 && <span className="text-sm font-normal text-muted-foreground">· {unread} non lu{unread > 1 ? "s" : ""}</span>}
         </h1>
         <Segment value={focus} onChange={trame.setMailFocus} label="Boîte" options={FOCUS} />
+        <label className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Switch checked={trame.mailWatch} onCheckedChange={trame.setMailWatch} aria-label="Me prévenir des nouveaux mails" />
+          Me prévenir des nouveaux mails
+        </label>
         <Button variant="ghost" size="sm" className="ml-auto" onClick={() => void load()} disabled={loading} aria-label="Relire la boîte de réception">
           {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
           Relire
@@ -189,6 +213,11 @@ export function MailBox({ trame }: { trame: Trame }) {
           <div className="flex flex-col gap-1">
             <span className="font-medium">{failure.message}</span>
             <span className="text-muted-foreground">{mailHint(failure)}</span>
+            {waiting && (
+              <span className="flex items-center gap-2 text-muted-foreground">
+                <Loader2 className="size-3.5 animate-spin" aria-hidden /> Trame relira la boîte dès que Teams aura posé un jeton Graph.
+              </span>
+            )}
           </div>
         </div>
       )}

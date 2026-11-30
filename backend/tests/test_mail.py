@@ -219,3 +219,18 @@ def test_inbox_says_whether_the_teams_token_can_send(make_client):
     driver.mail_can_send = lambda: False
     client, _w, _d = make_client(driver=driver)
     assert client.get("/api/mail").json()["can_send"] is False
+
+
+def test_mail_ready_asks_the_page_without_calling_graph_nor_logging(make_client):
+    page = Page({"mailready": {"ok": True, "ready": True, "can_send": False}})
+    d = WebApiDriver(page)
+    assert d.mail_ready() == {"ready": True, "can_send": False} and page.calls == [("mailready", {})]
+    driver = mail_driver()
+    driver.mail_ready = lambda: {"ready": False, "can_send": False}
+    client, w, _d = make_client(driver=driver)
+    before = len(w.state.logs)
+    for _ in range(3):
+        assert client.get("/api/mail/ready").json() == {"ok": True, "ready": False, "can_send": False, "available": True}
+    assert len(w.state.logs) == before
+    client, _w, _d = make_client()
+    assert client.get("/api/mail/ready").json()["available"] is False

@@ -5143,6 +5143,9 @@
     mailthread: (args) => mailThread(args || {}),
     // Un geste sur un mail (lu, archive, brouillon de réponse, envoi), vérifié puis prouvé.
     mailgesture: (args) => mailGesture(args || {}),
+    // La boîte est-elle lisible maintenant (jeton Graph valide posé par Teams) ? Aucun appel
+    // réseau : un booléen lu dans la page, pour attendre le jeton sans rien journaliser.
+    mailready: () => ({ ok: true, ready: apiCapture.signable(MAIL_PROBE), can_send: mailCanSend() }),
     chatsearch: (args) => chatSearch(args || {}),
     chatactivity: (args) => chatActivity(args || {}),
     chatmembers: (args) => chatMembers(args || {}),

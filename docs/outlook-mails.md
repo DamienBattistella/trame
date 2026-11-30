@@ -210,3 +210,20 @@ pas de façon fiable dans la fenêtre. Prochaine décision : voie B (Outlook web
 
 `list_mails`, `read_mail`, `suggest_mail_reply` (lecture), `draft_mail_reply` (brouillon dans
 Outlook). **Aucun outil n'envoie un mail**, même avec l'envoi autorisé pour Teams.
+
+### Veille et attente du jeton (Phase 4)
+
+- **Attendre le jeton sans bruit** : `GET /api/mail/ready` pose une question à la page (op
+  `mailready` : un jeton Graph valide est-il là ? l'envoi est-il permis ?), **sans appel à Graph ni
+  ligne de journal**. La section Mails, bloquée sur `no_graph_token`, la pose toutes les 15 s et lit
+  la boîte dès que Teams a posé un jeton.
+- **Veille** (« Me prévenir des nouveaux mails », dans Mails, `ui.mail_watch`, **désactivée par
+  défaut**) : une question à la page par minute ; dès que la boîte est lisible, une lecture au plus
+  toutes les 3 min. Compteur des fils Prioritaire non lus sur l'entrée Mails du rail ; une seule
+  notification par arrivée (toast si Trame est au premier plan, notification Windows sinon, jamais
+  pendant un partage d'écran). Rien n'est marqué lu, rien ne part au cerveau.
+
+**Constaté sur le poste (2026-11-30, via le MCP)** : le jeton Graph de Teams porte `Mail.Read` et
+`Mail.ReadWrite` mais pas `Mail.Send` ; il n'apparaît que lorsque Teams appelle Graph lui-même, et
+disparaît au rechargement de la page. La lecture et les brouillons marchent quand il est là ;
+l'envoi reste dans Outlook. Pour des mails toujours disponibles, la voie B reste la piste.
