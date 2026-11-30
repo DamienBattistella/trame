@@ -29,18 +29,18 @@ class MockBrain(Brain):
             f"Le dernier message dit : « {_short(incoming)} ». "
             + ("Le fil donne le contexte des échanges précédents, je m'appuie dessus. " if thread_summary else "")
             + ("Je connais mes interlocuteurs grâce à l'entourage : j'adapte le tutoiement. " if people_context else "")
-            + "La voix du persona est courte et directe : une ou deux phrases, un engagement concret, pas de formule creuse."
+            + "La voix du persona est courte et directe : une ou deux phrases, rien de promis pour plus tard, pas de formule creuse."
         )
         low = incoming.lower()
         if "#" in incoming or "pr" in low.split():
-            return "Je regarde la PR dans la matinée et je te fais un retour en commentaire."
+            return "Je n'ai pas encore relu la PR. Tu bloques sur quelle partie du mapping ?"
         if "build" in low or "ci" in low.split():
-            return "Oui, le build passe chez moi depuis le dernier correctif. Je surveille la CI."
+            return "Oui, le build passe chez moi depuis le dernier correctif."
         if "démo" in low or "point" in low or "créneau" in low:
-            return "Ça me va, je bloque le créneau. Je prépare les échanges de test pour la démo."
+            return "Ça me va pour le créneau."
         if "latence" in low:
-            return "Je regarde les traces du connecteur et je reviens vers vous rapidement."
-        return "Bien reçu, je regarde et je te reviens vite."
+            return "Je n'ai pas de mesure de la latence du connecteur. Vous la voyez sur quel flux ?"
+        return "Bien reçu, merci."
 
     def correct(self, text: str) -> str:
         _think(
