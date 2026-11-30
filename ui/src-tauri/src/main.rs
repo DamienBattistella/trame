@@ -276,6 +276,10 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
 }
 
 const TEAMS_WEB: &str = "teams-web";
+const OUTLOOK_WEB: &str = "outlook-web";
+const OUTLOOK_URL: &str = "https://outlook.office.com/mail/";
+/// Relevé en lecture seule des appels d'Outlook web (structure seule, voir le fichier).
+const OUTLOOK_BRIDGE: &str = include_str!("../outlook-bridge.js");
 const TEAMS_URL: &str = "https://teams.microsoft.com/v2/";
 const TEAMS_BRIDGE: &str = include_str!("../teams-bridge.js");
 
@@ -383,6 +387,55 @@ async fn teams_web_open(app: AppHandle, visible: bool) -> Result<(), String> {
     }
     reinject_if_stale(&app, &w);
     Ok(())
+}
+
+/// Outlook intégré (voie B, relevé) : Outlook web dans une fenêtre de Trame. Même profil
+/// WebView2 que Teams intégré (la session Microsoft déjà ouverte sert aussi ici) et donc mêmes
+/// options : WebView2 exige des options identiques pour un profil partagé. Sa page ne peut
+/// appeler que `outlook_bridge_reply`. Asynchrone pour la même raison que Teams.
+#[tauri::command]
+async fn outlook_web_open(app: AppHandle, visible: bool) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window(OUTLOOK_WEB) {
+        if visible {
+            unpark(&w);
+        }
+        return Ok(());
+    }
+    let url = OUTLOOK_URL.parse::<tauri::Url>().map_err(|e| e.to_string())?;
+    let profile = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("teams-web");
+    let w = tauri::WebviewWindowBuilder::new(&app, OUTLOOK_WEB, tauri::WebviewUrl::External(url))
+        .title(if is_trial(&app) { "Outlook · Trame (essai)" } else { "Outlook · Trame" })
+        .inner_size(1100.0, 760.0)
+        .visible(false)
+        .data_directory(profile)
+        .additional_browser_args(TEAMS_ARGS)
+        .initialization_script(OUTLOOK_BRIDGE)
+        .build()
+        .map_err(|e| e.to_string())?;
+    if visible {
+        unpark(&w);
+    } else {
+        park(&w);
+    }
+    Ok(())
+}
+
+/// Ferme la fenêtre Outlook web (le relevé s'arrête avec elle).
+#[tauri::command]
+fn outlook_web_close(app: AppHandle) {
+    if let Some(w) = app.get_webview_window(OUTLOOK_WEB) {
+        let _ = w.destroy();
+    }
+}
+
+/// Le relevé d'Outlook web arrive ici ; l'interface de Trame le transmet au moteur.
+/// Seule la fenêtre Outlook web peut l'envoyer.
+#[tauri::command]
+fn outlook_bridge_reply(window: tauri::WebviewWindow, app: AppHandle, payload: serde_json::Value) {
+    if window.label() != OUTLOOK_WEB {
+        return;
+    }
+    let _ = app.emit_to("main", "outlook-bridge-reply", payload);
 }
 
 #[tauri::command]
@@ -519,6 +572,9 @@ fn main() {
             teams_web_eval,
             teams_bridge_reply,
             teams_type_trusted,
+            outlook_web_open,
+            outlook_web_close,
+            outlook_bridge_reply,
             notify,
             tray::set_tray_badge,
             tray::set_tray_status
@@ -547,6 +603,10 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
+                // Outlook web : la croix ferme vraiment la fenêtre (et le relevé).
+                if window.label() == OUTLOOK_WEB {
+                    return;
+                }
                 api.prevent_close();
                 if window.label() == TEAMS_WEB {
                     if let Some(w) = window.app_handle().get_webview_window(TEAMS_WEB) {

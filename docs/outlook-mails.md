@@ -227,3 +227,25 @@ Outlook). **Aucun outil n'envoie un mail**, même avec l'envoi autorisé pour Te
 `Mail.ReadWrite` mais pas `Mail.Send` ; il n'apparaît que lorsque Teams appelle Graph lui-même, et
 disparaît au rechargement de la page. La lecture et les brouillons marchent quand il est là ;
 l'envoi reste dans Outlook. Pour des mails toujours disponibles, la voie B reste la piste.
+
+## 10. Voie B, étape 1 : le relevé d'Outlook web
+
+Pour choisir les API de la voie B sur des faits, Trame peut ouvrir **Outlook web dans sa propre
+fenêtre** (bouton « Outlook web » de la section Mails, application de bureau seulement). Même
+profil WebView2 que Teams intégré : la session Microsoft déjà ouverte sert, sinon on se connecte
+normalement.
+
+- **Ce que fait le script injecté** (`ui/src-tauri/outlook-bridge.js`) : il relève la *forme* des
+  appels qu'Outlook web fait lui-même. Méthode, hôte, chemin (segments opaques et adresses
+  masqués), nom de l'action OWA (`action=` ou `x-owa-actionname`, par exemple `FindItem`), statut,
+  type de réponse, **noms** des en-têtes d'authentification, URL des WebSockets.
+- **Ce qu'il ne fait jamais** : aucun appel, aucune lecture de jeton, cookie, valeur d'en-tête,
+  paramètre de requête, corps de requête ou de réponse. Testé (`ui/tests/outlookBridge.test.ts`).
+- **Où va le relevé** : toutes les 30 s vers le moteur (`POST /api/outlook-web/capture`), qui le
+  nettoie encore (`backend/outlook_capture.py` : tout ce qui sort du moule est jeté) et le rend à
+  `GET /api/outlook-web/capture` et à l'outil MCP **`diagnose_outlook`**.
+- **Fermer** : bouton « Fermer Outlook web », ou la croix de la fenêtre ; le relevé s'arrête avec.
+
+Étape suivante, une fois le relevé fait sur le poste (ouvrir la boîte, un fil, répondre en
+brouillon dans la fenêtre) : choisir les appels, puis écrire les ops `maillist` / `mailthread` /
+`mailgesture` de la voie B dans ce script, avec les mêmes garde-fous que la voie A.

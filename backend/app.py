@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path, PurePath
 from typing import Any, Callable, Literal, Optional
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -651,6 +651,17 @@ def create_app(
     def mail_inbox():
         """La boîte de réception Outlook, lue sur Graph dans la page Teams : lecture seule."""
         return {"ok": True, **watcher.mail_inbox()}
+
+    @app.post("/api/outlook-web/capture")
+    def outlook_web_capture(body: dict = Body(...)):
+        """Le relevé d'Outlook web (structure des appels seulement), envoyé par sa fenêtre."""
+        watcher.set_outlook_capture(body)
+        return {"ok": True}
+
+    @app.get("/api/outlook-web/capture")
+    def outlook_web_capture_read():
+        """Le dernier relevé d'Outlook web, pour le diagnostic de la voie B."""
+        return {"ok": True, **watcher.outlook_capture()}
 
     @app.get("/api/mail/ready")
     def mail_ready():

@@ -31,6 +31,7 @@ import type { StatusChoice } from "@/types";
 import { cn } from "@/lib/utils";
 import { UndoAutoToasts } from "@/components/UndoAuto";
 import { MailWatch } from "@/components/MailWatch";
+import { OutlookWebRelay } from "@/components/OutlookWebRelay";
 
 // Chargés à part : le wizard ne sert qu'au premier lancement. Les deux téléchargements
 // partent dès le démarrage, pendant l'écran de chargement, pour ne jamais faire attendre.
@@ -290,6 +291,7 @@ export default function App() {
         </main>
       </div>
       <TeamsWebRelay />
+      <OutlookWebRelay />
       <WhatsNew />
       <Toaster richColors position="bottom-right" />
       <UndoAutoToasts trame={trame} />

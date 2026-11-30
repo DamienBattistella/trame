@@ -23,7 +23,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { InitialsAvatar, Segment } from "@/components/kit";
-import { openExternal } from "@/desktop";
+import { isDesktop, openExternal, outlookWebClose, outlookWebOpen } from "@/desktop";
 import { cn } from "@/lib/utils";
 import { useMedia } from "@/lib/useMedia";
 import { setMailWatch, unreadFocused } from "@/lib/mailWatch";
@@ -75,6 +75,25 @@ export function MailBox({ trame }: { trame: Trame }) {
   const wide = useMedia("(min-width: 64rem)");
   const now = new Date();
   const focus = trame.mailFocus;
+  const [owa, setOwa] = useState(false);
+  // Outlook intégré (voie B) : pour l'instant un relevé, en lecture seule, de ce qu'Outlook web
+  // appelle ; il passe par le diagnostic (MCP diagnose_outlook).
+  const toggleOwa = async () => {
+    if (owa) {
+      await outlookWebClose();
+      setOwa(false);
+      return;
+    }
+    const err = await outlookWebOpen(true);
+    if (err) {
+      toast.error("Outlook web non ouvert", { description: err });
+      return;
+    }
+    setOwa(true);
+    toast.info("Outlook web ouvert dans Trame", {
+      description: "Connecte-toi si besoin et parcours ta boîte : Trame relève la forme des appels, jamais leur contenu.",
+    });
+  };
 
   const load = async () => {
     setLoading(true);
@@ -201,7 +220,12 @@ export function MailBox({ trame }: { trame: Trame }) {
           <Switch checked={trame.mailWatch} onCheckedChange={trame.setMailWatch} aria-label="Me prévenir des nouveaux mails" />
           Me prévenir des nouveaux mails
         </label>
-        <Button variant="ghost" size="sm" className="ml-auto" onClick={() => void load()} disabled={loading} aria-label="Relire la boîte de réception">
+        {isDesktop() && (
+          <Button variant="ghost" size="sm" className="ml-auto" onClick={() => void toggleOwa()} aria-pressed={owa}>
+            <ExternalLink className="size-4" /> {owa ? "Fermer Outlook web" : "Outlook web"}
+          </Button>
+        )}
+        <Button variant="ghost" size="sm" className={isDesktop() ? "" : "ml-auto"} onClick={() => void load()} disabled={loading} aria-label="Relire la boîte de réception">
           {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
           Relire
         </Button>

@@ -134,6 +134,9 @@ TOOLS: list[dict] = [
            "calls": {"type": "boolean", "default": True, "description": "Inclure les derniers appels"},
            "missed_only": {"type": "boolean", "default": False, "description": "Seulement les appels manqués"},
            "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 30}}),
+    _tool("diagnose_outlook", "Relevé d'Outlook web",
+          "Ce qu'Outlook web (fenêtre « Outlook web » de Trame, voie B) appelle lui-même : méthode, hôte, chemin masqué, "
+          "action OWA, statut, type, noms des en-têtes d'authentification. Jamais de valeur, de paramètre ni de contenu."),
     # --- mails Outlook (lus sur Graph dans la page Teams) ---
     _tool("list_mails", "Mails reçus",
           "Derniers mails de la boîte de réception Outlook : id, conversation_id, objet, expéditeur, date (ISO), lu ou non, "
@@ -735,7 +738,7 @@ def make_router(watcher: Watcher) -> APIRouter:
         "list_saved_messages": tool_saved, "list_activity": tool_activity, "list_meetings": tool_meetings, "get_meeting_transcript": tool_transcript,
         "send_draft": tool_send_draft, "send_message": tool_send_message,
         "list_mails": tool_list_mails, "read_mail": tool_read_mail, "suggest_mail_reply": tool_suggest_mail,
-        "draft_mail_reply": tool_draft_mail,
+        "draft_mail_reply": tool_draft_mail, "diagnose_outlook": lambda _a: watcher.outlook_capture(),
     }
     SEND_TOOLS = {t["name"] for t in TOOLS if t["_send"]}
 
