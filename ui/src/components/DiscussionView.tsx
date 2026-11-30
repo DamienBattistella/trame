@@ -1124,16 +1124,6 @@ export function DiscussionView({
     scroller.current?.stopScroll();
     foundRef.current?.scrollIntoView({ block: "center" });
   }, [found, foundIndex, messages]);
-  const edited = !!text && text.trim() !== base.current.trim();
-  const status = !text
-    ? ghost
-      ? ghostHidden
-        ? "Réponse proposée · masquée"
-        : "Réponse proposée"
-      : "Réponse proposée · ignorée"
-    : edited
-      ? "Ta réponse · modifiée"
-      : "Réponse proposée · modifiable";
   const showFresher = !!fresher && !!text && fresher.trim() !== text.trim();
 
   return (
@@ -1448,18 +1438,20 @@ export function DiscussionView({
         }}
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
-          {(draft || showFresher) && (
+          {/* Le texte fantôme et sa touche Tab disent déjà qu'une réponse est proposée :
+              cette ligne ne sert qu'à la source GitHub et à une proposition plus récente. */}
+          {(draft?.usedGithub || showFresher) && (
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              {draft && (
-                <>
-                  <span className={cn("size-1.5 rounded-full", edited ? "bg-link" : "bg-warning")} />
-                  {status}
-                </>
-              )}
               {draft?.usedGithub && (
-                <span className="ml-2 flex min-w-0 items-center gap-1 truncate">
-                  <GithubLogo className="size-3.5 shrink-0" /> {draft.usedGithub}
-                </span>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span tabIndex={0} data-testid="draft-github" className="flex items-center gap-1 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                      <GithubLogo className="size-3.5 shrink-0" />
+                      <span className="sr-only">Source : </span>GitHub
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-80 break-words">{draft.usedGithub}</TooltipContent>
+                </Tooltip>
               )}
               <AnimatePresence initial={false}>
                 {showFresher && (
@@ -1589,7 +1581,6 @@ export function DiscussionView({
               data-testid="composer"
               className={cn(
                 "rounded-2xl border border-input bg-transparent shadow-xs transition-[color,box-shadow,border-color] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 dark:bg-input/30",
-                draft && "border-primary/30 bg-primary/5 dark:bg-primary/10",
                 dragging && "border-dashed border-primary"
               )}
             >

@@ -957,6 +957,9 @@ class Watcher:
         if gh_thread is not None:
             gh_thread.join()
         gh_ctx = gh_result[0]
+        # The draft label is the PR or issue cited, never prompt text: the repos knowledge
+        # (with its instructions to the model) is appended to gh_ctx further down.
+        gh_ref = gh_ctx.splitlines()[0] if gh_ctx else None
 
         # The reply Trame drafts by itself shows in the reflection panel too, like the
         # reply-box actions: what was gathered, the model's reasoning, the proposal.
@@ -989,8 +992,6 @@ class Watcher:
             or safety.blocked_by_filter(msg.text, filt)
         ):
             mode = "draft"
-
-        gh_ref = gh_ctx.splitlines()[0] if gh_ctx else None
 
         if mode == "auto" and cfg.get("reply", {}).get("fact_check_before_auto_send", True):
             contradicted = self._auto_fact_check(msg, proposal, summary, gh_ctx)
