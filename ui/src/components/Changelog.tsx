@@ -11,6 +11,17 @@ export type Release = { version: string; date: string; feat: Entry[]; fix: Entry
 
 const RELEASES = changelog as Release[];
 const SEEN_KEY = "trame.seenVersion";
+/** Version dont les nouveautés ont déjà été lues dans la proposition de mise à jour. */
+const PREVIEWED_KEY = "trame.previewedVersion";
+
+/** Appelé juste avant d'installer `version` depuis la proposition : ses nouveautés ne seront pas remontrées au redémarrage. */
+export function markChangelogPreviewed(version: string) {
+  try {
+    localStorage.setItem(PREVIEWED_KEY, version);
+  } catch {
+    /* stockage indisponible : le récapitulatif s'affichera au redémarrage */
+  }
+}
 
 const KINDS = [
   { key: "feat", label: "Nouveautés", icon: PackagePlus, tone: "text-link" },
@@ -138,7 +149,15 @@ export function WhatsNew() {
         return;
       }
       setCurrent(v);
-      if (!seen) {
+      let previewed: string | null = null;
+      try {
+        previewed = localStorage.getItem(PREVIEWED_KEY);
+        localStorage.removeItem(PREVIEWED_KEY);
+      } catch {
+        /* stockage indisponible */
+      }
+      // Déjà lues avant d'installer : on ne les remontre pas, la version est vue.
+      if (!seen || previewed === v) {
         try {
           localStorage.setItem(SEEN_KEY, v);
         } catch {
