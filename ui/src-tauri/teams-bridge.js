@@ -3554,6 +3554,17 @@
       const type = String(a.activityType || "");
       const thread = String(a.sourceThreadId || "");
       const ts = ms(a.activityTimestamp) || ms(raw.originalarrivaltime) || ms(raw.composetime);
+      // Le contexte (« activityContext », objet ou JSON en texte) porte selon le type la
+      // réaction, l'application qui notifie, l'équipe… : lu champ par champ, rien d'autre ne sort.
+      const ctx = obj(a.activityContext) || {};
+      const pick = (...names) => {
+        for (const n of names) {
+          for (const o of [a, ctx]) if (o[n] != null && String(o[n]).trim()) return o[n];
+        }
+        return "";
+      };
+      const reaction = String(pick("reactionKey", "reactionType", "emotionKey", "emotionType", "reaction") || "").toLowerCase();
+      const members = Number(a.sourceThreadRosterNonBotMemberCount);
       return {
         kind: kindOf(type),
         type: type.slice(0, 60),
@@ -3562,9 +3573,26 @@
         from: text(a.sourceUserImDisplayName, 200),
         conversation: text(a.sourceThreadTopic, 200),
         thread: CONV_ID.test(thread) ? thread : "",
+        // Le lieu se lit dans l'id, même quand la conversation n'est pas ouvrable dans Trame.
+        place: placeOf(thread, type),
         message: /^\d{1,20}$/.test(String(a.sourceMessageId || "")) ? String(a.sourceMessageId) : "",
         preview: text(a.messagePreview, 400),
+        reaction: /^[a-z0-9][a-z0-9_-]{0,63}$/.test(reaction) ? reaction : "",
+        app: text(pick("appName", "appDisplayName", "sourceAppName", "applicationName"), 80),
+        team: text(pick("teamName", "sourceTeamName", "teamDisplayName"), 200),
+        members: Number.isFinite(members) && members > 0 ? Math.min(100000, Math.round(members)) : 0,
+        private: a.sourceThreadIsPrivateChannel === true || a.sourceThreadIsPrivateChannel === "true",
       };
+    };
+    // Canal (« @thread.tacv2 »), réunion (« 19:meeting_ »), tête-à-tête (« @unq.gbl.spaces »),
+    // groupe (« @thread.v2 »), application (notification sans conversation, Graph ou bot).
+    const placeOf = (thread, type) => {
+      if (/@thread\.tacv2$/.test(thread)) return "channel";
+      if (/^19:meeting_/.test(thread)) return "meeting";
+      if (/@unq\.gbl\.spaces$/.test(thread)) return "chat";
+      if (/@thread\.(v2|skype)$/.test(thread)) return "group";
+      if (/graph|app|bot|workflow|connector/i.test(type)) return "app";
+      return "";
     };
     const callOf = (raw, me) => {
       const p = raw.properties || {};
@@ -3617,6 +3645,7 @@
         shape: {
           activity_messages: feed.ok ? feed.messages.length : 0,
           activity_keys: keys(firstA),
+          context_keys: feed.ok ? Array.from(new Set(feed.messages.flatMap((m) => keys(obj((obj((m.properties || {}).activity) || {}).activityContext))))).slice(0, 40) : [],
           call_messages: log && log.ok ? log.messages.length : 0,
           call_keys: keys(firstC),
           property_names: feed.ok ? Array.from(new Set(feed.messages.flatMap((m) => keys(m.properties)))).slice(0, 40) : [],

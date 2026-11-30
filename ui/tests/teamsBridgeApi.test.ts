@@ -688,10 +688,15 @@ test("chatactivity : mentions, réactions et appels lus dans 48:notifications et
         { id: "1", originalarrivaltime: "2026-11-20T10:00:00Z", properties: { activity: JSON.stringify({
           activityType: "mention", activityTimestamp: "2026-11-20T10:00:00Z", sourceUserImDisplayName: "Ana Lima",
           sourceThreadId: "19:abc@thread.v2", sourceThreadTopic: "Équipe", sourceMessageId: "1795777000000",
+          activitySubtype: "person", sourceThreadRosterNonBotMemberCount: 6,
           messagePreview: "<p>@Toi tu peux &amp; regarder ?</p>" }) } },
         // Charge en objet, plus récente.
         { id: "2", properties: { activity: { activityType: "reactionInChat", activityTimestamp: "2026-11-21T09:00:00Z",
-          sourceUserImDisplayName: "Marc", sourceThreadId: "javascript:alert(1)", sourceMessageId: "x1" } } },
+          sourceUserImDisplayName: "Marc", sourceThreadId: "javascript:alert(1)", sourceMessageId: "x1",
+          activityContext: JSON.stringify({ reactionKey: "Heart", teamName: "<b>Interop</b>" }) } } },
+        // Notification d'application (Graph) : pas de conversation, le nom de l'app.
+        { id: "4", properties: { activity: { activityType: "msGraph", activityTimestamp: "2026-11-19T09:00:00Z",
+          sourceUserImDisplayName: "Eva", activityContext: { appName: "Workday", reactionKey: "<img>" } } } },
         { id: "3", properties: {} }, // sans charge : ignoré
       ] }));
     if (url.includes("48%3Acalllogs"))
@@ -711,8 +716,20 @@ test("chatactivity : mentions, réactions et appels lus dans 48:notifications et
   const r = (await p.run("chatactivity", { limit: 20 })).result;
   assert.equal(r.ok, true);
   assert.deepEqual(asked.filter((u) => u.includes("/conversations/")).sort(), ["/v1/users/ME/conversations/48:calllogs/messages", "/v1/users/ME/conversations/48:notifications/messages"]);
-  assert.deepEqual(JSON.parse(JSON.stringify(r.activity.map((a: any) => a.kind))), ["reaction", "mention"]); // plus récent d’abord
-  const [reaction, mention] = r.activity;
+  assert.deepEqual(JSON.parse(JSON.stringify(r.activity.map((a: any) => a.kind))), ["reaction", "mention", "other"]); // plus récent d’abord
+  const [reaction, mention, app] = r.activity;
+  // Détails : sous-type, lieu lu dans l'id, membres, réaction et équipe du contexte, application.
+  assert.equal(mention.subtype, "person");
+  assert.equal(mention.place, "group");
+  assert.equal(mention.members, 6);
+  assert.equal(reaction.reaction, "heart");
+  assert.equal(reaction.team, "Interop");
+  assert.equal(reaction.place, "");
+  assert.equal(app.place, "app");
+  assert.equal(app.app, "Workday");
+  assert.equal(app.reaction, "");
+  assert.ok(r.shape.context_keys.includes("reactionKey"));
+  assert.ok(!r.shape.context_keys.includes("Workday"));
   assert.equal(mention.from, "Ana Lima");
   assert.equal(mention.thread, "19:abc@thread.v2");
   assert.equal(mention.message, "1795777000000");

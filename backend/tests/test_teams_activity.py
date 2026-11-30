@@ -18,10 +18,12 @@ PAGE_RESULT = {
     "ok": True,
     "activity": [
         {"kind": "mention", "type": "mention", "ts": NOW, "from": "Ana\nMartin", "conversation": "Équipe Interop",
-         "thread": "19:recent@thread.v2", "message": "1795777000000", "preview": "@toi tu regardes ?"},
+         "thread": "19:recent@thread.v2", "message": "1795777000000", "preview": "@toi tu regardes ?",
+         "subtype": "person", "place": "group", "members": "7", "team": "Interop", "private": True},
         {"kind": "reaction", "type": "reactionInChat", "ts": NOW - 1000, "from": "Marc Petit", "conversation": "",
-         "thread": "19:p_q@unq.gbl.spaces", "message": "12"},
-        {"kind": "weird", "type": "x", "ts": "nope", "thread": "javascript:alert(1)", "message": "1; drop"},
+         "thread": "19:p_q@unq.gbl.spaces", "message": "12", "reaction": "Heart", "place": "chat"},
+        {"kind": "weird", "type": "x", "ts": "nope", "thread": "javascript:alert(1)", "message": "1; drop", "reaction": "<img>", "place": "evil",
+         "members": "x", "private": "yes", "app": "Work\nday"},
     ],
     "calls": [
         {"direction": "incoming", "state": "Missed", "type": "twoParty", "ts": NOW, "duration_s": 0,
@@ -52,6 +54,12 @@ def test_bridge_checks_what_the_page_returns():
     assert mention["from"] == "Ana Martin" and mention["teams_id"] == "19:recent@thread.v2"
     assert mention["message_id"] == "1795777000000" and mention["at"]
     assert weird["kind"] == "other" and weird["teams_id"] is None and weird["message_id"] is None and weird["at"] is None
+    # Détails : sous-type, lieu, membres, réaction (et son emoji), application, revérifiés.
+    assert mention["subtype"] == "person" and mention["place"] == "group" and mention["members"] == 7
+    assert mention["team"] == "Interop" and mention["private"] is True and mention["reaction"] == ""
+    assert reaction["reaction"] == "heart" and reaction["emoji"] == "❤️" and reaction["place"] == "chat"
+    assert weird["reaction"] == "" and weird["emoji"] == "" and weird["place"] == "" and weird["members"] == 0
+    assert weird["private"] is False and weird["app"] == "Work day"
     missed, out_call = out["calls"]
     assert missed["missed"] is True and missed["state"] == "missed"
     assert out_call["missed"] is False and out_call["duration_s"] == 600
