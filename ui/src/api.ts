@@ -1751,8 +1751,8 @@ export function useTrame() {
         { id: "d3", sender: who, text: "Top. Tu peux relire la PR #214 avant ce soir ?", at: "10:02", mine: false, reactions: demoReactions.get(`${threadId}/d3`) ?? [],
           // Réactions des collègues (données d'exemple) : toutes les réactions de Teams, avec leur nombre.
           reaction_counts: [
-            { key: "like", emoji: "👍", count: 2, mine: false },
-            { key: "1f44f_clappinghands", emoji: "👏", count: 1, mine: false },
+            { key: "like", emoji: "👍", count: 2, mine: false, people: ["Sofia Marino", "Lucas Bernard"] },
+            { key: "1f44f_clappinghands", emoji: "👏", count: 1, mine: false, people: ["Chiara Rossi"] },
             { key: "sad", emoji: "😢", count: 1, mine: false },
             // Émoticônes Teams sans équivalent Unicode : l'interface montre l'image de Teams.
             { key: "launch", emoji: "", count: 1, mine: false },

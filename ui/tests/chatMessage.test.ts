@@ -94,9 +94,10 @@ test("réactions : les MIENNES quelle que soit la clé, et le décompte de toute
   });
   assert.deepEqual(m.reactions, ["like", "angry"]);
   assert.deepEqual(m.reactionCounts, [
-    { key: "like", count: 1, mine: true },
-    { key: "heart", count: 1, mine: false },
-    { key: "angry", count: 1, mine: true },
+    // who : les mri des autres, que la lecture du fil change en noms (jamais le mien).
+    { key: "like", count: 1, mine: true, who: [] },
+    { key: "heart", count: 1, mine: false, who: ["8:orgid:autre"] },
+    { key: "angry", count: 1, mine: true, who: [] },
   ]);
 });
 
