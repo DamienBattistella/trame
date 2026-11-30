@@ -2499,3 +2499,252 @@ test("graphtranscript : la réunion par son lien, la transcription de CETTE occu
   assert.equal((await p.run("graphtranscript", { joinUrl: "https://evil.test/l/meetup-join/x", at })).result.ok, false);
   assert.equal(urls.length, n);
 });
+
+
+// --- Exploration Outlook : droits des jetons et sonde de la boîte mail ------------------
+const graphJwt = (scp: string, expSeconds = 3600, tag = "G") => {
+  const b64 = (o: any) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  return `Bearer ${b64({ alg: "none" })}.${b64({ exp: Math.floor(Date.now() / 1000) + expSeconds, aud: "https://graph.microsoft.com", scp, tag })}.SIG-${tag}`;
+};
+const graphCall = async (p: any, path: string, token: string) => {
+  await p.ctx.window.fetch(`https://graph.microsoft.com${path}`, { headers: { authorization: token } });
+  await new Promise((r) => setImmediate(r));
+};
+
+test("diagnose : droits des jetons par audience, des noms seulement, jamais le jeton", async () => {
+  const p = teamsPage();
+  await teamsCall(p, "/api/mt/part/emea-03/beta/users/tenantsv2", mtJwt(3600, undefined, "MT"));
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Calendars.ReadWrite Mail.ReadWrite Mail.Send", 3600, "GRAPH"));
+  p.setResponse(() => fakeResponse("{}", { status: 403 }));
+  const diag = (await p.run("diagnose")).result;
+  const graph = diag.token_grants.find((g: any) => g.aud === "https://graph.microsoft.com");
+  assert.equal(JSON.stringify(graph.scopes), JSON.stringify(["Calendars.ReadWrite", "Mail.ReadWrite", "Mail.Send"]));
+  assert.equal(graph.state, "valid");
+  assert.ok(diag.token_grants.some((g: any) => g.aud === "https://api.spaces.skype.com"));
+  assert.ok(!/GRAPH|SIG-|Bearer/.test(JSON.stringify(diag.token_grants)), "jeton dans token_grants");
+});
+
+test("diagnose : la sonde mail rend le statut de Graph, sans corps", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  p.setResponse((url: string) => (url.includes("/mailFolders/inbox") ? fakeResponse('{"id":"SECRET-INBOX"}') : fakeResponse("{}")));
+  const diag = (await p.run("diagnose")).result;
+  assert.equal(diag.mail_probe.ok, true);
+  assert.equal(diag.mail_probe.status, 200);
+  assert.ok(!/SECRET-INBOX/.test(JSON.stringify(diag)), "corps de la boîte dans diagnose");
+  const call = p.fetchCalls.find((c: any) => c.url.includes("/mailFolders/inbox"));
+  assert.ok(call && /GRAPH/.test(call.init.headers.Authorization));
+});
+
+test("diagnose : sans jeton Graph, la sonde mail n'appelle rien", async () => {
+  const p = teamsPage();
+  await teamsCall(p, "/api/mt/part/emea-03/beta/users/tenantsv2", mtJwt(3600, undefined, "MT"));
+  const diag = (await p.run("diagnose")).result;
+  assert.equal(diag.mail_probe.reason, "no_graph_token");
+  assert.ok(!p.fetchCalls.some((c: any) => c.url.includes("/mailFolders/")));
+});
+
+
+// --- Mails Outlook : boîte de réception et fil, lus sur Graph dans la page -----------------
+const MAIL_CONV = "AAQkADAwATM0MDAAMS1iNjc0LTVjZjQtMDACLTAwCgAQAJk3pE8dGk1Nqz8";
+const graphMail = (over: any = {}) => ({
+  id: "m1",
+  conversationId: MAIL_CONV,
+  subject: "Devis allée",
+  from: { emailAddress: { name: "Ana Martin", address: "ana@ex.fr" } },
+  toRecipients: [{ emailAddress: { name: "Moi", address: "moi@ex.fr" } }],
+  ccRecipients: [],
+  receivedDateTime: "2026-11-30T08:12:00Z",
+  isRead: false,
+  bodyPreview: "Bonjour, voici le devis",
+  hasAttachments: true,
+  importance: "high",
+  inferenceClassification: "focused",
+  sensitivity: "normal",
+  isDraft: false,
+  "@odata.etag": "SECRET-ETAG",
+  ...over,
+});
+
+test("maillist : la boîte de réception lue sur Graph avec le jeton de Teams, champs bornés", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  p.setResponse(() => fakeResponse(JSON.stringify({ value: [graphMail(), graphMail({ id: "m2", inferenceClassification: "other", isRead: true })] })));
+  const before = p.fetchCalls.length;
+  const r = (await p.run("maillist", { top: 500 })).result;
+  assert.equal(r.ok, true);
+  const call = p.fetchCalls[before];
+  assert.match(call.url, /^https:\/\/graph\.microsoft\.com\/v1\.0\/me\/mailFolders\/inbox\/messages\?/);
+  assert.match(call.url, /\$top=100\b/);
+  assert.match(call.init.headers.Authorization, /GRAPH/);
+  assert.equal(r.messages.length, 2);
+  assert.equal(r.messages[0].from.name, "Ana Martin");
+  assert.equal(r.messages[0].focused, true);
+  assert.equal(r.messages[1].focused, false);
+  assert.ok(!/SECRET-ETAG|Bearer|SIG-/.test(JSON.stringify(r)));
+});
+
+test("mailthread : un fil en texte, du plus ancien au plus récent, sans la citation", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  p.setResponse(() =>
+    fakeResponse(JSON.stringify({ value: [
+      graphMail({ id: "m2", receivedDateTime: "2026-11-30T10:00:00Z", uniqueBody: { content: "Merci !\r\n\r\n\r\n\r\nDamien" } }),
+      graphMail({ id: "m1", uniqueBody: { content: "Bonjour,\r\nvoici le devis." } }),
+      graphMail({ id: "intrus", conversationId: "AUTRECONVERSATION" }),
+    ] })),
+  );
+  const before = p.fetchCalls.length;
+  const r = (await p.run("mailthread", { conversationId: MAIL_CONV })).result;
+  const call = p.fetchCalls[before];
+  assert.match(decodeURIComponent(call.url), new RegExp(`conversationId eq '${MAIL_CONV}'`));
+  assert.equal(call.init.headers.Prefer, 'outlook.body-content-type="text"');
+  assert.equal(JSON.stringify(r.messages.map((m: any) => m.id)), JSON.stringify(["m1", "m2"]));
+  assert.equal(r.messages[0].body, "Bonjour,\nvoici le devis.");
+  assert.equal(r.messages[1].body, "Merci !\n\nDamien");
+});
+
+test("mailthread : un id de conversation qui n'en est pas un n'appelle rien", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  const before = p.fetchCalls.length;
+  const r = (await p.run("mailthread", { conversationId: "x' or 1 eq 1" })).result;
+  assert.equal(r.ok, false);
+  assert.equal(p.fetchCalls.length, before);
+});
+
+test("maillist : sans jeton Graph, rien n'est appelé ; Graph 403, la raison remonte", async () => {
+  const p = teamsPage();
+  const r = (await p.run("maillist")).result;
+  assert.equal(r.reason, "no_graph_token");
+  assert.ok(!p.fetchCalls.some((c: any) => c.url.includes("/mailFolders/")));
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Calendars.Read", 3600, "GRAPH"));
+  p.setResponse(() => fakeResponse('{"error":{"code":"ErrorAccessDenied"}}', { status: 403 }));
+  const denied = (await p.run("maillist")).result;
+  assert.equal(denied.ok, false);
+  assert.equal(denied.reason, "forbidden");
+});
+
+
+// --- Mails Outlook : gestes (lu, archive, brouillon, envoi), vérifiés puis prouvés ----------
+const MAIL_ID = "AAMkADAwATM0MDAAMS1iNjc0LTVjZjQtMDACLTAwCgBGAAAD";
+const DRAFT_ID = "AAMkADAwATM0MDAAMS1iNjc0LTVjZjQtMDACLTAwDRAFT01";
+const mailPage = async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.ReadWrite Mail.Send", 3600, "GRAPH"));
+  return p;
+};
+const jsonRes = (o: any, status = 200) => fakeResponse(JSON.stringify(o), { status });
+// Une boîte Outlook factice : le mail visé, un brouillon, Éléments envoyés.
+const outlook = (over: { conv?: string; sentAt?: string; preview?: string } = {}) => {
+  const state = { isRead: false, draftBody: "", sent: false, patched: [] as any[] };
+  return {
+    state,
+    route: (url: string, init: any) => {
+      const method = (init && init.method) || "GET";
+      const body = init && init.body ? JSON.parse(init.body) : null;
+      if (url.includes(`/messages/${DRAFT_ID}/send`)) {
+        state.sent = true;
+        return fakeResponse("", { status: 202, contentType: "" });
+      }
+      if (url.includes(`/messages/${DRAFT_ID}`) && method === "PATCH") {
+        state.draftBody = body.body.content;
+        return jsonRes({ id: DRAFT_ID });
+      }
+      if (url.includes(`/messages/${DRAFT_ID}`))
+        return jsonRes({ id: DRAFT_ID, isDraft: true, bodyPreview: over.preview ?? "Merci Ana, je valide le lot 2. Ana Martin a écrit…",
+          webLink: "https://outlook.office365.com/owa/?ItemID=x", toRecipients: [{ emailAddress: { name: "Ana Martin", address: "ana@ex.fr" } }], ccRecipients: [] });
+      if (url.includes("/createReply"))
+        return jsonRes({ id: DRAFT_ID, body: { contentType: "html", content: "<html><body><p>Signature</p><blockquote>origine</blockquote></body></html>" } }, 201);
+      if (url.includes(`/messages/${MAIL_ID}/move`)) return jsonRes({ id: "NEWID", parentFolderId: "archive" }, 201);
+      if (url.includes(`/messages/${MAIL_ID}`) && method === "PATCH") {
+        state.isRead = body.isRead;
+        state.patched.push(body);
+        return jsonRes({ id: MAIL_ID });
+      }
+      if (url.includes(`/messages/${MAIL_ID}`)) return jsonRes({ id: MAIL_ID, conversationId: over.conv ?? MAIL_CONV, isRead: state.isRead, subject: "Devis" });
+      if (url.includes("/sentitems/"))
+        return jsonRes({ value: state.sent ? [{ id: "S1", sentDateTime: over.sentAt ?? new Date().toISOString() }] : [] });
+      return jsonRes({});
+    },
+  };
+};
+
+test("mailgesture read : marque lu, puis relit pour le prouver", async () => {
+  const p = await mailPage();
+  const o = outlook();
+  p.setResponse(o.route);
+  const r = (await p.run("mailgesture", { action: "read", id: MAIL_ID, conversationId: MAIL_CONV, read: true })).result;
+  assert.equal(r.ok, true);
+  assert.equal(o.state.isRead, true);
+});
+
+test("mailgesture : un mail qui n'est plus dans la conversation n'est pas touché", async () => {
+  const p = await mailPage();
+  const o = outlook({ conv: "AUTRECONVERSATIONXX" });
+  p.setResponse(o.route);
+  const r = (await p.run("mailgesture", { action: "read", id: MAIL_ID, conversationId: MAIL_CONV })).result;
+  assert.equal(r.ok, false);
+  assert.equal(o.state.patched.length, 0);
+  assert.ok(!p.fetchCalls.some((c: any) => c.init && c.init.method === "PATCH"));
+});
+
+test("mailgesture draft : le texte en tête du corps préparé, échappé, signature et citation gardées", async () => {
+  const p = await mailPage();
+  const o = outlook();
+  p.setResponse(o.route);
+  const r = (await p.run("mailgesture", { action: "draft", id: MAIL_ID, conversationId: MAIL_CONV, text: "Merci Ana, je valide le lot 2.\n\n<b>Damien</b>" })).result;
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.draft_id, DRAFT_ID);
+  assert.match(r.web_link, /^https:\/\/outlook\.office365\.com\//);
+  assert.match(o.state.draftBody, /<body><div><p>Merci Ana, je valide le lot 2\.<\/p><p>&lt;b&gt;Damien&lt;\/b&gt;<\/p><\/div><p>Signature<\/p><blockquote>origine<\/blockquote>/);
+  assert.equal(o.state.sent, false);
+  assert.ok(p.fetchCalls.some((c: any) => c.url.endsWith(`/messages/${MAIL_ID}/createReply`)));
+});
+
+test("mailgesture draft all : répondre à tous passe par createReplyAll", async () => {
+  const p = await mailPage();
+  const o = outlook();
+  p.setResponse(o.route);
+  await p.run("mailgesture", { action: "draft", id: MAIL_ID, conversationId: MAIL_CONV, text: "Merci Ana, je valide le lot 2.", all: true });
+  assert.ok(p.fetchCalls.some((c: any) => c.url.endsWith(`/messages/${MAIL_ID}/createReplyAll`)));
+});
+
+test("mailgesture send : envoyé une fois, prouvé dans Éléments envoyés", async () => {
+  const p = await mailPage();
+  const o = outlook();
+  p.setResponse(o.route);
+  const r = (await p.run("mailgesture", { action: "send", id: MAIL_ID, conversationId: MAIL_CONV, text: "Merci Ana, je valide le lot 2." })).result;
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.sent, true);
+  assert.equal(p.fetchCalls.filter((c: any) => c.url.endsWith("/send")).length, 1);
+});
+
+test("mailgesture send : pas vu dans Éléments envoyés, « uncertain » et jamais renvoyé", async () => {
+  const p = await mailPage();
+  const o = outlook({ sentAt: "2020-01-01T00:00:00Z" });
+  p.setResponse(o.route);
+  const r = (await p.run("mailgesture", { action: "send", id: MAIL_ID, conversationId: MAIL_CONV, text: "Merci Ana, je valide le lot 2." })).result;
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "uncertain");
+  assert.equal(p.fetchCalls.filter((c: any) => c.url.endsWith("/send")).length, 1);
+});
+
+test("mailgesture draft : un brouillon qui ne relit pas le texte n'est pas déclaré prêt", async () => {
+  const p = await mailPage();
+  const o = outlook({ preview: "Autre chose" });
+  p.setResponse(o.route);
+  const r = (await p.run("mailgesture", { action: "draft", id: MAIL_ID, conversationId: MAIL_CONV, text: "Merci Ana, je valide le lot 2." })).result;
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "uncertain");
+  assert.equal(r.draft_left, true);
+});
+
+test("mailgesture archive : déplacé dans Archive", async () => {
+  const p = await mailPage();
+  p.setResponse(outlook().route);
+  const r = (await p.run("mailgesture", { action: "archive", id: MAIL_ID, conversationId: MAIL_CONV })).result;
+  assert.equal(r.ok, true);
+  const move = p.fetchCalls.find((c: any) => c.url.endsWith("/move"));
+  assert.equal(JSON.parse(move.init.body).destinationId, "archive");
+});

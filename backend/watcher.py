@@ -40,7 +40,8 @@ from models import (DELETED_TEXT, REACTION_KEY, REACTIONS, reaction_emoji, AppSt
                     UndoableSend, WatchEntity, AutoSent, brain_text, reactions_note)
 from drivers.base import DeleteUncertain, EditUncertain, Focus, NeedsView, NotSupported, ReactUncertain, SendUncertain, TeamsDriver, same_message
 from attachments import Attachment
-from brain.base import Brain
+from brain.base import Brain, clean_reply
+from brain.mail import build_mail_prompt, thread_text as mail_thread_text
 from brain.brief import BriefParseError, build_brief_prompt, parse_brief
 from brain.correct import MAX_CHARS as CORRECT_MAX_CHARS, CorrectionError
 from brain.factcheck import FactCheckParseError, build_factcheck_prompt, parse_factcheck
@@ -633,6 +634,130 @@ class Watcher:
     # relire une réunion déjà cherchée sans résultat (pas encore lancée, ou jamais lancée).
     CALENDAR_CHATS = 30
     CALENDAR_RETRY = 600.0
+
+    # --- Mails Outlook : lus sur Graph dans la page Teams, en lecture seule ---------------------
+    MAIL_CONVERSATION = re.compile(r"[A-Za-z0-9+/=_-]{8,400}")
+    MAIL_STATUS = {"forbidden": 403, "no_graph_token": 503, "expired": 503, "uncertain": 409}
+    MAIL_ID = re.compile(r"[A-Za-z0-9+/=_-]{8,400}")
+    MAIL_SECRET = ("confidential", "private")
+
+    def _mail_failed(self, e: Exception, what: str) -> ActionError:
+        reason = getattr(e, "reason", None) or "error"
+        self.log("warn", f"{what} : {e}")
+        return ActionError(self.MAIL_STATUS.get(reason, 502), f"{what} : {e}", reason)
+
+    def mail_inbox(self) -> dict:
+        """Les derniers mails de la boîte de réception (au plus 50). Rien n'est écrit dans la
+        boîte, rien n'est envoyé au cerveau : c'est une lecture à la demande de l'interface."""
+        if not getattr(self.driver, "can_read_mail", False):
+            raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
+        try:
+            with telemetry.span("outlook.inbox") as sp:
+                messages = self.driver.mail_list(50)
+                telemetry.set_attrs(sp, messages=len(messages))
+        except Exception as e:
+            raise self._mail_failed(e, "Boîte de réception non lue")
+        me = self.driver.mail_me() if callable(getattr(self.driver, "mail_me", None)) else {"name": "", "address": ""}
+        return {"messages": messages, "me": me}
+
+    def mail_thread(self, conversation_id: str) -> dict:
+        """Les mails d'une conversation, du plus ancien au plus récent, en texte."""
+        if not self.MAIL_CONVERSATION.fullmatch(str(conversation_id or "")):
+            raise ActionError(422, "Conversation de mail illisible.")
+        if not getattr(self.driver, "can_read_mail", False):
+            raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
+        try:
+            with telemetry.span("outlook.thread") as sp:
+                messages = self.driver.mail_thread(conversation_id)
+                telemetry.set_attrs(sp, messages=len(messages))
+        except Exception as e:
+            raise self._mail_failed(e, "Fil de mails non lu")
+        return {"messages": messages}
+
+    def _mail_target(self, message_id: str, conversation_id: str) -> None:
+        if not self.MAIL_ID.fullmatch(str(message_id or "")) or not self.MAIL_CONVERSATION.fullmatch(str(conversation_id or "")):
+            raise ActionError(422, "Mail illisible.")
+        if not callable(getattr(self.driver, "mail_gesture", None)):
+            raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
+
+    def _teams_with(self, name: str) -> str:
+        """Les derniers messages du tête-à-tête Teams avec `name`, s'il est dans la liste : le
+        contexte que n'a pas Outlook. Meilleur effort, vide sinon."""
+        key = " ".join(str(name or "").split()).casefold()
+        if not key:
+            return ""
+        entity = next((w for w in self.state.watchlist
+                       if w.surface == Surface.dm and " ".join(w.display_name.split()).casefold() == key), None)
+        if not entity:
+            return ""
+        try:
+            return self._summary(entity.thread_id, 8)[-3000:]
+        except Exception:
+            return ""
+
+    def mail_propose(self, conversation_id: str, reply_all: bool = False) -> dict:
+        """Une réponse au dernier mail reçu du fil, rédigée par le cerveau (SOUL, fil, entourage,
+        échanges Teams avec l'expéditeur). Rien n'est écrit dans Outlook. Un mail confidentiel ou
+        privé du fil : rien ne part au cerveau."""
+        thread = self.mail_thread(conversation_id)["messages"]
+        me = self.driver.mail_me() if callable(getattr(self.driver, "mail_me", None)) else {"name": "", "address": ""}
+        mine = str(me.get("address") or "").casefold()
+        theirs = [m for m in thread if not m.get("draft") and str((m.get("from") or {}).get("address") or "").casefold() != mine]
+        if not theirs:
+            raise ActionError(409, "Aucun mail à qui répondre dans ce fil.")
+        if any(str(m.get("sensitivity") or "") in self.MAIL_SECRET for m in thread):
+            raise ActionError(403, "Mail confidentiel ou privé : rien n'est envoyé au cerveau. Réponds depuis Outlook.",
+                              "confidential")
+        last = theirs[-1]
+        sender = str((last.get("from") or {}).get("name") or "")
+        names = [sender] + [str(p.get("name") or "") for p in (last.get("to") or []) + (last.get("cc") or [])]
+        with self._reflect("mail"):
+            reflection.step(f"Fil de mails lu ({len(thread)} mail(s)), réponse au dernier de {sender or 'l expéditeur'}")
+            people = self.people.context(n for n in names if n.strip())
+            teams = self._teams_with(sender)
+            reflection.step("Contexte : fil" + (", entourage" if people else "") + (", échanges Teams" if teams else ""))
+            prompt = build_mail_prompt(self.soul, str(last.get("subject") or ""), mail_thread_text(thread), me,
+                                       people, teams, reply_all)
+            self._brain_call(f"réponse au mail de {sender or 'l expéditeur'}")
+            try:
+                reply = clean_reply(self.brain.ask(prompt, timeout=120))
+            except Exception as e:
+                raise ActionError(502, f"Le cerveau n'a pas pu proposer de réponse : {e}")
+            if not reply:
+                raise ActionError(502, "Le cerveau n'a rien proposé.")
+            reflection.step(f"Réponse reçue ({len(reply)} caractères)")
+            reflection.result(reply)
+        return {"text": reply, "message_id": last.get("id"), "reply_all": reply_all}
+
+    def mail_gesture(self, action: str, message_id: str, conversation_id: str, text: str = "",
+                     reply_all: bool = False, read: bool = True, subject: str = "") -> dict:
+        """Lu / non lu, archive, brouillon de réponse ou envoi dans Outlook, vérifié puis prouvé.
+        Jamais rejoué : un envoi qui ne se prouve pas répond 409 « uncertain »."""
+        self._mail_target(message_id, conversation_id)
+        if action in ("draft", "send") and not str(text or "").strip():
+            raise ActionError(422, "Réponse vide.")
+        label = f"« {subject[:60]} »" if subject else "un mail"
+        try:
+            with telemetry.span(f"outlook.{action}"):
+                out = self.driver.mail_gesture(action, message_id, conversation_id, text, reply_all, read)
+        except ActionError:
+            raise
+        except Exception as e:
+            what = {"read": "Mail non marqué", "archive": "Mail non archivé", "draft": "Brouillon non déposé",
+                    "send": "Mail non envoyé"}.get(action, "Geste refusé")
+            err = self._mail_failed(e, what)
+            if action == "send" and getattr(e, "reason", None) == "uncertain":
+                self.log("warn", f"Envoi de la réponse à {label} non prouvé : vérifie Éléments envoyés avant de renvoyer")
+            if getattr(e, "draft_left", False):
+                err.message += " Le brouillon reste dans Outlook."
+            raise err
+        if action == "draft":
+            self.log("draft", f"Brouillon de réponse déposé dans Outlook : {label}")
+        elif action == "send":
+            self.log("sent", f"Réponse envoyée depuis Outlook : {label}")
+        elif action == "archive":
+            self.log("info", f"Mail archivé : {label}")
+        return out
 
     def calendar(self, start: str, end: str, now: Optional[datetime] = None) -> dict:
         """L'agenda du jour `start` au jour `end` (inclus), comme le calendrier de Teams : chaque

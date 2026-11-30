@@ -54,6 +54,9 @@ import {
   NOTIFICATION_SOUNDS,
   type NotificationSound,
   type CalendarView,
+  type MailFocus,
+  type MailMessage,
+  type MailPerson,
   type EntourageView,
   type CalendarEvent,
   type FileLink,
@@ -417,12 +420,14 @@ function mapSettings(s: any): Settings {
       emojiTone: toneOf(s?.ui?.emoji_tone),
       entourageView: s?.ui?.entourage_view === "org" ? "org" : "list",
       orgDepth: orgDepthOf(s?.ui?.org_depth),
+      mailFocus: toMailFocus(s?.ui?.mail_focus),
     },
   };
 }
 /** Copie locale du thème, pour le premier rendu avant la réponse du moteur. */
 const THEME_KEY = "trame.theme";
 const toCalendarView = (v: unknown): CalendarView => (v === "day" || v === "work_week" ? v : "week");
+const toMailFocus = (v: unknown): MailFocus => (v === "other" || v === "all" ? v : "focused");
 /** Niveaux de l'organigramme, 1 à 6 ; 3 par défaut. */
 export const ORG_DEPTH_MAX = 6;
 export const orgDepthOf = (v: unknown): number =>
@@ -683,6 +688,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.emojiTone !== undefined) u.emoji_tone = p.ui.emojiTone;
     if (p.ui.entourageView !== undefined) u.entourage_view = p.ui.entourageView;
     if (p.ui.orgDepth !== undefined) u.org_depth = p.ui.orgDepth;
+    if (p.ui.mailFocus !== undefined) u.mail_focus = p.ui.mailFocus;
     out.ui = u;
   }
   return out;
@@ -772,7 +778,7 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false },
   teamsWeb: { enabled: false },
-  ui: { conversationSort: "watched", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3 },
+  ui: { conversationSort: "watched", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused" },
 };
 const localBriefs = new Map<string, Brief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).
@@ -1012,6 +1018,50 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
     online: false, chatId: "", threadId: "", joinUrl: "", organizer: "", started: false, ended: false });
   return out.filter((e) => e.date >= start && e.date <= end);
 }
+const mailPerson = (p: any): MailPerson => ({ name: String(p?.name || ""), address: String(p?.address || "") });
+const mapMail = (m: any): MailMessage => {
+  const at = m.received ? new Date(String(m.received)) : null;
+  return {
+    id: String(m.id || ""), conversationId: String(m.conversation_id || ""), subject: String(m.subject || ""),
+    from: mailPerson(m.from), to: (m.to || []).map(mailPerson), cc: (m.cc || []).map(mailPerson),
+    received: at && !Number.isNaN(at.getTime()) ? at : null, read: Boolean(m.read), preview: String(m.preview || ""),
+    attachments: Boolean(m.attachments), importance: m.importance === "high" || m.importance === "low" ? m.importance : "normal",
+    focused: m.focused !== false, sensitivity: String(m.sensitivity || ""), draft: Boolean(m.draft), body: String(m.body || ""),
+  };
+};
+/** La boîte de démo : quelques mails plausibles, Prioritaire et Autres, sur les dernières heures. */
+const DEMO_MAIL: { conv: string; from: MailPerson; subject: string; body: string; hoursAgo: number; read: boolean; focused: boolean; attachments?: boolean; importance?: "high" }[] = [
+  { conv: "demo-conv-devis", from: { name: "Sofia Marino", address: "sofia.marino@exemple.fr" }, subject: "Devis migration Hexaflux : validation avant vendredi",
+    body: "Bonjour Damien,\n\nTu trouveras le devis révisé en pièce jointe. Peux-tu me confirmer le périmètre du lot 2 avant vendredi ?\n\nMerci,\nSofia", hoursAgo: 1, read: false, focused: true, attachments: true, importance: "high" },
+  { conv: "demo-conv-copil", from: { name: "Marc Dupont", address: "marc.dupont@exemple.fr" }, subject: "Compte rendu COPIL du 27/11",
+    body: "Bonjour à tous,\n\nVoici le compte rendu du COPIL. Points ouverts : planning de la recette, accès à l'environnement de préproduction.\n\nBonne journée,\nMarc", hoursAgo: 5, read: true, focused: true },
+  { conv: "demo-conv-news", from: { name: "Lettre Tech Hebdo", address: "news@lettre-tech.exemple" }, subject: "Les nouveautés de la semaine",
+    body: "Au sommaire cette semaine : bases de données, observabilité et une sélection d'articles.", hoursAgo: 20, read: false, focused: false },
+];
+const DEMO_ME: MailPerson = { name: "Damien", address: "damien@exemple.fr" };
+/** Un geste sur un mail, côté interface. */
+export type MailGesture = {
+  action: "read" | "archive" | "draft" | "send";
+  messageId: string;
+  conversationId: string;
+  text?: string;
+  replyAll?: boolean;
+  read?: boolean;
+  subject?: string;
+};
+function demoMail(): MailMessage[] {
+  const now = Date.now();
+  return DEMO_MAIL.map((d, i) => ({
+    id: `demo-mail-${i}`, conversationId: d.conv, subject: d.subject, from: d.from, to: [{ name: "Damien", address: "damien@exemple.fr" }], cc: [],
+    received: new Date(now - d.hoursAgo * 3600_000), read: d.read, preview: d.body.replace(/\s+/g, " ").slice(0, 160),
+    attachments: Boolean(d.attachments), importance: d.importance ?? "normal", focused: d.focused, sensitivity: "normal", draft: false, body: "",
+  }));
+}
+function demoMailThread(conversationId: string): MailMessage[] {
+  return demoMail()
+    .filter((m) => m.conversationId === conversationId)
+    .map((m) => ({ ...m, body: DEMO_MAIL.find((d) => d.conv === conversationId)?.body ?? "" }));
+}
 const mapMeeting = (m: any): Meeting => ({
   meetingId: m.meeting_id || `${m.thread_id}#${m.mid}`, threadId: m.thread_id, mid: String(m.mid), title: m.title || m.chat || "Réunion",
   when: m.when || "", date: m.date ?? null, start: m.start ?? null, end: m.end ?? null, chat: m.chat || "",
@@ -1062,6 +1112,8 @@ export function useTrame() {
   const [emojiTone, setEmojiToneState] = useState<SkinTone>(localSettings.ui.emojiTone);
   const [entourageView, setEntourageViewState] = useState<EntourageView>(localSettings.ui.entourageView);
   const [orgDepth, setOrgDepthState] = useState<number>(localSettings.ui.orgDepth);
+  // Onglet de la boîte mail (Prioritaire, Autres, Tous), enregistré dans config.json.
+  const [mailFocus, setMailFocusState] = useState<MailFocus>(localSettings.ui.mailFocus);
   const soundRef = useRef(notificationSound);
   soundRef.current = notificationSound;
   const applyPrefs = (s: Settings) => {
@@ -1073,6 +1125,7 @@ export function useTrame() {
     setEmojiToneState(s.ui.emojiTone);
     setEntourageViewState(s.ui.entourageView);
     setOrgDepthState(s.ui.orgDepth);
+    setMailFocusState(s.ui.mailFocus);
     setConversationSortState(s.ui.conversationSort);
     setUpdateCheckMinutesState(s.ui.updateCheckMinutes);
     void setDesktopUpdateCheckMinutes(s.ui.updateCheckMinutes);
@@ -1423,6 +1476,11 @@ export function useTrame() {
   const setCalendarPersonal = (next: boolean) => {
     setCalendarPersonalState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { calendarPersonal: next } });
+  };
+  /** Onglet de la boîte mail : change tout de suite, puis est enregistré. */
+  const setMailFocus = (next: MailFocus) => {
+    setMailFocusState(next);
+    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailFocus: next } });
   };
   /** Teinte de peau des emoji, messages et réactions : enregistrée aussi. */
   const setEmojiTone = (next: SkinTone) => {
@@ -1889,6 +1947,50 @@ export function useTrame() {
     const res = await request<{ events: any[]; meetings: any[]; directory: string }>(
       "GET", `/api/calendar?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`);
     return res.ok ? { ok: true, events: res.events.map(mapEvent), meetings: res.meetings.map(mapMeeting), directory: res.directory } : res;
+  };
+  /** La boîte de réception Outlook (au plus 50 mails), lue sur Graph dans la page Teams : lecture seule. */
+  const mailInbox = async (): Promise<Result<{ messages: MailMessage[]; me: MailPerson }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      return demo(300, { messages: demoMail(), me: DEMO_ME });
+    }
+    const res = await request<{ messages: any[]; me?: any }>("GET", "/api/mail");
+    return res.ok ? { ok: true, messages: res.messages.map(mapMail), me: mailPerson(res.me) } : res;
+  };
+  /** Une réponse au dernier mail reçu du fil, rédigée par le cerveau : rien n'est écrit dans Outlook. */
+  const mailPropose = async (conversationId: string, replyAll: boolean): Promise<Result<{ text: string; messageId: string }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      const last = demoMailThread(conversationId).pop();
+      return demo(1400, { text: `Bonjour ${last?.from.name.split(" ")[0] ?? ""},\n\nMerci pour ton message, je regarde et je reviens vers toi dans la journée.\n\nDamien`, messageId: last?.id ?? "" });
+    }
+    const res = await request<{ text: string; message_id: string }>("POST", "/api/mail/propose", { conversation_id: conversationId, reply_all: replyAll });
+    return res.ok ? { ok: true, text: res.text, messageId: String(res.message_id || "") } : res;
+  };
+  /** Un geste sur un mail dans Outlook (lu / non lu, archive, brouillon de réponse, envoi), vérifié puis prouvé. */
+  const mailGesture = async (g: MailGesture): Promise<Result<{ webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(700);
+      if (g.action === "draft" || g.action === "send") return { ok: false, error: "Démo : le brouillon et l'envoi se font quand Trame est relié à Teams." };
+      return { ok: true };
+    }
+    const res = await request<{ web_link?: string; to?: any[]; cc?: any[]; sent?: boolean }>("POST", "/api/mail/gesture", {
+      action: g.action, message_id: g.messageId, conversation_id: g.conversationId, text: g.text ?? null,
+      reply_all: Boolean(g.replyAll), read: g.read ?? true, subject: g.subject ?? null,
+    });
+    return res.ok
+      ? { ok: true, webLink: res.web_link || undefined, to: (res.to || []).map(mailPerson), cc: (res.cc || []).map(mailPerson), sent: res.sent }
+      : res;
+  };
+  /** Les mails d'une conversation Outlook, du plus ancien au plus récent, en texte. */
+  const mailThread = async (conversationId: string): Promise<Result<{ messages: MailMessage[] }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      return demo(200, { messages: demoMailThread(conversationId) });
+    }
+    const res = await request<{ messages: any[] }>("GET", `/api/mail/thread?id=${encodeURIComponent(conversationId)}`);
+    return res.ok ? { ok: true, messages: res.messages.map(mapMail) } : res;
   };
   /** La liste de la dernière lecture, gardée sur le poste (survit aux mises à jour) : Teams n'est pas relu. */
   const knownMeetings = async (): Promise<Result<{ meetings: Meeting[]; directory: string; readAt: Date | null }>> => {
@@ -2688,6 +2790,12 @@ export function useTrame() {
     setOrgDepth,
     calendarPersonal,
     setCalendarPersonal,
+    mailFocus,
+    setMailFocus,
+    mailInbox,
+    mailThread,
+    mailPropose,
+    mailGesture,
     emojiTone,
     setEmojiTone,
     setNotificationSound,

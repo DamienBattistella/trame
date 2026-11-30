@@ -314,6 +314,21 @@ class BridgeReply(BaseModel):
     error: Optional[str] = None
 
 
+class MailProposeBody(BaseModel):
+    conversation_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
+    reply_all: bool = False
+
+
+class MailGestureBody(BaseModel):
+    action: Literal["read", "archive", "draft", "send"]
+    message_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
+    conversation_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
+    text: Optional[str] = Field(default=None, max_length=20000)
+    reply_all: bool = False
+    read: bool = True
+    subject: Optional[str] = Field(default=None, max_length=300)
+
+
 class TranscriptBody(BaseModel):
     thread_id: str = Field(min_length=1, max_length=300)
     mid: str = Field(min_length=1, max_length=40, pattern=r"^[0-9A-Za-z_-]+$")
@@ -605,6 +620,27 @@ def create_app(
         """L'agenda Teams du jour `start` au jour `end` (AAAA-MM-JJ), lu sur Graph dans la page,
         et les réunions connues (transcriptions) : rien n'est ouvert dans la fenêtre Teams."""
         return {"ok": True, **watcher.calendar(start, end)}
+
+    @app.get("/api/mail")
+    def mail_inbox():
+        """La boîte de réception Outlook, lue sur Graph dans la page Teams : lecture seule."""
+        return {"ok": True, **watcher.mail_inbox()}
+
+    @app.get("/api/mail/thread")
+    def mail_thread(id: str):
+        """Les mails d'une conversation Outlook, en texte : lecture seule."""
+        return {"ok": True, **watcher.mail_thread(id)}
+
+    @app.post("/api/mail/propose")
+    def mail_propose(body: MailProposeBody):
+        """Une réponse au dernier mail du fil, rédigée par le cerveau : rien n'est écrit dans Outlook."""
+        return {"ok": True, **watcher.mail_propose(body.conversation_id, body.reply_all)}
+
+    @app.post("/api/mail/gesture")
+    def mail_gesture(body: MailGestureBody):
+        """Lu / non lu, archive, brouillon de réponse ou envoi dans Outlook, vérifié puis prouvé."""
+        return watcher.mail_gesture(body.action, body.message_id, body.conversation_id, body.text or "",
+                                    body.reply_all, body.read, body.subject or "")
 
     @app.get("/api/meetings/known")
     def meetings_known():
