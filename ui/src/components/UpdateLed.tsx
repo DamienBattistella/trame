@@ -4,7 +4,7 @@ import { Download, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ChangelogDialog, type Release } from "@/components/Changelog";
+import { ChangelogDialog, markChangelogPreviewed, type Release } from "@/components/Changelog";
 import { appVersion, getAvailableUpdate, installUpdate, isDesktop, onDesktopEvent, setAvailableUpdate, subscribeAvailableUpdate, type UpdateInfo } from "@/desktop";
 
 /** Changelog publié dans latest.json ; null si les notes ne sont pas du JSON (anciennes versions). */
@@ -48,6 +48,8 @@ export function UpdateLed({ side }: { side?: "right" | "bottom" } = {}) {
 
   const install = async () => {
     setInstalling(true);
+    // Le changelog vient d'être lu ici : pas de second récapitulatif au redémarrage.
+    if (update && releases.length) markChangelogPreviewed(update.version);
     const error = await installUpdate();
     setInstalling(false);
     if (error) toast.error("Mise à jour impossible", { description: `${error} Trame reste en version ${current ?? "actuelle"}.` });
