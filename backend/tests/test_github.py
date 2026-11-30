@@ -486,8 +486,10 @@ def test_search_looks_up_link_even_without_account_repos(monkeypatch):
 
 
 class LinkGh:
-    def __init__(self, state="OPEN"):
+    def __init__(self, state="OPEN", draft=False, reason=None):
         self.state = state
+        self.draft = draft
+        self.reason = reason
         self.calls: list[list[str]] = []
 
     def __call__(self, args, timeout=20):
@@ -497,8 +499,8 @@ class LinkGh:
         return json.dumps({"number": int(num), "title": f"Titre {num}", "state": self.state,
                            "url": f"https://github.com/{repo}/{path}/{num}",
                            "body": "## Contexte\n\nLe **bouton** ne répond plus. <!-- modèle -->",
-                           "author": {"login": "octo"}, "labels": [{"name": "bug"}, {"name": "ui"}],
-                           "updatedAt": "2026-11-27T17:55:00Z"})
+                           "author": {"login": "octo"}, "labels": [{"name": "bug", "color": "D73A4A"}, {"name": "ui", "color": "nope"}],
+                           "updatedAt": "2026-11-27T17:55:00Z", "isDraft": self.draft, "stateReason": self.reason})
 
 
 def test_link_info_reads_title_and_state_once(monkeypatch):
@@ -508,7 +510,7 @@ def test_link_info_reads_title_and_state_once(monkeypatch):
     hit = gh.link_info("pr", "Dedalus-ERP-PAS/alliage", 4271)
     assert (hit.title, hit.state, hit.url) == ("Titre 4271", "merged", "https://github.com/Dedalus-ERP-PAS/alliage/pull/4271")
     assert gh.link_info("pr", "dedalus-erp-pas/alliage", 4271) == hit
-    assert stub.calls == [["pr", "view", "4271", "--repo", "Dedalus-ERP-PAS/alliage", "--json", "number,title,state,url,body,author,labels,updatedAt"]]
+    assert stub.calls == [["pr", "view", "4271", "--repo", "Dedalus-ERP-PAS/alliage", "--json", "number,title,state,url,body,author,labels,updatedAt,isDraft"]]
 
 
 def test_link_info_carries_summary_author_labels_and_update(monkeypatch):
@@ -517,6 +519,24 @@ def test_link_info_carries_summary_author_labels_and_update(monkeypatch):
     hit = gh.link_info("issue", "acme/portail", 12)
     assert hit.summary == "Contexte Le bouton ne répond plus."
     assert (hit.author, hit.labels, hit.updated_at) == ("octo", ["bug", "ui"], "2026-11-27T17:55:00Z")
+    assert hit.label_colors == ["d73a4a", ""]
+
+
+def test_link_info_reads_draft_and_close_reason(monkeypatch):
+    monkeypatch.setattr(gh, "_link_cache", {})
+    stub = LinkGh("OPEN", draft=True)
+    monkeypatch.setattr(gh, "_gh", stub)
+    assert gh.link_info("pr", "acme/portail", 7).draft is True
+    assert stub.calls[0][-1].endswith(",isDraft")
+    stub = LinkGh("CLOSED", reason="NOT_PLANNED")
+    monkeypatch.setattr(gh, "_gh", stub)
+    hit = gh.link_info("issue", "acme/portail", 8)
+    assert (hit.state, hit.state_reason, hit.draft) == ("closed", "not_planned", False)
+    assert stub.calls[0][-1].endswith(",stateReason")
+    # Une raison n'a de sens que fermée ; un brouillon que ouvert.
+    monkeypatch.setattr(gh, "_gh", LinkGh("MERGED", draft=True, reason="COMPLETED"))
+    hit = gh.link_info("pr", "acme/portail", 9)
+    assert (hit.draft, hit.state_reason) == (False, "")
 
 
 def test_summarize_body_keeps_plain_text_only():

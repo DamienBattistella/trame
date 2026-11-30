@@ -490,6 +490,9 @@ function mapGithub(g: any): BriefGithubItem {
     author: typeof g.author === "string" ? g.author : "",
     labels: Array.isArray(g.labels) ? g.labels.filter((l: unknown) => typeof l === "string") : [],
     updatedAt: typeof g.updated_at === "string" ? g.updated_at : null,
+    labelColors: Array.isArray(g.label_colors) ? g.label_colors.map((c: unknown) => (typeof c === "string" ? c : "")) : [],
+    draft: g.draft === true,
+    stateReason: typeof g.state_reason === "string" ? g.state_reason : "",
   };
 }
 const DEMO_LINK_STATES: GithubState[] = ["open", "merged", "closed"];
@@ -1786,12 +1789,16 @@ export function useTrame() {
       if (!demoRef.current || !localSettings.github.enabled) return null;
       await wait(300);
       const path = ref.kind === "pr" ? "pull" : "issues";
+      const state = DEMO_LINK_STATES[ref.number % DEMO_LINK_STATES.length];
       return {
         kind: ref.kind,
         repo: `${ref.owner}/${ref.repo}`,
         number: ref.number,
         title: `${ref.kind === "pr" ? "Correctif" : "Anomalie"} de démonstration n° ${ref.number}`,
-        state: DEMO_LINK_STATES[ref.number % DEMO_LINK_STATES.length],
+        state,
+        // Quelques variantes pour voir toutes les couleurs de GitHub : brouillon, non planifiée.
+        draft: ref.kind === "pr" && state === "open" && ref.number % 2 === 0,
+        stateReason: ref.kind === "issue" && state === "closed" ? (ref.number % 2 ? "not_planned" : "completed") : "",
         url: `https://github.com/${ref.owner}/${ref.repo}/${path}/${ref.number}`,
         why: "Lien dans la conversation",
         summary:
@@ -1799,7 +1806,8 @@ export function useTrame() {
             ? "Corrige l'envoi des documents quand le service distant répond lentement : nouvelle tentative, délai configurable et message clair en cas d'échec."
             : "Depuis la dernière version, l'envoi des documents échoue sans message. Attendu : l'envoi part comme avant, sans remplacer le paquet déployé.",
         author: "demo",
-        labels: ref.kind === "pr" ? ["correctif"] : ["bug", "prioritaire"],
+        labels: ref.kind === "pr" ? ["correctif", "risque:élevé"] : ["bug", "prioritaire"],
+        labelColors: ref.kind === "pr" ? ["0e8a16", "b60205"] : ["d73a4a", "fbca04"],
         updatedAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
       };
     }

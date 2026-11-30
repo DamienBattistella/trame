@@ -421,6 +421,10 @@ class GithubHit(BaseModel):
     author: str = ""
     labels: list[str] = []
     updated_at: Optional[str] = None
+    # Couleurs de GitHub : couleur de chaque étiquette (hex), PR brouillon, raison de fermeture d'une issue.
+    label_colors: list[str] = []
+    draft: bool = False
+    state_reason: str = ""
 
 
 class BriefSources(BaseModel):

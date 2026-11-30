@@ -15,6 +15,8 @@ import { toast } from "sonner";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { GH_ICON, GH_TONE, GithubStatePill } from "@/components/GithubState";
+import { githubStatus } from "@/lib/githubStatus";
 import { Separator } from "@/components/ui/separator";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { GroupList, InitialsAvatar, SectionLabel, SelectCircle, Status, StatusDot, pop, shake, spring } from "@/components/kit";
@@ -435,15 +437,9 @@ function BriefResult({ brief, githubConnected }: { brief: Brief; githubConnected
 }
 
 const KIND_ICON = { pr: GitPullRequest, issue: CircleDot, commit: GitCommitHorizontal } as const;
-const STATE = {
-  open: { label: "ouverte", className: "bg-success/15 text-success" },
-  merged: { label: "fusionnée", className: "bg-primary/15 text-link" },
-  closed: { label: "fermée", className: "bg-secondary text-muted-foreground" },
-} as const;
-
 function GithubRow({ g }: { g: BriefGithubItem }) {
-  const Icon = KIND_ICON[g.kind] ?? CircleDot;
-  const state = g.state ? STATE[g.state] : null;
+  const status = githubStatus(g.kind, g);
+  const Icon = status ? GH_ICON[status.icon] : (KIND_ICON[g.kind] ?? CircleDot);
   return (
     <motion.button
       variants={item}
@@ -451,14 +447,14 @@ function GithubRow({ g }: { g: BriefGithubItem }) {
       title={g.url}
       className="flex w-full gap-3 px-4 py-3 text-left transition-colors hover:bg-accent"
     >
-      <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+      <Icon className={cn("mt-0.5 size-4 shrink-0", status ? GH_TONE[status.tone].text : "text-muted-foreground")} />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <span className="truncate">
             {g.repo}
             {g.number !== null && `#${g.number}`}
           </span>
-          {state && <Badge className={cn("px-1.5 py-0 font-normal", state.className)}>{state.label}</Badge>}
+          {status && <GithubStatePill status={status} />}
         </div>
         <span className="text-sm font-medium">{g.title}</span>
         {g.why && <span className="text-xs text-muted-foreground">{g.why}</span>}

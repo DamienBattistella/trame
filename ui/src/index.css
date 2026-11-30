@@ -45,6 +45,15 @@
   --presence-away: oklch(0.66 0.16 62);
   --presence-ooo: oklch(0.55 0.2 318);
   --presence-offline: oklch(0.6 0.012 286);
+  /* États GitHub (couleurs de GitHub, Primer) : texte et pastille pleine. Voir lib/githubStatus.ts. */
+  --gh-open: #1a7f37;
+  --gh-open-strong: #1f883d;
+  --gh-done: #8250df;
+  --gh-done-strong: #8250df;
+  --gh-closed: #cf222e;
+  --gh-closed-strong: #cf222e;
+  --gh-neutral: #59636e;
+  --gh-neutral-strong: #59636e;
 }
 
 .dark {
@@ -87,6 +96,14 @@
   --presence-away: oklch(0.8 0.15 75);
   --presence-ooo: oklch(0.66 0.18 318);
   --presence-offline: oklch(0.66 0.012 286);
+  --gh-open: #3fb950;
+  --gh-open-strong: #238636;
+  --gh-done: #ab7df8;
+  --gh-done-strong: #8957e5;
+  --gh-closed: #f85149;
+  --gh-closed-strong: #da3633;
+  --gh-neutral: #9198a1;
+  --gh-neutral-strong: #656c76;
 }
 
 /* Largeurs : étroit < 1280 px (xl), moyen 1280–1600, large ≥ 1600 px (3xl). Voir DESIGN.md. */
@@ -126,6 +143,14 @@
   --color-success-foreground: var(--success-foreground);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
+  --color-gh-open: var(--gh-open);
+  --color-gh-open-strong: var(--gh-open-strong);
+  --color-gh-done: var(--gh-done);
+  --color-gh-done-strong: var(--gh-done-strong);
+  --color-gh-closed: var(--gh-closed);
+  --color-gh-closed-strong: var(--gh-closed-strong);
+  --color-gh-neutral: var(--gh-neutral);
+  --color-gh-neutral-strong: var(--gh-neutral-strong);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
