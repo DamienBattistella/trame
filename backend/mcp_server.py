@@ -134,6 +134,13 @@ TOOLS: list[dict] = [
            "calls": {"type": "boolean", "default": True, "description": "Inclure les derniers appels"},
            "missed_only": {"type": "boolean", "default": False, "description": "Seulement les appels manqués"},
            "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 30}}),
+    _tool("open_outlook_web", "Ouvrir Outlook web",
+          "Ouvre Outlook web dans la fenêtre de Trame (cachée hors écran par défaut ; visible=true pour se connecter), "
+          "dans les 10 s. La page relève alors la forme des appels d'Outlook web, lisible avec diagnose_outlook une "
+          "minute plus tard. Rien n'est lu ni envoyé dans la boîte.",
+          {"visible": {"type": "boolean", "default": False}}, annotations=LOCAL),
+    _tool("close_outlook_web", "Fermer Outlook web", "Ferme la fenêtre Outlook web de Trame (le relevé s'arrête).",
+          annotations=LOCAL),
     _tool("diagnose_outlook", "Relevé d'Outlook web",
           "Ce qu'Outlook web (fenêtre « Outlook web » de Trame, voie B) appelle lui-même : méthode, hôte, chemin masqué, "
           "action OWA, statut, type, noms des en-têtes d'authentification. Jamais de valeur, de paramètre ni de contenu."),
@@ -739,6 +746,8 @@ def make_router(watcher: Watcher) -> APIRouter:
         "send_draft": tool_send_draft, "send_message": tool_send_message,
         "list_mails": tool_list_mails, "read_mail": tool_read_mail, "suggest_mail_reply": tool_suggest_mail,
         "draft_mail_reply": tool_draft_mail, "diagnose_outlook": lambda _a: watcher.outlook_capture(),
+        "open_outlook_web": lambda a: watcher.request_outlook_web(True, bool(a.get("visible", False))),
+        "close_outlook_web": lambda _a: watcher.request_outlook_web(False),
     }
     SEND_TOOLS = {t["name"] for t in TOOLS if t["_send"]}
 

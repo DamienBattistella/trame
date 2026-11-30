@@ -649,6 +649,19 @@ class Watcher:
 
     # --- Outlook intégré (voie B) : relevé en lecture seule des appels d'Outlook web ---------
     _outlook_capture: Optional[dict] = None
+    # Demande en attente pour la fenêtre Outlook web (MCP) : {"open": bool, "visible": bool}.
+    _outlook_request: Optional[dict] = None
+
+    def request_outlook_web(self, open_: bool, visible: bool = False) -> dict:
+        """Demande à l'interface d'ouvrir (cachée par défaut) ou de fermer la fenêtre Outlook web ;
+        elle la prend au plus 10 s plus tard. Rien n'est lu ici : le relevé arrive ensuite."""
+        self._outlook_request = {"open": bool(open_), "visible": bool(visible) and bool(open_)}
+        self.log("info", "Outlook web : ouverture demandée" if open_ else "Outlook web : fermeture demandée")
+        return {"requested": "open" if open_ else "close", "note": "L'interface de Trame l'applique dans les 10 s."}
+
+    def take_outlook_request(self) -> Optional[dict]:
+        req, self._outlook_request = self._outlook_request, None
+        return req
 
     def set_outlook_capture(self, payload: Any) -> None:
         """Garde le dernier relevé de la fenêtre Outlook web, nettoyé : seulement la structure
