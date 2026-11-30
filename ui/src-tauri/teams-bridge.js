@@ -4075,13 +4075,13 @@
   const NO_GRAPH = {
     ok: false,
     reason: "no_graph_token",
-    error: "Teams n'a pas encore appelé Graph dans cette session : ouvre le Calendrier de Trame, puis réessaie.",
+    error: "Pas de jeton Graph dans cette session Teams : Trame ne peut pas lire la boîte.",
   };
   const mailFailure = (r, what) =>
     r && r.status === 403
       ? { ok: false, reason: "forbidden", error: "Le jeton de Teams n'a pas le droit de lire les mails (Graph répond 403)." }
       : r && r.status === 401
-        ? { ok: false, reason: "expired", error: "Le jeton Graph de Teams a expiré : ouvre le Calendrier de Trame, puis réessaie." }
+        ? { ok: false, reason: "expired", error: "Le jeton Graph de Teams a expiré : Trame ne peut pas lire la boîte." }
         : { ok: false, reason: "error", error: `${what} : ${(r && (r.error || (r.status && `HTTP ${r.status}`))) || "réponse illisible"}` };
   const mailGet = async (url, headers = null) => {
     try {

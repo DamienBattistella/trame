@@ -4,7 +4,7 @@ import type { MailMessage, MailPerson } from "../types.ts";
 export function mailHint(f: { status?: number; code?: string }): string {
   if (f.status === 501) return "Le pilote Teams actif ne sait pas lire les mails : il faut « Teams intégré ».";
   if (f.code === "no_graph_token" || f.code === "expired")
-    return "Ouvre le Calendrier de Trame (Teams appelle alors Graph), puis reviens ici et relis.";
+    return "Trame ne lit les mails qu'avec un jeton Graph que Teams a lui-même obtenu dans sa fenêtre, et il n'y en a pas pour l'instant. Le diagnostic (Réglages › Avancé › Diagnostic Teams, token_grants) montre les jetons que Teams a posés.";
   if (f.code === "forbidden")
     return "Le jeton que Teams obtient ne donne pas ce droit sur ce compte. Il faudra passer par Outlook web (voir docs/outlook-mails.md).";
   return "Réessaie dans un instant.";

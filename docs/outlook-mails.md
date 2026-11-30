@@ -42,7 +42,7 @@ l'agenda (`/me/messages`). Il ne manque peut-être qu'un **droit** sur le jeton.
   statut remonte : `200` (boîte lisible), `403` (droit absent), `reason: no_graph_token` (Teams
   n'a pas encore appelé Graph). Au plus une fois toutes les 10 min, jamais de corps.
 
-À faire sur le poste : ouvrir Trame, ouvrir l'agenda (Teams appelle alors Graph), lancer le
+À faire sur le poste : ouvrir Trame, lancer le
 diagnostic, regarder `token_grants` (audience `https://graph.microsoft.com`) et `mail_probe`.
 Le reste de ce document dépend de ce résultat.
 
@@ -176,8 +176,13 @@ déjà » : à assumer, ou à préférer la voie B (Outlook web fait ces appels 
 | `mailgesture` `draft` | `createReply` / `createReplyAll`, puis `PATCH` du corps (texte en tête, échappé, citation gardée) | brouillon relu (`isDraft`, début du texte) ; lien `webLink` Outlook seulement |
 | `mailgesture` `send` | le même brouillon, puis `POST …/send` | une seule tentative ; prouvé dans *Éléments envoyés* ; sinon `uncertain`, jamais rejoué |
 
-Refus remontés avec une raison : `no_graph_token` (Teams n'a pas encore appelé Graph : ouvrir le
-Calendrier), `expired`, `forbidden` (403, le droit manque), `uncertain`.
+Refus remontés avec une raison : `no_graph_token` (Teams n'a pas posé de jeton Graph dans la
+page), `expired`, `forbidden` (403, le droit manque), `uncertain`.
+
+**Constaté sur le poste (2026-11-30)** : `no_graph_token`. Ouvrir le Calendrier de Trame n'y change
+rien : quand Graph n'est pas signable, l'agenda passe par le middletier de Teams, qui ne pose pas
+de jeton Graph. La voie A dépend donc d'un appel Graph que Teams fait lui-même, ce qui n'arrive
+pas de façon fiable dans la fenêtre. Prochaine décision : voie B (Outlook web intégré) ou voie C.
 
 ### Dans le moteur et l'API
 
