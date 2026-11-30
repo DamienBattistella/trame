@@ -150,3 +150,5 @@ def test_file_link_api_opens_the_conversation_only_when_the_page_needs_it(make_c
     driver.link_calls.clear()
     bad = client.post("/api/files/link", json={"url": VIDEO})
     assert bad.status_code == 502 and driver.link_calls == [(None, False)]
+    # An image preview asks this way for every picture on screen: nothing in the journal.
+    assert not any("Fichier joint non ouvert" in log.text for log in _watcher.state.logs)

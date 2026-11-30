@@ -1,15 +1,18 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Download, ExternalLink, FileText, Film, ImageIcon, LoaderCircle, Play } from "lucide-react";
 import { toast } from "sonner";
 import { ImageViewer } from "@/components/ImageViewer";
 import { openExternal } from "@/desktop";
+import { isImageFile } from "@/lib/attachments";
 import { cn } from "@/lib/utils";
 import type { Result } from "@/api";
 import type { FileLink, ReceivedFile, ReceivedImage } from "@/types";
 
-type LinkFile = (url: string) => Promise<Result<{ link: FileLink }>>;
+/** `quiet` : sans geste, la conversation n'est jamais ouverte dans Teams pour obtenir le lien. */
+type LinkFile = (url: string, quiet?: boolean) => Promise<Result<{ link: FileLink }>>;
 
-/** Pièces jointes reçues dans un message : images (aperçu, agrandi au clic), vidéos (lues
+/** Pièces jointes reçues dans un message : images, collées ou jointes en fichier (aperçu,
+ *  agrandi au clic), vidéos (lues
  *  ici, ou téléchargées) et fichiers (ouverts dans le navigateur par leur lien
  *  SharePoint/OneDrive, sinon dans Teams). */
 export function MessageAttachments({
@@ -54,6 +57,8 @@ export function MessageAttachments({
       {files.map((f, i) =>
         f.kind === "video" && f.url && onFileLink ? (
           <VideoAttachment key={`${f.name}-${i}`} file={f} sender={sender} onFileLink={onFileLink} />
+        ) : isImageFile(f.name) && f.url && onFileLink ? (
+          <ImageAttachment key={`${f.name}-${i}`} file={f} sender={sender} onFileLink={onFileLink} />
         ) : (
           <AttachmentChip
             key={`${f.name}-${i}`}
@@ -96,6 +101,107 @@ function AttachmentChip({ icon, label, hint, onClick }: { icon: React.ReactNode;
 
 // SharePoint signe le téléchargement pour environ une heure : au-delà, on le redemande.
 const LINK_TTL_MS = 50 * 60 * 1000;
+
+// Aperçus déjà résolus, par lien de partage : un fil relu ou remonté ne redemande rien.
+const imageLinks = new Map<string, { link: FileLink; at: number }>();
+const freshImage = (url: string) => {
+  const hit = imageLinks.get(url);
+  return hit && Date.now() - hit.at < LINK_TTL_MS ? hit.link : null;
+};
+
+/** Image jointe en fichier (capture collée, photo déposée) : montrée en aperçu comme dans
+ *  Teams, agrandie au clic, avec son nom et son lien comme les autres fichiers. L'aperçu est
+ *  résolu quand le message arrive à l'écran, sans jamais ouvrir la conversation dans Teams ;
+ *  s'il ne vient pas, il reste la puce au nom du fichier, qui le demande au clic. */
+function ImageAttachment({ file, sender, onFileLink }: { file: ReceivedFile; sender: string; onFileLink: LinkFile }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [src, setSrc] = useState<string | null>(() => freshImage(file.url)?.url ?? null);
+  const [busy, setBusy] = useState(false);
+  const [zoom, setZoom] = useState(false);
+  const alt = `Image ${file.name} envoyée par ${sender}`;
+
+  const load = async (quiet: boolean): Promise<boolean> => {
+    const res = await onFileLink(file.url, quiet);
+    if (!res.ok) return false;
+    imageLinks.set(file.url, { link: res.link, at: Date.now() });
+    setSrc(res.link.url);
+    return true;
+  };
+  const loadRef = useRef(load);
+  loadRef.current = load;
+
+  useEffect(() => {
+    const el = box.current;
+    if (src || !el) return;
+    if (typeof IntersectionObserver === "undefined") {
+      void loadRef.current(true);
+      return;
+    }
+    const seen = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        seen.disconnect();
+        void loadRef.current(true);
+      },
+      { rootMargin: "200px" }
+    );
+    seen.observe(el);
+    return () => seen.disconnect();
+    // Une seule tentative d'office par fichier : un échec laisse la puce, sans boucle.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file.url]);
+
+  // Au clic sur la puce : cette fois Trame peut ouvrir la conversation dans Teams pour
+  // obtenir l'image ; sinon le fichier s'ouvre dans le navigateur, comme avant.
+  const ask = async () => {
+    setBusy(true);
+    const ok = await load(false);
+    setBusy(false);
+    if (!ok) await openExternal(file.url);
+  };
+
+  return (
+    <div ref={box} className="flex max-w-full flex-col gap-1" data-testid="image-attachment">
+      {src ? (
+        <>
+          <button
+            type="button"
+            className="block w-fit max-w-full overflow-hidden rounded-lg border bg-background/40"
+            title="Agrandir l'image"
+            onClick={() => setZoom(true)}
+          >
+            <img
+              src={src}
+              alt={alt}
+              className="max-h-64 w-auto max-w-full object-contain"
+              onError={() => {
+                imageLinks.delete(file.url);
+                setSrc(null);
+              }}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => openExternal(file.url)}
+            title="Ouvrir dans le navigateur"
+            className="flex w-fit max-w-full items-center gap-1.5 rounded text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+          >
+            <span className="min-w-0 truncate">{file.name}</span>
+            <ExternalLink className="size-3 shrink-0" aria-hidden />
+          </button>
+          <ImageViewer open={zoom} onOpenChange={setZoom} src={src} width={0} height={0} alt={alt} />
+        </>
+      ) : (
+        <AttachmentChip
+          icon={busy ? <LoaderCircle className="size-4 animate-spin" /> : <ImageIcon className="size-4" />}
+          label={file.name}
+          hint="Afficher l'image"
+          onClick={() => !busy && void ask()}
+        />
+      )}
+    </div>
+  );
+}
 
 /** Vidéo reçue : lue dans Trame (lecteur intégré) ou téléchargée directement, sans passer
  *  par la page SharePoint. Le lien de partage est résolu à la demande, jamais d'office. */
