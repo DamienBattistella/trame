@@ -269,11 +269,11 @@
     const claimsOf = (authorization) => {
       try {
         const part = String(authorization || "").replace(/^Bearer\s+/i, "").split(".")[1] || "";
-        if (!part) return { exp: 0, aud: "" };
+        if (!part) return { exp: 0, aud: "", scp: "" };
         const json = JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "=")));
-        return { exp: Number(json.exp) > 0 ? Number(json.exp) * 1000 : 0, aud: String(json.aud || "") };
+        return { exp: Number(json.exp) > 0 ? Number(json.exp) * 1000 : 0, aud: String(json.aud || ""), scp: String(json.scp || "") };
       } catch {
-        return { exp: 0, aud: "" };
+        return { exp: 0, aud: "", scp: "" };
       }
     };
     // Un jeton à moins d'une minute de son échéance est traité comme expiré.
@@ -289,6 +289,7 @@
         at: Date.now(),
         exp: claims.exp || 0,
         aud: claims.aud || "",
+        scp: claims.scp || "",
         claimed: true,
       });
     };
@@ -375,6 +376,26 @@
       const best = mtBest();
       if (best) return { state: "valid", expires_in_s: best.exp ? Math.max(0, Math.round((best.exp - Date.now()) / 60000) * 60) : null };
       return { state: mtCandidates().length ? "expired" : "none", expires_in_s: 0 };
+    };
+    // Droits des jetons que Teams a posés, par audience : l'audience, les droits délégués
+    // (`scp`, des noms comme « Mail.Read ») et la durée restante. C'est ce qui dit si le jeton
+    // Graph de Teams ouvre aussi la boîte mail. Aucun morceau du jeton : des noms.
+    const grants = () => {
+      const byAud = new Map();
+      for (const v of [...creds.values(), ...credsByPath.values()]) {
+        if (!v.authorization || !v.aud) continue;
+        const prev = byAud.get(v.aud);
+        if (!prev || (v.exp || 0) > (prev.exp || 0)) byAud.set(v.aud, v);
+      }
+      return Array.from(byAud.entries())
+        .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+        .slice(0, 20)
+        .map(([aud, v]) => ({
+          aud: aud.slice(0, 120),
+          scopes: Array.from(new Set(String(v.scp || "").split(/\s+/).filter(Boolean))).sort().slice(0, 120),
+          state: expired(v) ? "expired" : "valid",
+          expires_in_s: v.exp ? Math.max(0, Math.round((v.exp - Date.now()) / 60000) * 60) : null,
+        }));
     };
     // Identité du jeton retenu (échéance, longueur) : change quand Teams en pose un nouveau.
     // Sert seulement à lever le frein des réessais authz ; aucun morceau du jeton.
@@ -581,7 +602,7 @@
       }
       return b;
     };
-    return { note, noteSocket, noteFrame, authNames, rememberCreds, credsFor, signable, credsSource, mtBearer, whenMtBearer, mtState, mtStamp, wanted: () => wantedAt, mtBase, summary, safeProbe: () => probeUrl };
+    return { note, noteSocket, noteFrame, authNames, rememberCreds, credsFor, signable, credsSource, grants, mtBearer, whenMtBearer, mtState, mtStamp, wanted: () => wantedAt, mtBase, summary, safeProbe: () => probeUrl };
   })();
 
   // --- Service de chat de Teams (chatsvc), appelé DANS la page --------------------------
@@ -4864,6 +4885,24 @@
   // Dernier auto-test de signature (statut seulement), rafraîchi au plus toutes les 60 s par
   // `diagnose` : rejoue signée une sonde GET sûre pour vérifier que la signature en page marche.
   let lastSignTest = null;
+  // Sonde de la boîte mail (exploration Outlook) : Graph accepte-t-il le jeton de Teams sur
+  // /me/mailFolders/inbox ? On ne garde que le statut (200 = boîte lisible, 403 = droit absent),
+  // jamais le corps. Au plus une fois toutes les 10 min, et seulement si Teams a posé un jeton
+  // Graph encore valide dans cette session.
+  const MAIL_PROBE = "https://graph.microsoft.com/v1.0/me/mailFolders/inbox?$select=id";
+  let lastMailProbe = null;
+  const mailProbe = async () => {
+    if (!apiCapture.signable(MAIL_PROBE)) return { ok: false, status: 0, reason: "no_graph_token", at: Date.now() };
+    if (lastMailProbe && lastMailProbe.status && Date.now() - lastMailProbe.at < 10 * 60000) return lastMailProbe;
+    let r;
+    try {
+      r = await ops.webfetch({ url: MAIL_PROBE, method: "GET", sign: true, json: false, cookies: false });
+    } catch {
+      r = { ok: false, status: 0 };
+    }
+    lastMailProbe = { ok: Boolean(r && r.ok), status: (r && r.status) || 0, source: apiCapture.credsSource(MAIL_PROBE), at: Date.now() };
+    return lastMailProbe;
+  };
   const ops = {
     ping: () => ({ title: document.title, ready: Boolean(rail()) }),
     probe,
@@ -5923,6 +5962,10 @@
         // Borné : diagnose répond en moins de 6 s même si le service de chat traîne.
         chatTest = (await Promise.race([chatsvc.selftest(), sleep(3500).then(() => null)])) || chatsvc.last();
       } catch {}
+      let mailProbeResult = null;
+      try {
+        mailProbeResult = await Promise.race([mailProbe(), sleep(3000).then(() => null)]);
+      } catch {}
       return {
       url: location.href,
       title: document.title,
@@ -5967,6 +6010,10 @@
       sign_selftest: lastSignTest,
       // Jeton middletier : état et durée restante seulement (« valid » / « expired » / « none »).
       mt_token: apiCapture.mtState(),
+      // Droits des jetons posés par Teams, par audience (noms de droits seulement).
+      token_grants: apiCapture.grants(),
+      // Boîte mail lisible avec le jeton Graph de Teams ? (statut seulement)
+      mail_probe: mailProbeResult,
       // Auto-test du service de chat : { ok, status, stage, region, at } ; ni jeton ni contenu.
       chatsvc_selftest: chatTest,
       // Acheminement du service de chat : adresse en service, pause sur 429/503 (Retry-After).

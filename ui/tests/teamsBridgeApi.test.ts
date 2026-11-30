@@ -2499,3 +2499,47 @@ test("graphtranscript : la réunion par son lien, la transcription de CETTE occu
   assert.equal((await p.run("graphtranscript", { joinUrl: "https://evil.test/l/meetup-join/x", at })).result.ok, false);
   assert.equal(urls.length, n);
 });
+
+
+// --- Exploration Outlook : droits des jetons et sonde de la boîte mail ------------------
+const graphJwt = (scp: string, expSeconds = 3600, tag = "G") => {
+  const b64 = (o: any) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  return `Bearer ${b64({ alg: "none" })}.${b64({ exp: Math.floor(Date.now() / 1000) + expSeconds, aud: "https://graph.microsoft.com", scp, tag })}.SIG-${tag}`;
+};
+const graphCall = async (p: any, path: string, token: string) => {
+  await p.ctx.window.fetch(`https://graph.microsoft.com${path}`, { headers: { authorization: token } });
+  await new Promise((r) => setImmediate(r));
+};
+
+test("diagnose : droits des jetons par audience, des noms seulement, jamais le jeton", async () => {
+  const p = teamsPage();
+  await teamsCall(p, "/api/mt/part/emea-03/beta/users/tenantsv2", mtJwt(3600, undefined, "MT"));
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Calendars.ReadWrite Mail.ReadWrite Mail.Send", 3600, "GRAPH"));
+  p.setResponse(() => fakeResponse("{}", { status: 403 }));
+  const diag = (await p.run("diagnose")).result;
+  const graph = diag.token_grants.find((g: any) => g.aud === "https://graph.microsoft.com");
+  assert.equal(JSON.stringify(graph.scopes), JSON.stringify(["Calendars.ReadWrite", "Mail.ReadWrite", "Mail.Send"]));
+  assert.equal(graph.state, "valid");
+  assert.ok(diag.token_grants.some((g: any) => g.aud === "https://api.spaces.skype.com"));
+  assert.ok(!/GRAPH|SIG-|Bearer/.test(JSON.stringify(diag.token_grants)), "jeton dans token_grants");
+});
+
+test("diagnose : la sonde mail rend le statut de Graph, sans corps", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  p.setResponse((url: string) => (url.includes("/mailFolders/inbox") ? fakeResponse('{"id":"SECRET-INBOX"}') : fakeResponse("{}")));
+  const diag = (await p.run("diagnose")).result;
+  assert.equal(diag.mail_probe.ok, true);
+  assert.equal(diag.mail_probe.status, 200);
+  assert.ok(!/SECRET-INBOX/.test(JSON.stringify(diag)), "corps de la boîte dans diagnose");
+  const call = p.fetchCalls.find((c: any) => c.url.includes("/mailFolders/inbox"));
+  assert.ok(call && /GRAPH/.test(call.init.headers.Authorization));
+});
+
+test("diagnose : sans jeton Graph, la sonde mail n'appelle rien", async () => {
+  const p = teamsPage();
+  await teamsCall(p, "/api/mt/part/emea-03/beta/users/tenantsv2", mtJwt(3600, undefined, "MT"));
+  const diag = (await p.run("diagnose")).result;
+  assert.equal(diag.mail_probe.reason, "no_graph_token");
+  assert.ok(!p.fetchCalls.some((c: any) => c.url.includes("/mailFolders/")));
+});
