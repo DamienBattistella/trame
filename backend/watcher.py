@@ -9,7 +9,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from contextlib import contextmanager
-from typing import Iterator, Callable, Iterable, Optional, Sequence
+from typing import Any, Iterator, Callable, Iterable, Optional, Sequence
 
 import archiving
 import attachments as attachmod
@@ -24,6 +24,7 @@ import journal as journalmod
 import meeting as meetingmod
 import outbox_store as outboxstore
 import reflection
+import outlook_capture as outlookmod
 import reports as reportsmod
 import skills as skillsmod
 import telemetry
@@ -645,6 +646,17 @@ class Watcher:
         reason = getattr(e, "reason", None) or "error"
         self.log("warn", f"{what} : {e}")
         return ActionError(self.MAIL_STATUS.get(reason, 502), f"{what} : {e}", reason)
+
+    # --- Outlook intégré (voie B) : relevé en lecture seule des appels d'Outlook web ---------
+    _outlook_capture: Optional[dict] = None
+
+    def set_outlook_capture(self, payload: Any) -> None:
+        """Garde le dernier relevé de la fenêtre Outlook web, nettoyé : seulement la structure
+        (méthode, hôte, chemin masqué, action OWA, statut, type, noms d'en-têtes d'auth)."""
+        self._outlook_capture = outlookmod.clean_capture(payload)
+
+    def outlook_capture(self) -> dict:
+        return self._outlook_capture or {"at": None, "page": "", "signed_in": False, "endpoints": [], "sockets": []}
 
     def mail_ready(self) -> dict:
         """Les mails sont-ils lisibles maintenant ? Une question posée à la page, sans appel à

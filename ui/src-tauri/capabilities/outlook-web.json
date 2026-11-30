@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "outlook-web",
+  "description": "Outlook intégré : la page Outlook web ne peut appeler que l'envoi de son relevé (structure des appels, sans contenu ni identifiant).",
+  "windows": [
+    "outlook-web"
+  ],
+  "remote": {
+    "urls": [
+      "https://outlook.office.com/*",
+      "https://outlook.office365.com/*",
+      "https://outlook.cloud.microsoft/*"
+    ]
+  },
+  "permissions": [
+    "allow-outlook-bridge-reply"
+  ]
+}
