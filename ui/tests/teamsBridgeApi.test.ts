@@ -2543,3 +2543,84 @@ test("diagnose : sans jeton Graph, la sonde mail n'appelle rien", async () => {
   assert.equal(diag.mail_probe.reason, "no_graph_token");
   assert.ok(!p.fetchCalls.some((c: any) => c.url.includes("/mailFolders/")));
 });
+
+
+// --- Mails Outlook : boîte de réception et fil, lus sur Graph dans la page -----------------
+const MAIL_CONV = "AAQkADAwATM0MDAAMS1iNjc0LTVjZjQtMDACLTAwCgAQAJk3pE8dGk1Nqz8";
+const graphMail = (over: any = {}) => ({
+  id: "m1",
+  conversationId: MAIL_CONV,
+  subject: "Devis allée",
+  from: { emailAddress: { name: "Ana Martin", address: "ana@ex.fr" } },
+  toRecipients: [{ emailAddress: { name: "Moi", address: "moi@ex.fr" } }],
+  ccRecipients: [],
+  receivedDateTime: "2026-11-30T08:12:00Z",
+  isRead: false,
+  bodyPreview: "Bonjour, voici le devis",
+  hasAttachments: true,
+  importance: "high",
+  inferenceClassification: "focused",
+  sensitivity: "normal",
+  isDraft: false,
+  "@odata.etag": "SECRET-ETAG",
+  ...over,
+});
+
+test("maillist : la boîte de réception lue sur Graph avec le jeton de Teams, champs bornés", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  p.setResponse(() => fakeResponse(JSON.stringify({ value: [graphMail(), graphMail({ id: "m2", inferenceClassification: "other", isRead: true })] })));
+  const before = p.fetchCalls.length;
+  const r = (await p.run("maillist", { top: 500 })).result;
+  assert.equal(r.ok, true);
+  const call = p.fetchCalls[before];
+  assert.match(call.url, /^https:\/\/graph\.microsoft\.com\/v1\.0\/me\/mailFolders\/inbox\/messages\?/);
+  assert.match(call.url, /\$top=100\b/);
+  assert.match(call.init.headers.Authorization, /GRAPH/);
+  assert.equal(r.messages.length, 2);
+  assert.equal(r.messages[0].from.name, "Ana Martin");
+  assert.equal(r.messages[0].focused, true);
+  assert.equal(r.messages[1].focused, false);
+  assert.ok(!/SECRET-ETAG|Bearer|SIG-/.test(JSON.stringify(r)));
+});
+
+test("mailthread : un fil en texte, du plus ancien au plus récent, sans la citation", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  p.setResponse(() =>
+    fakeResponse(JSON.stringify({ value: [
+      graphMail({ id: "m2", receivedDateTime: "2026-11-30T10:00:00Z", uniqueBody: { content: "Merci !\r\n\r\n\r\n\r\nDamien" } }),
+      graphMail({ id: "m1", uniqueBody: { content: "Bonjour,\r\nvoici le devis." } }),
+      graphMail({ id: "intrus", conversationId: "AUTRECONVERSATION" }),
+    ] })),
+  );
+  const before = p.fetchCalls.length;
+  const r = (await p.run("mailthread", { conversationId: MAIL_CONV })).result;
+  const call = p.fetchCalls[before];
+  assert.match(decodeURIComponent(call.url), new RegExp(`conversationId eq '${MAIL_CONV}'`));
+  assert.equal(call.init.headers.Prefer, 'outlook.body-content-type="text"');
+  assert.equal(JSON.stringify(r.messages.map((m: any) => m.id)), JSON.stringify(["m1", "m2"]));
+  assert.equal(r.messages[0].body, "Bonjour,\nvoici le devis.");
+  assert.equal(r.messages[1].body, "Merci !\n\nDamien");
+});
+
+test("mailthread : un id de conversation qui n'en est pas un n'appelle rien", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  const before = p.fetchCalls.length;
+  const r = (await p.run("mailthread", { conversationId: "x' or 1 eq 1" })).result;
+  assert.equal(r.ok, false);
+  assert.equal(p.fetchCalls.length, before);
+});
+
+test("maillist : sans jeton Graph, rien n'est appelé ; Graph 403, la raison remonte", async () => {
+  const p = teamsPage();
+  const r = (await p.run("maillist")).result;
+  assert.equal(r.reason, "no_graph_token");
+  assert.ok(!p.fetchCalls.some((c: any) => c.url.includes("/mailFolders/")));
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Calendars.Read", 3600, "GRAPH"));
+  p.setResponse(() => fakeResponse('{"error":{"code":"ErrorAccessDenied"}}', { status: 403 }));
+  const denied = (await p.run("maillist")).result;
+  assert.equal(denied.ok, false);
+  assert.equal(denied.reason, "forbidden");
+});

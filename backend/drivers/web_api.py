@@ -1238,6 +1238,19 @@ class WebApiDriver:
         """Les événements de l'agenda du jour `start` au jour `end` (inclus). Lève si Graph refuse."""
         return self._inner.calendar_api(start, end)
 
+    # --- Mails Outlook : lus sur Graph dans la page, en lecture seule ---------------------------
+    @property
+    def can_read_mail(self) -> bool:
+        return callable(getattr(self._inner, "mail_list_api", None))
+
+    def mail_list(self, top: int = 50) -> list[dict]:
+        """Les derniers mails reçus. Lève si Graph n'est pas joignable ou refuse (`reason`)."""
+        return self._inner.mail_list_api(top)
+
+    def mail_thread(self, conversation_id: str) -> list[dict]:
+        """Les mails d'une conversation, du plus ancien au plus récent."""
+        return self._inner.mail_thread_api(conversation_id)
+
     # Fil d'une réunion de canal : le canal et la publication qui l'annonce.
     CHANNEL_MEETING = re.compile(r"19:[A-Za-z0-9_.=-]{1,200}@thread\.tacv2;messageid=\d{1,20}")
 

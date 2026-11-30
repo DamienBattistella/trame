@@ -249,7 +249,7 @@ class WebBridgeDriver(TeamsDriver):
                 self._pending.pop(cid, None)
 
     # Opérations sans geste dans Teams : leur échec ne dit rien des repères.
-    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink"})
+    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailthread"})
 
     def _page_failed(self) -> None:
         hook = self.on_page_failure
@@ -808,6 +808,59 @@ class WebBridgeDriver(TeamsDriver):
                 if mid.isdigit():
                     recaps.append({"mid": mid, "when": _one_line(r.get("when"), 80), "transcript": bool(r.get("transcript"))})
             out.append({"thread": str(c["thread"]), "recaps": recaps})
+        return out
+
+    # --- Mails Outlook (lecture seule, Graph signé dans la page) ---
+    MAIL_REASONS = ("no_graph_token", "forbidden", "expired")
+
+    @staticmethod
+    def _mail_who(v: Any) -> dict:
+        v = v if isinstance(v, dict) else {}
+        return {"name": _one_line(v.get("name"), 120), "address": _one_line(v.get("address"), 200)}
+
+    def _mail_item(self, m: dict) -> dict:
+        def people(v: Any) -> list[dict]:
+            return [self._mail_who(x) for x in (v if isinstance(v, list) else [])[:30]]
+        received = _one_line(m.get("received"), 25)
+        return {
+            "id": _one_line(m.get("id"), 400),
+            "conversation_id": _one_line(m.get("conversation_id"), 400),
+            "subject": _one_line(m.get("subject"), 300),
+            "from": self._mail_who(m.get("from")),
+            "to": people(m.get("to")),
+            "cc": people(m.get("cc")),
+            "received": received if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", received) else "",
+            "read": m.get("read") is True,
+            "preview": _one_line(m.get("preview"), 300),
+            "attachments": m.get("attachments") is True,
+            "importance": imp if (imp := _one_line(m.get("importance"), 10)) in ("low", "normal", "high") else "normal",
+            "focused": m.get("focused") is not False,
+            "sensitivity": _one_line(m.get("sensitivity"), 20),
+            "draft": m.get("draft") is True,
+        }
+
+    def _mail_rpc(self, op: str, **args: Any) -> list[dict]:
+        res = self._rpc(op, timeout=30, **args)
+        if not isinstance(res, dict) or not res.get("ok"):
+            err = self.ApiError((res or {}).get("error") if isinstance(res, dict) else "réponse illisible de la page")
+            reason = res.get("reason") if isinstance(res, dict) else None
+            err.reason = reason if reason in self.MAIL_REASONS else "error"
+            raise err
+        return [m for m in res.get("messages") or [] if isinstance(m, dict)]
+
+    def mail_list_api(self, top: int = 50) -> list[dict]:
+        """Les derniers mails de la boîte de réception, lus DANS la page sur Graph avec le jeton
+        que Teams a posé. Lève ApiError (avec `reason`) si Graph n'est pas joignable ou refuse."""
+        return [self._mail_item(m) for m in self._mail_rpc("maillist", top=int(top))]
+
+    def mail_thread_api(self, conversation_id: str) -> list[dict]:
+        """Les mails d'une conversation, du plus ancien au plus récent, chacun avec sa propre
+        partie en texte (sans la citation des précédents)."""
+        out = []
+        for m in self._mail_rpc("mailthread", conversationId=str(conversation_id)):
+            item = self._mail_item(m)
+            item["body"] = str(m.get("body") or "")[:20000]
+            out.append(item)
         return out
 
     def calendar_api(self, start: str, end: str, timeout: float = 30.0) -> list[dict]:

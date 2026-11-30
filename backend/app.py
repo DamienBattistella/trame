@@ -606,6 +606,16 @@ def create_app(
         et les réunions connues (transcriptions) : rien n'est ouvert dans la fenêtre Teams."""
         return {"ok": True, **watcher.calendar(start, end)}
 
+    @app.get("/api/mail")
+    def mail_inbox():
+        """La boîte de réception Outlook, lue sur Graph dans la page Teams : lecture seule."""
+        return {"ok": True, **watcher.mail_inbox()}
+
+    @app.get("/api/mail/thread")
+    def mail_thread(id: str):
+        """Les mails d'une conversation Outlook, en texte : lecture seule."""
+        return {"ok": True, **watcher.mail_thread(id)}
+
     @app.get("/api/meetings/known")
     def meetings_known():
         """The meetings of the last reading, kept on this computer: Teams is not read."""

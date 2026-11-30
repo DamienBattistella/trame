@@ -212,9 +212,10 @@ export default function App() {
 
   // Ce que la palette Ctrl+K sait faire hors des discussions : sections, agent, affichage.
   const appCommands: PaletteCommand[] = [
-    { id: "go:meetings", group: "Aller à", label: "Réunions", keys: ["Ctrl", "2"], keywords: ["comptes-rendus", "transcriptions"], run: () => setPanelTab("meetings") },
-    { id: "go:calendar", group: "Aller à", label: "Calendrier", keys: ["Ctrl", "3"], keywords: ["agenda"], run: () => setPanelTab("calendar") },
-    { id: "go:logs", group: "Aller à", label: "Journal", keys: ["Ctrl", "4"], keywords: ["logs"], run: () => setPanelTab("logs") },
+    { id: "go:mail", group: "Aller à", label: "Mails", keys: ["Ctrl", "2"], keywords: ["outlook", "courriel", "boîte"], run: () => setPanelTab("mail") },
+    { id: "go:meetings", group: "Aller à", label: "Réunions", keys: ["Ctrl", "3"], keywords: ["comptes-rendus", "transcriptions"], run: () => setPanelTab("meetings") },
+    { id: "go:calendar", group: "Aller à", label: "Calendrier", keys: ["Ctrl", "4"], keywords: ["agenda"], run: () => setPanelTab("calendar") },
+    { id: "go:logs", group: "Aller à", label: "Journal", keys: ["Ctrl", "5"], keywords: ["logs"], run: () => setPanelTab("logs") },
     { id: "go:settings", group: "Aller à", label: "Réglages", keys: ["Ctrl", ","], keywords: ["paramètres", "options"], run: () => setPanelTab("settings") },
     { id: "agent:pause", group: "Agent", label: paused ? "Reprendre l'agent" : "Mettre l'agent en pause", keys: ["Alt", "P"], keywords: ["pause", "reprise"], run: () => void togglePause(!paused) },
     { id: "ui:theme", group: "Affichage", label: "Thème clair / sombre", keys: ["Alt", "D"], keywords: ["mode sombre", "dark"], run: () => trame.toggleTheme() },

@@ -37,6 +37,7 @@ import { ModelPicker } from "@/components/ModelPicker";
 import { Inbox } from "@/components/Inbox";
 import { Meetings } from "@/components/Meetings";
 import { Calendar } from "@/components/Calendar";
+import { MailBox } from "@/components/MailBox";
 import { AutoToggle, CountBadge, GroupList, InitialsAvatar, SectionLabel, Segment, pop, shake, spring } from "@/components/kit";
 import { BranchIcon } from "@/icons";
 import { cn } from "@/lib/utils";
@@ -76,7 +77,7 @@ function ContextButton({ trame, target, onBrief, compact }: { trame: Trame; targ
   );
 }
 
-export type PanelTab = "inbox" | "meetings" | "calendar" | "logs" | "settings";
+export type PanelTab = "inbox" | "mail" | "meetings" | "calendar" | "logs" | "settings";
 
 export function Panel({
   trame,
@@ -154,6 +155,11 @@ export function Panel({
         {tab === "inbox" && (
           <div className="min-h-0 flex-1 overflow-hidden">
             <Inbox trame={trame} onBrief={setBriefFor} appCommands={appCommands} />
+          </div>
+        )}
+        {tab === "mail" && (
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <MailBox trame={trame} />
           </div>
         )}
         {tab === "meetings" && (

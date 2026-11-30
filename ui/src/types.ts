@@ -135,7 +135,7 @@ export interface Settings {
   mcp: { enabled: boolean; token: string; allowSend: boolean };
   teamsWeb: { enabled: boolean };
   /** Préférences d'interface, gardées dans config.json : une mise à jour ne les perd pas. */
-  ui: { conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme; notificationSound: NotificationSound; calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone; entourageView: EntourageView; orgDepth: number };
+  ui: { conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme; notificationSound: NotificationSound; calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone; entourageView: EntourageView; orgDepth: number; mailFocus: MailFocus };
 }
 
 export type ConversationSort = "watched" | "recent" | "alpha";
@@ -143,6 +143,8 @@ export type Theme = "dark" | "light";
 /** Vue du calendrier : la semaine en colonnes, ou un seul jour. */
 /** « week » : 7 jours ; « work_week » : lundi au vendredi, comme Teams ; « day » : un jour. */
 export type CalendarView = "week" | "work_week" | "day";
+/** Mails : l'onglet de la boîte, comme dans Outlook (Prioritaire, Autres), ou tout. */
+export type MailFocus = "focused" | "other" | "all";
 /** Réglages › Entourage : la liste alphabétique ou l'organigramme. */
 export type EntourageView = "list" | "org";
 /** Son des notifications Windows : « off » (muet) ou un son du système. */
@@ -634,6 +636,35 @@ export interface Meeting {
   transcript: boolean;
   /** Le .vtt déjà enregistré dans le dossier des transcriptions, s'il y est. */
   saved: { path: string; name: string } | null;
+}
+
+/** Une personne d'un mail : nom affiché et adresse. */
+export interface MailPerson {
+  name: string;
+  address: string;
+}
+
+/** Un mail de la boîte Outlook, lu sur Graph dans la page Teams (lecture seule). */
+export interface MailMessage {
+  id: string;
+  conversationId: string;
+  subject: string;
+  from: MailPerson;
+  to: MailPerson[];
+  cc: MailPerson[];
+  /** Date de réception (UTC, ISO) ; null si Graph ne l'a pas donnée. */
+  received: Date | null;
+  read: boolean;
+  preview: string;
+  attachments: boolean;
+  importance: "low" | "normal" | "high";
+  /** Boîte Prioritaire (sinon Autres). */
+  focused: boolean;
+  /** normal, personal, private, confidential. */
+  sensitivity: string;
+  draft: boolean;
+  /** Le texte propre à ce mail (sans la citation des précédents) : seulement dans un fil. */
+  body: string;
 }
 
 /** Un événement de l'agenda Teams sur un jour (découpé par jour, heure locale). */

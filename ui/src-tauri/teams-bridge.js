@@ -4030,6 +4030,93 @@
     return { ok: true, events };
   };
 
+  // --- Mails Outlook, lus sur Graph (lecture seule) ---
+  // La boîte de réception et un fil de mails, lus DANS la page sur Graph avec le jeton que
+  // Teams y a posé (voie A de docs/outlook-mails.md), comme l'agenda. Seuls les champs qu'une
+  // boîte mail affiche sortent, bornés ; jamais un en-tête ni le jeton. Rien n'est écrit dans la
+  // boîte : ni lu/non lu, ni brouillon, ni envoi.
+  const GRAPH_ME = "https://graph.microsoft.com/v1.0/me";
+  const MAIL_FIELDS =
+    "id,conversationId,subject,from,toRecipients,ccRecipients,receivedDateTime,isRead,bodyPreview,hasAttachments,importance,inferenceClassification,sensitivity,isDraft";
+  const MAIL_CONVERSATION = /^[A-Za-z0-9+/=_-]{8,400}$/;
+  const mailWho = (r) => {
+    const a = (r && r.emailAddress) || {};
+    return { name: oneLine(a.name, 120), address: oneLine(a.address, 200) };
+  };
+  const mailPeople = (list) => (Array.isArray(list) ? list : []).slice(0, 30).map(mailWho);
+  const mailAt = (v) => {
+    const t = Date.parse(String(v || ""));
+    return Number.isFinite(t) ? `${new Date(t).toISOString().slice(0, 19)}Z` : "";
+  };
+  const mailItem = (m) => ({
+    id: oneLine(m.id, 400),
+    conversation_id: oneLine(m.conversationId, 400),
+    subject: oneLine(m.subject, 300),
+    from: mailWho(m.from),
+    to: mailPeople(m.toRecipients),
+    cc: mailPeople(m.ccRecipients),
+    received: mailAt(m.receivedDateTime),
+    read: m.isRead === true,
+    preview: oneLine(m.bodyPreview, 300),
+    attachments: m.hasAttachments === true,
+    importance: oneLine(m.importance, 10),
+    focused: String(m.inferenceClassification || "") !== "other",
+    sensitivity: oneLine(m.sensitivity, 20),
+    draft: m.isDraft === true,
+  });
+  // Corps en texte (Graph le convertit) : sauts de ligne gardés, lignes vides en série réduites.
+  const mailText = (v) =>
+    String(v == null ? "" : v)
+      .replace(/\r\n?/g, "\n")
+      .replace(/[ \t ]+\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+      .slice(0, 20000);
+  const NO_GRAPH = {
+    ok: false,
+    reason: "no_graph_token",
+    error: "Teams n'a pas encore appelé Graph dans cette session : ouvre le Calendrier de Trame, puis réessaie.",
+  };
+  const mailFailure = (r, what) =>
+    r && r.status === 403
+      ? { ok: false, reason: "forbidden", error: "Le jeton de Teams n'a pas le droit de lire les mails (Graph répond 403)." }
+      : r && r.status === 401
+        ? { ok: false, reason: "expired", error: "Le jeton Graph de Teams a expiré : ouvre le Calendrier de Trame, puis réessaie." }
+        : { ok: false, reason: "error", error: `${what} : ${(r && (r.error || (r.status && `HTTP ${r.status}`))) || "réponse illisible"}` };
+  const mailGet = async (url, headers = null) => {
+    try {
+      return await ops.webfetch({ url, method: "GET", sign: true, json: true, cookies: false, headers });
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e) };
+    }
+  };
+  // Les derniers mails reçus (au plus 100), du plus récent au plus ancien ; Prioritaire/Autres
+  // dans `focused`. Graph refuse souvent un filtre combiné au tri : le tri seul, le reste ici.
+  const mailList = async ({ top = 50 } = {}) => {
+    const n = Math.max(1, Math.min(100, Math.floor(Number(top)) || 50));
+    const url = `${GRAPH_ME}/mailFolders/inbox/messages?$select=${MAIL_FIELDS}&$orderby=${encodeURIComponent("receivedDateTime desc")}&$top=${n}`;
+    if (!apiCapture.signable(url)) return NO_GRAPH;
+    const r = await mailGet(url);
+    if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return mailFailure(r, "boîte de réception illisible");
+    return { ok: true, messages: r.json.value.filter((m) => m && typeof m === "object").map(mailItem) };
+  };
+  // Un fil : tous les mails d'une conversation (reçus, envoyés), du plus ancien au plus récent,
+  // avec la partie propre à chacun (`uniqueBody`, sans la citation des précédents) en texte.
+  const mailThread = async ({ conversationId = "" } = {}) => {
+    const id = String(conversationId || "");
+    if (!MAIL_CONVERSATION.test(id)) return { ok: false, reason: "error", error: "conversation de mail illisible" };
+    const filter = encodeURIComponent(`conversationId eq '${id}'`);
+    const url = `${GRAPH_ME}/messages?$filter=${filter}&$select=${MAIL_FIELDS},uniqueBody&$top=50`;
+    if (!apiCapture.signable(url)) return NO_GRAPH;
+    const r = await mailGet(url, { Prefer: 'outlook.body-content-type="text"' });
+    if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return mailFailure(r, "fil de mails illisible");
+    const messages = r.json.value
+      .filter((m) => m && typeof m === "object" && String(m.conversationId || "") === id)
+      .map((m) => ({ ...mailItem(m), body: mailText(m.uniqueBody && m.uniqueBody.content) }))
+      .sort((a, b) => (a.received < b.received ? -1 : a.received > b.received ? 1 : 0));
+    return { ok: true, messages };
+  };
+
   // --- Transcription d'une réunion lue sur Graph (réunions de canal) ---
   // La page ne sait ouvrir que les conversations de la liste de Chat : le récapitulatif d'une
   // réunion de canal ne s'y affiche pas. Graph donne la transcription par la réunion en ligne
@@ -4925,6 +5012,9 @@
     calendarevents: (args) => calendarEvents(args || {}),
     // La transcription d'une réunion (de canal) lue sur Graph, sans rien ouvrir dans la page.
     graphtranscript: (args) => graphTranscript(args || {}),
+    // La boîte de réception et un fil de mails, lus sur Graph (jeton que Teams a posé), en lecture seule.
+    maillist: (args) => mailList(args || {}),
+    mailthread: (args) => mailThread(args || {}),
     chatsearch: (args) => chatSearch(args || {}),
     chatactivity: (args) => chatActivity(args || {}),
     chatmembers: (args) => chatMembers(args || {}),

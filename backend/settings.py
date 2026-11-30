@@ -181,6 +181,9 @@ NOTIFICATION_SOUNDS = ("off", "Default", "IM", "Mail", "Reminder", "SMS")
 # « week » : 7 jours ; « work_week » : du lundi au vendredi, comme la vue « Work week » de Teams.
 CalendarView = Literal["week", "work_week", "day"]
 CALENDAR_VIEWS = ("week", "work_week", "day")
+# Mails : l'onglet de la boîte de réception, comme dans Outlook (Prioritaire, Autres) ou tout.
+MailFocus = Literal["focused", "other", "all"]
+MAIL_FOCUS = ("focused", "other", "all")
 EmojiTone = Literal[0, 1, 2, 3, 4, 5]
 # Réglages › Entourage : la liste alphabétique ou l'organigramme.
 EntourageView = Literal["list", "org"]
@@ -201,6 +204,7 @@ class UiSettings(BaseModel):
     emoji_tone: EmojiTone = 0
     entourage_view: EntourageView = "list"
     org_depth: OrgDepth = 3
+    mail_focus: MailFocus = "focused"
 
 
 class Settings(BaseModel):
@@ -306,6 +310,7 @@ class UiPatch(_Patch):
     emoji_tone: Optional[EmojiTone] = None
     entourage_view: Optional[EntourageView] = None
     org_depth: Optional[OrgDepth] = None
+    mail_focus: Optional[MailFocus] = None
 
 
 class SettingsPatch(_Patch):
@@ -421,6 +426,7 @@ def _ui(u: dict) -> UiSettings:
         emoji_tone=tone if type(tone := u.get("emoji_tone")) is int and 0 <= tone <= 5 else 0,
         entourage_view="org" if u.get("entourage_view") == "org" else "list",
         org_depth=depth if type(depth := u.get("org_depth")) is int and 1 <= depth <= 6 else 3,
+        mail_focus=focus if (focus := u.get("mail_focus")) in MAIL_FOCUS else "focused",
     )
 
 

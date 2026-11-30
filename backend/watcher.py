@@ -634,6 +634,42 @@ class Watcher:
     CALENDAR_CHATS = 30
     CALENDAR_RETRY = 600.0
 
+    # --- Mails Outlook : lus sur Graph dans la page Teams, en lecture seule ---------------------
+    MAIL_CONVERSATION = re.compile(r"[A-Za-z0-9+/=_-]{8,400}")
+    MAIL_STATUS = {"forbidden": 403, "no_graph_token": 503, "expired": 503}
+
+    def _mail_failed(self, e: Exception, what: str) -> ActionError:
+        reason = getattr(e, "reason", None) or "error"
+        self.log("warn", f"{what} : {e}")
+        return ActionError(self.MAIL_STATUS.get(reason, 502), f"{what} : {e}", reason)
+
+    def mail_inbox(self) -> dict:
+        """Les derniers mails de la boîte de réception (au plus 50). Rien n'est écrit dans la
+        boîte, rien n'est envoyé au cerveau : c'est une lecture à la demande de l'interface."""
+        if not getattr(self.driver, "can_read_mail", False):
+            raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
+        try:
+            with telemetry.span("outlook.inbox") as sp:
+                messages = self.driver.mail_list(50)
+                telemetry.set_attrs(sp, messages=len(messages))
+        except Exception as e:
+            raise self._mail_failed(e, "Boîte de réception non lue")
+        return {"messages": messages}
+
+    def mail_thread(self, conversation_id: str) -> dict:
+        """Les mails d'une conversation, du plus ancien au plus récent, en texte."""
+        if not self.MAIL_CONVERSATION.fullmatch(str(conversation_id or "")):
+            raise ActionError(422, "Conversation de mail illisible.")
+        if not getattr(self.driver, "can_read_mail", False):
+            raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
+        try:
+            with telemetry.span("outlook.thread") as sp:
+                messages = self.driver.mail_thread(conversation_id)
+                telemetry.set_attrs(sp, messages=len(messages))
+        except Exception as e:
+            raise self._mail_failed(e, "Fil de mails non lu")
+        return {"messages": messages}
+
     def calendar(self, start: str, end: str, now: Optional[datetime] = None) -> dict:
         """L'agenda du jour `start` au jour `end` (inclus), comme le calendrier de Teams : chaque
         événement découpé par jour, en heure locale. Les réunions Teams passées de la période dont
