@@ -2755,3 +2755,48 @@ test("mailgesture archive : déplacé dans Archive", async () => {
   const move = p.fetchCalls.find((c: any) => c.url.endsWith("/move"));
   assert.equal(JSON.parse(move.init.body).destinationId, "archive");
 });
+
+
+// --- Mails : la sensibilité en propriété étendue, le détail des refus, l'envoi sans Mail.Send -----
+test("maillist : jamais `sensitivity` dans $select (Graph rend 400), la sensibilité vient de 0x0036", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.ReadWrite", 3600, "GRAPH"));
+  p.setResponse((url: string) =>
+    url.includes("/mailFolders/inbox/messages")
+      ? fakeResponse(JSON.stringify({ value: [
+          graphMail({ singleValueExtendedProperties: [{ id: "Integer 0x36", value: "3" }] }),
+          graphMail({ id: "m2", singleValueExtendedProperties: [{ id: "Integer 0x0036", value: "2" }] }),
+          graphMail({ id: "m3" }),
+        ] }))
+      : fakeResponse(JSON.stringify({ displayName: "Damien", mail: "damien@ex.fr" })),
+  );
+  const before = p.fetchCalls.length;
+  const r = (await p.run("maillist")).result;
+  const url = decodeURIComponent(p.fetchCalls[before].url);
+  const select = /\$select=([^&]*)/.exec(url)![1].split(",");
+  assert.ok(!select.includes("sensitivity"), url);
+  assert.match(url, /\$expand=singleValueExtendedProperties\(\$filter=id eq 'Integer 0x0036'\)/);
+  assert.equal(JSON.stringify(r.messages.map((m: any) => m.sensitivity)), JSON.stringify(["confidential", "private", "normal"]));
+  assert.equal(r.can_send, false);
+});
+
+test("maillist : un 400 de Graph remonte avec son code et son message", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  p.setResponse(() => fakeResponse(JSON.stringify({ error: { code: "RequestBroker--ParseUri", message: "Could not find a property named 'x'." } }), { status: 400 }));
+  const r = (await p.run("maillist")).result;
+  assert.equal(r.ok, false);
+  assert.match(r.error, /HTTP 400 \(RequestBroker--ParseUri : Could not find a property named 'x'\.\)/);
+});
+
+test("mailgesture send : sans Mail.Send, refusé avant de créer le moindre brouillon", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.ReadWrite", 3600, "GRAPH"));
+  const o = outlook();
+  p.setResponse(o.route);
+  const r = (await p.run("mailgesture", { action: "send", id: MAIL_ID, conversationId: MAIL_CONV, text: "Merci Ana" })).result;
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "forbidden");
+  assert.match(r.error, /Mail\.Send/);
+  assert.ok(!p.fetchCalls.some((c: any) => /createReply|\/send$/.test(c.url)));
+});

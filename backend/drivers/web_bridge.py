@@ -815,6 +815,7 @@ class WebBridgeDriver(TeamsDriver):
     MAIL_REASONS = ("no_graph_token", "forbidden", "expired", "uncertain")
     MAIL_ACTIONS = ("read", "archive", "draft", "send")
     _mail_me: Optional[dict] = None
+    _mail_can_send: bool = False
 
     @staticmethod
     def _mail_who(v: Any) -> dict:
@@ -856,7 +857,13 @@ class WebBridgeDriver(TeamsDriver):
         res = self._mail_call(op, **args)
         if isinstance(res.get("me"), dict):
             self._mail_me = self._mail_who(res["me"])
+        if "can_send" in res:
+            self._mail_can_send = res.get("can_send") is True
         return [m for m in res.get("messages") or [] if isinstance(m, dict)]
+
+    def mail_can_send_api(self) -> bool:
+        """Le jeton Graph de Teams porte-t-il Mail.Send (vu à la dernière lecture de la boîte) ?"""
+        return self._mail_can_send
 
     def mail_me_api(self) -> dict:
         """Mon nom et mon adresse côté Outlook, tels que la dernière lecture de la boîte les a donnés."""

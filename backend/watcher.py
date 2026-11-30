@@ -658,7 +658,8 @@ class Watcher:
         except Exception as e:
             raise self._mail_failed(e, "Boîte de réception non lue")
         me = self.driver.mail_me() if callable(getattr(self.driver, "mail_me", None)) else {"name": "", "address": ""}
-        return {"messages": messages, "me": me}
+        can_send = bool(self.driver.mail_can_send()) if callable(getattr(self.driver, "mail_can_send", None)) else False
+        return {"messages": messages, "me": me, "can_send": can_send}
 
     def mail_thread(self, conversation_id: str) -> dict:
         """Les mails d'une conversation, du plus ancien au plus récent, en texte."""
@@ -2035,9 +2036,11 @@ class Watcher:
         try:
             try:
                 return self.driver.file_link(url, thread_id)
-            except NeedsView:
+            except NeedsView as e:
                 if not thread_id:
-                    raise
+                    # Asked without its conversation (an image preview loaded on its own):
+                    # no gesture, and nothing worth a warning in the journal.
+                    raise ActionError(502, f"Fichier non ouvert : {e}")
                 with self._ui_lock:
                     if self._screen_share_guarded():
                         raise ActionError(409, "Partage d'écran en cours : Trame n'ouvre pas la conversation dans Teams.")

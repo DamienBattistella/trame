@@ -1090,6 +1090,12 @@ const mapMeeting = (m: any): Meeting => ({
 });
 
 /** Seuls le nom, le type et le contenu partent : jamais un chemin sur le disque. */
+// Démo : une capture jointe en fichier, et l'image qui en tient lieu.
+const DEMO_CAPTURE = "https://example-my.sharepoint.com/:i:/g/personal/demo/IQCapture";
+const DEMO_CAPTURE_IMAGE = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="200"><rect width="640" height="200" fill="#16181d"/><rect y="150" width="640" height="6" fill="#f5a524"/><text x="40" y="100" font-family="sans-serif" font-size="34" fill="#e6e6e6">Recette OBX · 12 tests verts</text><circle cx="590" cy="88" r="12" fill="#3b82f6"/></svg>'
+)}`;
+
 const wireFiles = (files: PendingFile[]) => files.map(({ name, type, data }) => ({ name, type, data }));
 
 const OFFLINE = "Le moteur Trame est injoignable : rien n'a été fait. Réessaie dans un instant.";
@@ -1882,6 +1888,8 @@ export function useTrame() {
             { source: "GitHub", title: "Mapping HL7 des résultats de labo · Pull Request #214", url: "https://github.com/Wifsimster/passerelle/pull/214", fields: [] },
           ],
         },
+        // Capture collée, donc jointe en fichier : montrée en aperçu, comme dans Teams.
+        { id: "d6", sender: "Toi", text: "La recette chez moi", at: "09:55", mine: true, files: [{ name: "capture-20261130-095512.png", url: DEMO_CAPTURE }] },
         { id: "d3", sender: who, text: "Top. Tu peux relire la PR #214 avant ce soir ?", at: "10:02", mine: false, reactions: demoReactions.get(`${threadId}/d3`) ?? [],
           // Réactions des collègues (données d'exemple) : toutes les réactions de Teams, avec leur nombre.
           reaction_counts: [
@@ -1977,13 +1985,13 @@ export function useTrame() {
     return res.ok ? { ok: true, events: res.events.map(mapEvent), meetings: res.meetings.map(mapMeeting), directory: res.directory } : res;
   };
   /** La boîte de réception Outlook (au plus 50 mails), lue sur Graph dans la page Teams : lecture seule. */
-  const mailInbox = async (): Promise<Result<{ messages: MailMessage[]; me: MailPerson }>> => {
+  const mailInbox = async (): Promise<Result<{ messages: MailMessage[]; me: MailPerson; canSend: boolean }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
-      return demo(300, { messages: demoMail(), me: DEMO_ME });
+      return demo(300, { messages: demoMail(), me: DEMO_ME, canSend: true });
     }
-    const res = await request<{ messages: any[]; me?: any }>("GET", "/api/mail");
-    return res.ok ? { ok: true, messages: res.messages.map(mapMail), me: mailPerson(res.me) } : res;
+    const res = await request<{ messages: any[]; me?: any; can_send?: boolean }>("GET", "/api/mail");
+    return res.ok ? { ok: true, messages: res.messages.map(mapMail), me: mailPerson(res.me), canSend: res.can_send === true } : res;
   };
   /** Une réponse au dernier mail reçu du fil, rédigée par le cerveau : rien n'est écrit dans Outlook. */
   const mailPropose = async (conversationId: string, replyAll: boolean): Promise<Result<{ text: string; messageId: string }>> => {
@@ -2034,6 +2042,7 @@ export function useTrame() {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       await wait(600);
+      if (url === DEMO_CAPTURE) return { ok: true, link: { name: "capture.png", size: 0, mime: "image/svg+xml", url: DEMO_CAPTURE_IMAGE } };
       return { ok: false, error: "Démo : la vidéo se lit quand Trame est relié à Teams." };
     }
     return request("POST", "/api/files/link", { url, thread_id: threadId ?? null });

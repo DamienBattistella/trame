@@ -1251,6 +1251,11 @@ class WebApiDriver:
         """Les mails d'une conversation, du plus ancien au plus récent."""
         return self._inner.mail_thread_api(conversation_id)
 
+    def mail_can_send(self) -> bool:
+        """Envoyer depuis Trame est possible (Mail.Send) ; sinon, brouillon seulement."""
+        can = getattr(self._inner, "mail_can_send_api", None)
+        return bool(can()) if callable(can) else False
+
     def mail_me(self) -> dict:
         """Mon nom et mon adresse côté Outlook (vides tant que la boîte n'a pas été lue)."""
         me = getattr(self._inner, "mail_me_api", None)
