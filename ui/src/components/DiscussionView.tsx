@@ -1232,7 +1232,8 @@ export function DiscussionView({
                 const row = rows[i];
                 // Pas de geste sur un message pas encore relu dans Teams, ni sur ce que tu viens d'envoyer.
                 const live = messages !== null && m.at !== "à l'instant" && !m.deleted;
-                const canReact = live && caps.react && !m.mine;
+                // Tes propres messages aussi, comme dans Teams.
+                const canReact = live && caps.react;
                 const canReply = live && caps.reply;
                 // Seulement tes messages, connus de Teams par leur identifiant.
                 const canDelete = live && caps.delete && m.mine && Boolean(m.id);
