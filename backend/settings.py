@@ -164,6 +164,8 @@ class McpSettings(BaseModel):
     enabled: bool = False
     token: str = ""
     allow_send: bool = False
+    # Reachable from the local network (private addresses, /mcp only), not just this machine.
+    lan: bool = False
 
 
 class TeamsWebSettings(BaseModel):
@@ -293,6 +295,7 @@ class TelemetryPatch(_Patch):
 class McpPatch(_Patch):
     enabled: Optional[bool] = None
     allow_send: Optional[bool] = None
+    lan: Optional[bool] = None
     regenerate_token: Optional[bool] = None
 
 
@@ -392,7 +395,8 @@ def from_config(cfg: dict) -> Settings:
         telemetry=_telemetry(cfg.get("telemetry", {})),
         teams_web=TeamsWebSettings(enabled=True),
         mcp=McpSettings(enabled=bool(cfg.get("mcp", {}).get("enabled", False)), token=str(cfg.get("mcp", {}).get("token", "") or ""),
-                        allow_send=bool(cfg.get("mcp", {}).get("allow_send", False))),
+                        allow_send=bool(cfg.get("mcp", {}).get("allow_send", False)),
+                        lan=bool(cfg.get("mcp", {}).get("lan", False))),
         ui=_ui(cfg.get("ui", {})),
     )
 

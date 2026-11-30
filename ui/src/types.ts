@@ -132,7 +132,7 @@ export interface Settings {
   /** Archivage : sans activité depuis afterDays jours (0 : jamais), et masquer aussi dans Teams (service de chat). */
   archive: { afterDays: number; hideInTeams: boolean };
   telemetry: { enabled: boolean; endpoint: string; includeContent: boolean };
-  mcp: { enabled: boolean; token: string; allowSend: boolean };
+  mcp: { enabled: boolean; token: string; allowSend: boolean; lan: boolean };
   teamsWeb: { enabled: boolean };
   /** Préférences d'interface, gardées dans config.json : une mise à jour ne les perd pas. */
   ui: { conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme; notificationSound: NotificationSound; calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone; entourageView: EntourageView; orgDepth: number; mailFocus: MailFocus };
@@ -247,7 +247,7 @@ export interface SettingsPatch {
   followUps?: Partial<Settings["followUps"]>;
   archive?: Partial<Settings["archive"]>;
   telemetry?: Partial<Settings["telemetry"]>;
-  mcp?: { enabled?: boolean; regenerateToken?: boolean; allowSend?: boolean };
+  mcp?: { enabled?: boolean; regenerateToken?: boolean; allowSend?: boolean; lan?: boolean };
   teamsWeb?: { enabled?: boolean };
   ui?: Partial<Settings["ui"]>;
 }

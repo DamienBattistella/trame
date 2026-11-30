@@ -167,7 +167,7 @@ def test_settings_get(make_client):
         "follow_ups": {"enabled": True, "delay_hours": 24},
         "archive": {"after_days": 0, "hide_in_teams": False},
         "telemetry": {"enabled": False, "endpoint": "", "include_content": False},
-        "mcp": {"enabled": False, "token": "", "allow_send": False},
+        "mcp": {"enabled": False, "token": "", "allow_send": False, "lan": False},
         "teams_web": {"enabled": True},
         "ui": {"conversation_sort": "watched", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused"},
     }

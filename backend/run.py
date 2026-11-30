@@ -25,6 +25,7 @@ import uvicorn  # noqa: E402
 # Import the app object statically (not as an "app:app" string) so PyInstaller's
 # dependency analysis bundles app.py and its whole import graph into the sidecar.
 from app import app  # noqa: E402
+import lan as lanmod  # noqa: E402
 
 
 def _exit_with_parent(pid: int) -> None:
@@ -57,4 +58,10 @@ if __name__ == "__main__":
         threading.Thread(target=_exit_with_parent, args=(int(parent),), daemon=True).start()
     # TRAME_PORT only serves the trial instance (« Trame (essai) »), beside the installed one.
     port = int(os.environ.get("TRAME_PORT") or 8731)
-    uvicorn.run(app, host="127.0.0.1", port=port, reload=False)
+    # Loopback, unless the user opened the MCP server to the local network (Réglages › MCP).
+    # Callers from other machines are then held to /mcp by the LocalOnly middleware.
+    host = lanmod.bind_host(app.state.watcher.cfg)
+    app.state.lan_listening = host != "127.0.0.1"
+    # No proxy sits in front of the engine: the caller's address is the TCP peer, never
+    # a forwarded header.
+    uvicorn.run(app, host=host, port=port, reload=False, proxy_headers=False)

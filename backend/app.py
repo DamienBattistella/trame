@@ -19,6 +19,7 @@ import attachments as attachmod
 import config as cfgmod
 import presence as presencemod
 import journal as journalmod
+import lan as lanmod
 import soul_template as soultpl
 from mcp_server import make_router as make_mcp_router
 import settings as settingsmod
@@ -83,17 +84,30 @@ class LocalOnly:
     """The engine listens on loopback, but any web page the user opens can still reach
     127.0.0.1 (no-cors POSTs, WebSockets, DNS rebinding). Only the Trame UI may talk to
     it: the Host must be loopback and, when the browser sends an Origin, it must be the
-    Trame UI's. Requests without Origin come from local tools, not from web pages."""
+    Trame UI's. Requests without Origin come from local tools, not from web pages.
 
-    def __init__(self, app):
+    When the user opens the MCP server to the local network, the engine listens on every
+    interface. A caller from another machine then reaches /mcp only (bearer token checked
+    there), from a private address, and never from a web page; the UI's API and its
+    WebSocket stay on this machine."""
+
+    def __init__(self, app, lan_open: Callable[[], bool] = lambda: False):
         self.app = app
+        self.lan_open = lan_open
+
+    def _allowed(self, scope, headers: dict) -> bool:
+        origin = headers.get("origin")
+        remote = lanmod.remote_ip(scope)
+        if remote is not None:
+            return (scope["type"] == "http" and scope.get("path") == "/mcp" and origin is None
+                    and lanmod.is_lan(remote) and self.lan_open())
+        host = headers.get("host", "").rsplit(":", 1)[0].strip("[]").lower()
+        return host in ALLOWED_HOSTS and (origin is None or bool(ALLOWED_ORIGIN.match(origin)))
 
     async def __call__(self, scope, receive, send):
         if scope["type"] in ("http", "websocket"):
             headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
-            host = headers.get("host", "").rsplit(":", 1)[0].strip("[]").lower()
-            origin = headers.get("origin")
-            if host not in ALLOWED_HOSTS or (origin is not None and not ALLOWED_ORIGIN.match(origin)):
+            if not self._allowed(scope, headers):
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
                     return
@@ -410,7 +424,13 @@ def create_app(
         allow_headers=["*"],
     )
 
-    app.add_middleware(LocalOnly)
+    def _mcp_lan_open() -> bool:
+        mcp = watcher.cfg.get("mcp") or {}
+        return bool(mcp.get("enabled") and mcp.get("lan"))
+
+    # Set by run.py: the interfaces are chosen when the engine starts.
+    app.state.lan_listening = False
+    app.add_middleware(LocalOnly, lan_open=_mcp_lan_open)
 
     @app.exception_handler(ActionError)
     async def _action_error(_req: Request, exc: ActionError):
@@ -566,6 +586,12 @@ def create_app(
     @app.put("/api/settings")
     def put_settings(body: SettingsPatch):
         return {"ok": True, "settings": watcher.update_settings(body).model_dump()}
+
+    @app.get("/api/mcp/network")
+    def mcp_network():
+        """Where other machines reach the MCP server. `listening` says whether this run of
+        the engine listens beyond loopback: a change of `mcp.lan` applies at the next start."""
+        return {"ok": True, "listening": bool(app.state.lan_listening), "addresses": lanmod.addresses()}
 
     @app.post("/api/threads/{thread_id:path}/brief")
     def post_brief(thread_id: str, body: Optional[BriefBody] = None):
