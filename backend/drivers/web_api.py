@@ -1251,6 +1251,11 @@ class WebApiDriver:
         """Les mails d'une conversation, du plus ancien au plus récent."""
         return self._inner.mail_thread_api(conversation_id)
 
+    def mail_ready(self) -> dict:
+        """La boîte est-elle lisible maintenant (jeton Graph posé par Teams) ? Sans appel à Graph."""
+        ready = getattr(self._inner, "mail_ready_api", None)
+        return ready() if callable(ready) else {"ready": False, "can_send": False}
+
     def mail_can_send(self) -> bool:
         """Envoyer depuis Trame est possible (Mail.Send) ; sinon, brouillon seulement."""
         can = getattr(self._inner, "mail_can_send_api", None)

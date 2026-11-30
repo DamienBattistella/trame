@@ -30,6 +30,7 @@ import {
 import type { StatusChoice } from "@/types";
 import { cn } from "@/lib/utils";
 import { UndoAutoToasts } from "@/components/UndoAuto";
+import { MailWatch } from "@/components/MailWatch";
 
 // Chargés à part : le wizard ne sert qu'au premier lancement. Les deux téléchargements
 // partent dès le démarrage, pendant l'écran de chargement, pour ne jamais faire attendre.
@@ -259,6 +260,7 @@ export default function App() {
               <EngineDown key="down" />
             ) : (
               <motion.div key="app" className="flex h-full" initial={{ opacity: 0, scale: 0.99 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.3 }}>
+                {configured && <MailWatch trame={trame} />}
                 {railShown && (
                   <AppRail
                     trame={trame}

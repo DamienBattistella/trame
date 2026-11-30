@@ -427,6 +427,7 @@ function mapSettings(s: any): Settings {
       orgDepth: orgDepthOf(s?.ui?.org_depth),
       mailFocus: toMailFocus(s?.ui?.mail_focus),
       activityUnreadOnly: s?.ui?.activity_unread_only === true,
+      mailWatch: s?.ui?.mail_watch === true,
     },
   };
 }
@@ -696,6 +697,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.entourageView !== undefined) u.entourage_view = p.ui.entourageView;
     if (p.ui.orgDepth !== undefined) u.org_depth = p.ui.orgDepth;
     if (p.ui.mailFocus !== undefined) u.mail_focus = p.ui.mailFocus;
+    if (p.ui.mailWatch !== undefined) u.mail_watch = p.ui.mailWatch;
     if (p.ui.activityUnreadOnly !== undefined) u.activity_unread_only = p.ui.activityUnreadOnly;
     out.ui = u;
   }
@@ -787,7 +789,7 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false, lan: false },
   teamsWeb: { enabled: false },
-  ui: { conversationSort: "watched", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused", activityUnreadOnly: false },
+  ui: { conversationSort: "watched", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused", activityUnreadOnly: false, mailWatch: false },
 };
 const localBriefs = new Map<string, Brief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).
@@ -1140,6 +1142,8 @@ export function useTrame() {
   const [orgDepth, setOrgDepthState] = useState<number>(localSettings.ui.orgDepth);
   // Onglet de la boîte mail (Prioritaire, Autres, Tous), enregistré dans config.json.
   const [mailFocus, setMailFocusState] = useState<MailFocus>(localSettings.ui.mailFocus);
+  // Veille des mails (nouveaux Prioritaire, compteur du rail), enregistrée dans config.json.
+  const [mailWatch, setMailWatchState] = useState<boolean>(localSettings.ui.mailWatch);
   const [activityUnreadOnly, setActivityUnreadOnlyState] = useState<boolean>(localSettings.ui.activityUnreadOnly);
   const soundRef = useRef(notificationSound);
   soundRef.current = notificationSound;
@@ -1153,6 +1157,7 @@ export function useTrame() {
     setEntourageViewState(s.ui.entourageView);
     setOrgDepthState(s.ui.orgDepth);
     setMailFocusState(s.ui.mailFocus);
+    setMailWatchState(s.ui.mailWatch);
     setActivityUnreadOnlyState(s.ui.activityUnreadOnly);
     setConversationSortState(s.ui.conversationSort);
     setUpdateCheckMinutesState(s.ui.updateCheckMinutes);
@@ -1506,6 +1511,11 @@ export function useTrame() {
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { calendarPersonal: next } });
   };
   /** Onglet de la boîte mail : change tout de suite, puis est enregistré. */
+  /** Veille des mails : change tout de suite, puis est enregistrée. */
+  const setMailWatch = (next: boolean) => {
+    setMailWatchState(next);
+    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailWatch: next } });
+  };
   const setMailFocus = (next: MailFocus) => {
     setMailFocusState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailFocus: next } });
@@ -1992,6 +2002,15 @@ export function useTrame() {
     }
     const res = await request<{ messages: any[]; me?: any; can_send?: boolean }>("GET", "/api/mail");
     return res.ok ? { ok: true, messages: res.messages.map(mapMail), me: mailPerson(res.me), canSend: res.can_send === true } : res;
+  };
+  /** La boîte est-elle lisible maintenant (jeton Graph posé par Teams) ? Sans appel à Graph, sans journal. */
+  const mailReady = async (): Promise<Result<{ ready: boolean; canSend: boolean; available: boolean }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      return { ok: true, ready: true, canSend: true, available: true };
+    }
+    const res = await request<{ ready: boolean; can_send: boolean; available: boolean }>("GET", "/api/mail/ready");
+    return res.ok ? { ok: true, ready: res.ready === true, canSend: res.can_send === true, available: res.available !== false } : res;
   };
   /** Une réponse au dernier mail reçu du fil, rédigée par le cerveau : rien n'est écrit dans Outlook. */
   const mailPropose = async (conversationId: string, replyAll: boolean): Promise<Result<{ text: string; messageId: string }>> => {
@@ -2829,6 +2848,9 @@ export function useTrame() {
     setCalendarPersonal,
     mailFocus,
     setMailFocus,
+    mailWatch,
+    setMailWatch,
+    mailReady,
     activityUnreadOnly,
     setActivityUnreadOnly,
     mailInbox,

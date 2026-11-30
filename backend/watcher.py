@@ -646,6 +646,17 @@ class Watcher:
         self.log("warn", f"{what} : {e}")
         return ActionError(self.MAIL_STATUS.get(reason, 502), f"{what} : {e}", reason)
 
+    def mail_ready(self) -> dict:
+        """Les mails sont-ils lisibles maintenant ? Une question posée à la page, sans appel à
+        Graph et sans rien journaliser : l'interface la pose en boucle en attendant le jeton."""
+        if not callable(getattr(self.driver, "mail_ready", None)):
+            return {"ready": False, "can_send": False, "available": False}
+        try:
+            out = self.driver.mail_ready()
+        except Exception:
+            out = {"ready": False, "can_send": False}
+        return {"ready": out.get("ready") is True, "can_send": out.get("can_send") is True, "available": True}
+
     def mail_inbox(self) -> dict:
         """Les derniers mails de la boîte de réception (au plus 50). Rien n'est écrit dans la
         boîte, rien n'est envoyé au cerveau : c'est une lecture à la demande de l'interface."""
