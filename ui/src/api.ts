@@ -408,7 +408,12 @@ function mapSettings(s: any): Settings {
       endpoint: String(s?.telemetry?.endpoint ?? ""),
       includeContent: Boolean(s?.telemetry?.include_content),
     },
-    mcp: { enabled: Boolean(s?.mcp?.enabled), token: String(s?.mcp?.token ?? ""), allowSend: Boolean(s?.mcp?.allow_send) },
+    mcp: {
+      enabled: Boolean(s?.mcp?.enabled),
+      token: String(s?.mcp?.token ?? ""),
+      allowSend: Boolean(s?.mcp?.allow_send),
+      lan: Boolean(s?.mcp?.lan),
+    },
     teamsWeb: { enabled: Boolean(s?.teams_web?.enabled) },
     ui: {
       conversationSort: toSort(s?.ui?.conversation_sort),
@@ -674,6 +679,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.mcp.enabled !== undefined) m.enabled = p.mcp.enabled;
     if (p.mcp.regenerateToken) m.regenerate_token = true;
     if (p.mcp.allowSend !== undefined) m.allow_send = p.mcp.allowSend;
+    if (p.mcp.lan !== undefined) m.lan = p.mcp.lan;
     out.mcp = m;
   }
   if (p.teamsWeb?.enabled !== undefined) out.teams_web = { enabled: p.teamsWeb.enabled };
@@ -711,6 +717,7 @@ export function mergeSettings(s: Settings, p: SettingsPatch): Settings {
       enabled: p.mcp?.enabled ?? s.mcp.enabled,
       token: p.mcp?.enabled && !s.mcp.token ? "demo-jeton-local" : s.mcp.token,
       allowSend: p.mcp?.allowSend ?? s.mcp.allowSend,
+      lan: p.mcp?.lan ?? s.mcp.lan,
     },
   };
 }
@@ -776,7 +783,7 @@ let localSettings: Settings = {
   followUps: { enabled: true, delayHours: 24 },
   archive: { afterDays: 0, hideInTeams: false },
   telemetry: { enabled: false, endpoint: "", includeContent: false },
-  mcp: { enabled: false, token: "", allowSend: false },
+  mcp: { enabled: false, token: "", allowSend: false, lan: false },
   teamsWeb: { enabled: false },
   ui: { conversationSort: "watched", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused" },
 };
@@ -952,6 +959,15 @@ async function request<T = {}>(method: string, path: string, body?: unknown): Pr
   } catch {
     return { ok: false, error: "Le moteur Trame est injoignable." };
   }
+}
+
+/** Ce que le moteur écoute vraiment : le choix des interfaces se fait à son démarrage. */
+export type McpNetwork = { listening: boolean; addresses: string[] };
+/** Adresses du poste sur le réseau local, pour le MCP. null : moteur injoignable (ou démo). */
+export async function fetchMcpNetwork(): Promise<McpNetwork | null> {
+  const res = await request<McpNetwork>("GET", "/api/mcp/network");
+  if (!res.ok) return null;
+  return { listening: Boolean(res.listening), addresses: Array.isArray(res.addresses) ? res.addresses.map(String) : [] };
 }
 
 // Mode démo : skills fictifs, activation gardée le temps de la page.

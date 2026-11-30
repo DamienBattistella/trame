@@ -337,3 +337,12 @@ Le serveur MCP (`backend/mcp_server.py`, Streamable HTTP sur `/mcp`, protocole 2
 - **Confirmation d'envoi** (elicitation) : avec l'envoi autorisé, si le client déclare `elicitation`, `send_draft` et `send_message` demandent « Envoyer ce message à … ? » ; refus, annulation ou silence de 2 min : rien ne part. Un client sans elicitation garde le comportement d'avant.
 - **Sessions** : `Mcp-Session-Id` à l'initialisation (50 au plus, en mémoire), `DELETE /mcp` la ferme. Une session inconnue (Trame redémarré) est servie sans état plutôt que refusée.
 - **Hors champ** : sampling et roots (Trame a son propre cerveau et ne lit pas de fichiers du client).
+
+### MCP sur le réseau local (2026-11-30)
+
+Réglage `mcp.lan`, désactivé par défaut (*Réglages › MCP › Disponible sur le réseau local*).
+
+- **Écoute** : `backend/run.py` choisit l'interface au démarrage du moteur, `0.0.0.0` si `mcp.enabled` et `mcp.lan`, `127.0.0.1` sinon. Activer le réglage demande donc de redémarrer le moteur (bouton *Redémarrer* du volet) ; `GET /api/mcp/network` dit ce que le moteur écoute vraiment et les adresses privées du poste.
+- **Filtre** (`LocalOnly`, `backend/lan.py`) : c'est l'adresse de l'appelant (pair TCP, jamais un en-tête) qui décide. Depuis ce poste, rien ne change. Depuis une autre machine : `/mcp` seulement, adresse privée (RFC 1918, lien local, plage CGNAT de Tailscale, ULA IPv6), sans en-tête `Origin` (une page web en envoie toujours un sur un POST), et le jeton reste exigé. L'API de l'interface et le WebSocket répondent 403.
+- **Coupure immédiate** : le filtre lit le réglage à chaque requête ; le désactiver refuse le réseau tout de suite, le port ne se ferme qu'au redémarrage.
+- **Limite assumée** : HTTP sans TLS. Le jeton et le texte des messages circulent en clair sur le réseau local ; le volet le dit.

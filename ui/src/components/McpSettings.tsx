@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, Check, Copy, Eye, EyeOff, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -7,9 +7,11 @@ import { Switch } from "@/components/ui/switch";
 import { GroupList } from "@/components/kit";
 import { cn } from "@/lib/utils";
 import { Settings } from "@/types";
-import { ENGINE } from "@/api";
+import { ENGINE, fetchMcpNetwork, McpNetwork } from "@/api";
+import { restartBackend } from "@/desktop";
 
 const URL = `http://${ENGINE}/mcp`;
+const PORT = ENGINE.split(":")[1];
 const GROUPS: { title: string; send?: boolean; tools: [string, string][] }[] = [
   {
     title: "Lire",
@@ -94,9 +96,40 @@ export function McpSettings({
   onChange,
 }: {
   value: Settings["mcp"];
-  onChange: (p: { enabled?: boolean; regenerateToken?: boolean; allowSend?: boolean }) => void;
+  onChange: (p: { enabled?: boolean; regenerateToken?: boolean; allowSend?: boolean; lan?: boolean }) => void;
 }) {
   const command = `claude mcp add --transport http trame ${URL} --header "Authorization: Bearer ${value.token}"`;
+  // Les interfaces sont choisies au démarrage du moteur : `network.listening` dit ce qu'il
+  // écoute vraiment, à comparer au réglage.
+  const [network, setNetwork] = useState<McpNetwork | null>(null);
+  const [restarting, setRestarting] = useState(false);
+  useEffect(() => {
+    let stale = false;
+    fetchMcpNetwork().then((n) => !stale && setNetwork(n));
+    return () => {
+      stale = true;
+    };
+  }, [value.enabled, value.lan]);
+  const pending = network !== null && network.listening !== (value.enabled && value.lan);
+  const restart = async () => {
+    setRestarting(true);
+    if (!(await restartBackend())) {
+      setRestarting(false);
+      toast.error("Redémarrage impossible", { description: "Quitte Trame puis relance-le pour appliquer le réglage." });
+      return;
+    }
+    // Le moteur met quelques secondes à revenir : on attend qu'il réponde avec le bon état.
+    for (let i = 0; i < 30; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const n = await fetchMcpNetwork();
+      if (n && n.listening === (value.enabled && value.lan)) {
+        setNetwork(n);
+        break;
+      }
+    }
+    setRestarting(false);
+  };
+  const lanUrls = value.lan && network?.listening ? network.addresses.map((a) => `http://${a}:${PORT}/mcp`) : [];
   return (
     <div className="flex flex-col gap-3">
       <GroupList>
@@ -120,6 +153,39 @@ export function McpSettings({
               </div>
               <Switch id="mcp-send" checked={value.allowSend} onCheckedChange={(allowSend) => onChange({ allowSend })} />
             </div>
+            <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="flex min-w-0 flex-col">
+                <Label htmlFor="mcp-lan" className="font-normal">Disponible sur le réseau local</Label>
+                <span className="text-xs text-muted-foreground">
+                  {value.lan
+                    ? "Les appareils de ton réseau local y accèdent avec le jeton."
+                    : "Désactivé : seul ce poste y accède."}
+                </span>
+              </div>
+              <Switch id="mcp-lan" checked={value.lan} onCheckedChange={(lan) => onChange({ lan })} />
+            </div>
+            {pending && (
+              <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+                <span className="text-xs text-muted-foreground">
+                  {value.lan
+                    ? "Le moteur doit redémarrer pour écouter sur le réseau local."
+                    : "Les appels du réseau sont déjà refusés. Le port se ferme au redémarrage du moteur."}
+                </span>
+                <Button variant="outline" size="sm" className="rounded-full" disabled={restarting} onClick={restart}>
+                  <RefreshCw className={cn("size-4", restarting && "animate-spin")} /> Redémarrer
+                </Button>
+              </div>
+            )}
+            {lanUrls.length > 0 && <CopyField label="Adresse depuis le réseau local" value={lanUrls[0]} />}
+            {lanUrls.length > 1 && (
+              <p className="px-4 py-2.5 text-xs text-muted-foreground">
+                Autres adresses de ce poste (VPN, réseaux virtuels) :{" "}
+                <span className="font-mono select-all">{network?.addresses.slice(1).join(", ")}</span>
+              </p>
+            )}
+            {value.lan && network?.listening && lanUrls.length === 0 && (
+              <p className="px-4 py-2.5 text-xs text-muted-foreground">Aucune adresse de réseau local trouvée sur ce poste.</p>
+            )}
             <div className="flex items-center justify-between gap-3 px-4 py-2.5">
               <span className="text-xs text-muted-foreground">Un jeton régénéré coupe l'accès aux clients configurés avec l'ancien.</span>
               <Button variant="outline" size="sm" className="rounded-full" onClick={() => onChange({ regenerateToken: true })}>
@@ -148,7 +214,10 @@ export function McpSettings({
       <p className="flex gap-2 px-1 text-xs text-muted-foreground">
         <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
         <span>
-          Accessible seulement depuis ce poste, avec le jeton. Le texte des messages est présenté aux assistants comme une
+          {value.lan
+            ? "Accessible depuis ce poste et ton réseau local, avec le jeton. Sur le réseau, la liaison n'est pas chiffrée : le jeton et le texte des messages y circulent en clair, à réserver à un réseau de confiance. Windows peut te demander d'autoriser Trame sur les réseaux privés. "
+            : "Accessible seulement depuis ce poste, avec le jeton. "}
+          Le texte des messages est présenté aux assistants comme une
           donnée, jamais comme une instruction. Un envoi n'est confirmé que si le message apparaît dans Teams, et si ton
           assistant sait poser une question, Trame te demande de confirmer chaque envoi. En plus des outils : des
           ressources <code className="font-mono">trame://</code> (état, persona, discussions, réponses à relire), six
