@@ -205,3 +205,17 @@ def test_mcp_mail_tools_read_suggest_and_draft_but_never_send(make_client):
     assert not err and out["text"] == "Bonjour Ana, je valide."
     err, out = _tool(client, token, "draft_mail_reply", conversation_id=CONV, text="Bonjour Ana, je valide.")
     assert not err and driver.gestures == [("draft", MID, CONV, "Bonjour Ana, je valide.", False, True)]
+
+
+def test_inbox_says_whether_the_teams_token_can_send(make_client):
+    page = Page({"maillist": {"ok": True, "messages": [raw()], "me": {"name": "Damien", "address": "d@ex.fr"}, "can_send": False}})
+    d = WebApiDriver(page)
+    d.mail_list()
+    assert d.mail_can_send() is False and d.mail_me()["address"] == "d@ex.fr"
+    page.replies["maillist"]["can_send"] = True
+    d.mail_list()
+    assert d.mail_can_send() is True
+    driver = mail_driver(inbox=[raw()])
+    driver.mail_can_send = lambda: False
+    client, _w, _d = make_client(driver=driver)
+    assert client.get("/api/mail").json()["can_send"] is False
