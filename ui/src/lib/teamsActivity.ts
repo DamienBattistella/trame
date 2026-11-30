@@ -84,6 +84,12 @@ export type ActivityRow =
   | { type: "call"; at: string | null; item: TeamsCall }
   | { type: "saved"; at: string | null; item: SavedMessage };
 
+/** Non lue dans Teams : la ligne, ou une des réactions regroupées derrière elle. Les appels et
+ *  les messages enregistrés n'ont pas d'état de lecture. */
+export function rowUnread(row: ActivityRow): boolean {
+  return row.type === "activity" && (row.item.unread || row.others.some((o) => o.unread));
+}
+
 /** Réactions au même message (même conversation et même id) : une seule ligne, la plus récente
  *  en tête et les autres derrière. Le reste garde son ordre. */
 export function groupReactions(items: TeamsActivityItem[]): Array<{ item: TeamsActivityItem; others: TeamsActivityItem[] }> {

@@ -426,6 +426,7 @@ function mapSettings(s: any): Settings {
       entourageView: s?.ui?.entourage_view === "org" ? "org" : "list",
       orgDepth: orgDepthOf(s?.ui?.org_depth),
       mailFocus: toMailFocus(s?.ui?.mail_focus),
+      activityUnreadOnly: s?.ui?.activity_unread_only === true,
     },
   };
 }
@@ -695,6 +696,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.entourageView !== undefined) u.entourage_view = p.ui.entourageView;
     if (p.ui.orgDepth !== undefined) u.org_depth = p.ui.orgDepth;
     if (p.ui.mailFocus !== undefined) u.mail_focus = p.ui.mailFocus;
+    if (p.ui.activityUnreadOnly !== undefined) u.activity_unread_only = p.ui.activityUnreadOnly;
     out.ui = u;
   }
   return out;
@@ -785,7 +787,7 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false, lan: false },
   teamsWeb: { enabled: false },
-  ui: { conversationSort: "watched", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused" },
+  ui: { conversationSort: "watched", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused", activityUnreadOnly: false },
 };
 const localBriefs = new Map<string, Brief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).
@@ -888,17 +890,19 @@ export type TeamsActivityItem = {
   team: string;
   members: number;
   privateChannel: boolean;
+  /** Non lu dans Teams (la notification ne porte pas encore « isread »). */
+  unread: boolean;
 };
 /** Activité de démonstration : de quoi voir le volet sans Teams (mêmes formes que le moteur). */
 export function demoTeamsActivity(now = Date.now()): { activity: TeamsActivityItem[]; calls: TeamsCall[] } {
   const at = (min: number) => new Date(now - min * 60_000).toISOString();
-  const base = { subtype: "", conversation: "", threadId: null, messageId: null, place: "" as TeamsActivityPlace, reaction: "", emoji: "", app: "", team: "", members: 0, privateChannel: false };
+  const base = { subtype: "", conversation: "", threadId: null, messageId: null, place: "" as TeamsActivityPlace, reaction: "", emoji: "", app: "", team: "", members: 0, privateChannel: false, unread: false };
   const activity: TeamsActivityItem[] = [
-    { ...base, kind: "reaction", type: "reactionInChat", at: at(4), from: "Hugo Lambert", conversation: "Hugo Lambert", place: "chat", reaction: "like", emoji: "👍", threadId: "19:bb22@thread.v2", messageId: "11", preview: "Demande-lui directement, il saura faire" },
+    { ...base, kind: "reaction", type: "reactionInChat", at: at(4), unread: true, from: "Hugo Lambert", conversation: "Hugo Lambert", place: "chat", reaction: "like", emoji: "👍", threadId: "19:bb22@thread.v2", messageId: "11", preview: "Demande-lui directement, il saura faire" },
     { ...base, kind: "reaction", type: "reactionInChat", at: at(6), from: "Sofia Marino", conversation: "Developers", team: "Plateforme", place: "channel", reaction: "heart", emoji: "❤️", messageId: "12", preview: "Déploiement en cours" },
     { ...base, kind: "reaction", type: "reactionInChat", at: at(9), from: "Lucas Bernard", conversation: "Developers", team: "Plateforme", place: "channel", reaction: "fire", emoji: "🔥", messageId: "12", preview: "Déploiement en cours" },
     { ...base, kind: "mention", type: "mention", subtype: "channel", at: at(21), from: "Sofia Marino", conversation: "Developers", team: "Plateforme", place: "channel", messageId: "13", preview: "Tout le monde : on gèle les merges le temps du déploiement." },
-    { ...base, kind: "mention", type: "mention", subtype: "person", at: at(87), from: "Anna Keller", conversation: "Point migration hebdo", place: "meeting", threadId: "19:meeting_ff66@thread.v2", messageId: "14", preview: "Tu peux ajouter un peu de détail au ticket ? Il nous faut le mapping d'abord." },
+    { ...base, kind: "mention", type: "mention", subtype: "person", at: at(87), unread: true, from: "Anna Keller", conversation: "Point migration hebdo", place: "meeting", threadId: "19:meeting_ff66@thread.v2", messageId: "14", preview: "Tu peux ajouter un peu de détail au ticket ? Il nous faut le mapping d'abord." },
     { ...base, kind: "reply", type: "reply", at: at(150), from: "Paul Girard", conversation: "Support", team: "Produit", place: "channel", privateChannel: true, messageId: "15", preview: "Rappel : pensez à saisir vos temps avant ce soir." },
     { ...base, kind: "mention", type: "mention", subtype: "tag", at: at(200), from: "Nora Haddad", conversation: "Assistants IA (licences)", place: "group", members: 14, threadId: "19:cc33@thread.v2", messageId: "16", preview: "Bonjour à tous, comme convenu voici le point sur les licences…" },
     { ...base, kind: "other", type: "msGraph", at: at(240), from: "Service RH", place: "app", app: "Workday", preview: "L'application mobile est disponible : téléchargez-la depuis votre store." },
@@ -1130,6 +1134,7 @@ export function useTrame() {
   const [orgDepth, setOrgDepthState] = useState<number>(localSettings.ui.orgDepth);
   // Onglet de la boîte mail (Prioritaire, Autres, Tous), enregistré dans config.json.
   const [mailFocus, setMailFocusState] = useState<MailFocus>(localSettings.ui.mailFocus);
+  const [activityUnreadOnly, setActivityUnreadOnlyState] = useState<boolean>(localSettings.ui.activityUnreadOnly);
   const soundRef = useRef(notificationSound);
   soundRef.current = notificationSound;
   const applyPrefs = (s: Settings) => {
@@ -1142,6 +1147,7 @@ export function useTrame() {
     setEntourageViewState(s.ui.entourageView);
     setOrgDepthState(s.ui.orgDepth);
     setMailFocusState(s.ui.mailFocus);
+    setActivityUnreadOnlyState(s.ui.activityUnreadOnly);
     setConversationSortState(s.ui.conversationSort);
     setUpdateCheckMinutesState(s.ui.updateCheckMinutes);
     void setDesktopUpdateCheckMinutes(s.ui.updateCheckMinutes);
@@ -1498,6 +1504,11 @@ export function useTrame() {
     setMailFocusState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailFocus: next } });
   };
+  /** « Non lus » du volet Activité Teams : change tout de suite, puis est enregistré. */
+  const setActivityUnreadOnly = (next: boolean) => {
+    setActivityUnreadOnlyState(next);
+    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { activityUnreadOnly: next } });
+  };
   /** Teinte de peau des emoji, messages et réactions : enregistrée aussi. */
   const setEmojiTone = (next: SkinTone) => {
     setEmojiToneState(next);
@@ -1697,6 +1708,7 @@ export function useTrame() {
       team: String(a.team ?? ""),
       members: Number(a.members) || 0,
       privateChannel: a.private === true,
+      unread: a.unread === true,
     }));
     const calls: TeamsCall[] = (res.calls ?? []).map((c) => ({
       direction: c.direction === "outgoing" ? "outgoing" : "incoming",
@@ -2808,6 +2820,8 @@ export function useTrame() {
     setCalendarPersonal,
     mailFocus,
     setMailFocus,
+    activityUnreadOnly,
+    setActivityUnreadOnly,
     mailInbox,
     mailThread,
     mailPropose,

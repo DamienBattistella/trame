@@ -135,7 +135,7 @@ export interface Settings {
   mcp: { enabled: boolean; token: string; allowSend: boolean; lan: boolean };
   teamsWeb: { enabled: boolean };
   /** Préférences d'interface, gardées dans config.json : une mise à jour ne les perd pas. */
-  ui: { conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme; notificationSound: NotificationSound; calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone; entourageView: EntourageView; orgDepth: number; mailFocus: MailFocus };
+  ui: { conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme; notificationSound: NotificationSound; calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone; entourageView: EntourageView; orgDepth: number; mailFocus: MailFocus; activityUnreadOnly: boolean };
 }
 
 export type ConversationSort = "watched" | "recent" | "alpha";

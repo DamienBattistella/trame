@@ -388,10 +388,10 @@ class MockTeamsDriver(TeamsDriver):
         at = lambda minutes: (now - timedelta(minutes=minutes)).isoformat(timespec="seconds")
         activity = [
             {"kind": "mention", "type": "mentionInChat", "subtype": "person", "at": at(12), "from": "Sofia Marino",
-             "conversation": "Équipe Interop", "thread_id": "19:cc33@thread.v2", "message_id": "1", "place": "group", "members": 7,
+             "conversation": "Équipe Interop", "thread_id": "19:cc33@thread.v2", "message_id": "1", "place": "group", "members": 7, "unread": True,
              "preview": "@Damien tu peux relire le mapping PID avant demain ?"},
             {"kind": "reaction", "type": "reactionInChat", "at": at(45), "from": "Lucas Bernard", "conversation": "Lucas Bernard",
-             "thread_id": "19:bb22@thread.v2", "message_id": "2", "place": "chat", "reaction": "like", "emoji": "👍",
+             "thread_id": "19:bb22@thread.v2", "message_id": "2", "place": "chat", "reaction": "like", "emoji": "👍", "unread": True,
              "preview": "Déployé sur la recette, ça passe."},
             {"kind": "reaction", "type": "reactionInChat", "at": at(52), "from": "Chiara Rossi", "conversation": "Équipe Interop",
              "thread_id": "19:cc33@thread.v2", "message_id": "5", "place": "group", "reaction": "heart", "emoji": "❤️",
@@ -418,6 +418,8 @@ class MockTeamsDriver(TeamsDriver):
             {"direction": "outgoing", "state": "accepted", "missed": False, "type": "twoParty", "at": at(60 * 5), "duration_s": 742,
              "with": "Lucas Bernard", "thread_id": "19:bb22@thread.v2"},
         ] if calls else []
+        for a in activity:
+            a.setdefault("unread", False)
         return {"activity": activity[:limit], "calls": call_list[:limit], "errors": {}, "shape": {}}
 
     def search_messages(self, query: str, limit: int = 25) -> list[dict]:
