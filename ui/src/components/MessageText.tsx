@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from "react";
-import { CircleDot, Cloud, FileText, GitCommitHorizontal, GitMerge, GitPullRequest, GitPullRequestClosed } from "lucide-react";
+import { CircleDot, Cloud, FileText, GitCommitHorizontal, GitPullRequest } from "lucide-react";
 import { openExternal } from "@/desktop";
 import { ConfluenceLogo, FigmaLogo, GithubLogo, GitlabLogo, JiraLogo, TeamsLogo } from "@/brands";
 import { APP_NAME, type App } from "@/lib/apps";
@@ -7,16 +7,12 @@ import { blocksOf, codeSpans, mentionSpans, type Align } from "@/lib/blocks";
 import { linkify, linkLabel, type GithubRef, type Segment, type TextLink } from "@/lib/linkify";
 import { shortUrl, updatedLabel } from "@/lib/linkPreview";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { GH_ICON, GH_TONE, GithubLabel, GithubStatePill } from "@/components/GithubState";
+import { githubStatus } from "@/lib/githubStatus";
 import { cn } from "@/lib/utils";
-import type { BriefGithubItem, GithubState } from "@/types";
+import type { BriefGithubItem } from "@/types";
 
 export type GithubLookup = (ref: GithubRef) => Promise<BriefGithubItem | null>;
-
-const STATE: Record<GithubState, { label: string; className: string; pill: string }> = {
-  open: { label: "ouverte", className: "text-success", pill: "bg-success/12 text-success" },
-  merged: { label: "fusionnée", className: "text-link", pill: "bg-link/12 text-link" },
-  closed: { label: "fermée", className: "text-muted-foreground", pill: "bg-muted text-muted-foreground" },
-};
 
 // Une seule question par PR / issue pour toute la session d'affichage, quel que soit le nombre de bulles.
 // Une réponse vide (GitHub coupé, `gh` injoignable) n'est pas gardée : le survol suivant redemande.
@@ -79,18 +75,22 @@ function LinkPreview({ seg, info, loading, icon }: { seg: Extract<Segment, { typ
   const app = seg.app?.app ?? null;
   const url = <p className="mt-2 truncate text-[11px] text-muted-foreground/80">{shortUrl(seg.url)}</p>;
   if (info) {
-    const state = info.state ? STATE[info.state] : null;
-    const meta = [info.author ? `par ${info.author}` : "", updatedLabel(info.updatedAt, new Date())].filter(Boolean).join(" · ");
+    const status = githubStatus(info.kind, info);
+    const updated = updatedLabel(info.updatedAt, new Date());
     return (
-      <div className="flex flex-col gap-1.5 text-left">
+      <div className="flex flex-col gap-2 text-left">
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          {icon}
-          <span className="min-w-0 truncate">
-            {info.repo}#{info.number}
-          </span>
-          {state && <span className={cn("ml-auto shrink-0 rounded-full px-2 py-px text-[11px] font-medium", state.pill)}>{state.label}</span>}
+          <GithubLogo className="size-3.5 shrink-0 text-foreground/70" />
+          <span className="min-w-0 truncate">{info.repo}</span>
+          {status && <GithubStatePill status={status} className="ml-auto" />}
         </div>
-        <p className="line-clamp-3 text-sm leading-snug font-semibold text-foreground">{info.title}</p>
+        <div className="flex gap-2">
+          {icon}
+          <p className="line-clamp-3 min-w-0 text-sm leading-snug font-semibold text-foreground">
+            {info.title}
+            {info.number !== null && <span className="ml-1 font-normal text-muted-foreground tabular-nums">#{info.number}</span>}
+          </p>
+        </div>
         {info.summary ? (
           <p className="line-clamp-4 text-xs leading-relaxed text-muted-foreground">{info.summary}</p>
         ) : (
@@ -98,15 +98,25 @@ function LinkPreview({ seg, info, loading, icon }: { seg: Extract<Segment, { typ
         )}
         {info.labels && info.labels.length > 0 && (
           <div className="flex flex-wrap gap-1">
-            {info.labels.map((l) => (
-              <span key={l} className="rounded-full bg-foreground/[0.06] px-1.5 py-px text-[11px] text-foreground/80 ring-1 ring-foreground/10 ring-inset">
-                {l}
-              </span>
+            {info.labels.map((l, i) => (
+              <GithubLabel key={l} name={l} color={info.labelColors?.[i]} />
             ))}
           </div>
         )}
-        {meta && <p className="text-[11px] text-muted-foreground">{meta}</p>}
-        {url}
+        <div className="-mx-3 -mb-3 mt-0.5 flex flex-col gap-0.5 rounded-b-xl border-t bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
+          {(info.author || updated) && (
+            <p className="truncate">
+              {info.author && (
+                <>
+                  par <span className="font-medium text-foreground/80">{info.author}</span>
+                </>
+              )}
+              {info.author && updated && " · "}
+              {updated}
+            </p>
+          )}
+          <p className="truncate text-muted-foreground/80">{shortUrl(seg.url)}</p>
+        </div>
       </div>
     );
   }
@@ -137,7 +147,8 @@ const CHIP =
  *  Application reconnue : pastille icône + libellé court ; adresse complète au survol. */
 function Link({ seg, github, interactive }: { seg: Extract<Segment, { type: "link" }>; github?: GithubLookup; interactive: boolean }) {
   const { info, loading, retry } = useGithubInfo(seg.github, interactive ? github : undefined);
-  const state = info?.state ? STATE[info.state] : null;
+  const ghKind = seg.app?.app === "github" ? seg.app.kind : null;
+  const status = ghKind === "pr" || ghKind === "issue" ? githubStatus(ghKind, info) : null;
   const open = (e: React.MouseEvent) => {
     e.preventDefault();
     void openExternal(seg.url);
@@ -152,9 +163,13 @@ function Link({ seg, github, interactive }: { seg: Extract<Segment, { type: "lin
     if (app === "github") {
       const kind = seg.app!.kind;
       const Icon =
-        kind === "issue" ? CircleDot : kind === "commit" ? GitCommitHorizontal : kind === "repo" ? null
-          : info?.state === "merged" ? GitMerge : info?.state === "closed" ? GitPullRequestClosed : GitPullRequest;
-      icon = Icon ? <Icon aria-hidden className={cn("size-3.5 shrink-0", state?.className ?? "text-muted-foreground")} /> : <GithubLogo className="size-3.5 shrink-0" />;
+        kind === "commit" ? GitCommitHorizontal : kind === "repo" ? null
+          : status ? GH_ICON[status.icon] : kind === "issue" ? CircleDot : GitPullRequest;
+      icon = Icon ? (
+        <Icon aria-hidden className={cn("size-3.5 shrink-0", status ? GH_TONE[status.tone].text : "text-muted-foreground")} />
+      ) : (
+        <GithubLogo className="size-3.5 shrink-0" />
+      );
     } else {
       const Icon = APP_ICON[app];
       icon = (

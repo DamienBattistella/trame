@@ -267,6 +267,12 @@ export interface BriefGithubItem {
   labels?: string[];
   /** Dernière mise à jour (ISO), null si inconnue. */
   updatedAt?: string | null;
+  /** Couleur GitHub de chaque étiquette (hex sans #, "" si inconnue), dans l'ordre de `labels`. */
+  labelColors?: string[];
+  /** PR ouverte en brouillon. */
+  draft?: boolean;
+  /** Issue fermée : "completed", "not_planned" ou "duplicate" ; "" sinon. */
+  stateReason?: string;
 }
 
 export interface Brief {

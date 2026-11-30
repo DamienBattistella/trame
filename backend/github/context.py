@@ -111,6 +111,9 @@ _REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 _link_cache: dict[tuple[str, str, int], tuple[float, Optional[GithubHit]]] = {}
 _link_lock = threading.Lock()
 LINK_FIELDS = "number,title,state,url,body,author,labels,updatedAt"
+# En plus, comme les couleurs de GitHub : brouillon (PR) ; terminée ou non planifiée (issue).
+LINK_EXTRA = {"pr": "isDraft", "issue": "stateReason"}
+_HEX = re.compile(r"^[0-9a-fA-F]{6}$")
 MAX_LABELS = 6
 SUMMARY_MAX = 280
 
@@ -154,14 +157,21 @@ def link_info(kind: str, repo: str, num: int) -> Optional[GithubHit]:
         cached = _link_cache.get(key)
         if cached and now - cached[0] < LINK_TTL:
             return cached[1]
-    data = _json(_gh([kind, "view", str(num), "--repo", repo, "--json", LINK_FIELDS], timeout=CALL_TIMEOUT))
+    data = _json(_gh([kind, "view", str(num), "--repo", repo, "--json", f"{LINK_FIELDS},{LINK_EXTRA[kind]}"],
+                     timeout=CALL_TIMEOUT))
     hit = _hit(kind, repo, data, "Lien dans la conversation") if isinstance(data, dict) and data.get("url") else None
     if hit:
         hit.summary = summarize_body(data.get("body"))
         author = data.get("author")
         hit.author = str(author.get("login") or "") if isinstance(author, dict) else ""
         labels = data.get("labels")
-        hit.labels = [str(l["name"]) for l in labels if isinstance(l, dict) and l.get("name")][:MAX_LABELS] if isinstance(labels, list) else []
+        named = [l for l in labels if isinstance(l, dict) and l.get("name")][:MAX_LABELS] if isinstance(labels, list) else []
+        hit.labels = [str(l["name"]) for l in named]
+        # Couleur de chaque étiquette (hex sans #, comme GitHub), "" si absente ou douteuse.
+        hit.label_colors = [str(l.get("color") or "").lower() if _HEX.match(str(l.get("color") or "")) else "" for l in named]
+        hit.draft = bool(data.get("isDraft")) and hit.state == "open"
+        reason = str(data.get("stateReason") or "").lower()
+        hit.state_reason = reason if hit.state == "closed" and reason in ("completed", "not_planned", "duplicate") else ""
         hit.updated_at = str(data["updatedAt"]) if data.get("updatedAt") else None
     with _link_lock:
         if len(_link_cache) >= LINK_CACHE_MAX:
