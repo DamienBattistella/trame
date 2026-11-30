@@ -18,6 +18,10 @@ export function humanSize(n: number): string {
 
 const extOf = (name: string) => (name.includes(".") ? name.split(".").pop()!.toLowerCase() : "");
 
+/** Fichier joint qui est une image que le navigateur sait afficher : montré en aperçu dans
+ *  le fil, comme dans Teams, au lieu d'une puce à son nom. */
+export const isImageFile = (name: string) => ["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(extOf(name.trim()));
+
 /** Limites complètes, types compris : l'infobulle de « Joindre » et le message d'un refus.
  *  Jamais en permanence sous la zone de saisie. */
 export function limitsText(l: AttachmentLimits): string {

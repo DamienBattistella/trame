@@ -34,7 +34,7 @@ import { cn } from "@/lib/utils";
 import { threadOrder } from "@/lib/channelThreads";
 import { CANCELLED, DELETED_TEXT, Trame } from "@/api";
 import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionTitle, teamsEmoticonUrl } from "@/types";
-import { acceptOf, addFiles, humanSize, limitsShort, limitsText, pastedFiles } from "@/lib/attachments";
+import { acceptOf, addFiles, humanSize, isImageFile, limitsShort, limitsText, pastedFiles } from "@/lib/attachments";
 import type { BriefTarget } from "@/components/BriefSheet";
 
 const KIND = { dm: "Conversation privée", group: "Groupe", channel: "Canal" } as const;
@@ -1074,7 +1074,7 @@ export function DiscussionView({
   };
 
   // Vidéo reçue : lien de téléchargement direct, résolu dans la page Teams pour cette conversation.
-  const fileLink = (url: string) => trame.fileLink(url, c.threadId);
+  const fileLink = (url: string, quiet = false) => trame.fileLink(url, quiet ? undefined : c.threadId);
   const openInTeams = async () => {
     const res = await trame.showInTeams(c.threadId);
     if (!res.ok) toast.error("Ouverture dans Teams impossible", { description: res.error });
@@ -1243,7 +1243,9 @@ export function DiscussionView({
                 const isFound = i === foundIndex;
                 const pending = reacting?.index === i ? reacting.reaction : null;
                 const edited = Boolean(m.edited && !m.deleted);
-                const imageOnly = !m.deleted && !m.text.trim() && Boolean(m.images?.length) && !m.files?.length && !m.cards?.length && !m.quote && !m.replyTo;
+                // Images collées ou jointes en fichier (capture) : dans les deux cas, pas de bulle.
+                const pictures = (m.images?.length ?? 0) + (m.files ?? []).filter((f) => f.url && isImageFile(f.name)).length;
+                const imageOnly = !m.deleted && !m.text.trim() && pictures > 0 && pictures === (m.images?.length ?? 0) + (m.files?.length ?? 0) && !m.cards?.length && !m.quote && !m.replyTo;
                 const body = isEditing && editing ? (
                   <MessageEditor
                     value={editing.text}
