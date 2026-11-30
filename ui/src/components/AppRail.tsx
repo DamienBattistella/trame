@@ -54,6 +54,9 @@ export function AppRail({
   onTab: (t: PanelTab) => void;
 }) {
   const drafts = trame.state.drafts.length;
+  // Conversations non lues (hors sourdines, comme Teams) : une LED sur Discussions quand aucun
+  // brouillon n'attend ; s'il y en a, le compteur des réponses à relire suffit.
+  const unread = trame.connected || trame.demoMode ? trame.state.watchlist.filter((c) => c.unread && !c.muted).length : 0;
   return (
     <nav aria-label="Navigation principale" className="flex w-14 shrink-0 flex-col items-center gap-1 border-r bg-sidebar py-2 lg:w-[4.5rem]">
       <ul className="flex w-full flex-col items-center gap-1 px-1.5">
@@ -61,6 +64,14 @@ export function AppRail({
           const Icon = s.icon;
           const active = tab === s.id;
           const count = s.id === "inbox" ? drafts : 0;
+          const led = s.id === "inbox" && count === 0 && unread > 0;
+          const label = [
+            s.label,
+            count ? `${count} réponse${count > 1 ? "s" : ""} à relire` : null,
+            s.id === "inbox" && unread ? `${unread} conversation${unread > 1 ? "s" : ""} non lue${unread > 1 ? "s" : ""}` : null,
+          ]
+            .filter(Boolean)
+            .join(", ");
           return (
             <li key={s.id} className="w-full">
               <Tip label={s.label} keys={["Ctrl", s.key]}>
@@ -68,7 +79,7 @@ export function AppRail({
                   type="button"
                   data-nav={s.id}
                   aria-current={active ? "page" : undefined}
-                  aria-label={count ? `${s.label}, ${count} réponse${count > 1 ? "s" : ""} à relire` : s.label}
+                  aria-label={label}
                   onClick={() => onTab(s.id)}
                   className={cn(
                     "group relative flex h-11 w-full flex-col items-center justify-center gap-1 rounded-xl outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60 lg:h-14",
@@ -91,6 +102,18 @@ export function AppRail({
                         >
                           {count > 99 ? "99+" : count}
                         </motion.span>
+                      )}
+                      {led && (
+                        <motion.span
+                          key="led"
+                          data-testid="rail-unread-led"
+                          initial={{ scale: 0 }}
+                          animate={{ scale: 1 }}
+                          exit={{ scale: 0 }}
+                          transition={spring}
+                          aria-hidden
+                          className="absolute -top-0.5 -right-1 size-2.5 rounded-full bg-link shadow-[0_0_6px_var(--color-link)] ring-2 ring-sidebar"
+                        />
                       )}
                     </AnimatePresence>
                   </span>
