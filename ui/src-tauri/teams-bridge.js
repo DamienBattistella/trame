@@ -106,6 +106,71 @@
   let deadline = 0;
   const late = () => deadline && Date.now() > deadline;
 
+  // --- Réactions : les pastilles sous un message (« 😮 5 »), et qui a réagi ---
+  const PICTO = /\p{Extended_Pictographic}/u;
+  const REACTION_WORD = /r[ée]actions?|r[ée]agi|reacted/i;
+  const bodyOf = (el) => el.querySelector('[data-tid="chat-pane-message"]') || el.querySelector('[id^="content-"]');
+  const isPill = (b) => {
+    const tid = b.getAttribute("data-tid") || b.closest("[data-tid]")?.getAttribute("data-tid") || "";
+    const aria = b.getAttribute("aria-label") || "";
+    if (/add|ajouter|more|plus d/i.test(aria) && !/\d/.test(aria)) return false;
+    return /\d/.test(aria + (b.innerText || "")) && (REACTION_WORD.test(aria) || /reaction/i.test(tid));
+  };
+  const pillsOf = (el) => {
+    const body = bodyOf(el);
+    const found = Array.from(el.querySelectorAll('button, [role="button"]')).filter(
+      (b) => !(body && body.contains(b)) && isPill(b)
+    );
+    return found.filter((b) => !found.some((o) => o !== b && b.contains(o)));
+  };
+  const parsePill = (b) => {
+    const aria = (b.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+    const shown = flat(b.innerText);
+    const count = parseInt((shown.match(/\d+/) || aria.match(/\d+/) || ["1"])[0], 10) || 1;
+    const alt = Array.from(b.querySelectorAll("img[alt]")).map((i) => i.getAttribute("alt").trim()).find(Boolean) || "";
+    const char = (s) => (s.match(/[\p{Extended_Pictographic}\p{Regional_Indicator}][\p{Extended_Pictographic}\p{Emoji_Modifier}\u200d\ufe0f]*/u) || [""])[0];
+    // Pas de caractère : le nom que Teams donne (« Surprised », « J'adore »).
+    const name = (alt || aria)
+      .replace(REACTION_WORD, "")
+      .replace(/\d+/g, "")
+      .replace(/\b(personnes?|people|persons?|reaction|with|avec|par|by)\b/gi, "")
+      .replace(/[.,:;()]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return { emoji: char(alt) || char(shown) || char(aria) || name.split(" ").slice(0, 3).join(" "), count };
+  };
+  const cleanName = (s) => {
+    const t = flat(s).replace(/[.,]$/, "");
+    const m = t.match(/^([A-ZÀ-Ý]{1,3})\s+(.+)$/);
+    if (m) {
+      const initials = m[2].split(/[\s-]+/).map((w) => w[0] || "").join("").toUpperCase();
+      if (initials.startsWith(m[1])) return m[2];
+    }
+    return t;
+  };
+  const POPUP = '[role="tooltip"], [role="dialog"], [role="menu"], [role="listbox"], [data-tid*="reaction" i][data-tid*="list" i]';
+  const fire = (el, types) => {
+    for (const type of types) {
+      const Ctor = type.startsWith("pointer") ? PointerEvent : type.startsWith("focus") ? FocusEvent : MouseEvent;
+      el.dispatchEvent(new Ctor(type, { bubbles: !type.endsWith("enter") && !type.endsWith("leave"), cancelable: true, view: window }));
+    }
+  };
+  // Qui a réagi : Teams ne l'affiche qu'au survol de la pastille. Survol simulé, au mieux.
+  const peopleOf = async (pill) => {
+    const before = new Set(document.querySelectorAll(POPUP));
+    fire(pill, ["pointerover", "pointerenter", "mouseover", "mouseenter", "focusin"]);
+    let names = [];
+    await waitFor(() => {
+      const pop = Array.from(document.querySelectorAll(POPUP)).filter((p) => !before.has(p) && visible(p)).pop();
+      if (!pop) return false;
+      const rows = Array.from(pop.querySelectorAll('[role="menuitem"], [role="listitem"], [role="option"], li'));
+      names = rows.map((r) => cleanName(label(r))).filter((n) => n && !/^\d+$/.test(n));
+      return names.length > 0;
+    }, 1200);
+    fire(pill, ["pointerout", "pointerleave", "mouseout", "mouseleave", "focusout"]);
+    return [...new Set(names)];
+  };
+
   const ops = {
     ping: () => ({ title: document.title, ready: Boolean(rail()) }),
     title: () => document.title,
@@ -139,12 +204,13 @@
         error: `clic sans effet sur « ${label(item).split(" ").slice(0, 4).join(" ")} », Teams affiche « ${titleName() || document.title} »`,
       };
     },
-    read: ({ last = 30 }) => {
+    read: async ({ last = 30, people = 0 }) => {
       const nodes = Array.from(
         document.querySelectorAll('[data-tid="chat-pane-item"], [role="main"] [role="list"] > [role="listitem"]')
       );
       let sender = "";
       const out = [];
+      const hover = [];
       for (const el of nodes.slice(-last)) {
         const who = el.querySelector('[data-tid="message-author-name"]')?.innerText?.trim();
         if (who) sender = who;
@@ -154,7 +220,21 @@
           "";
         const time = el.querySelector("time");
         const text = body.replace(REACTIONS, "").replace(/\s+\n/g, "\n").trim();
-        if (text) out.push({ sender, text, at: time?.innerText?.trim() || time?.getAttribute("datetime") || "" });
+        if (!text) continue;
+        const reactions = pillsOf(el).map((pill) => {
+          const r = { ...parsePill(pill), people: [] };
+          hover.push([pill, r]);
+          return r;
+        });
+        out.push({ sender, text, at: time?.innerText?.trim() || time?.getAttribute("datetime") || "", reactions });
+      }
+      // Les plus récentes d'abord, dans la limite demandée et du délai de la commande.
+      const budget = Date.now() + 5000;
+      for (const [pill, r] of (people > 0 ? hover.slice(-people) : []).reverse()) {
+        if (Date.now() > budget || (deadline && Date.now() > deadline - 1500)) break;
+        try {
+          r.people = (await peopleOf(pill)).slice(0, 50);
+        } catch {}
       }
       return out;
     },
@@ -201,6 +281,12 @@
       visibility: document.visibilityState,
       send_button: Boolean(sendButton()),
       messages: document.querySelectorAll('[data-tid="chat-pane-item"], [role="main"] [role="list"] > [role="listitem"]').length,
+      // Structure seulement : nombre de pastilles et leurs data-tid, sans noms ni texte.
+      reactions: (() => {
+        const pills = Array.from(document.querySelectorAll(MSGS)).flatMap(pillsOf);
+        const tids = pills.map((p) => p.getAttribute("data-tid") || p.closest("[data-tid]")?.getAttribute("data-tid") || "?");
+        return { pills: pills.length, with_emoji: pills.filter((p) => PICTO.test(parsePill(p).emoji)).length, tids: [...new Set(tids)].slice(0, 5) };
+      })(),
     }),
   };
 

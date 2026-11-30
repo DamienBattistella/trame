@@ -617,7 +617,13 @@ export function useTrame() {
         ok: true,
         messages: [
           { sender: who, text: "Salut, tu as vu le ticket sur le mapping OBX ?", at: "09:12", mine: false },
-          { sender: "Toi", text: "Oui, je regarde ce matin.", at: "09:14", mine: true },
+          {
+            sender: "Toi",
+            text: "Oui, je regarde ce matin.",
+            at: "09:14",
+            mine: true,
+            reactions: [{ emoji: "👍", count: 1, people: [who] }],
+          },
           { sender: who, text: "Top. Tu peux relire la PR #214 avant ce soir ?", at: "10:02", mine: false },
         ],
       };

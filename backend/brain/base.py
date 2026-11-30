@@ -24,7 +24,10 @@ def build_prompt(soul: str, thread_summary: str, incoming: str, github_context: 
             f"{people_context}"
         )
     if thread_summary:
-        parts.append(f"\nContexte du fil (derniers messages) :\n{thread_summary}")
+        parts.append(
+            "\nContexte du fil (derniers messages ; les réactions Teams sont notées entre crochets, "
+            f"elles disent qui a réagi et comment) :\n{thread_summary}"
+        )
     if github_context:
         parts.append(f"\nContexte GitHub pertinent :\n{github_context}")
     parts.append(f"\nDernier message reçu :\n{incoming}\n\nRéponse :")

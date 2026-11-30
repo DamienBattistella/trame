@@ -8,7 +8,7 @@ from typing import Any, Callable, Iterable, Optional
 from drivers import rail_label
 from drivers.base import SendUncertain, TeamsDriver
 from drivers.preview_watch import PreviewWatcher
-from models import IncomingMessage, Surface, WatchEntity
+from models import IncomingMessage, Reaction, Surface, WatchEntity
 
 
 class BridgeUnavailable(RuntimeError):
@@ -159,12 +159,30 @@ class WebBridgeDriver(TeamsDriver):
                            f" ({(res or {}).get('error') or 'titre affiché : ' + (shown or 'aucun')})")
         return False
 
+    # Reading who reacted means hovering each reaction pill: only on the most recent ones.
+    REACTION_PEOPLE_PILLS = 6
+
     def read_context(self, thread_id: str, last_n: int) -> list[IncomingMessage]:
         surface = self._kinds.get(thread_id, Surface.dm)
-        msgs = self._rpc("read", last=last_n) or []
+        msgs = self._rpc("read", last=last_n, people=self.REACTION_PEOPLE_PILLS, timeout=self.RPC_TIMEOUT + 6) or []
         return [IncomingMessage(thread_id=thread_id, sender=(m.get("sender") or "").strip(), text=(m.get("text") or "").strip(),
-                                received_at=m.get("at") or "", surface=surface)
+                                received_at=m.get("at") or "", surface=surface, reactions=self._reactions(m.get("reactions")))
                 for m in msgs if (m.get("text") or "").strip()]
+
+    @staticmethod
+    def _reactions(raw: Any) -> list[Reaction]:
+        """Reactions as the page found them; anything malformed is dropped, never fatal."""
+        out: list[Reaction] = []
+        for r in raw if isinstance(raw, list) else []:
+            try:
+                emoji = str(r.get("emoji") or "").strip()
+                count = max(1, int(r.get("count") or 1))
+                people = [str(p).strip() for p in (r.get("people") or []) if str(p).strip()][:50]
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if emoji:
+                out.append(Reaction(emoji=emoji[:40], count=count, people=people))
+        return out
 
     def _type_into_active(self, thread_id: str, text: str, send: bool) -> bool:
         try:

@@ -128,3 +128,19 @@ def test_teams_web_labels_give_clean_names_stable_ids_and_new_messages():
     new = w.diff([("name:Romain CUREAU", rail[0]["label"])], {})
     assert len(new) == 1 and (new[0].sender, new[0].text) == ("Romain CUREAU", "tu as vu ma PR ?")
     assert w.diff([("name:Romain CUREAU", "Romain CUREAU 10:42 Vous : oui")], {}) == []
+
+
+def test_reactions_are_read_and_sanitised():
+    raw = [
+        {"emoji": "😮", "count": 5, "people": ["Santiago Monteagudo", "Gilles Hortion", " "]},
+        {"emoji": "", "count": 2},
+        {"emoji": "Surprised", "count": "x"},
+        "garbage",
+        {"emoji": "👍", "count": 0},
+    ]
+    out = WebBridgeDriver._reactions(raw)
+    assert [(r.emoji, r.count, r.people) for r in out] == [
+        ("😮", 5, ["Santiago Monteagudo", "Gilles Hortion"]),
+        ("👍", 1, []),
+    ]
+    assert WebBridgeDriver._reactions(None) == []

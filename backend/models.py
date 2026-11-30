@@ -29,6 +29,19 @@ class WatchEntity(BaseModel):
     own_preview: Optional[str] = None
 
 
+class Reaction(BaseModel):
+    """One reaction pill under a Teams message: the emoji (or its name when Teams
+    shows no character), how many people used it and, when Teams listed them, who."""
+
+    emoji: str
+    count: int = 1
+    people: list[str] = Field(default_factory=list)
+
+    def note(self) -> str:
+        who = f" ({', '.join(self.people)})" if self.people else ""
+        return f"{self.emoji} ×{self.count}{who}"
+
+
 class IncomingMessage(BaseModel):
     thread_id: str
     sender: str
@@ -36,6 +49,13 @@ class IncomingMessage(BaseModel):
     received_at: str
     surface: Surface
     mentions: list[str] = Field(default_factory=list)
+    reactions: list[Reaction] = Field(default_factory=list)
+
+    def line(self, with_time: bool = False) -> str:
+        """« Sender: text », plus the reactions, as the brain reads a transcript."""
+        head = f"[{self.received_at}] " if with_time and self.received_at else ""
+        tail = f" [réactions : {' ; '.join(r.note() for r in self.reactions)}]" if self.reactions else ""
+        return f"{head}{self.sender}: {self.text}{tail}"
 
 
 class Draft(BaseModel):

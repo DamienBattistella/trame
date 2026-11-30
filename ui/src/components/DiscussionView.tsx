@@ -13,7 +13,7 @@ import { InitialsAvatar, Segment, shake } from "@/components/kit";
 import { GithubLogo } from "@/brands";
 import { cn } from "@/lib/utils";
 import { Trame } from "@/api";
-import { DraftItem, ThreadMessage, WatchEntity } from "@/types";
+import { DraftItem, MessageReaction, ThreadMessage, WatchEntity } from "@/types";
 import type { BriefTarget } from "@/components/BriefSheet";
 
 const KIND = { dm: "Conversation privée", group: "Groupe", channel: "Canal" } as const;
@@ -30,6 +30,42 @@ function IconAction({ label, onClick, disabled, children }: { label: string; onC
       </TooltipTrigger>
       <TooltipContent>{label}</TooltipContent>
     </Tooltip>
+  );
+}
+
+/** Les réactions d'un message, comme dans Teams : emoji et nombre ; qui a réagi au survol. */
+function Reactions({ reactions, mine }: { reactions: MessageReaction[]; mine: boolean }) {
+  return (
+    <div className={cn("-mt-1.5 flex flex-wrap gap-1 px-2", mine ? "justify-end" : "justify-start")}>
+      {reactions.map((r, i) => {
+        const chip = (
+          <span
+            className="inline-flex h-6 items-center gap-1 rounded-full border bg-background px-2 text-xs shadow-xs tabular-nums"
+            aria-label={`${r.emoji}, ${r.count} réaction${r.count > 1 ? "s" : ""}${r.people.length ? ` : ${r.people.join(", ")}` : ""}`}
+          >
+            <span aria-hidden>{r.emoji}</span>
+            {r.count > 1 && <span aria-hidden className="text-muted-foreground">{r.count}</span>}
+          </span>
+        );
+        return (
+          <Tooltip key={`${r.emoji}-${i}`}>
+            <TooltipTrigger asChild>{chip}</TooltipTrigger>
+            <TooltipContent className="max-w-64">
+              {r.people.length ? (
+                <ul className="flex flex-col gap-0.5">
+                  {r.people.map((p) => (
+                    <li key={p}>{p}</li>
+                  ))}
+                  {r.count > r.people.length && <li className="opacity-70">et {r.count - r.people.length} autre{r.count - r.people.length > 1 ? "s" : ""}</li>}
+                </ul>
+              ) : (
+                `${r.count} personne${r.count > 1 ? "s" : ""} · noms non lus dans Teams`
+              )}
+            </TooltipContent>
+          </Tooltip>
+        );
+      })}
+    </div>
   );
 }
 
@@ -206,6 +242,7 @@ export function DiscussionView({
                     <div className={cn("rounded-2xl px-3.5 py-2 text-sm whitespace-pre-wrap", m.mine ? "rounded-tr-md border border-primary/30 bg-primary/10 dark:bg-primary/15" : "rounded-tl-md bg-muted")}>
                       {m.text}
                     </div>
+                    {m.reactions && m.reactions.length > 0 && <Reactions reactions={m.reactions} mine={m.mine} />}
                     {m.at && <span className="mx-1 text-xs text-muted-foreground tabular-nums">{m.at}</span>}
                   </motion.div>
                 );

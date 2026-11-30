@@ -365,7 +365,8 @@ class Watcher:
             return cached[1]
         entity = self._conversation(thread_id)
         msgs = self._read_focused(thread_id, entity.display_name, last_n, purpose="Lecture")
-        out = [{"sender": m.sender, "text": m.text, "at": m.received_at, "mine": self._is_mine(m.sender)} for m in msgs]
+        out = [{"sender": m.sender, "text": m.text, "at": m.received_at, "mine": self._is_mine(m.sender),
+                "reactions": [r.model_dump() for r in m.reactions]} for m in msgs]
         self._thread_cache[thread_id] = (time.monotonic(), out)
         return out
 
@@ -389,7 +390,7 @@ class Watcher:
         if not theirs:
             raise ActionError(409, "Aucun message à qui répondre dans cette conversation.")
         last = theirs[-1]
-        summary = "\n".join(f"{m.sender}: {m.text}" for m in msgs[:-1])
+        summary = "\n".join(m.line() for m in msgs[:-1])
         try:
             reply = self.brain.draft(self.soul, summary, last.text, "", self._people_context(last, summary))
         except Exception as e:
@@ -533,7 +534,7 @@ class Watcher:
         if not msgs:
             self.log("warn", f"Résumé impossible pour {name} : aucun message lisible")
             raise ActionError(502, "Aucun message lisible dans cette conversation : rien n'a été résumé.")
-        transcript = "\n".join(f"[{m.received_at}] {m.sender}: {m.text}" if m.received_at else f"{m.sender}: {m.text}" for m in msgs)
+        transcript = "\n".join(m.line(with_time=True) for m in msgs)
 
         try:
             raw = self.brain.complete(build_brief_prompt(name, transcript),
@@ -754,7 +755,7 @@ class Watcher:
                     self._warn_if_not_restored(focus)
         except Exception:
             return ""
-        text = "\n".join(f"{m.sender}: {m.text}" for m in msgs)
+        text = "\n".join(m.line() for m in msgs)
         if text:
             self._history[thread_id] = (time.monotonic(), text)
         return text

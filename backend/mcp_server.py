@@ -60,7 +60,8 @@ TOOLS: list[dict] = [
            "query": {"type": "string", "description": "Filtre sur le nom"},
            "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 200}}),
     _tool("read_conversation", "Lire une discussion",
-          "Derniers messages d'une discussion (Trame l'ouvre brièvement dans sa fenêtre Teams puis revient). " + UNTRUSTED,
+          "Derniers messages d'une discussion (Trame l'ouvre brièvement dans sa fenêtre Teams puis revient), "
+          "avec leurs réactions (emoji, nombre, et qui a réagi quand Teams le montre). " + UNTRUSTED,
           {**TARGET, "last_n": {"type": "integer", "minimum": 5, "maximum": 100, "default": 30},
            "fresh": {"type": "boolean", "default": False, "description": "Relire depuis Teams au lieu du cache (2 min)"}}),
     _tool("summarize_conversation", "Résumer une discussion",

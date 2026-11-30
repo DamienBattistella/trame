@@ -93,11 +93,19 @@ export interface Brief {
   sources: { messages: number; reposSearched: number };
 }
 
+/** Une pastille de réaction sous un message Teams : l'emoji, combien, et qui quand Teams l'a dit. */
+export interface MessageReaction {
+  emoji: string;
+  count: number;
+  people: string[];
+}
+
 export interface ThreadMessage {
   sender: string;
   text: string;
   at: string;
   mine: boolean;
+  reactions?: MessageReaction[];
 }
 
 export interface PeopleSummary {

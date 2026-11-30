@@ -3,7 +3,7 @@ import itertools
 import time
 from datetime import datetime
 from typing import Callable, Iterable, Optional
-from models import IncomingMessage, Surface, WatchEntity
+from models import IncomingMessage, Reaction, Surface, WatchEntity
 from drivers.base import TeamsDriver
 
 _SEED = [
@@ -95,6 +95,16 @@ _HISTORY: dict[str, list[tuple[str, str, str]]] = {
     ],
 }
 
+# Reactions under some history messages, keyed by (thread, time).
+_REACTIONS: dict[tuple[str, str], list[Reaction]] = {
+    ("19:aa11@thread.v2", "09:31"): [Reaction(emoji="👍", count=2, people=["Sofia Marino", "Lucas Bernard"])],
+    ("19:cc33@thread.v2", "09:15"): [
+        Reaction(emoji="😮", count=3, people=["Chiara Rossi", "Lucas Bernard", "Marc Lefèvre"]),
+        Reaction(emoji="❤️", count=1, people=["Damien Battistella"]),
+    ],
+    ("19:dd44@thread.v2", "09:41"): [Reaction(emoji="🎉", count=2, people=["Chiara Rossi", "Damien Battistella"])],
+}
+
 
 class MockTeamsDriver(TeamsDriver):
     def __init__(self, interval: float = 20.0):
@@ -117,7 +127,8 @@ class MockTeamsDriver(TeamsDriver):
         surface = next((c.surface for c in self._convs if c.thread_id == thread_id), Surface.dm)
         history = _HISTORY.get(thread_id, [])[-last_n:] if last_n > 0 else []
         return [
-            IncomingMessage(thread_id=thread_id, sender=sender, text=text, received_at=at, surface=surface)
+            IncomingMessage(thread_id=thread_id, sender=sender, text=text, received_at=at, surface=surface,
+                            reactions=[r.model_copy() for r in _REACTIONS.get((thread_id, at), [])])
             for at, sender, text in history
         ]
 
