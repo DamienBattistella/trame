@@ -127,7 +127,7 @@ TOOLS: list[dict] = [
           {"limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}}),
     _tool("list_activity", "Activité Teams et appels",
           "Flux « Activité » de Teams : mentions, réponses et réactions à tes messages, y compris dans les conversations "
-          "non suivies et les canaux (kind, type Teams, date ISO, auteur, conversation, thread_id quand il se déduit, aperçu), "
+          "non suivies et les canaux (kind, type Teams, date ISO, auteur, conversation, thread_id quand il se déduit, aperçu, unread : non lu dans Teams), "
           "et derniers appels (entrant ou sortant, manqué, durée, avec qui). Lu sur le service de chat, sans ouvrir Teams. " + UNTRUSTED,
           {"kind": {"type": "string", "enum": ["mention", "reply", "reaction", "other"],
                     "description": "Ne garder que ce type d'activité"},

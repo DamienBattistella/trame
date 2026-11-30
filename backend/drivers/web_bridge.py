@@ -688,7 +688,8 @@ class WebBridgeDriver(TeamsDriver):
                              "place": a.get("place") if a.get("place") in self.ACTIVITY_PLACES else "",
                              "reaction": reaction, "emoji": reaction_emoji(reaction) if reaction else "",
                              "app": _one_line(a.get("app"), 80), "team": _one_line(a.get("team"), 200),
-                             "members": members(a.get("members")), "private": a.get("private") is True})
+                             "members": members(a.get("members")), "private": a.get("private") is True,
+                             "unread": a.get("unread") is True})
         call_list = []
         for c in res.get("calls") or []:
             if not isinstance(c, dict):
@@ -706,7 +707,7 @@ class WebBridgeDriver(TeamsDriver):
         shape = res.get("shape") if isinstance(res.get("shape"), dict) else {}
         return {"activity": activity, "calls": call_list,
                 "errors": {k: (_one_line(v, 200) if v else None) for k, v in errors.items() if k in ("activity", "calls")},
-                "shape": {k: v for k, v in shape.items() if k in ("activity_messages", "activity_keys", "context_keys", "call_messages", "call_keys", "property_names")}}
+                "shape": {k: v for k, v in shape.items() if k in ("activity_messages", "activity_unread", "activity_keys", "context_keys", "call_messages", "call_keys", "property_names")}}
 
     def search_messages_api(self, query: str, limit: int = 25, chats: int = 40) -> list[dict]:
         """Recherche faite DANS la page sur le service de chat : les derniers messages des

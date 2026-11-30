@@ -19,7 +19,7 @@ PAGE_RESULT = {
     "activity": [
         {"kind": "mention", "type": "mention", "ts": NOW, "from": "Ana\nMartin", "conversation": "Équipe Interop",
          "thread": "19:recent@thread.v2", "message": "1795777000000", "preview": "@toi tu regardes ?",
-         "subtype": "person", "place": "group", "members": "7", "team": "Interop", "private": True},
+         "subtype": "person", "place": "group", "members": "7", "team": "Interop", "private": True, "unread": True},
         {"kind": "reaction", "type": "reactionInChat", "ts": NOW - 1000, "from": "Marc Petit", "conversation": "",
          "thread": "19:p_q@unq.gbl.spaces", "message": "12", "reaction": "Heart", "place": "chat"},
         {"kind": "weird", "type": "x", "ts": "nope", "thread": "javascript:alert(1)", "message": "1; drop", "reaction": "<img>", "place": "evil",
@@ -60,6 +60,8 @@ def test_bridge_checks_what_the_page_returns():
     assert reaction["reaction"] == "heart" and reaction["emoji"] == "❤️" and reaction["place"] == "chat"
     assert weird["reaction"] == "" and weird["emoji"] == "" and weird["place"] == "" and weird["members"] == 0
     assert weird["private"] is False and weird["app"] == "Work day"
+    # Non lu : seulement quand la page le dit, par un vrai booléen.
+    assert [a["unread"] for a in out["activity"]] == [True, False, False]
     missed, out_call = out["calls"]
     assert missed["missed"] is True and missed["state"] == "missed"
     assert out_call["missed"] is False and out_call["duration_s"] == 600

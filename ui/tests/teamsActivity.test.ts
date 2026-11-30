@@ -1,12 +1,12 @@
 // node --test tests/ : volet « Activité Teams » — actions précises, lieux, réactions regroupées.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { callKind, dayLabel, describeAction, groupReactions, peopleLabel, placeLabel, relativeTime, rowMatches, topPeople, whereOf } from "../src/lib/teamsActivity.ts";
+import { callKind, dayLabel, describeAction, groupReactions, peopleLabel, placeLabel, relativeTime, rowMatches, rowUnread, topPeople, whereOf } from "../src/lib/teamsActivity.ts";
 import type { TeamsActivityItem } from "../src/api.ts";
 
 const item = (o: Partial<TeamsActivityItem>): TeamsActivityItem => ({
   kind: "mention", type: "", subtype: "", at: null, from: "", conversation: "", threadId: null, messageId: null, preview: "",
-  place: "", reaction: "", emoji: "", app: "", team: "", members: 0, privateChannel: false, ...o,
+  place: "", reaction: "", emoji: "", app: "", team: "", members: 0, privateChannel: false, unread: false, ...o,
 });
 
 test("l'action suit le sous-type de Teams : mention perso, de canal, d'équipe, de tag", () => {
@@ -49,6 +49,13 @@ test("les réactions au même message tiennent sur une ligne, les autres gardent
   assert.deepEqual(rows.map((r) => [r.item.from, r.others.map((o) => o.from)]), [
     ["Ana", ["Marc"]], ["Léa", []], ["Zoé", []], ["Sans id", []], ["Sans id 2", []],
   ]);
+});
+
+test("non lu : la ligne ou une réaction regroupée derrière elle ; jamais un appel", () => {
+  assert.ok(rowUnread({ type: "activity", at: null, item: item({ unread: true }), others: [] }));
+  assert.ok(rowUnread({ type: "activity", at: null, item: item({ kind: "reaction" }), others: [item({ kind: "reaction", unread: true })] }));
+  assert.ok(!rowUnread({ type: "activity", at: null, item: item({}), others: [item({})] }));
+  assert.ok(!rowUnread({ type: "call", at: null, item: { direction: "incoming", missed: true, at: null, durationS: 0, with: "Ana", threadId: null, callType: "" } }));
 });
 
 test("personnes : une, deux, plusieurs (distinctes)", () => {

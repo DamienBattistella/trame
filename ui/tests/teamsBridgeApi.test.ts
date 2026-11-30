@@ -695,8 +695,11 @@ test("chatactivity : mentions, réactions et appels lus dans 48:notifications et
           sourceUserImDisplayName: "Marc", sourceThreadId: "javascript:alert(1)", sourceMessageId: "x1",
           activityContext: JSON.stringify({ reactionKey: "Heart", teamName: "<b>Interop</b>" }) } } },
         // Notification d'application (Graph) : pas de conversation, le nom de l'app.
-        { id: "4", properties: { activity: { activityType: "msGraph", activityTimestamp: "2026-11-19T09:00:00Z",
+        { id: "4", properties: { isread: "true", activity: { activityType: "msGraph", activityTimestamp: "2026-11-19T09:00:00Z",
           sourceUserImDisplayName: "Eva", activityContext: { appName: "Workday", reactionKey: "<img>" } } } },
+        // Réaction comme Teams l'envoie : la clé est un nom de champ du contexte.
+        { id: "5", properties: { isread: "True", activity: { activityType: "reactionInChat", activityTimestamp: "2026-11-18T09:00:00Z",
+          sourceUserImDisplayName: "Zoé", activityContext: { ClumpType: "x", activityVersion: 2, location: "y", "yes-tone1": "1" } } } },
         { id: "3", properties: {} }, // sans charge : ignoré
       ] }));
     if (url.includes("48%3Acalllogs"))
@@ -716,8 +719,12 @@ test("chatactivity : mentions, réactions et appels lus dans 48:notifications et
   const r = (await p.run("chatactivity", { limit: 20 })).result;
   assert.equal(r.ok, true);
   assert.deepEqual(asked.filter((u) => u.includes("/conversations/")).sort(), ["/v1/users/ME/conversations/48:calllogs/messages", "/v1/users/ME/conversations/48:notifications/messages"]);
-  assert.deepEqual(JSON.parse(JSON.stringify(r.activity.map((a: any) => a.kind))), ["reaction", "mention", "other"]); // plus récent d’abord
-  const [reaction, mention, app] = r.activity;
+  assert.deepEqual(JSON.parse(JSON.stringify(r.activity.map((a: any) => a.kind))), ["reaction", "mention", "other", "reaction"]); // plus récent d’abord
+  const [reaction, mention, app, keyed] = r.activity;
+  // La clé de réaction lue dans les noms de champs du contexte ; « isread » fait le lu / non lu.
+  assert.equal(keyed.reaction, "yes-tone1");
+  assert.deepEqual(JSON.parse(JSON.stringify(r.activity.map((a: any) => a.unread))), [true, true, false, false]);
+  assert.equal(r.shape.activity_unread, 2);
   // Détails : sous-type, lieu lu dans l'id, membres, réaction et équipe du contexte, application.
   assert.equal(mention.subtype, "person");
   assert.equal(mention.place, "group");

@@ -400,6 +400,12 @@ deux en parallèle et rend :
   **pas encore vérifiés en direct** : leurs noms sont essayés un à un (`reactionKey`,
   `reactionType`, `emotionKey`… ; `teamName`… ; `appName`, `appDisplayName`…) et la forme rend
   `context_keys` (noms des champs du contexte, jamais leurs valeurs) pour les ajuster.
+  Vu en direct depuis (noms de champs seulement) : le contexte d'une réaction n'a pas de champ
+  `reactionKey`, la clé de la réaction EST un nom de champ (`like`, `heart`, `yes-tone1`), tout
+  en minuscules quand les autres sont en casse mixte ; elle est lue ainsi à défaut des noms essayés.
+  **Lu / non lu** : la notification porte la propriété `isread` une fois lue dans Teams ; absente
+  (ou autre que `true`), l'entrée sort `unread`. Lecture seule : Trame ne marque rien comme lu.
+  La forme rend `activity_unread` (un nombre) pour comparer avec le compteur de Teams.
 - **appels** : sens (`callDirection`, ou l'appelant comparé à l'utilisateur), état (`callState` :
   `missed`, `accepted`…), type, début, durée connectée, nom de l'autre participant, id de la
   conversation. Charge : propriété `call-log`.

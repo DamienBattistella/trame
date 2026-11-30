@@ -207,6 +207,8 @@ class UiSettings(BaseModel):
     entourage_view: EntourageView = "list"
     org_depth: OrgDepth = 3
     mail_focus: MailFocus = "focused"
+    # Volet « Activité Teams » : ne montrer que ce que Teams tient pour non lu.
+    activity_unread_only: bool = False
 
 
 class Settings(BaseModel):
@@ -314,6 +316,7 @@ class UiPatch(_Patch):
     entourage_view: Optional[EntourageView] = None
     org_depth: Optional[OrgDepth] = None
     mail_focus: Optional[MailFocus] = None
+    activity_unread_only: Optional[bool] = None
 
 
 class SettingsPatch(_Patch):
@@ -431,6 +434,7 @@ def _ui(u: dict) -> UiSettings:
         entourage_view="org" if u.get("entourage_view") == "org" else "list",
         org_depth=depth if type(depth := u.get("org_depth")) is int and 1 <= depth <= 6 else 3,
         mail_focus=focus if (focus := u.get("mail_focus")) in MAIL_FOCUS else "focused",
+        activity_unread_only=u.get("activity_unread_only") is True,
     )
 
 

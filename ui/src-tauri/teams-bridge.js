@@ -3584,10 +3584,17 @@
         }
         return "";
       };
-      const reaction = String(pick("reactionKey", "reactionType", "emotionKey", "emotionType", "reaction") || "").toLowerCase();
+      const kind = kindOf(type);
+      // Vu en direct : le contexte d'une réaction n'a pas de champ « reactionKey », la clé de
+      // la réaction EST un nom de champ (« like », « heart », « yes-tone1 »), tout en minuscules
+      // quand les autres champs sont en casse mixte (« ClumpType », « activityVersion »).
+      const keyed = kind === "reaction" ? Object.keys(ctx).find((k) => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(k) && k !== "location") : "";
+      const reaction = String(pick("reactionKey", "reactionType", "emotionKey", "emotionType", "reaction") || keyed || "").toLowerCase();
       const members = Number(a.sourceThreadRosterNonBotMemberCount);
       return {
-        kind: kindOf(type),
+        kind,
+        // Teams pose la propriété « isread » sur la notification une fois lue : absente, non lue.
+        unread: String(p.isread == null ? "" : p.isread).toLowerCase() !== "true",
         type: type.slice(0, 60),
         subtype: String(a.activitySubtype || "").slice(0, 60),
         ts,
@@ -3665,6 +3672,7 @@
         errors: { activity: feed.ok ? null : feed.error, calls: !log || log.ok ? null : log.error },
         shape: {
           activity_messages: feed.ok ? feed.messages.length : 0,
+          activity_unread: items.filter((i) => i.unread).length,
           activity_keys: keys(firstA),
           context_keys: feed.ok ? Array.from(new Set(feed.messages.flatMap((m) => keys(obj((obj((m.properties || {}).activity) || {}).activityContext))))).slice(0, 40) : [],
           call_messages: log && log.ok ? log.messages.length : 0,
