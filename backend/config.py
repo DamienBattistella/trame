@@ -40,6 +40,7 @@ def _seed() -> None:
 # identical to one of them was never touched by the user: it follows the new default.
 _FORMER_SHIPPED_SOULS = {
     "6d45f6159cd8b57f973f731855f02946dc623e58f3408b0b21824326a218f1e4",  # written for Damien
+    "ca5c28d123d44c9eeca06cf0c832c5c38a978ed0bad0fe483317306083f4c576",  # proposed « Je reviens vers toi »
 }
 
 

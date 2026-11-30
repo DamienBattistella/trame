@@ -55,6 +55,17 @@ def test_the_prompt_says_what_trame_can_and_cannot_do():
     assert "N'affirme donc jamais avoir regardé" in p
 
 
+def test_the_prompt_forbids_promising_a_follow_up():
+    """Trame n'enverra pas de suite : « je reviens vers toi » serait une promesse qu'il ne tient pas,
+    même quand le SOUL.md de l'utilisateur la propose."""
+    soul = "Quand je ne suis pas sûr : je propose « Je reviens vers toi là-dessus »."
+    p = build_prompt(soul, "", "Ça a commencé quand, la préad ?", "")
+    assert "« je reviens vers toi »" in p
+    assert "Ne prends donc aucun engagement pour plus tard" in p
+    assert "t'en occupes" not in p
+    assert p.index("passe avant la voix") > p.index(soul)
+
+
 def test_auto_reply_to_a_request_to_act_stays_a_draft(make_client):
     client, watcher, driver = make_client()
     from models import IncomingMessage
