@@ -658,6 +658,11 @@ def create_app(
         watcher.set_outlook_capture(body)
         return {"ok": True}
 
+    @app.get("/api/outlook-web/wanted")
+    def outlook_web_wanted():
+        """Une demande d'ouverture ou de fermeture de la fenêtre Outlook web (MCP), prise une fois."""
+        return {"ok": True, "request": watcher.take_outlook_request()}
+
     @app.get("/api/outlook-web/capture")
     def outlook_web_capture_read():
         """Le dernier relevé d'Outlook web, pour le diagnostic de la voie B."""

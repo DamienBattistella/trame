@@ -44,3 +44,16 @@ def test_api_and_mcp_return_the_last_capture(make_client):
     token = _enable(client)
     err, out = _tool(client, token, "diagnose_outlook")
     assert not err and out["endpoints"][0]["path"] == "/owa/service.svc"
+
+
+def test_mcp_asks_the_ui_to_open_then_close_outlook_web_once(make_client):
+    from tests.test_mcp import _enable, _tool
+    client, _w, _d = make_client()
+    assert client.get("/api/outlook-web/wanted").json()["request"] is None
+    token = _enable(client)
+    err, out = _tool(client, token, "open_outlook_web")
+    assert not err and out["requested"] == "open"
+    assert client.get("/api/outlook-web/wanted").json()["request"] == {"open": True, "visible": False}
+    assert client.get("/api/outlook-web/wanted").json()["request"] is None
+    _tool(client, token, "close_outlook_web")
+    assert client.get("/api/outlook-web/wanted").json()["request"] == {"open": False, "visible": False}
