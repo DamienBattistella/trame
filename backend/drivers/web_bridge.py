@@ -646,6 +646,7 @@ class WebBridgeDriver(TeamsDriver):
         return {"pinned": list(dict.fromkeys(pinned))[:200], "recent_reactions": list(dict.fromkeys(recent))[:48]}
 
     ACTIVITY_KINDS = {"mention", "reply", "reaction", "other"}
+    ACTIVITY_PLACES = {"channel", "meeting", "chat", "group", "app"}
 
     def activity_api(self, limit: int = 50, calls: bool = True) -> dict:
         """Flux d'activité de Teams (mentions, réponses, réactions) et derniers appels, lus DANS
@@ -665,16 +666,29 @@ class WebBridgeDriver(TeamsDriver):
             s = str(v or "")
             return s if CHAT_ID.fullmatch(s) else None
 
+        def members(v: Any) -> int:
+            try:
+                return max(0, min(100000, int(v or 0)))
+            except (TypeError, ValueError):
+                return 0
+
         activity = []
         for a in res.get("activity") or []:
             if not isinstance(a, dict):
                 continue
             kind = str(a.get("kind") or "other")
+            reaction = str(a.get("reaction") or "").lower()
+            reaction = reaction if REACTION_KEY.fullmatch(reaction) else ""
             activity.append({"kind": kind if kind in self.ACTIVITY_KINDS else "other", "type": _one_line(a.get("type"), 60),
                              "at": iso(a.get("ts")), "from": _one_line(a.get("from"), 200),
                              "conversation": _one_line(a.get("conversation"), 200), "teams_id": tid(a.get("thread")),
                              "message_id": str(a["message"]) if re.fullmatch(r"\d{1,20}", str(a.get("message") or "")) else None,
-                             "preview": _one_line(a.get("preview"), 400)})
+                             "preview": _one_line(a.get("preview"), 400),
+                             "subtype": _one_line(a.get("subtype"), 60),
+                             "place": a.get("place") if a.get("place") in self.ACTIVITY_PLACES else "",
+                             "reaction": reaction, "emoji": reaction_emoji(reaction) if reaction else "",
+                             "app": _one_line(a.get("app"), 80), "team": _one_line(a.get("team"), 200),
+                             "members": members(a.get("members")), "private": a.get("private") is True})
         call_list = []
         for c in res.get("calls") or []:
             if not isinstance(c, dict):
@@ -692,7 +706,7 @@ class WebBridgeDriver(TeamsDriver):
         shape = res.get("shape") if isinstance(res.get("shape"), dict) else {}
         return {"activity": activity, "calls": call_list,
                 "errors": {k: (_one_line(v, 200) if v else None) for k, v in errors.items() if k in ("activity", "calls")},
-                "shape": {k: v for k, v in shape.items() if k in ("activity_messages", "activity_keys", "call_messages", "call_keys", "property_names")}}
+                "shape": {k: v for k, v in shape.items() if k in ("activity_messages", "activity_keys", "context_keys", "call_messages", "call_keys", "property_names")}}
 
     def search_messages_api(self, query: str, limit: int = 25, chats: int = 40) -> list[dict]:
         """Recherche faite DANS la page sur le service de chat : les derniers messages des

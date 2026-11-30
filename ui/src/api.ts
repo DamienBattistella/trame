@@ -853,19 +853,54 @@ const prefsOf = (s: Settings): BriefPrefs => ({ ...s.brief, github: s.github.ena
 
 // « API Teams web » : voie suivie par action (appel API depuis la page / DOM) et santé de la
 /** Une entrée du flux « Activité » de Teams. */
+export type TeamsActivityPlace = "channel" | "meeting" | "chat" | "group" | "app" | "";
 export type TeamsActivityItem = {
   kind: "mention" | "reply" | "reaction" | "other";
   type: string;
+  /** Sous-type Teams : pour une mention, « person », « team », « channel », « tag »… */
+  subtype: string;
   at: string | null;
   from: string;
   conversation: string;
   threadId: string | null;
+  messageId: string | null;
   preview: string;
+  /** Où ça s'est passé, lu dans l'id de la conversation (canal, réunion, groupe…). */
+  place: TeamsActivityPlace;
+  /** Clé de la réaction (« like ») et son emoji quand le moteur le connaît. */
+  reaction: string;
+  emoji: string;
+  /** Application qui notifie (Workday, Planner…), équipe d'un canal, membres, canal privé. */
+  app: string;
+  team: string;
+  members: number;
+  privateChannel: boolean;
 };
+/** Activité de démonstration : de quoi voir le volet sans Teams (mêmes formes que le moteur). */
+export function demoTeamsActivity(now = Date.now()): { activity: TeamsActivityItem[]; calls: TeamsCall[] } {
+  const at = (min: number) => new Date(now - min * 60_000).toISOString();
+  const base = { subtype: "", conversation: "", threadId: null, messageId: null, place: "" as TeamsActivityPlace, reaction: "", emoji: "", app: "", team: "", members: 0, privateChannel: false };
+  const activity: TeamsActivityItem[] = [
+    { ...base, kind: "reaction", type: "reactionInChat", at: at(4), from: "Hugo Lambert", conversation: "Hugo Lambert", place: "chat", reaction: "like", emoji: "👍", threadId: "19:bb22@thread.v2", messageId: "11", preview: "Demande-lui directement, il saura faire" },
+    { ...base, kind: "reaction", type: "reactionInChat", at: at(6), from: "Sofia Marino", conversation: "Developers", team: "Plateforme", place: "channel", reaction: "heart", emoji: "❤️", messageId: "12", preview: "Déploiement en cours" },
+    { ...base, kind: "reaction", type: "reactionInChat", at: at(9), from: "Lucas Bernard", conversation: "Developers", team: "Plateforme", place: "channel", reaction: "fire", emoji: "🔥", messageId: "12", preview: "Déploiement en cours" },
+    { ...base, kind: "mention", type: "mention", subtype: "channel", at: at(21), from: "Sofia Marino", conversation: "Developers", team: "Plateforme", place: "channel", messageId: "13", preview: "Tout le monde : on gèle les merges le temps du déploiement." },
+    { ...base, kind: "mention", type: "mention", subtype: "person", at: at(87), from: "Anna Keller", conversation: "Point migration hebdo", place: "meeting", threadId: "19:meeting_ff66@thread.v2", messageId: "14", preview: "Tu peux ajouter un peu de détail au ticket ? Il nous faut le mapping d'abord." },
+    { ...base, kind: "reply", type: "reply", at: at(150), from: "Paul Girard", conversation: "Support", team: "Produit", place: "channel", privateChannel: true, messageId: "15", preview: "Rappel : pensez à saisir vos temps avant ce soir." },
+    { ...base, kind: "mention", type: "mention", subtype: "tag", at: at(200), from: "Nora Haddad", conversation: "Assistants IA (licences)", place: "group", members: 14, threadId: "19:cc33@thread.v2", messageId: "16", preview: "Bonjour à tous, comme convenu voici le point sur les licences…" },
+    { ...base, kind: "other", type: "msGraph", at: at(240), from: "Service RH", place: "app", app: "Workday", preview: "L'application mobile est disponible : téléchargez-la depuis votre store." },
+    { ...base, kind: "mention", type: "mention", subtype: "person", at: at(60 * 26), from: "Lucas Bernard", conversation: "Équipe Interop", place: "group", members: 5, threadId: "19:dd44@thread.v2", messageId: "17", preview: "J'ai une PR bloquée par une question RGPD, tu peux regarder ?" },
+  ];
+  const calls: TeamsCall[] = [
+    { direction: "incoming", missed: true, at: at(33), durationS: 0, with: "Chiara Rossi", threadId: null, callType: "twoParty" },
+    { direction: "outgoing", missed: false, at: at(60 * 5), durationS: 742, with: "Lucas Bernard", threadId: null, callType: "twoParty" },
+  ];
+  return { activity, calls };
+}
 /** Un message enregistré dans Teams. */
 export type SavedMessage = { sender: string; text: string; at: string | null; conversation: string; threadId: string | null };
 /** Un appel de l'historique Teams. */
-export type TeamsCall = { direction: "incoming" | "outgoing"; missed: boolean; at: string | null; durationS: number; with: string; threadId: string | null };
+export type TeamsCall = { direction: "incoming" | "outgoing"; missed: boolean; at: string | null; durationS: number; with: string; threadId: string | null; callType: string };
 // signature des appels API (le jeton reste dans la page, docs/teams-web-api.md).
 /** tried : la voie a servi depuis le démarrage (false : câblée sur l'API mais rien de prouvé encore). */
 export type ApiRoute = { via: "api" | "page"; reason: string | null; at: string; tried?: boolean };
@@ -1567,7 +1602,7 @@ export function useTrame() {
   const teamsActivity = async (): Promise<Result<{ supported: boolean; activity: TeamsActivityItem[]; calls: TeamsCall[] }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
-      return { ok: true, supported: false, activity: [], calls: [] };
+      return { ok: true, supported: true, ...demoTeamsActivity() };
     }
     const res = await request<{ supported: boolean; activity: any[]; calls: any[] }>("GET", "/api/teams/activity?limit=100");
     if (!res.ok) return res;
@@ -1578,7 +1613,16 @@ export function useTrame() {
       from: String(a.from ?? ""),
       conversation: String(a.conversation ?? ""),
       threadId: a.thread_id ?? null,
+      messageId: a.message_id ? String(a.message_id) : null,
       preview: String(a.preview ?? ""),
+      subtype: String(a.subtype ?? ""),
+      place: ["channel", "meeting", "chat", "group", "app"].includes(a.place) ? a.place : "",
+      reaction: String(a.reaction ?? ""),
+      emoji: String(a.emoji ?? ""),
+      app: String(a.app ?? ""),
+      team: String(a.team ?? ""),
+      members: Number(a.members) || 0,
+      privateChannel: a.private === true,
     }));
     const calls: TeamsCall[] = (res.calls ?? []).map((c) => ({
       direction: c.direction === "outgoing" ? "outgoing" : "incoming",
@@ -1587,6 +1631,7 @@ export function useTrame() {
       durationS: Number(c.duration_s) || 0,
       with: String(c.with ?? ""),
       threadId: c.thread_id ?? null,
+      callType: String(c.type ?? ""),
     }));
     return { ok: true, supported: Boolean(res.supported), activity, calls };
   };

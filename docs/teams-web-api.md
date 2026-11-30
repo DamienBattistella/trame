@@ -391,6 +391,15 @@ deux en parallèle et rend :
   (`activityType`), date, auteur (`sourceUserImDisplayName`), conversation (`sourceThreadTopic`),
   id de conversation (`sourceThreadId`, vérifié) et de message, aperçu sans balises
   (`messagePreview`). La charge est la propriété `activity`, objet ou JSON en texte.
+  En plus : sous-type (`activitySubtype` : mention de personne, d'équipe, de canal, de tag),
+  lieu déduit de l'id (`channel` pour `@thread.tacv2`, `meeting` pour `19:meeting_`, `chat` pour
+  `@unq.gbl.spaces`, `group` pour `@thread.v2`, `app` pour une notification sans conversation
+  d'un type Graph / bot), membres (`sourceThreadRosterNonBotMemberCount`), canal privé
+  (`sourceThreadIsPrivateChannel`), et dans `activityContext` (objet ou JSON en texte) la clé de
+  réaction, le nom de l'équipe et celui de l'application qui notifie. Ces trois champs ne sont
+  **pas encore vérifiés en direct** : leurs noms sont essayés un à un (`reactionKey`,
+  `reactionType`, `emotionKey`… ; `teamName`… ; `appName`, `appDisplayName`…) et la forme rend
+  `context_keys` (noms des champs du contexte, jamais leurs valeurs) pour les ajuster.
 - **appels** : sens (`callDirection`, ou l'appelant comparé à l'utilisateur), état (`callState` :
   `missed`, `accepted`…), type, début, durée connectée, nom de l'autre participant, id de la
   conversation. Charge : propriété `call-log`.
