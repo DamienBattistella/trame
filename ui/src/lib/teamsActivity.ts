@@ -179,3 +179,12 @@ export function topPeople(items: TeamsActivityItem[], n = 3): Array<{ name: stri
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
     .slice(0, n);
 }
+
+/** Lecture ratée d'une seule des deux sources (flux d'activité, appels) : une ligne par source illisible. */
+export function sourceWarnings(errors: { activity?: string | null; calls?: string | null } | null | undefined): string[] {
+  const out: string[] = [];
+  const line = (what: string, why: string) => `${what} : ${why.trim().replace(/[.\s]+$/, "")}.`;
+  if (errors?.activity) out.push(line("Flux d'activité illisible", errors.activity));
+  if (errors?.calls) out.push(line("Appels illisibles", errors.calls));
+  return out;
+}

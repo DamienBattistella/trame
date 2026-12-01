@@ -50,6 +50,19 @@ def label_date(label: Optional[str], today: date) -> Optional[date]:
     return found if found <= today else found.replace(year=today.year - 1)
 
 
+def newer_in_list(old_label: Optional[str], archived_on: Optional[date], new_label: Optional[str], today: date) -> bool:
+    """La liste Teams montre une activité plus récente qu'à l'archivage. Les libellés sont
+    relatifs au jour où on les lit (« 14:32 », puis « Hier », puis « 25/11 ») : on compare
+    donc les jours, pas les textes. Le même jour, seule une autre heure compte.
+    Libellé ou date d'archivage illisible : on retombe sur la comparaison des textes."""
+    was, now = (old_label or "").strip(), (new_label or "").strip()
+    old = label_date(was, archived_on) if archived_on else None
+    new = label_date(now, today)
+    if old is None or new is None:
+        return was != now
+    return new > old or (new == old and bool(_TIME.match(now)) and now != was)
+
+
 def last_activity(label: Optional[str], seen: Optional[datetime], now: datetime) -> Optional[date]:
     """Le plus récent de ce que Teams affiche et de ce que Trame a vu passer."""
     days = [d for d in (label_date(label, now.date()), seen.date() if seen else None) if d is not None]

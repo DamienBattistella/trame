@@ -358,6 +358,7 @@ class Archived(BaseModel):
     auto: bool = False  # archivée par l'archivage automatique (sinon à la main)
     label: Optional[str] = None  # heure de la liste Teams au moment de l'archivage
     hidden: bool = False  # aussi masquée dans Teams (service de chat de Teams)
+    unread: bool = False  # non lue au moment de l'archivage : ce non-lu-là ne la réveille pas
 
 
 class UndoableSend(BaseModel):

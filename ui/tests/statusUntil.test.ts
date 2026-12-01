@@ -24,6 +24,7 @@ test("valeur envoyée au moteur, ou rien si impossible", () => {
   assert.equal(untilValue("2026-11-26", "18:15", NOW), null); // pas une demi-heure
   assert.equal(untilValue("2026-11-31", "10:00", NOW), null); // jour inexistant
   assert.equal(untilValue(dayBounds(NOW).max, "09:00", NOW), "2026-12-26T09:00");
+  assert.equal(untilValue(dayBounds(NOW).max, "23:30", NOW), "2026-12-26T23:30"); // le dernier jour en entier, comme le moteur
   assert.equal(untilValue("2026-12-27", "09:00", NOW), null); // au-delà de 30 jours
 });
 

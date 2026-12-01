@@ -470,9 +470,19 @@ class Watcher:
         try:
             mine = self.driver.my_status().get("presence")
         except Exception:
-            mine = None
+            # Lecture ratée : on garde le dernier statut connu. Une lecture ratée ne met
+            # jamais fin à « En présentation » (rien n'est tapé tant que Teams n'a pas dit autre chose).
+            return
+        self._set_my_presence(mine)
+
+    def _set_my_presence(self, mine: Optional[str]) -> None:
+        """Le statut que Teams vient de montrer, avec le passage en présentation et sa fin.
+        Un statut illisible (None) pendant une présentation la laisse en cours : Trame reste
+        retenu jusqu'à ce que Teams affiche un statut reconnu. À appeler hors des verrous."""
         with self._lock:
             was = self.state.my_presence
+            if mine is None and was == "presenting":
+                return
             self.state.my_presence = mine
             # Kept current for the UI: notifications hide message text while presenting.
             # Only from the status just read: the driver is not asked again here.
@@ -497,8 +507,7 @@ class Watcher:
                 got = self.driver.my_status(with_message=True)
             except Exception as e:
                 raise ActionError(502, f"Statut Teams illisible : {e}")
-        with self._lock:
-            self.state.my_presence = got.get("presence")
+        self._set_my_presence(got.get("presence"))
         out = {"presence": got.get("presence"), "message": got.get("message") or ""}
         if got.get("message_expiry"):  # connue seulement par le service de présence
             out["message_expiry"] = got["message_expiry"]
@@ -534,8 +543,7 @@ class Watcher:
             except Exception as e:
                 self.log("warn", f"Statut « {wanted} » non appliqué : {e}")
                 raise ActionError(502, f"Statut non changé : {e}")
-        with self._lock:
-            self.state.my_presence = shown
+        self._set_my_presence(shown)
         if choice != "reset" and shown != choice:
             seen = presencemod.LABELS.get(shown or "", "aucun statut lisible")
             self.log("warn", f"Statut « {wanted} » demandé, Teams affiche « {seen} »")
@@ -3100,7 +3108,8 @@ class Watcher:
         hidden = self._hide_in_teams(entity.thread_id, True) if hide else False
         with self._lock:
             self.state.archived = {**self.state.archived, entity.thread_id: Archived(
-                at=datetime.now().isoformat(timespec="seconds"), auto=auto, label=entity.last_activity, hidden=hidden)}
+                at=datetime.now().isoformat(timespec="seconds"), auto=auto, label=entity.last_activity, hidden=hidden,
+                unread=bool(entity.unread))}
         self._persist_archived()
         how = "sans activité depuis longtemps" if auto else "à la main"
         self.log("info", f"Conversation archivée ({how}) : {entity.display_name}" + (" · masquée dans Teams" if hidden else ""))
@@ -3118,14 +3127,29 @@ class Watcher:
         self.log("info", f"Conversation désarchivée{f' ({why})' if why else ''} : {name}")
 
     def _wake_from_list(self, entities: list[WatchEntity]) -> None:
-        """Une conversation archivée dont la liste Teams montre une activité nouvelle (non lue,
-        ou une autre heure qu'à l'archivage) revient d'elle-même."""
+        """Une conversation archivée dont la liste Teams montre une activité nouvelle (un non-lu
+        apparu depuis l'archivage, ou une activité plus récente qu'à l'archivage) revient
+        d'elle-même. Le libellé qui vieillit seul (« 14:32 » puis « Hier ») ne la réveille pas."""
+        today = date.today()
         for e in entities:
             info = self.state.archived.get(e.thread_id)
             if info is None:
                 continue
-            if e.unread or (e.last_activity and info.label and e.last_activity != info.label):
+            try:
+                archived_on: Optional[date] = datetime.fromisoformat(info.at).date()
+            except (TypeError, ValueError):
+                archived_on = None
+            newer = bool(e.last_activity and info.label) and archiving.newer_in_list(
+                info.label, archived_on, e.last_activity, today)
+            if (e.unread and not info.unread) or newer:
                 self._unarchive(e.thread_id, "nouveau message")
+            elif info.unread and not e.unread:
+                # Lue depuis l'archivage : le prochain non-lu sera bien un nouveau message.
+                with self._lock:
+                    if e.thread_id in self.state.archived:
+                        self.state.archived = {**self.state.archived,
+                                               e.thread_id: info.model_copy(update={"unread": False})}
+                self._persist_archived()
 
     def auto_archive(self, now: Optional[datetime] = None) -> list[str]:
         """Archive les conversations sans activité depuis le nombre de jours choisi.

@@ -1703,12 +1703,14 @@ export function useTrame() {
     return { ok: true, supported: Boolean(res.supported), saved };
   };
   /** Flux « Activité » de Teams (mentions, réponses, réactions) et derniers appels. */
-  const teamsActivity = async (): Promise<Result<{ supported: boolean; activity: TeamsActivityItem[]; calls: TeamsCall[] }>> => {
+  const teamsActivity = async (): Promise<
+    Result<{ supported: boolean; activity: TeamsActivityItem[]; calls: TeamsCall[]; errors: { activity: string | null; calls: string | null } }>
+  > => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
-      return { ok: true, supported: true, ...demoTeamsActivity() };
+      return { ok: true, supported: true, ...demoTeamsActivity(), errors: { activity: null, calls: null } };
     }
-    const res = await request<{ supported: boolean; activity: any[]; calls: any[] }>("GET", "/api/teams/activity?limit=100");
+    const res = await request<{ supported: boolean; activity: any[]; calls: any[]; errors?: any }>("GET", "/api/teams/activity?limit=100");
     if (!res.ok) return res;
     const activity: TeamsActivityItem[] = (res.activity ?? []).map((a) => ({
       kind: ["mention", "reply", "reaction"].includes(a.kind) ? a.kind : "other",
@@ -1738,7 +1740,12 @@ export function useTrame() {
       threadId: c.thread_id ?? null,
       callType: String(c.type ?? ""),
     }));
-    return { ok: true, supported: Boolean(res.supported), activity, calls };
+    // Une des deux lectures peut avoir échoué seule : le volet le dit au lieu de montrer une liste vide.
+    const errors = {
+      activity: res.errors?.activity ? String(res.errors.activity) : null,
+      calls: res.errors?.calls ? String(res.errors.calls) : null,
+    };
+    return { ok: true, supported: Boolean(res.supported), activity, calls, errors };
   };
   /** « Anciennes conversations » : celles que Teams connaît et que la liste ne montre pas. */
   const olderConversations = async (
