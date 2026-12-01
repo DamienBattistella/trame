@@ -373,6 +373,22 @@ def test_a_message_the_service_returns_during_the_grace_is_not_signalled_again_w
     assert "name:Ana Martin" not in d._chat.mapped and d._chat.held == {}
 
 
+def test_an_image_the_service_returns_during_the_grace_is_not_signalled_again_when_the_link_drops():
+    now = _now_ms()
+    page = FakePage([row(DM, "dm", "Ana Martin", now - 600000, text="Salut")])
+    d = WebApiDriver(page)
+    tick(d)
+    # Même scénario avec une image seule : l'aperçu de la page ne dit pas « (image) ».
+    other = "19:cccccccc-0000-0000-0000-000000000003_bbbbbbbb-0000-0000-0000-000000000002@unq.gbl.spaces"
+    page.labels["name:Ana Martin"] = "Chat Ana Martin Away Last message Image 10:05"
+    new = row(DM, "dm", "Ana Martin", now, text="")
+    new["last"]["images"] = 1
+    page.rows = [new, row(other, "dm", "Ana Martin", now - 86400000, text="Vieux")]
+    first, second = tick(d), tick(d)
+    assert [(m.text, m.id) for m in first] == [("(image)", str(now))] and second == []
+    assert d._chat.held == {}
+
+
 def test_a_conversation_added_from_the_service_does_not_bypass_the_proof_once_the_page_shows_it():
     now = _now_ms()
     page = FakePage([row(DM, "dm", "Ana Martin", now - 600000, text="Salut")])

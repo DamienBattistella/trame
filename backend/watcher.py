@@ -3987,7 +3987,8 @@ class Watcher:
             self._md_paths[repo.lower()] = cached
         return ghpublish.convention_path(path, cached[1])
 
-    def github_publish(self, report_id: str, repo: str, path: Optional[str], draft: Optional[bool], gh_status=None) -> dict:
+    def github_publish(self, report_id: str, repo: str, path: Optional[str], draft: Optional[bool], gh_status=None,
+                       reviewed_by_user: bool = True) -> dict:
         s = self._report(report_id)
         w, _raw = self._write_cfg()
         blocked = self._publish_blocked(w, gh_status, bool(s.report))
@@ -4002,7 +4003,9 @@ class Watcher:
         target = (path or "").strip() or ghpublish.report_path(w.path_template, self._date_of(s), s.title)
         use_draft = w.draft if draft is None else bool(draft)
         # Compte-rendu automatique publié sans personne dans la boucle : ne pas dire qu'il a été relu.
-        reviewed = ("sans relecture humaine" if getattr(s, "autonomous", False) else "relu par l'utilisateur")
+        # Dit par qui publie (l'auto-rapporteur passe False), pas par `autonomous`, qu'un clic sur
+        # « Compte-rendu » bascule pendant que l'auto-rapporteur publie encore.
+        reviewed = "relu par l'utilisateur" if reviewed_by_user else "sans relecture humaine"
         body = (f"Compte-rendu de la réunion « {s.title} », préparé par Trame avec le skill "
                 f"`{s.skill.name}`, {reviewed}.\n\n"
                 f"- Transcription : `{s.vtt_path.name}` ({s.cues} prises de parole)\n"
@@ -4540,7 +4543,9 @@ class Watcher:
                     w.watch or w.thread_id in self._started or w.thread_id in self.state.favorites
                     or w.thread_id in self.state.archived):
                 out.append(w)
-        self._wake_from_list(out)
+        # Seules les entrées vues dans cette lecture disent l'état réel : une entrée reprise de
+        # la sauvegarde n'a pas de non-lu (non enregistré) et ne doit rien effacer.
+        self._wake_from_list([e for e in out if e.thread_id in found])
         return out
 
     def health(self) -> dict:

@@ -737,9 +737,9 @@ class WebApiDriver:
                 continue
             # Déjà signalé par l'aperçu de la page (service indisponible ou relié un tour plus tard) :
             # le même message, son début tronqué. Jamais deux fois.
-            kept = st.held.get(tid)
-            if kept is not None and _norm(kept.text) and _norm(text).startswith(_norm(kept.text)[:40]):
-                del st.held[tid]  # le service rend ce message pendant la grâce : lui seul le signale
+            # Le service rend ce message pendant la grâce : lui seul le signale, quel que soit le
+            # texte de l'aperçu (une image ou un fichier n'y est pas écrit comme « (image) »).
+            st.held.pop(tid, None)
             seen = st.previewed.pop(tid, None)
             if seen and now - seen[1] < 600 and seen[0] and _norm(text).startswith(seen[0][:40]):
                 continue

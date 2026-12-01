@@ -235,6 +235,7 @@ def test_send_with_an_unknown_session_is_refused(make_client):
                                          "arguments": {"thread_id": target.thread_id, "text": "Coucou"}}},
               sid=sid, stream=True).json()["result"]
     assert r["isError"] is True and "Rien n'a été envoyé" in r["content"][0]["text"]
+    assert "Session MCP inconnue" in r["content"][0]["text"]
     assert driver.typed == []
     assert _rpc(client, token, "ping", sid=sid)["result"] == {}
     _tool(client, token, "get_status", {}, sid=sid)
@@ -348,6 +349,12 @@ def test_malformed_input_never_answers_500(make_client):
     assert client.delete("/mcp", headers={"Authorization": b"Bearer \xc3\xa9"}).status_code == 401
     r = _post(client, token, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": [1]})
     assert r.status_code == 200 and r.json()["error"]["code"] == -32602
+    # Même chose par la voie en flux (Accept: text/event-stream), celle des vrais clients MCP.
+    r = _post(client, token, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": [1]}, stream=True)
+    assert r.status_code == 200 and r.json()["error"]["code"] == -32602
+    r = _post(client, token, {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                              "params": {"_meta": "x", "name": "get_status", "arguments": {}}}, stream=True)
+    assert r.status_code == 200
     first = watcher.state.watchlist[0]
     for params in ({"name": "read_conversation", "arguments": "x"}, {"name": ["read_conversation"], "arguments": {}}):
         r = _post(client, token, {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": params})

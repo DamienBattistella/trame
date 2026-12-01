@@ -3,6 +3,7 @@ posé (voie A de docs/outlook-mails.md) ; le moteur nettoie, l'API rend la liste
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from drivers.mock import MockTeamsDriver
 from drivers.web_api import WebApiDriver
@@ -180,6 +181,23 @@ def test_api_mail_send_not_proven_is_409_uncertain_and_logged(make_client):
     assert any(l.level == "warn" and "non prouvé" in l.text for l in w.state.logs)
     assert r.json()["error"].startswith("Envoi non confirmé") and "non envoyé" not in r.json()["error"]
     assert not any("non envoyé" in l.text for l in w.state.logs)
+
+
+def test_send_not_proven_by_the_page_says_not_confirmed_once(make_client):
+    # Le texte exact de la page (teams-bridge.js) quand Graph ne répond pas et que le brouillon
+    # a disparu : le moteur le préfixe par « Envoi non confirmé », sans bégayer.
+    page_text = "pas de réponse nette de Graph et le brouillon n'en est plus un : vérifie Éléments envoyés avant de renvoyer"
+    bridge = Path(__file__).resolve().parents[2] / "ui" / "src-tauri" / "teams-bridge.js"
+    assert f'error: "{page_text}"' in bridge.read_text(encoding="utf-8")
+    err = WebBridgeDriver.ApiError(page_text)
+    err.reason, err.draft_left = "uncertain", False
+    client, w, _d = make_client(driver=full_driver([raw()], gesture=err))
+    r = client.post("/api/mail/gesture", json={"action": "send", "message_id": MID, "conversation_id": CONV, "text": "Ok",
+                                               "expect": ["ana@ex.fr"]})
+    assert r.status_code == 409 and r.json()["code"] == "uncertain"
+    assert r.json()["error"].lower().count("non confirmé") == 1
+    warns = [l.text for l in w.state.logs if l.level == "warn" and page_text in l.text]
+    assert warns and all(t.lower().count("non confirmé") == 1 for t in warns)
 
 
 def test_api_mail_draft_not_reread_is_unconfirmed_never_not_dropped(make_client):

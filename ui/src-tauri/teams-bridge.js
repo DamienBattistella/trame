@@ -4335,7 +4335,7 @@
       // Une seule relecture : encore un brouillon, il n'est pas parti ; sinon on ne sait pas.
       const still = await mailGet(`${draft}?$select=id,isDraft`);
       if (still && still.ok && still.json && still.json.isDraft === true) return { ...mailFailure(sent, "mail non envoyé"), ...left };
-      return { ok: false, reason: "uncertain", error: "envoi non confirmé : vérifie Éléments envoyés avant de renvoyer", ...recipients };
+      return { ok: false, reason: "uncertain", error: "pas de réponse nette de Graph et le brouillon n'en est plus un : vérifie Éléments envoyés avant de renvoyer", ...recipients };
     }
     return { ok: false, reason: "uncertain", error: "envoyé, mais pas encore vu dans Éléments envoyés : vérifie avant de renvoyer", ...recipients };
   };
@@ -4397,7 +4397,9 @@
     // `signable`, pas seulement « un jeton connu » : un jeton expiré ou déjà refusé partirait
     // quand même, et son 401 passerait pour un droit absent.
     if (!apiCapture.signable(`${G}/me/onlineMeetings`))
-      return { ok: false, reason: "error", error: "Teams n'a pas encore appelé Graph dans cette session : réessaie dans un instant" };
+      return { ok: false, reason: "error", error: apiCapture.credsFor(`${G}/me/onlineMeetings`)
+        ? "le jeton Graph de Teams a expiré : réessaie dans un instant"
+        : "Teams n'a pas encore appelé Graph dans cette session : réessaie dans un instant" };
     const get = (url, json = true) => ops.webfetch({ url, method: "GET", sign: true, json, cookies: false });
     const refused = (r, what) => {
       const st = (r && r.status) || 0;

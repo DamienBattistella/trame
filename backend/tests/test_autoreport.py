@@ -110,8 +110,8 @@ class FakeWatcher:
     def github_publish_plan(self, report_id, status):
         return self.plan
 
-    def github_publish(self, report_id, repo, path, draft, status):
-        self.published.append({"repo": repo, "path": path, "draft": draft})
+    def github_publish(self, report_id, repo, path, draft, status, reviewed_by_user=True):
+        self.published.append({"repo": repo, "path": path, "draft": draft, "reviewed_by_user": reviewed_by_user})
         return {"published": {"repo": repo, "url": f"https://github.com/{repo}/pull/7"}}
 
     def log(self, level, text):
@@ -130,7 +130,7 @@ def test_happy_path_fetches_writes_saves_and_opens_a_draft_pr(tmp_path):
     assert w.saved_transcripts == [("t1", "1")]
     assert w.reports.started[0]["autonomous"] is True and w.reports.started[0]["meeting_id"] == "t1#1"
     assert w.reports.saved == ["cr1"]
-    assert w.published == [{"repo": "acme/interop", "path": "docs/cr/x.md", "draft": True}]
+    assert w.published == [{"repo": "acme/interop", "path": "docs/cr/x.md", "draft": True, "reviewed_by_user": False}]
     # Traitée une seule fois, état gardé sur le poste.
     assert json.loads((tmp_path / ar.STATE_FILE).read_text(encoding="utf-8"))["meetings"]["t1#1"]["status"] == "published"
 

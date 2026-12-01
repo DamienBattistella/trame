@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import archiving
 import config as cfgmod
 from models import IncomingMessage, Surface
+from drivers.mock import MockTeamsDriver
 from test_mcp import _call, _enable
 
 SOFIA, LUCAS, INTEROP, PROD, CHIARA, MEETING = (
@@ -172,15 +173,39 @@ def test_archived_while_unread_stays_archived_until_something_new(make_client, f
 
 
 def test_archives_saved_before_keep_loading(make_client, fresh_home):
+    d = date.today() - timedelta(days=3)
     cfg = cfgmod.load()
-    cfg["archived"] = {CHIARA: {"at": "2026-11-20T10:00:00", "auto": True, "label": "20/11", "hidden": False},
+    cfg["archived"] = {CHIARA: {"at": d.isoformat() + "T10:00:00", "auto": True, "label": d.strftime("%d/%m"),
+                                "hidden": False},
                        PROD: "pas une date"}
     cfgmod.save(cfg)
     _client, watcher, driver = make_client()
     assert set(watcher.state.archived) == {CHIARA, PROD} and watcher.state.archived[CHIARA].unread is False
-    _show(driver, CHIARA, "20/11")
+    _show(driver, CHIARA, d.strftime("%d/%m"))
     watcher.refresh_conversations()
     assert set(watcher.state.archived) == {CHIARA, PROD}
+
+
+def test_an_unread_archive_missing_from_the_first_read_after_a_restart_stays_archived(make_client, fresh_home):
+    label = (date.today() - timedelta(days=3)).strftime("%d/%m")
+    client, watcher, driver = make_client()
+    _show(driver, CHIARA, label, unread=True)
+    watcher.refresh_conversations()
+    client.post(f"/api/archive/{CHIARA}", json={"archived": True})
+    assert watcher.state.archived[CHIARA].unread is True
+    # Au redémarrage, la première lecture (courte) ne montre pas la conversation, encore non lue.
+    driver2 = MockTeamsDriver(interval=9999)
+    chiara = next(c for c in driver2._convs if c.thread_id == CHIARA)
+    chiara.last_activity, chiara.unread = label, True
+    driver2._convs = [c for c in driver2._convs if c is not chiara]
+    _c2, watcher2, _d2 = make_client(driver2)
+    watcher2.refresh_conversations()
+    assert watcher2.state.archived[CHIARA].unread is True and _saved(fresh_home)[CHIARA]["unread"] is True
+    # La lecture complète la montre, toujours non lue depuis l'archivage : rien de nouveau.
+    driver2._convs.append(chiara)
+    watcher2.refresh_conversations()
+    assert CHIARA in watcher2.state.archived and watcher2.state.archived[CHIARA].unread is True
+    assert not any("désarchivée" in log.text for log in watcher2.state.logs)
 
 
 # --- automatique ---

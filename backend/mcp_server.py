@@ -798,7 +798,8 @@ def make_router(watcher: Watcher) -> APIRouter:
                           "Utilise propose_reply : il enverra lui-même.")
         if name in SEND_TOOLS and ctx().session.get("stale"):
             # On ne sait plus si ce client peut demander confirmation : pas d'envoi sans elle.
-            return _error("Session MCP expirée (Trame a redémarré) : reconnecte l'assistant à Trame, puis recommence. "
+            return _error("Session MCP inconnue (Trame a redémarré ou la session a expiré) : reconnecte l'assistant "
+                          "à Trame, puis recommence. "
                           "Rien n'a été envoyé.")
         c = ctx()
         title = next(t["title"] for t in TOOLS if t["name"] == name)
@@ -1025,8 +1026,11 @@ def make_router(watcher: Watcher) -> APIRouter:
     def wants_stream(request: Request, msg: dict, session: dict) -> bool:
         if "text/event-stream" not in request.headers.get("accept", "") or msg.get("method") != "tools/call":
             return False
-        params = msg.get("params") or {}
-        token = (params.get("_meta") or {}).get("progressToken")
+        params = msg.get("params")
+        if not isinstance(params, dict):
+            return False  # rpc répond -32602
+        meta = params.get("_meta")
+        token = meta.get("progressToken") if isinstance(meta, dict) else None
         sends = params.get("name") in SEND_TOOLS and "elicitation" in (session.get("client_capabilities") or {})
         return token is not None or session.get("level") is not None or sends
 
@@ -1050,7 +1054,9 @@ def make_router(watcher: Watcher) -> APIRouter:
             reply = slot["reply"] or {}
             return reply.get("result") if "result" in reply else {"action": "cancel"}
 
-        token = ((msg.get("params") or {}).get("_meta") or {}).get("progressToken")
+        p = msg.get("params")
+        meta = p.get("_meta") if isinstance(p, dict) else None
+        token = meta.get("progressToken") if isinstance(meta, dict) else None
         c = Context(session, emit, token, ask, sid)
         key = (sid, str(msg.get("id")))
         active.add(key)
