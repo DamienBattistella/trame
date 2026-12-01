@@ -41,6 +41,21 @@ def _endpoint(e: Any) -> dict | None:
 
 
 SOURCES = ("document", "shared_worker", "service_worker")
+PROBE_LABEL = re.compile(r"[a-z0-9/_.-]{1,40}", re.I)
+
+
+def clean_probe(results: Any) -> list[dict]:
+    """Le résultat d'une sonde : par lecture tentée, une étiquette et un code de réponse HTTP,
+    rien d'autre (jamais de corps, d'en-tête ni d'identifiant)."""
+    out = []
+    for r in (results if isinstance(results, list) else [])[:10]:
+        if not isinstance(r, dict):
+            continue
+        label = str(r.get("label") or "")
+        status = r.get("status")
+        if PROBE_LABEL.fullmatch(label) and type(status) is int and 0 <= status < 1000:
+            out.append({"label": label, "status": status})
+    return out
 
 
 def clean_net(payload: Any) -> list[dict]:

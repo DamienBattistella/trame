@@ -90,6 +90,15 @@ export async function outlookWebNet(): Promise<unknown[]> {
   }
 }
 
+/** Déclenche la sonde de la voie B dans la fenêtre Outlook web (lecture seule, code de réponse seul). */
+export async function outlookWebProbe(): Promise<void> {
+  try {
+    await tauri()?.core?.invoke("outlook_web_probe");
+  } catch {
+    /* fenêtre absente ou pas prête */
+  }
+}
+
 export async function outlookWebClose(): Promise<void> {
   try {
     await tauri()?.core?.invoke("outlook_web_close");

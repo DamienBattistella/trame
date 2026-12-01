@@ -141,6 +141,10 @@ TOOLS: list[dict] = [
           {"visible": {"type": "boolean", "default": False}}, annotations=LOCAL),
     _tool("close_outlook_web", "Fermer Outlook web", "Ferme la fenêtre Outlook web de Trame (le relevé s'arrête).",
           annotations=LOCAL),
+    _tool("probe_outlook", "Sonder Outlook web",
+          "Dans la fenêtre Outlook web déjà ouverte, essaie quelques lectures de la boîte avec la session de la page et "
+          "n'en garde que le code de réponse HTTP (jamais de contenu) : sert à savoir quelle API répond pour la voie B. "
+          "Le résultat suit dans diagnose_outlook (`probe`) après quelques secondes.", annotations=LOCAL),
     _tool("diagnose_outlook", "Relevé d'Outlook web",
           "Ce qu'Outlook web (fenêtre « Outlook web » de Trame, voie B) appelle lui-même : méthode, hôte, chemin masqué, "
           "action OWA, statut, type, noms des en-têtes d'authentification. Jamais de valeur, de paramètre ni de contenu. "
@@ -762,6 +766,7 @@ def make_router(watcher: Watcher) -> APIRouter:
         "list_mails": tool_list_mails, "read_mail": tool_read_mail, "suggest_mail_reply": tool_suggest_mail,
         "draft_mail_reply": tool_draft_mail, "diagnose_outlook": lambda _a: watcher.outlook_capture(),
         "open_outlook_web": lambda a: watcher.request_outlook_web(True, bool(a.get("visible", False))),
+        "probe_outlook": lambda _a: watcher.request_outlook_probe(),
         "close_outlook_web": lambda _a: watcher.request_outlook_web(False),
     }
     SEND_TOOLS = {t["name"] for t in TOOLS if t["_send"]}

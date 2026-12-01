@@ -579,6 +579,23 @@ async fn outlook_web_open(app: AppHandle, visible: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Déclenche la sonde de la voie B dans la fenêtre Outlook web : la page essaie, avec sa propre
+/// session, quelques lectures et n'en rend que le code de réponse (voir outlook-bridge.js). On
+/// n'injecte pas de script : on appelle seulement la fonction fixe du pont.
+#[tauri::command]
+fn outlook_web_probe(app: AppHandle) -> Result<(), String> {
+    let w = app.get_webview_window(OUTLOOK_WEB).ok_or("Outlook web n'est pas ouvert")?;
+    let url = w.url().map_err(|e| e.to_string())?;
+    let host = url.host_str().unwrap_or("");
+    let ok = ["outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft"]
+        .iter()
+        .any(|h| host == *h || host.ends_with(&format!(".{h}")));
+    if !ok {
+        return Err("Outlook n'est pas affiché (connexion en cours ?)".into());
+    }
+    w.eval("window.__trameOutlookProbe && window.__trameOutlookProbe()").map_err(|e| e.to_string())
+}
+
 /// Ferme la fenêtre Outlook web (le relevé s'arrête avec elle).
 #[tauri::command]
 fn outlook_web_close(app: AppHandle) {
@@ -735,6 +752,7 @@ fn main() {
             outlook_web_open,
             outlook_web_close,
             outlook_web_net,
+            outlook_web_probe,
             outlook_bridge_reply,
             notify,
             tray::set_tray_badge,
