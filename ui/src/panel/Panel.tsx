@@ -106,7 +106,10 @@ export function Panel({
     <div
       className={cn(
         "mx-auto flex h-full flex-col overflow-hidden",
-        tab === "inbox" ? "w-full" : "w-full max-w-[100rem] px-4 pt-5 sm:px-6 xl:px-8"
+        tab === "inbox"
+          ? "w-full"
+          : // Le calendrier est une grille, pas du texte : il prend toute la largeur, même au-delà de 1600 px.
+            cn("w-full px-4 pt-5 sm:px-6 xl:px-8", tab !== "calendar" && "max-w-[100rem]")
       )}
     >
       <AnimatePresence initial={false}>

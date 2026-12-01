@@ -59,8 +59,12 @@ import {
 } from "@/lib/calendar";
 import type { ReportSession } from "@/types";
 
-/** Hauteur d'une heure dans la grille. */
+/** Hauteur d'une heure dans la grille : 64 px au moins, plus sur un écran haut, pour que la
+ *  journée de travail tienne sans défiler (11 h visibles, 120 px par heure au plus). */
 const HOUR = 64;
+const HOUR_MAX = 120;
+const FIT_HOURS = 11;
+const LONG_WEEKDAY = new Intl.DateTimeFormat("fr-FR", { weekday: "long" });
 
 /** Un bloc du calendrier : un événement de l'agenda, sa réunion lue, ou une réunion lue seule. */
 type Item = CalItem<CalendarEvent, Meeting>;
@@ -388,7 +392,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
 
       <div className="flex min-h-0 flex-1 gap-5">
         {wide && (
-          <aside aria-label="Navigation du calendrier" className="flex w-60 shrink-0 flex-col gap-5 3xl:w-64">
+          <aside aria-label="Navigation du calendrier" className="flex w-60 shrink-0 flex-col gap-5 3xl:w-72">
             <MiniMonth anchor={anchor} days={days} today={today} busy={perDay} onPick={setAnchor} />
             <Legend personal={personal} />
             {agendaState !== "unavailable" && (
@@ -461,9 +465,36 @@ function Grid({
   detail: (m: Item) => React.ReactNode;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
+  const header = useRef<HTMLDivElement>(null);
+  const [hour, setHour] = useState(HOUR);
+  const [measured, setMeasured] = useState(false);
+  const fit = Math.min(range.to - range.from, FIT_HOURS);
+  // La hauteur d'une heure suit la place disponible : mesurée avant le premier dessin, puis à
+  // chaque redimensionnement de la vue.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const measure = () => {
+      const free = el.clientHeight - (header.current?.offsetHeight ?? 0);
+      setHour(Math.max(HOUR, Math.min(HOUR_MAX, Math.floor(free / fit))));
+      setMeasured(true);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [fit]);
+  // Quand l'heure change de hauteur, l'heure en haut de la vue reste la même.
+  const shownHour = useRef(hour);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const prev = shownHour.current;
+    shownHour.current = hour;
+    if (el && prev !== hour) el.scrollTop = (el.scrollTop * hour) / prev;
+  }, [hour]);
   const hours = Array.from({ length: range.to - range.from }, (_, i) => range.from + i);
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
-  const nowTop = ((nowMinutes - range.from * 60) / 60) * HOUR;
+  const nowTop = ((nowMinutes - range.from * 60) / 60) * hour;
   const nowVisible = days.some((d) => isoDay(d) === today) && nowMinutes >= range.from * 60 && nowMinutes <= range.to * 60;
   const cols = { gridTemplateColumns: `3.5rem repeat(${days.length}, minmax(0, 1fr))` };
   const hasAllDay = allDay.some((a) => a.length > 0);
@@ -476,61 +507,69 @@ function Grid({
     if (!el) return;
     const first = Math.min(...placedByDay.flat().map((p) => p.start), Infinity);
     const target = nowVisible ? nowMinutes : first === Infinity ? range.from * 60 : first;
-    el.scrollTop = Math.max(0, ((target - range.from * 60) / 60) * HOUR - HOUR);
+    el.scrollTop = Math.max(0, ((target - range.from * 60) / 60) * hour - hour);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [firstKey, anyPlaced]);
+  }, [firstKey, anyPlaced, measured]);
 
   return (
     <div ref={scroller} className="min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]">
-      <div className="sticky top-0 z-20 grid border-b bg-card" style={cols}>
-        <div className="flex items-end justify-end pr-2 pb-2 text-2xs text-muted-foreground">{timeZone}</div>
-        {days.map((d) => {
-          const iso = isoDay(d);
-          const isToday = iso === today;
-          const weekend = d.getDay() === 0 || d.getDay() === 6;
-          return (
-            <div key={iso} className={cn("flex min-w-0 items-center gap-1.5 border-l px-2 py-2.5 lg:px-3", weekend && "text-muted-foreground")}>
-              <span
-                className={cn(
-                  "grid h-7 min-w-7 place-items-center rounded-full px-1 text-lg font-medium tabular-nums",
-                  isToday && "bg-primary font-semibold text-primary-foreground"
+      <div ref={header} className="sticky top-0 z-20 border-b bg-card">
+        <div className="grid" style={cols}>
+          <div className="flex items-end justify-end pr-2 pb-2 text-2xs text-muted-foreground 3xl:text-xs">{timeZone}</div>
+          {days.map((d) => {
+            const iso = isoDay(d);
+            const isToday = iso === today;
+            const weekend = d.getDay() === 0 || d.getDay() === 6;
+            return (
+              <div key={iso} className={cn("@container flex min-w-0 items-center gap-1.5 border-l px-2 py-2.5 lg:px-3", weekend && "text-muted-foreground")}>
+                <span
+                  className={cn(
+                    "grid h-7 min-w-7 place-items-center rounded-full px-1 text-lg font-medium tabular-nums",
+                    isToday && "bg-primary font-semibold text-primary-foreground"
+                  )}
+                  aria-current={isToday ? "date" : undefined}
+                >
+                  {d.getDate()}
+                </span>
+                {days.length === 1 ? (
+                  <span className="truncate text-sm text-muted-foreground first-letter:uppercase">{dayLabel(d)}</span>
+                ) : (
+                  <>
+                    {/* Le nom du jour en entier dès que la colonne le permet (grand écran). */}
+                    <span className="truncate text-sm text-muted-foreground first-letter:uppercase @min-[9rem]:hidden">{WEEKDAY_SHORT[(d.getDay() + 6) % 7]}</span>
+                    <span className="hidden truncate text-sm text-muted-foreground first-letter:uppercase @min-[9rem]:inline">{LONG_WEEKDAY.format(d)}</span>
+                  </>
                 )}
-                aria-current={isToday ? "date" : undefined}
-              >
-                {d.getDate()}
-              </span>
-              <span className="truncate text-sm text-muted-foreground first-letter:uppercase">
-                {days.length === 1 ? dayLabel(d) : WEEKDAY_SHORT[(d.getDay() + 6) % 7]}
-              </span>
-            </div>
-          );
-        })}
+              </div>
+            );
+          })}
+        </div>
+
+        {hasAllDay && (
+          <div className="grid border-t" style={cols}>
+            <div className="flex items-center justify-end pr-2 text-2xs text-muted-foreground">Sans heure</div>
+            {allDay.map((items, i) => (
+              <div key={i} className="flex min-w-0 flex-col gap-1 border-l p-1">
+                {items.map((m) => (
+                  <EventPopover key={m.key} open={selectedId === m.key} onOpen={(o) => onSelect(o ? m.key : null)} detail={detail(m)}>
+                    <button
+                      type="button"
+                      className={cn("truncate rounded-md border px-2 py-1 text-left text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/60", TONE[toneOf(m)].block, TONE[toneOf(m)].title)}
+                    >
+                      {m.title}
+                    </button>
+                  </EventPopover>
+                ))}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
-      {hasAllDay && (
-        <div className="sticky top-[3.25rem] z-20 grid border-b bg-card" style={cols}>
-          <div className="flex items-center justify-end pr-2 text-2xs text-muted-foreground">Sans heure</div>
-          {allDay.map((items, i) => (
-            <div key={i} className="flex min-w-0 flex-col gap-1 border-l p-1">
-              {items.map((m) => (
-                <EventPopover key={m.key} open={selectedId === m.key} onOpen={(o) => onSelect(o ? m.key : null)} detail={detail(m)}>
-                  <button
-                    type="button"
-                    className={cn("truncate rounded-md border px-2 py-1 text-left text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/60", TONE[toneOf(m)].block, TONE[toneOf(m)].title)}
-                  >
-                    {m.title}
-                  </button>
-                </EventPopover>
-              ))}
-            </div>
-          ))}
-        </div>
-      )}
-
-      <div className="relative grid" style={{ ...cols, height: hours.length * HOUR }}>
+      <div className="relative grid" style={{ ...cols, height: hours.length * hour }}>
         <div className="relative">
           {hours.map((h, i) => (
-            <span key={h} className="absolute right-2 -translate-y-1/2 text-2xs text-muted-foreground tabular-nums" style={{ top: i * HOUR }}>
+            <span key={h} className="absolute right-2 -translate-y-1/2 text-2xs text-muted-foreground tabular-nums 3xl:text-xs" style={{ top: i * hour }}>
               {i === 0 ? "" : `${pad(h)}:00`}
             </span>
           ))}
@@ -549,13 +588,14 @@ function Grid({
           return (
             <div key={iso} className={cn("relative border-l", weekend && "bg-muted/25")}>
               {hours.map((h, i) => (
-                <div key={h} aria-hidden className={cn("absolute inset-x-0 border-t border-border/60", i === 0 && "border-t-0")} style={{ top: i * HOUR }} />
+                <div key={h} aria-hidden className={cn("absolute inset-x-0 border-t border-border/60", i === 0 && "border-t-0")} style={{ top: i * hour }} />
               ))}
               {placedByDay[di].map((p) => (
                 <EventBlock
                   key={p.item.key}
                   placed={p}
                   from={range.from}
+                  hour={hour}
                   tone={toneOf(p.item)}
                   selected={selectedId === p.item.key}
                   onSelect={(open) => onSelect(open ? p.item.key : null)}
@@ -598,6 +638,7 @@ function EventPopover({ open, onOpen, detail, children }: { open: boolean; onOpe
 function EventBlock({
   placed: p,
   from,
+  hour,
   tone,
   selected,
   onSelect,
@@ -605,16 +646,19 @@ function EventBlock({
 }: {
   placed: Placed<Item>;
   from: number;
+  hour: number;
   tone: Tone;
   selected: boolean;
   onSelect: (open: boolean) => void;
   detail: React.ReactNode;
 }) {
   const m = p.item;
-  const top = ((p.start - from * 60) / 60) * HOUR;
-  const height = Math.max(((p.end - p.start) / 60) * HOUR - 3, 20);
+  const top = ((p.start - from * 60) / 60) * hour;
+  const height = Math.max(((p.end - p.start) / 60) * hour - 3, 20);
   const short = height < 44;
   const { start, end } = slotOf(m);
+  // Lieu, sinon organisation : une ligne de plus quand le bloc est assez haut et assez large.
+  const where = m.event?.location || m.event?.organizer || m.meeting?.organizer || "";
   const style: React.CSSProperties = {
     top: top + 1,
     height,
@@ -628,19 +672,25 @@ function EventBlock({
         style={style}
         aria-label={`${m.title}, ${start} à ${end}, ${TONE[tone].label.toLowerCase()}`}
         className={cn(
-          "absolute z-[1] flex min-w-0 overflow-hidden rounded-lg border px-2 text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60",
+          "@container absolute z-[1] flex min-w-0 overflow-hidden rounded-lg border px-2 text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60",
           short ? "items-center gap-1.5 py-0" : "flex-col py-1.5",
           TONE[tone].block,
           selected && "z-[2] border-2 shadow-md"
         )}
       >
-        <span className={cn("flex min-w-0 items-center gap-1 truncate text-compact leading-tight font-medium", TONE[tone].title)}>
+        <span className={cn("flex min-w-0 items-center gap-1 truncate text-compact leading-tight font-medium @min-[10rem]:text-sm", TONE[tone].title)}>
           {m.event?.private && <Lock className="size-3 shrink-0" aria-label="Privé" />}
           <span className="truncate">{m.title}</span>
         </span>
         <span className="truncate text-xs leading-tight text-muted-foreground tabular-nums">
           {short ? start : `${start} à ${end}`}
         </span>
+        {!short && height >= 60 && where && (
+          <span className="mt-0.5 hidden min-w-0 items-center gap-1 truncate text-xs leading-tight text-muted-foreground @min-[8rem]:flex">
+            {m.event?.location ? <MapPin className="size-3 shrink-0" /> : <Users className="size-3 shrink-0" />}
+            <span className="truncate">{where}</span>
+          </span>
+        )}
         {!short && height > 76 && tone === "available" && (
           <span className="mt-auto flex items-center gap-1 truncate text-xs text-muted-foreground">
             <Download className="size-3 shrink-0" /> À récupérer
