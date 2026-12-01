@@ -135,6 +135,7 @@ class Watcher:
         self.state = AppState(
             onboarded=bool(self.cfg.get("onboarded", False)),
             brain=self.cfg.get("brain", {}).get("provider", "claude"),
+            paused=(self.cfg.get("safety") or {}).get("global_pause") is True,
             watchlist=[WatchEntity(**w) for w in self.cfg.get("watchlist", [])],
             favorites=_unique(str(t) for t in self.cfg.get("favorites", []) if t),
             archived=_archived(self.cfg.get("archived")),
@@ -2905,7 +2906,16 @@ class Watcher:
         return queued
 
     def set_paused(self, paused: bool) -> None:
-        self.state.paused = paused
+        """La pause est enregistrée : un redémarrage du moteur ne la lève pas à ta place."""
+        with self._lock:
+            self.state.paused = bool(paused)
+            cfg = dict(self.cfg)
+            cfg["safety"] = {**(cfg.get("safety") or {}), "global_pause": bool(paused)}
+            self.cfg = cfg
+            try:
+                cfgmod.save(cfg)
+            except Exception as e:
+                self.log("warn", f"Sauvegarde de la pause impossible: {e}")
 
     def _entity(self, thread_id: str) -> WatchEntity:
         entity = next((w for w in self.state.watchlist if w.thread_id == thread_id), None)

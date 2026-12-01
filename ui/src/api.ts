@@ -64,8 +64,8 @@ import {
 import { demoSoulDetails, mapSoulDetails, SoulDetails } from "@/lib/persona";
 import { setRecentReactions, type SkinTone } from "@/lib/emoji";
 import { mockBrief, mockConversations, mockDrafts, mockFavorites, mockFollowUps, mockLogs } from "@/mockData";
-import { isDesktop, notificationsEnabled, notify, setUpdateCheckMinutes as setDesktopUpdateCheckMinutes } from "@/desktop";
-import { loadPrefs, reportToasts, toasts } from "@/lib/notifyPrefs";
+import { isDesktop, notify, setUpdateCheckMinutes as setDesktopUpdateCheckMinutes } from "@/desktop";
+import { clearLegacyNotify, hhmm, legacyNotify, prefsOfUi, reportToasts, toasts, toScope, type NotifyPrefs, type NotifyUi } from "@/lib/notifyPrefs";
 import { toast } from "sonner";
 import { DemoArchive, demoTeamsSearch } from "@/lib/textSearch";
 import type { GithubRef } from "@/lib/linkify";
@@ -428,6 +428,11 @@ function mapSettings(s: any): Settings {
       mailFocus: toMailFocus(s?.ui?.mail_focus),
       activityUnreadOnly: s?.ui?.activity_unread_only === true,
       mailWatch: s?.ui?.mail_watch === true,
+      notifications: s?.ui?.notifications !== false,
+      notifyScope: toScope(s?.ui?.notify_scope),
+      notifyQuiet: s?.ui?.notify_quiet === true,
+      notifyQuietFrom: hhmm(s?.ui?.notify_quiet_from, "19:00"),
+      notifyQuietTo: hhmm(s?.ui?.notify_quiet_to, "08:00"),
     },
   };
 }
@@ -684,7 +689,6 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.mcp.lan !== undefined) m.lan = p.mcp.lan;
     out.mcp = m;
   }
-  if (p.teamsWeb?.enabled !== undefined) out.teams_web = { enabled: p.teamsWeb.enabled };
   if (p.ui) {
     const u: Record<string, unknown> = {};
     if (p.ui.conversationSort !== undefined) u.conversation_sort = p.ui.conversationSort;
@@ -699,6 +703,11 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.mailFocus !== undefined) u.mail_focus = p.ui.mailFocus;
     if (p.ui.mailWatch !== undefined) u.mail_watch = p.ui.mailWatch;
     if (p.ui.activityUnreadOnly !== undefined) u.activity_unread_only = p.ui.activityUnreadOnly;
+    if (p.ui.notifications !== undefined) u.notifications = p.ui.notifications;
+    if (p.ui.notifyScope !== undefined) u.notify_scope = p.ui.notifyScope;
+    if (p.ui.notifyQuiet !== undefined) u.notify_quiet = p.ui.notifyQuiet;
+    if (p.ui.notifyQuietFrom !== undefined) u.notify_quiet_from = p.ui.notifyQuietFrom;
+    if (p.ui.notifyQuietTo !== undefined) u.notify_quiet_to = p.ui.notifyQuietTo;
     out.ui = u;
   }
   return out;
@@ -715,7 +724,7 @@ export function mergeSettings(s: Settings, p: SettingsPatch): Settings {
     followUps: { ...s.followUps, ...p.followUps },
     archive: { ...s.archive, ...p.archive },
     telemetry: { ...s.telemetry, ...p.telemetry },
-    teamsWeb: { enabled: p.teamsWeb?.enabled ?? s.teamsWeb.enabled },
+    teamsWeb: s.teamsWeb,
     ui: { ...s.ui, ...p.ui },
     mcp: {
       enabled: p.mcp?.enabled ?? s.mcp.enabled,
@@ -789,7 +798,7 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false, lan: false },
   teamsWeb: { enabled: false },
-  ui: { conversationSort: "watched", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused", activityUnreadOnly: false, mailWatch: false },
+  ui: { conversationSort: "watched", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused", activityUnreadOnly: false, mailWatch: false, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
 };
 const localBriefs = new Map<string, Brief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).
@@ -1150,6 +1159,11 @@ export function useTrame() {
   const [activityUnreadOnly, setActivityUnreadOnlyState] = useState<boolean>(localSettings.ui.activityUnreadOnly);
   const soundRef = useRef(notificationSound);
   soundRef.current = notificationSound;
+  // Notifications Windows (interrupteur, portée, heures calmes), enregistrées dans config.json.
+  // Tant que l'ancien stockage local n'a pas été repris, c'est lui qui vaut au démarrage.
+  const [notifyUi, setNotifyUi] = useState<NotifyUi>(() => ({ ...localSettings.ui, ...legacyNotify() }));
+  const notifyRef = useRef(notifyUi);
+  notifyRef.current = notifyUi;
   const applyPrefs = (s: Settings) => {
     setBriefPrefs(prefsOf(s));
     setThemeState(s.ui.theme);
@@ -1162,6 +1176,7 @@ export function useTrame() {
     setMailFocusState(s.ui.mailFocus);
     setMailWatchState(s.ui.mailWatch);
     setActivityUnreadOnlyState(s.ui.activityUnreadOnly);
+    setNotifyUi(s.ui);
     setConversationSortState(s.ui.conversationSort);
     setUpdateCheckMinutesState(s.ui.updateCheckMinutes);
     void setDesktopUpdateCheckMinutes(s.ui.updateCheckMinutes);
@@ -1222,10 +1237,10 @@ export function useTrame() {
       const fresh = announcedReports ? next.reportNotices.filter((n) => !announcedReports!.has(n.id)) : [];
       announcedReports = new Set(next.reportNotices.map((n) => n.id));
       if (!fresh.length) return;
-      const shown = reportToasts([...fresh].reverse(), loadPrefs(), new Date(), next.screenSharing);
+      const shown = reportToasts([...fresh].reverse(), prefsOfUi(notifyRef.current), new Date(), next.screenSharing);
       if (document.hasFocus()) {
         for (const t of shown) toast.info(t.title, { description: t.body });
-      } else if (notificationsEnabled()) {
+      } else if (notifyRef.current.notifications) {
         for (const t of shown) notify(t.title, t.body, soundRef.current);
       }
     };
@@ -1234,9 +1249,9 @@ export function useTrame() {
       const fresh = announced ? next.notices.filter((n) => !announced!.has(n.id)) : [];
       announced = new Set(next.notices.map((n) => n.id));
       // Trame au premier plan : la liste montre déjà le message.
-      if (!fresh.length || !notificationsEnabled() || document.hasFocus()) return;
+      if (!fresh.length || !notifyRef.current.notifications || document.hasFocus()) return;
       // Filtrées (portée, heures calmes) et regroupées selon les réglages de notification.
-      for (const t of toasts(fresh.reverse(), loadPrefs(), new Date(), next.screenSharing)) notify(t.title, t.body, soundRef.current);
+      for (const t of toasts(fresh.reverse(), prefsOfUi(notifyRef.current), new Date(), next.screenSharing)) notify(t.title, t.body, soundRef.current);
     };
 
     // Le moteur démarre en même temps que l'interface : on réessaie vite au début (250 ms),
@@ -1457,7 +1472,20 @@ export function useTrame() {
     }
     const res = await request<{ settings: unknown }>("GET", "/api/settings");
     if (!res.ok) return res;
-    const settings = mapSettings(res.settings);
+    let settings = mapSettings(res.settings);
+    // Reprise unique des notifications de l'ancien stockage local : elles sont enregistrées
+    // dans config.json, et l'ancien stockage n'est retiré qu'une fois l'enregistrement confirmé.
+    const legacy = legacyNotify();
+    if (legacy) {
+      const saved = Object.keys(legacy).length
+        ? await request<{ settings: unknown }>("PUT", "/api/settings", settingsPatchToWire({ ui: legacy }))
+        : null;
+      if (saved && !saved.ok) settings = mergeSettings(settings, { ui: legacy });
+      else {
+        if (saved) settings = mapSettings(saved.settings);
+        clearLegacyNotify();
+      }
+    }
     applyPrefs(settings);
     return { ok: true, settings };
   };
@@ -1508,6 +1536,25 @@ export function useTrame() {
     setNotificationSoundState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { notificationSound: next } });
   };
+  /** Notifications : le choix vaut tout de suite, puis est enregistré. Un ancien stockage local
+   *  pas encore repris part dans le même enregistrement, pour ne pas revenir par-dessus. */
+  const saveNotify = (patch: Partial<NotifyUi>) => {
+    setNotifyUi((ui) => ({ ...ui, ...patch }));
+    if (!connectedRef.current && !demoRef.current) return;
+    const legacy = connectedRef.current ? legacyNotify() : null;
+    void updateSettings({ ui: { ...legacy, ...patch } }).then((res) => {
+      if (res.ok && legacy) clearLegacyNotify();
+    });
+  };
+  const setNotifications = (on: boolean) => saveNotify({ notifications: on });
+  const setNotifyPrefs = (next: NotifyPrefs) =>
+    saveNotify({
+      notifyScope: toScope(next.scope),
+      notifyQuiet: next.quiet.on,
+      // Un champ d'heure vidé garde l'heure d'avant.
+      notifyQuietFrom: hhmm(next.quiet.from, notifyRef.current.notifyQuietFrom),
+      notifyQuietTo: hhmm(next.quiet.to, notifyRef.current.notifyQuietTo),
+    });
   /** Optimiste, comme le tri : la vue change tout de suite, puis est enregistrée. */
   const setCalendarView = (next: CalendarView) => {
     setCalendarViewState(next);
@@ -2880,6 +2927,10 @@ export function useTrame() {
     setTheme,
     toggleTheme,
     notificationSound,
+    notifications: notifyUi.notifications,
+    setNotifications,
+    notifyPrefs: prefsOfUi(notifyUi),
+    setNotifyPrefs,
     calendarView,
     setCalendarView,
     entourageView,

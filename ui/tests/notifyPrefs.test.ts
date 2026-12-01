@@ -69,3 +69,27 @@ test("comptes-rendus automatiques : heures calmes, regroupement et titres masqu�
   assert.match(three[0].title, /3 comptes-rendus/);
   assert.deepEqual(reportToasts([], DEFAULT_PREFS, noon), []);
 });
+
+test("reprise de l'ancien stockage local : seul ce qui avait été choisi part vers config.json", async () => {
+  const { legacyNotifyPatch, prefsOfUi } = await import("../src/lib/notifyPrefs.ts");
+  const storage = (items: Record<string, string>) => ({ getItem: (k: string) => items[k] ?? null });
+  // Rien d'enregistré : rien à reprendre, aucun défaut n'est envoyé.
+  assert.equal(legacyNotifyPatch(storage({})), null);
+  assert.deepEqual(legacyNotifyPatch(storage({ "trame.notifications": "off" })), { notifications: false });
+  assert.deepEqual(legacyNotifyPatch(storage({ "trame.notifications": "on" })), { notifications: true });
+  const prefs = JSON.stringify({ scope: "mentions", quiet: { on: true, from: "20:30", to: "07:15" } });
+  assert.deepEqual(legacyNotifyPatch(storage({ "trame.notifications": "off", "trame.notifications.prefs": prefs })), {
+    notifications: false, notifyScope: "mentions", notifyQuiet: true, notifyQuietFrom: "20:30", notifyQuietTo: "07:15",
+  });
+  // Sans l'interrupteur : la portée et les heures calmes seules, l'interrupteur n'est pas touché.
+  assert.deepEqual(legacyNotifyPatch(storage({ "trame.notifications.prefs": JSON.stringify({ scope: "direct" }) })), { notifyScope: "direct" });
+  // Valeurs que le moteur refuserait (heure vidée, portée inconnue) : laissées de côté, le reste part.
+  const odd = JSON.stringify({ scope: "tout", quiet: { on: true, from: "", to: "8h" } });
+  assert.deepEqual(legacyNotifyPatch(storage({ "trame.notifications.prefs": odd })), { notifyQuiet: true });
+  // Illisible : plus rien à reprendre, mais la clé existe (elle sera retirée).
+  assert.deepEqual(legacyNotifyPatch(storage({ "trame.notifications.prefs": "{" })), {});
+  assert.deepEqual(
+    prefsOfUi({ notifications: false, notifyScope: "mentions", notifyQuiet: true, notifyQuietFrom: "20:30", notifyQuietTo: "07:15" }),
+    { scope: "mentions", quiet: { on: true, from: "20:30", to: "07:15" } },
+  );
+});

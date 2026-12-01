@@ -191,6 +191,9 @@ EmojiTone = Literal[0, 1, 2, 3, 4, 5]
 EntourageView = Literal["list", "org"]
 # Organigramme : niveaux affichés sous la personne ouverte.
 OrgDepth = Literal[1, 2, 3, 4, 5, 6]
+# Notifications Windows : tous les messages ; privés, mentions et suivies ; mentions seulement.
+NotifyScope = Literal["all", "direct", "mentions"]
+NOTIFY_SCOPES = ("all", "direct", "mentions")
 
 
 class UiSettings(BaseModel):
@@ -211,6 +214,12 @@ class UiSettings(BaseModel):
     mail_watch: bool = False
     # Volet « Activité Teams » : ne montrer que ce que Teams tient pour non lu.
     activity_unread_only: bool = False
+    # Notifications Windows : interrupteur, portée et heures calmes (avant : localStorage seul).
+    notifications: bool = True
+    notify_scope: NotifyScope = "all"
+    notify_quiet: bool = False
+    notify_quiet_from: str = "19:00"
+    notify_quiet_to: str = "08:00"
 
 
 class Settings(BaseModel):
@@ -303,10 +312,6 @@ class McpPatch(_Patch):
     regenerate_token: Optional[bool] = None
 
 
-class TeamsWebPatch(_Patch):
-    enabled: Optional[bool] = None
-
-
 class UiPatch(_Patch):
     conversation_sort: Optional[ConversationSort] = None
     update_check_minutes: Optional[UpdateCheckMinutes] = None
@@ -320,6 +325,11 @@ class UiPatch(_Patch):
     mail_focus: Optional[MailFocus] = None
     mail_watch: Optional[bool] = None
     activity_unread_only: Optional[bool] = None
+    notifications: Optional[bool] = None
+    notify_scope: Optional[NotifyScope] = None
+    notify_quiet: Optional[bool] = None
+    notify_quiet_from: Optional[str] = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    notify_quiet_to: Optional[str] = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
 class SettingsPatch(_Patch):
@@ -333,7 +343,6 @@ class SettingsPatch(_Patch):
     archive: Optional[ArchivePatch] = None
     telemetry: Optional[TelemetryPatch] = None
     mcp: Optional[McpPatch] = None
-    teams_web: Optional[TeamsWebPatch] = None
     ui: Optional[UiPatch] = None
 
 
@@ -439,6 +448,11 @@ def _ui(u: dict) -> UiSettings:
         mail_focus=focus if (focus := u.get("mail_focus")) in MAIL_FOCUS else "focused",
         mail_watch=u.get("mail_watch") is True,
         activity_unread_only=u.get("activity_unread_only") is True,
+        notifications=u.get("notifications") is not False,
+        notify_scope=scope if (scope := u.get("notify_scope")) in NOTIFY_SCOPES else "all",
+        notify_quiet=u.get("notify_quiet") is True,
+        notify_quiet_from=_hhmm(u.get("notify_quiet_from"), "19:00"),
+        notify_quiet_to=_hhmm(u.get("notify_quiet_to"), "08:00"),
     )
 
 

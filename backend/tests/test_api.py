@@ -169,7 +169,8 @@ def test_settings_get(make_client):
         "telemetry": {"enabled": False, "endpoint": "", "include_content": False},
         "mcp": {"enabled": False, "token": "", "allow_send": False, "lan": False},
         "teams_web": {"enabled": True},
-        "ui": {"conversation_sort": "watched", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "activity_unread_only": False, "mail_watch": False},
+        "ui": {"conversation_sort": "watched", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "activity_unread_only": False, "mail_watch": False,
+            "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00"},
     }
 
 
@@ -348,7 +349,8 @@ def test_update_check_minutes_defaults_to_15_and_persists(make_client, fresh_hom
     r = client.put("/api/settings", json={"ui": {"update_check_minutes": 60}})
     assert r.status_code == 200
     ui = r.json()["settings"]["ui"]
-    assert ui == {"conversation_sort": "watched", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "activity_unread_only": False, "mail_watch": False}
+    assert ui == {"conversation_sort": "watched", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "activity_unread_only": False, "mail_watch": False,
+            "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["update_check_minutes"] == 60
     # 0: at launch only; values outside the offered choices are refused.
@@ -370,7 +372,8 @@ def test_theme_defaults_to_dark_and_persists_without_losing_other_ui_keys(make_c
     client.put("/api/settings", json={"ui": {"update_check_minutes": 60}})
     r = client.put("/api/settings", json={"ui": {"theme": "light", "notification_sound": "off"}})
     assert r.status_code == 200
-    assert r.json()["settings"]["ui"] == {"conversation_sort": "watched", "update_check_minutes": 60, "theme": "light", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "activity_unread_only": False, "mail_watch": False}
+    assert r.json()["settings"]["ui"] == {"conversation_sort": "watched", "update_check_minutes": 60, "theme": "light", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "activity_unread_only": False, "mail_watch": False,
+            "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["theme"] == "light"
     assert saved["ui"]["update_check_minutes"] == 60
@@ -794,3 +797,86 @@ def test_catchup_reports_unread_messages_that_gave_no_draft(make_client):
     body = client.post("/api/catchup").json()
     assert body == {"ok": True, "queued": 0, "unread": 1}
     assert watcher.catchup() == 0  # MCP : toujours un entier
+
+
+def test_notification_prefs_persist_and_keep_other_ui_keys(make_client, fresh_home):
+    """Interrupteur, portée et heures calmes des notifications vivent dans la section ui :
+    une valeur déjà enregistrée survit à un autre enregistrement, rien d'autre n'est réécrit."""
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("ui", {}).update({"theme": "light", "future_option": 1})
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    client, _watcher, _driver = make_client()
+    ui = client.get("/api/settings").json()["settings"]["ui"]
+    assert (ui["notifications"], ui["notify_scope"], ui["notify_quiet"]) == (True, "all", False)
+    assert (ui["notify_quiet_from"], ui["notify_quiet_to"]) == ("19:00", "08:00")
+    # Ce que la migration de l'interface envoie une fois, depuis l'ancien localStorage.
+    legacy = {"notifications": False, "notify_scope": "mentions", "notify_quiet": True,
+              "notify_quiet_from": "20:30", "notify_quiet_to": "07:15"}
+    r = client.put("/api/settings", json={"ui": legacy})
+    assert r.status_code == 200 and {k: r.json()["settings"]["ui"][k] for k in legacy} == legacy
+    # Un autre enregistrement (ici le thème) ne remet aucun de ces choix au défaut.
+    assert client.put("/api/settings", json={"ui": {"theme": "dark"}}).status_code == 200
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert {k: saved[k] for k in legacy} == legacy
+    assert saved["theme"] == "dark" and saved["future_option"] == 1
+    # Et un redémarrage du moteur les relit tels quels.
+    client, _watcher, _driver = make_client()
+    ui = client.get("/api/settings").json()["settings"]["ui"]
+    assert {k: ui[k] for k in legacy} == legacy
+    for bad in ({"notify_scope": "none"}, {"notify_quiet_from": "25:00"}, {"notify_quiet_to": "8h"}):
+        assert client.put("/api/settings", json={"ui": bad}).status_code == 422
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert {k: saved[k] for k in legacy} == legacy
+
+
+def test_notification_prefs_hand_edited_fall_back_to_defaults():
+    from settings import from_config
+
+    ui = from_config({"ui": {"notifications": "non", "notify_scope": "tout", "notify_quiet": "oui",
+                             "notify_quiet_from": "25:00", "notify_quiet_to": 8}}).ui
+    assert (ui.notifications, ui.notify_scope, ui.notify_quiet) == (True, "all", False)
+    assert (ui.notify_quiet_from, ui.notify_quiet_to) == ("19:00", "08:00")
+    assert from_config({"ui": {"notifications": False}}).ui.notifications is False
+
+
+def test_teams_web_is_read_only(make_client, fresh_home):
+    """Teams intégré n'a pas d'interrupteur : un PUT qui prétend le couper est refusé,
+    au lieu d'être accepté puis relu « activé »."""
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("teams_web", {})["future_option"] = 1
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    before = json.loads(path.read_text(encoding="utf-8"))["teams_web"]
+    client, _watcher, _driver = make_client()
+    assert client.put("/api/settings", json={"teams_web": {"enabled": False}}).status_code == 422
+    assert client.get("/api/settings").json()["settings"]["teams_web"] == {"enabled": True}
+    assert json.loads(path.read_text(encoding="utf-8"))["teams_web"] == before
+    # Un enregistrement ordinaire garde la section et ses clés inconnues.
+    assert client.put("/api/settings", json={"ui": {"theme": "light"}}).status_code == 200
+    assert json.loads(path.read_text(encoding="utf-8"))["teams_web"]["future_option"] == 1
+
+
+def test_pause_survives_restart(make_client, fresh_home):
+    """La pause est un garde-fou : un redémarrage du moteur ne la lève pas."""
+    path = fresh_home / "config.json"
+    safety_before = json.loads(path.read_text(encoding="utf-8"))["safety"]
+    client, watcher, _driver = make_client()
+    assert watcher.state.paused is False
+    assert client.post("/api/pause", json={"paused": True}).json() == {"ok": True, "paused": True}
+    saved = json.loads(path.read_text(encoding="utf-8"))["safety"]
+    assert saved == {**safety_before, "global_pause": True}
+    # Un enregistrement de réglages ne la lève pas non plus.
+    assert client.put("/api/settings", json={"ui": {"theme": "light"}}).status_code == 200
+    assert json.loads(path.read_text(encoding="utf-8"))["safety"]["global_pause"] is True
+    client, watcher, _driver = make_client()
+    assert watcher.state.paused is True
+    assert client.post("/api/pause", json={"paused": False}).json() == {"ok": True, "paused": False}
+    assert json.loads(path.read_text(encoding="utf-8"))["safety"]["global_pause"] is False
+    client, watcher, _driver = make_client()
+    assert watcher.state.paused is False
+    client.post("/api/pause", json={"paused": True})
+    assert client.post("/api/reset", json={"confirm": "RESET"}).json() == {"ok": True}
+    assert watcher.state.paused is False
+    client, watcher, _driver = make_client()
+    assert watcher.state.paused is False

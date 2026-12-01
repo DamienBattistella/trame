@@ -135,7 +135,7 @@ export interface Settings {
   mcp: { enabled: boolean; token: string; allowSend: boolean; lan: boolean };
   teamsWeb: { enabled: boolean };
   /** Préférences d'interface, gardées dans config.json : une mise à jour ne les perd pas. */
-  ui: { conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme; notificationSound: NotificationSound; calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone; entourageView: EntourageView; orgDepth: number; mailFocus: MailFocus; activityUnreadOnly: boolean; mailWatch: boolean };
+  ui: { conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme; notificationSound: NotificationSound; calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone; entourageView: EntourageView; orgDepth: number; mailFocus: MailFocus; activityUnreadOnly: boolean; mailWatch: boolean; notifications: boolean; notifyScope: "all" | "direct" | "mentions"; notifyQuiet: boolean; notifyQuietFrom: string; notifyQuietTo: string };
 }
 
 export type ConversationSort = "watched" | "recent" | "alpha";
@@ -248,7 +248,6 @@ export interface SettingsPatch {
   archive?: Partial<Settings["archive"]>;
   telemetry?: Partial<Settings["telemetry"]>;
   mcp?: { enabled?: boolean; regenerateToken?: boolean; allowSend?: boolean; lan?: boolean };
-  teamsWeb?: { enabled?: boolean };
   ui?: Partial<Settings["ui"]>;
 }
 

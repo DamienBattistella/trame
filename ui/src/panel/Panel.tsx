@@ -43,8 +43,8 @@ import { BranchIcon } from "@/icons";
 import { cn } from "@/lib/utils";
 import { mergeSettings, Result, Trame } from "@/api";
 import { HealthPane } from "@/components/HealthPane";
-import { autostartEnabled, isDesktop, notificationsEnabled, notify, setAutostart, setNotificationsEnabled } from "@/desktop";
-import { loadPrefs, savePrefs, type NotifyPrefs, type NotifyScope } from "@/lib/notifyPrefs";
+import { autostartEnabled, isDesktop, notify, setAutostart } from "@/desktop";
+import { type NotifyPrefs, type NotifyScope } from "@/lib/notifyPrefs";
 import { AutoReportRecord, DraftItem, RepoAnswer, Settings, SettingsPatch, Surface, NotificationSound, Theme, WatchEntity } from "@/types";
 
 
@@ -391,7 +391,7 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
           <UpdatesRow checkMinutes={trame.updateCheckMinutes} />
           <UpdateFrequencyRow value={trame.updateCheckMinutes} onChange={trame.setUpdateCheckMinutes} />
           <ChangelogRow />
-          <NotificationsRow sound={trame.notificationSound} onSoundChange={trame.setNotificationSound} />
+          <NotificationsRow on={trame.notifications} onChange={trame.setNotifications} prefs={trame.notifyPrefs} onPrefsChange={trame.setNotifyPrefs} sound={trame.notificationSound} onSoundChange={trame.setNotificationSound} />
           <AutostartRow />
           <div className="px-4 py-2.5 text-xs text-muted-foreground">
             Fermer la fenêtre garde Trame actif dans la barre des tâches. Pour l'arrêter : clic droit sur l'icône, Quitter.
@@ -1427,14 +1427,15 @@ const SOUNDS: { value: NotificationSound; label: string }[] = [
   { value: "SMS", label: "SMS" },
 ];
 
-/** Réglages › Général › Notifications. Le son est enregistré dans config.json (section ui). */
-function NotificationsRow({ sound, onSoundChange }: { sound: NotificationSound; onSoundChange: (s: NotificationSound) => void }) {
-  const [on, setOn] = useState(notificationsEnabled);
-  const [prefs, setPrefs] = useState<NotifyPrefs>(loadPrefs);
-  const update = (next: NotifyPrefs) => {
-    setPrefs(next);
-    savePrefs(next);
-  };
+/** Réglages › Général › Notifications. Tout est enregistré dans config.json (section ui). */
+function NotificationsRow({ on, onChange, prefs, onPrefsChange: update, sound, onSoundChange }: {
+  on: boolean;
+  onChange: (on: boolean) => void;
+  prefs: NotifyPrefs;
+  onPrefsChange: (p: NotifyPrefs) => void;
+  sound: NotificationSound;
+  onSoundChange: (s: NotificationSound) => void;
+}) {
   const active = on && isDesktop();
   return (
     <div className="flex flex-col gap-3 px-4 py-3">
@@ -1450,8 +1451,7 @@ function NotificationsRow({ sound, onSoundChange }: { sound: NotificationSound; 
           checked={active}
           disabled={!isDesktop()}
           onCheckedChange={async (v) => {
-            setOn(v);
-            setNotificationsEnabled(v);
+            onChange(v);
             if (v && !(await notify("Trame", "Les notifications sont activées.", sound))) {
               toast.error("Notification non affichée", { description: "Windows a refusé la notification. Vérifie Paramètres › Système › Notifications." });
             }
