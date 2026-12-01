@@ -245,3 +245,15 @@ def test_diagnose_meetings_adds_the_structure_probe_only_when_asked(make_client)
     assert "meeting_shapes" not in diag({})
     assert diag({"meetings": True})["meeting_shapes"] == {"ok": True, "chats": [], "page_recap_mids": []}
     assert calls == [1]
+
+
+def test_settings_screen_lists_every_tool():
+    # Réglages › MCP montre ce qu'un assistant peut faire avec le jeton : la liste suit celle du serveur.
+    import re
+    import mcp_server
+    screen = Path(__file__).resolve().parents[2] / "ui" / "src" / "components" / "McpSettings.tsx"
+    if not screen.exists():
+        pytest.skip("interface absente")
+    groups = screen.read_text(encoding="utf-8").split("const GROUPS", 1)[1].split("\n];", 1)[0]
+    shown = {n for entry in re.findall(r'\["([a-z_ ·]+)",', groups) for n in entry.split(" · ")}
+    assert shown == {t["name"] for t in mcp_server.TOOLS}

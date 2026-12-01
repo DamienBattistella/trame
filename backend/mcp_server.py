@@ -362,8 +362,10 @@ class Context:
     JSON response) everything here is a no-op and elicit() returns None."""
 
     def __init__(self, session: dict, emit: Optional[Callable[[dict], None]] = None,
-                 progress_token: Any = None, ask: Optional[Callable[[dict, float], Optional[dict]]] = None):
+                 progress_token: Any = None, ask: Optional[Callable[[dict, float], Optional[dict]]] = None,
+                 sid: Optional[str] = None):
         self.session = session
+        self.sid = sid
         self.emit = emit
         self.progress_token = progress_token
         self.ask = ask
@@ -406,7 +408,8 @@ def make_router(watcher: Watcher) -> APIRouter:
     sessions: "OrderedDict[str, dict]" = OrderedDict()
     anonymous: dict = {"client_capabilities": {}, "level": None, "protocol": PROTOCOL}
     pending: dict[str, dict] = {}  # questions posées au client (elicitation), par id de requête
-    cancelled: set = set()
+    cancelled: set = set()  # (session, id de requête) annulés pendant leur flux
+    active: set = set()  # (session, id de requête) des appels en flux en cours
     ids = itertools.count(1)
     router.pending = pending  # type: ignore[attr-defined]  # questions en attente, lisibles par les tests
 
@@ -737,9 +740,14 @@ def make_router(watcher: Watcher) -> APIRouter:
 
     def tool_send_draft(args: dict) -> Any:
         d = watcher._draft(str(args["draft_id"]))
-        confirm_send(d.from_, str(args.get("text") or d.proposal))
+        # Le texte confirmé est celui qui part, même si la carte change pendant la question.
+        text = str(args.get("text") or d.proposal)
+        confirm_send(d.from_, text)
+        if watcher._draft(d.id) is not d:
+            raise ActionError(409, "La réponse a changé pendant la confirmation (nouveau message reçu) : "
+                                   "rien n'a été envoyé. Relis la nouvelle réponse.")
         # Une réponse déposée pour un message précis le cite à l'envoi.
-        queued = watcher.send_draft(d.id, args.get("text"), reply_to=d.reply_to)
+        queued = watcher.send_draft(d.id, text, reply_to=d.reply_to)
         if queued:
             return {"ok": True, "queued": True, "to": d.from_, "reason": queued.reason}
         return {"ok": True, "sent_to": d.from_}
@@ -779,7 +787,7 @@ def make_router(watcher: Watcher) -> APIRouter:
         cfg = watcher.cfg.get("mcp", {})
         token = str(cfg.get("token") or "")
         given = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
-        return bool(cfg.get("enabled")) and bool(token) and hmac.compare_digest(given, token)
+        return bool(cfg.get("enabled")) and bool(token) and hmac.compare_digest(given.encode("utf-8"), token.encode("utf-8"))
 
     def call(name: str, args: dict) -> dict:
         handler = handlers.get(name)
@@ -788,6 +796,10 @@ def make_router(watcher: Watcher) -> APIRouter:
         if name in SEND_TOOLS and not send_allowed():
             return _error("Envoi refusé : l'utilisateur n'a pas autorisé l'envoi par les assistants (Réglages › MCP). "
                           "Utilise propose_reply : il enverra lui-même.")
+        if name in SEND_TOOLS and ctx().session.get("stale"):
+            # On ne sait plus si ce client peut demander confirmation : pas d'envoi sans elle.
+            return _error("Session MCP expirée (Trame a redémarré) : reconnecte l'assistant à Trame, puis recommence. "
+                          "Rien n'a été envoyé.")
         c = ctx()
         title = next(t["title"] for t in TOOLS if t["name"] == name)
         c.progress(0, 1, title)
@@ -893,8 +905,15 @@ def make_router(watcher: Watcher) -> APIRouter:
     def rpc(msg: dict, c: Optional[Context] = None) -> dict | None:
         mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
         c = c or Context(anonymous)
+        if not isinstance(params, dict):
+            if mid is None:
+                return None
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "params doit être un objet"}}
         if method == "notifications/cancelled":
-            cancelled.add(str(params.get("requestId")))
+            # Seul un appel en flux en cours peut être annulé : un id resté là avalerait une réponse plus tard.
+            key = (c.sid, str(params.get("requestId")))
+            if key in active:
+                cancelled.add(key)
             return None
         if mid is None:
             return None
@@ -903,6 +922,9 @@ def make_router(watcher: Watcher) -> APIRouter:
             return {"jsonrpc": "2.0", "id": mid, "result": dispatch(method, params, c)}
         except RpcError as e:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": e.code, "message": e.message}}
+        except Exception as e:
+            watcher.log("warn", f"MCP : erreur interne sur {method} ({type(e).__name__})")
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": "Erreur interne"}}
         finally:
             local.ctx = None
 
@@ -928,14 +950,19 @@ def make_router(watcher: Watcher) -> APIRouter:
         if method == "tools/list":
             return {"tools": visible_tools()}
         if method == "tools/call":
+            name, args = params.get("name"), params.get("arguments") or {}
+            if not isinstance(name, str) or not isinstance(args, dict):
+                raise RpcError(-32602, "Arguments invalides")
             try:
-                return call(params.get("name"), params.get("arguments") or {})
+                return call(name, args)
             except LookupError:
                 raise RpcError(-32602, f"Outil inconnu : {params.get('name')}")
         if method == "prompts/list":
             return {"prompts": PROMPTS}
         if method == "prompts/get":
             name = params.get("name")
+            if not isinstance(params.get("arguments") or {}, dict):
+                raise RpcError(-32602, "Arguments invalides")
             try:
                 text = _prompt_text(name, params.get("arguments") or {})
             except KeyError:
@@ -963,6 +990,8 @@ def make_router(watcher: Watcher) -> APIRouter:
             except (KeyError, TypeError, ValueError) as e:
                 raise RpcError(-32602, f"Ressource invalide : {e}")
         if method == "completion/complete":
+            if not isinstance(params.get("ref") or {}, dict) or not isinstance(params.get("argument") or {}, dict):
+                raise RpcError(-32602, "Arguments invalides")
             values = complete(params.get("ref") or {}, params.get("argument") or {})
             return {"completion": {"values": values[:100], "total": len(values), "hasMore": len(values) > 100}}
         if method == "logging/setLevel":
@@ -977,8 +1006,13 @@ def make_router(watcher: Watcher) -> APIRouter:
     def session_of(request: Request) -> tuple[Optional[str], dict]:
         sid = request.headers.get("mcp-session-id")
         if sid and sid in sessions:
+            sessions.move_to_end(sid)  # la plus anciennement utilisée part la première
             return sid, sessions[sid]
         # Session inconnue (Trame redémarré) : on sert quand même, sans état, plutôt que de couper le client.
+        # Marquée périmée (aucun envoi : on ne sait plus si le client peut demander confirmation), et
+        # copiée pour que son niveau de journal ne touche pas les autres clients.
+        if sid:
+            return sid, {**anonymous, "stale": True}
         return None, anonymous
 
     def new_session() -> tuple[str, dict]:
@@ -996,7 +1030,7 @@ def make_router(watcher: Watcher) -> APIRouter:
         sends = params.get("name") in SEND_TOOLS and "elicitation" in (session.get("client_capabilities") or {})
         return token is not None or session.get("level") is not None or sends
 
-    def stream(msg: dict, session: dict) -> StreamingResponse:
+    def stream(msg: dict, session: dict, sid: Optional[str] = None) -> StreamingResponse:
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
 
@@ -1017,27 +1051,32 @@ def make_router(watcher: Watcher) -> APIRouter:
             return reply.get("result") if "result" in reply else {"action": "cancel"}
 
         token = ((msg.get("params") or {}).get("_meta") or {}).get("progressToken")
-        c = Context(session, emit, token, ask)
+        c = Context(session, emit, token, ask, sid)
+        key = (sid, str(msg.get("id")))
+        active.add(key)
         task = asyncio.ensure_future(run_in_threadpool(rpc, msg, c))
 
         def sse(m: dict) -> str:
             return "event: message\ndata: " + json.dumps(m, ensure_ascii=False) + "\n\n"
 
         async def events():
-            while True:
-                getter = asyncio.ensure_future(queue.get())
-                done, _ = await asyncio.wait({getter, task}, return_when=asyncio.FIRST_COMPLETED)
-                if getter in done:
-                    yield sse(getter.result())
-                    continue
-                getter.cancel()
-                while not queue.empty():
-                    yield sse(queue.get_nowait())
-                reply = task.result()
-                if reply and str(reply.get("id")) not in cancelled:
-                    yield sse(reply)
-                cancelled.discard(str(msg.get("id")))
-                return
+            try:
+                while True:
+                    getter = asyncio.ensure_future(queue.get())
+                    done, _ = await asyncio.wait({getter, task}, return_when=asyncio.FIRST_COMPLETED)
+                    if getter in done:
+                        yield sse(getter.result())
+                        continue
+                    getter.cancel()
+                    while not queue.empty():
+                        yield sse(queue.get_nowait())
+                    reply = task.result()
+                    if reply and key not in cancelled:
+                        yield sse(reply)
+                    return
+            finally:
+                active.discard(key)
+                cancelled.discard(key)
 
         return StreamingResponse(events(), media_type="text/event-stream")
 
@@ -1068,16 +1107,16 @@ def make_router(watcher: Watcher) -> APIRouter:
             sid, session = new_session()
             headers["Mcp-Session-Id"] = sid
         if isinstance(body, dict) and wants_stream(request, body, session):
-            return stream(body, session)
+            return stream(body, session, sid)
         # Tools read Teams and call the brain (seconds): never on the event loop.
         if isinstance(body, list):
             for m in body:
                 if is_client_reply(m):
                     deliver(m)
-            replies = [r for r in [await run_in_threadpool(rpc, m, Context(session)) for m in body
+            replies = [r for r in [await run_in_threadpool(rpc, m, Context(session, sid=sid)) for m in body
                                    if isinstance(m, dict) and not is_client_reply(m)] if r]
             return JSONResponse(replies) if replies else Response(status_code=202)
-        reply = await run_in_threadpool(rpc, body, Context(session)) if isinstance(body, dict) else None
+        reply = await run_in_threadpool(rpc, body, Context(session, sid=sid)) if isinstance(body, dict) else None
         return JSONResponse(reply, headers=headers) if reply else Response(status_code=202, headers=headers)
 
     @router.get("/mcp")

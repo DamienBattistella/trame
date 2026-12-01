@@ -189,3 +189,184 @@ def test_prompt_embeds_persona_resource(make_client):
     assert got["messages"][0]["content"]["type"] == "resource"
     assert got["messages"][0]["content"]["resource"]["uri"] == "trame://persona"
     assert "Romain" in got["messages"][-1]["content"]["text"]
+
+
+def _call_and_wait_for_question(client, token, sid, name, arguments, mid=21):
+    """Start a streamed tools/call in a thread and wait for its elicitation: (thread, out, question id)."""
+    out: dict = {}
+
+    def run():
+        out["r"] = _post(client, token, {"jsonrpc": "2.0", "id": mid, "method": "tools/call",
+                                         "params": {"name": name, "arguments": arguments}}, sid=sid, stream=True)
+
+    t = threading.Thread(target=run)
+    t.start()
+    asked: list = []
+    for _ in range(200):
+        asked = _pending_ids(client)
+        if asked:
+            break
+        time.sleep(0.02)
+    assert asked, "aucune question posée au client"
+    return t, out, asked[0]
+
+
+def _accept(client, token, sid, rid):
+    answer = {"action": "accept", "content": {"confirm": True}}
+    assert _post(client, token, {"jsonrpc": "2.0", "id": rid, "result": answer}, sid=sid).status_code == 202
+
+
+def _tool(client, token, name, arguments, sid=None):
+    r = _rpc(client, token, "tools/call", {"name": name, "arguments": arguments}, sid=sid)["result"]
+    assert r["isError"] is False, r
+    return json.loads(r["content"][0]["text"])
+
+
+def test_send_with_an_unknown_session_is_refused(make_client):
+    # Trame a redémarré : le client garde son ancien identifiant de session, on ne sait plus s'il
+    # peut demander confirmation. Rien ne part ; le reste est servi comme avant.
+    client, watcher, driver = make_client()
+    token = _enable(client, allow_send=True)
+    sid, _ = _init(client, token, capabilities={"elicitation": {}})
+    assert client.delete("/mcp", headers={"Authorization": f"Bearer {token}", "Mcp-Session-Id": sid}).status_code == 204
+    target = watcher.state.watchlist[0]
+    r = _post(client, token, {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                              "params": {"name": "send_message",
+                                         "arguments": {"thread_id": target.thread_id, "text": "Coucou"}}},
+              sid=sid, stream=True).json()["result"]
+    assert r["isError"] is True and "Rien n'a été envoyé" in r["content"][0]["text"]
+    assert driver.typed == []
+    assert _rpc(client, token, "ping", sid=sid)["result"] == {}
+    _tool(client, token, "get_status", {}, sid=sid)
+    # Un niveau de journal demandé par une session périmée ne fuit pas vers les autres clients.
+    assert _rpc(client, token, "logging/setLevel", {"level": "debug"}, sid=sid)["result"] == {}
+    plain = _post(client, token, {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                                  "params": {"name": "get_status", "arguments": {}}}, stream=True)
+    assert plain.headers["content-type"].startswith("application/json")
+
+
+def test_a_session_in_use_is_not_evicted_by_newer_ones(make_client, monkeypatch):
+    import mcp_server
+    monkeypatch.setattr(mcp_server, "MAX_SESSIONS", 2)
+    monkeypatch.setattr(mcp_server, "ELICIT_TIMEOUT", 5)
+    client, watcher, driver = make_client()
+    token = _enable(client, allow_send=True)
+    first, _ = _init(client, token, capabilities={"elicitation": {}})
+    _init(client, token)
+    assert _rpc(client, token, "ping", sid=first)["result"] == {}
+    _init(client, token)
+    target = watcher.state.watchlist[0]
+    t, out, rid = _call_and_wait_for_question(client, token, first, "send_message",
+                                              {"thread_id": target.thread_id, "text": "Toujours là"})
+    _accept(client, token, first, rid)
+    t.join(10)
+    assert _events(out["r"].text)[-1]["result"]["isError"] is False and driver.typed[-1][1] == "Toujours là"
+
+
+def test_send_draft_sends_the_text_the_user_confirmed(make_client, monkeypatch):
+    import mcp_server
+    monkeypatch.setattr(mcp_server, "ELICIT_TIMEOUT", 5)
+    client, watcher, driver = make_client()
+    token = _enable(client, allow_send=True)
+    sid, _ = _init(client, token, capabilities={"elicitation": {}})
+    target = watcher.state.watchlist[0]
+    draft_id = _tool(client, token, "propose_reply", {"thread_id": target.thread_id, "text": "Texte confirmé"})["draft_id"]
+    t, out, rid = _call_and_wait_for_question(client, token, sid, "send_draft", {"draft_id": draft_id})
+    # La carte est modifiée pendant que l'utilisateur lit la question.
+    watcher.edit_draft(draft_id, "Autre texte")
+    _accept(client, token, sid, rid)
+    t.join(10)
+    events = _events(out["r"].text)
+    assert "Texte confirmé" in next(e for e in events if e.get("method") == "elicitation/create")["params"]["message"]
+    assert events[-1]["result"]["isError"] is False and driver.typed[-1][1] == "Texte confirmé"
+
+
+def test_send_draft_refuses_a_draft_replaced_during_the_confirmation(make_client, monkeypatch):
+    import mcp_server
+    monkeypatch.setattr(mcp_server, "ELICIT_TIMEOUT", 5)
+    client, watcher, driver = make_client()
+    token = _enable(client, allow_send=True)
+    sid, _ = _init(client, token, capabilities={"elicitation": {}})
+    target = watcher.state.watchlist[0]
+    draft_id = _tool(client, token, "propose_reply", {"thread_id": target.thread_id, "text": "Réponse A"})["draft_id"]
+    t, out, rid = _call_and_wait_for_question(client, token, sid, "send_draft", {"draft_id": draft_id})
+    # Une nouvelle réponse remplace la première (même identifiant) avant le oui de l'utilisateur.
+    assert _tool(client, token, "propose_reply", {"thread_id": target.thread_id, "text": "Réponse B"})["draft_id"] == draft_id
+    _accept(client, token, sid, rid)
+    t.join(10)
+    last = _events(out["r"].text)[-1]["result"]
+    assert last["isError"] is True and "rien n'a été envoyé" in last["content"][0]["text"]
+    assert driver.typed == []
+    assert [d.proposal for d in watcher.state.drafts if d.id == draft_id] == ["Réponse B"]
+
+
+def test_cancel_of_an_idle_request_does_not_swallow_a_later_reply(make_client):
+    client, _w, _d = make_client()
+    token = _enable(client)
+    sid, _ = _init(client, token)
+    note = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 7}}
+    assert _post(client, token, note, sid=sid).status_code == 202
+    r = _post(client, token, {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                              "params": {"name": "get_status", "arguments": {}, "_meta": {"progressToken": "p"}}},
+              sid=sid, stream=True)
+    events = _events(r.text)
+    assert events[-1].get("id") == 7 and events[-1]["result"]["isError"] is False
+
+
+def test_cancel_of_a_running_request_drops_its_reply_only(make_client, monkeypatch):
+    import mcp_server
+    monkeypatch.setattr(mcp_server, "ELICIT_TIMEOUT", 5)
+    client, watcher, driver = make_client()
+    token = _enable(client, allow_send=True)
+    sid, _ = _init(client, token, capabilities={"elicitation": {}})
+    other, _ = _init(client, token)
+    target = watcher.state.watchlist[0]
+    t, out, rid = _call_and_wait_for_question(client, token, sid, "send_message",
+                                              {"thread_id": target.thread_id, "text": "Coucou"}, mid=21)
+    note = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 21}}
+    # Le même numéro annulé par un autre client ne touche pas cette requête-ci.
+    assert _post(client, token, note, sid=other).status_code == 202
+    assert _post(client, token, {"jsonrpc": "2.0", "id": rid, "result": {"action": "decline"}}, sid=sid).status_code == 202
+    t.join(10)
+    assert _events(out["r"].text)[-1].get("id") == 21
+    t, out, rid = _call_and_wait_for_question(client, token, sid, "send_message",
+                                              {"thread_id": target.thread_id, "text": "Coucou"}, mid=21)
+    assert _post(client, token, note, sid=sid).status_code == 202
+    assert _post(client, token, {"jsonrpc": "2.0", "id": rid, "result": {"action": "decline"}}, sid=sid).status_code == 202
+    t.join(10)
+    assert all(e.get("id") != 21 for e in _events(out["r"].text))
+    assert driver.typed == []
+
+
+def test_malformed_input_never_answers_500(make_client):
+    client, watcher, _d = make_client()
+    token = _enable(client)
+    # Un jeton non ASCII est refusé comme n'importe quel mauvais jeton.
+    bad = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                      headers={"Authorization": b"Bearer \xc3\xa9"})
+    assert bad.status_code == 401
+    assert client.delete("/mcp", headers={"Authorization": b"Bearer \xc3\xa9"}).status_code == 401
+    r = _post(client, token, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": [1]})
+    assert r.status_code == 200 and r.json()["error"]["code"] == -32602
+    first = watcher.state.watchlist[0]
+    for params in ({"name": "read_conversation", "arguments": "x"}, {"name": ["read_conversation"], "arguments": {}}):
+        r = _post(client, token, {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": params})
+        assert r.status_code == 200 and r.json()["error"]["code"] == -32602, params
+    r = _post(client, token, {"jsonrpc": "2.0", "id": 4, "method": "prompts/get",
+                              "params": {"name": "repondre_a", "arguments": "x"}})
+    assert r.status_code == 200 and r.json()["error"]["code"] == -32602
+    r = _post(client, token, {"jsonrpc": "2.0", "id": 5, "method": "completion/complete",
+                              "params": {"ref": "x", "argument": [1]}})
+    assert r.status_code == 200 and r.json()["error"]["code"] == -32602
+    # Une notification mal formée reste sans réponse.
+    assert _post(client, token, {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": [1]}).status_code == 202
+    # Une panne inattendue d'un outil donne une erreur JSON-RPC, sans le détail interne.
+    def boom():
+        raise RuntimeError("détail interne")
+    watcher.outlook_capture = boom
+    r = _post(client, token, {"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                              "params": {"name": "diagnose_outlook", "arguments": {}}})
+    assert r.status_code == 200 and r.json()["error"]["code"] == -32603
+    assert "détail interne" not in r.text
+    ok = _rpc(client, token, "tools/call", {"name": "read_conversation", "arguments": {"thread_id": first.thread_id}})
+    assert ok["result"]["isError"] is False
