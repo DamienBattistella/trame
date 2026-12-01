@@ -11,9 +11,10 @@ import { cn } from "@/lib/utils";
 import { useSyncExternalStore } from "react";
 import { mailWatchState, subscribeMailWatch } from "@/lib/mailWatch";
 
-const SECTIONS: { id: Exclude<PanelTab, "settings">; label: string; icon: React.ElementType; key: string }[] = [
+/** Étiquette d'une section encore expérimentale (« Alpha »), visible dans le rail et l'infobulle. */
+const SECTIONS: { id: Exclude<PanelTab, "settings">; label: string; icon: React.ElementType; key: string; tag?: string }[] = [
   { id: "inbox", label: "Discussions", icon: MessagesSquare, key: "1" },
-  { id: "mail", label: "Mails", icon: Mail, key: "2" },
+  { id: "mail", label: "Mails", icon: Mail, key: "2", tag: "Alpha" },
   { id: "meetings", label: "Réunions", icon: Captions, key: "3" },
   { id: "calendar", label: "Calendrier", icon: CalendarDays, key: "4" },
   { id: "logs", label: "Journal", icon: ScrollText, key: "5" },
@@ -21,6 +22,22 @@ const SECTIONS: { id: Exclude<PanelTab, "settings">; label: string; icon: React.
 
 const iconButton =
   "relative grid size-10 place-items-center rounded-xl text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60";
+
+/** Petite étiquette « Alpha » : une section qui marche mais n'est pas encore éprouvée. */
+function StageTag({ children, className }: { children: React.ReactNode; className?: string }) {
+  return (
+    <span
+      aria-hidden
+      data-testid="rail-stage-tag"
+      className={cn(
+        "rounded-full bg-warning px-1 py-px text-[0.5rem] font-semibold uppercase leading-none tracking-wide text-warning-foreground",
+        className
+      )}
+    >
+      {children}
+    </span>
+  );
+}
 
 /** Infobulle du rail : à droite, avec le raccourci en touches. */
 function Tip({ label, keys, children }: { label: React.ReactNode; keys?: string[]; children: React.ReactElement }) {
@@ -71,7 +88,7 @@ export function AppRail({
           const count = s.id === "inbox" ? drafts : s.id === "mail" ? mailUnread : 0;
           const led = s.id === "inbox" && count === 0 && unread > 0;
           const label = [
-            s.label,
+            s.tag ? `${s.label} (${s.tag.toLowerCase()})` : s.label,
             count && s.id === "inbox" ? `${count} réponse${count > 1 ? "s" : ""} à relire` : null,
             count && s.id === "mail" ? `${count} fil${count > 1 ? "s" : ""} non lu${count > 1 ? "s" : ""}` : null,
             s.id === "inbox" && unread ? `${unread} conversation${unread > 1 ? "s" : ""} non lue${unread > 1 ? "s" : ""}` : null,
@@ -80,7 +97,19 @@ export function AppRail({
             .join(", ");
           return (
             <li key={s.id} className="w-full">
-              <Tip label={s.label} keys={["Ctrl", s.key]}>
+              <Tip
+                label={
+                  s.tag ? (
+                    <span className="flex items-center gap-1.5">
+                      {s.label}
+                      <StageTag>{s.tag}</StageTag>
+                    </span>
+                  ) : (
+                    s.label
+                  )
+                }
+                keys={["Ctrl", s.key]}
+              >
                 <button
                   type="button"
                   data-nav={s.id}
@@ -122,10 +151,13 @@ export function AppRail({
                         />
                       )}
                     </AnimatePresence>
+                    {/* Rail étroit, sans libellé : l'étiquette chevauche le bas de l'icône. */}
+                    {s.tag && <StageTag className="absolute -bottom-2 left-1/2 -translate-x-1/2 ring-2 ring-sidebar lg:hidden">{s.tag}</StageTag>}
                   </span>
                   <span aria-hidden className={cn("relative hidden text-2xs leading-none lg:block", active && "font-medium")}>
                     {s.label}
                   </span>
+                  {s.tag && <StageTag className="relative hidden lg:block">{s.tag}</StageTag>}
                 </button>
               </Tip>
             </li>
