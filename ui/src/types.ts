@@ -190,6 +190,40 @@ export interface PublishedRef {
   branch: string;
 }
 
+/** Un compte-rendu trouvé dans un dépôt, quel que soit son auteur : fichier daté, dossier daté (deck), ou ajouté par une PR ouverte. */
+export interface RepoReport {
+  repo: string;
+  /** Fichier (le .md de préférence) ou dossier du compte-rendu dans le dépôt. */
+  path: string;
+  /** Jour du compte-rendu (ISO), lu dans son nom. */
+  date: string;
+  /** « core/2026-11-25-suivi-hexagone-10 » : dossier parent + nom, sans extension. */
+  label: string;
+  /** Page GitHub du fichier, du dossier, ou de la PR qui l'ajoute. */
+  url: string;
+  /** Titre du compte-rendu, lu seulement quand son nom ne dit que la date. */
+  heading?: string;
+  prNumber?: number | null;
+  prUrl?: string;
+  prDraft?: boolean;
+  /** Rapprochement : sûr (un mot propre du titre dans le nom) ou probable (mots courants du dépôt). */
+  sure?: boolean;
+}
+
+/** Compte-rendu d'une réunion dans les dépôts : celui qui lui correspond, et les autres du même jour. */
+export interface MeetingReports {
+  match: RepoReport | null;
+  sameDay: RepoReport[];
+}
+
+export interface MeetingReportsIndex {
+  /** Dépôts fouillés (associés aux réunions, puis listes de Réglages › GitHub). */
+  repos: string[];
+  results: Record<string, MeetingReports>;
+  /** Pourquoi rien n'a été cherché (pas connecté, aucun dépôt). */
+  reason: string;
+}
+
 /** Le compte-rendu est-il déjà sur le dépôt lié : fusionné (fichier) ou en attente (PR ouverte) ? */
 export interface GithubReportState {
   /** Dépôt lié à la réunion, ou null si aucun lien sûr n'a pu être établi. */

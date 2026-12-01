@@ -36,6 +36,7 @@ import settings as settingsmod
 from github import context as gh
 from github import knowledge as ghknow
 from github import publish as ghpublish
+from github import reports_index as ghreports
 from models import (DELETED_TEXT, REACTION_KEY, REACTIONS, reaction_emoji, AppState, Archived, Brief, BriefSources, Capabilities, CardRef, Claim, Draft, FactCheck,
                     FactCheckSources, FollowUp, IncomingMessage, LinkRef, LogItem, MessageRef, Notice, QueuedSend, ReportNotice, QuoteRef, Surface,
                     UndoableSend, WatchEntity, AutoSent, brain_text, reactions_note)
@@ -182,6 +183,10 @@ class Watcher:
         # Brain's pick of a report's repo (by report id), and Markdown files per repo.
         self._repo_choices: dict[str, Optional[ghpublish.RepoGuess]] = {}
         self._md_paths: dict[str, tuple[float, list[str]]] = {}
+        # Reports index of each repo (merged files + open PRs), and the headings read for
+        # reports named by their date alone. See github_meeting_reports.
+        self._report_index: dict[str, tuple[float, list]] = {}
+        self._report_headings: dict[tuple[str, str], str] = {}
         # Set by the app to its GitHub sign-in status (the auto reports publish with it).
         self.auto_reporter = autoreportmod.AutoReporter(self, cfgmod._home)
         self._sent_recent: dict[str, list[tuple[float, str]]] = {}
@@ -4060,6 +4065,7 @@ class Watcher:
             s.published = published
             s.rev += 1
         self._report_state_cache.pop(s.meeting_id, None)
+        self._report_index.pop(repo.lower(), None)
         self.log("info", f"Compte-rendu de « {s.title} » publié sur {repo} : pull request #{result.get('number')}"
                          f"{' (brouillon)' if result['draft'] else ''}")
         return {"published": published, "report": self.reports.snapshot(report_id)}
@@ -4095,6 +4101,69 @@ class Watcher:
         if meeting_id:
             self._report_state_cache[meeting_id] = (now, result)
         return result
+
+    REPORT_REPOS_MAX = 6
+    REPORT_INDEX_TTL = 600.0
+    REPORT_HEADINGS_PER_CALL = 15
+
+    def report_repos(self) -> list[str]:
+        """Repos searched for existing meeting reports: those reports were already
+        published to (remembered per meeting), the write allowlist, then the read allowlist."""
+        w, raw = self._write_cfg()
+        read = self.cfg.get("context", {}).get("github", {}).get("repos_allowlist", [])
+        repo_map = raw.get("repo_map") if isinstance(raw.get("repo_map"), dict) else {}
+        out: list[str] = []
+        for r in [*repo_map.values(), *w.repos_allowlist, *(read if isinstance(read, list) else [])]:
+            r = str(r or "").strip()
+            if ghpublish._REPO_RE.match(r) and r.lower() not in (o.lower() for o in out):
+                out.append(r)
+        return out[: self.REPORT_REPOS_MAX]
+
+    def _reports_of(self, repo: str) -> list:
+        now = time.monotonic()
+        cached = self._report_index.get(repo.lower())
+        if cached and now - cached[0] < self.REPORT_INDEX_TTL:
+            return cached[1]
+        try:
+            files = ghreports.index_files(repo, self.github_writer.report_files(repo))
+        except ghpublish.PublishError as e:
+            self.log("warn", f"Comptes-rendus de {repo} illisibles : {e.message}")
+            files = cached[1] if cached else []
+            self._report_index[repo.lower()] = (now, files)
+            return files
+        prs: list = []
+        for pr in self.github_writer.open_prs_with_files(repo):
+            paths = [f.get("path") for f in pr.get("files") or [] if isinstance(f, dict)]
+            prs += ghreports.index_files(repo, paths, pr)
+        reports = ghreports.merge(files, prs)
+        for r in reports:
+            heading = self._report_headings.get((repo.lower(), r.path))
+            if heading:
+                ghreports.set_heading(r, "# " + heading)
+        self._report_index[repo.lower()] = (now, reports)
+        return reports
+
+    def github_meeting_reports(self, meetings: list[dict], gh_status=None) -> dict:
+        """For the meetings list: which meetings already have a report in a repo (merged
+        file or open PR), whoever wrote it, matched by day and title words. Read-only."""
+        if gh_status is not None and (not gh_status.installed or not gh_status.logged_in):
+            return {"repos": [], "results": {}, "reason": "Connecte-toi à GitHub (Réglages › GitHub)."}
+        repos = self.report_repos()
+        if not repos:
+            return {"repos": [], "results": {},
+                    "reason": "Aucun dépôt à fouiller : ajoute celui de tes comptes-rendus aux dépôts de Réglages › GitHub."}
+        reports: list = []
+        for repo in repos:
+            reports += self._reports_of(repo)
+        # Reports named by their date alone: read their heading, only for the days asked.
+        days = {str(m.get("date") or "") for m in meetings}
+        todo = [r for r in reports if r.date in days and ghreports.needs_heading(r) and not r.pr_number
+                and (r.repo.lower(), r.path) not in self._report_headings][: self.REPORT_HEADINGS_PER_CALL]
+        for r in todo:
+            text = self.github_writer.file_head(r.repo, r.path)
+            self._report_headings[(r.repo.lower(), r.path)] = text and ghreports.heading_of(text)
+            ghreports.set_heading(r, text)
+        return {"repos": repos, "results": ghreports.match_all(meetings, reports), "reason": ""}
 
     def _remember_repo(self, title: str, repo: str, thread_id: str = "") -> None:
         """Remember where this meeting's reports go: by title, and by meeting series (its

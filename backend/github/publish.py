@@ -24,6 +24,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Callable, Optional
+from urllib.parse import quote
 
 from github import context as ghctx
 from settings import DEFAULT_PATH_TEMPLATE
@@ -367,6 +368,36 @@ class GithubWriter:
             return []
         return [str(t["path"]) for t in tree if isinstance(t, dict) and t.get("type") == "blob"
                 and str(t.get("path") or "").lower().endswith(".md")]
+
+    def report_files(self, repo: str) -> list[str]:
+        """Markdown and HTML files of the repo's default branch (one git tree call), where
+        meeting reports live whoever wrote them. Raises PublishError when the repo is unreadable."""
+        ok, data, err = self._api(f"repos/{repo}/git/trees/HEAD?recursive=1")
+        if not ok:
+            self._raise(err, 404)
+        tree = data.get("tree") if isinstance(data, dict) else None
+        if not isinstance(tree, list):
+            return []
+        return [str(t["path"]) for t in tree if isinstance(t, dict) and t.get("type") == "blob"
+                and str(t.get("path") or "").lower().endswith((".md", ".html", ".htm"))]
+
+    def open_prs_with_files(self, repo: str, limit: int = 30) -> list[dict]:
+        """Open pull requests and the files they touch (a report on its way)."""
+        ok, out, _err = self._call(["pr", "list", "--repo", repo, "--state", "open", "--limit", str(limit),
+                                    "--json", "number,url,title,isDraft,files"])
+        if not ok:
+            return []
+        try:
+            data = json.loads(out) if out.strip() else []
+        except ValueError:
+            return []
+        return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
+
+    def file_head(self, repo: str, path: str, limit: int = 4000) -> str:
+        """The start of a file of the default branch (raw), '' when unreadable."""
+        ok, out, _err = self._call(["api", "-H", "Accept: application/vnd.github.raw",
+                                    f"repos/{repo}/contents/{quote(path)}"])
+        return out[:limit] if ok else ""
 
     def report_state(self, repo: str, path: str) -> ReportState:
         """Is this report already on `repo` — merged as a file, or waiting in an open PR?"""
