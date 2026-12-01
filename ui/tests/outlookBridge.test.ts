@@ -163,6 +163,31 @@ test("sonde : lectures GET même origine, session de la page, code de réponse s
   // Ce qui remonte : étiquette et statut seulement.
   const sent = p.sent.find((m: any) => m.args?.payload?.kind === "probe");
   assert.ok(sent, "le résultat de la sonde doit remonter");
-  for (const r of sent.args.payload.results) assert.deepEqual(Object.keys(r).sort(), ["label", "status"]);
+  for (const r of sent.args.payload.results) assert.deepEqual(Object.keys(r).sort(), ["label", "signed", "status"]);
   assert.ok(results.every((r: any) => typeof r.status === "number"));
+});
+
+test("sonde signée : resigne avec le jeton qu'Outlook a posé, jamais rendu ; corps jamais lu", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  // Outlook fait d'abord son propre appel, avec son jeton : la page le retient (privé).
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/messages?$top=1", {
+    method: "GET",
+    headers: { authorization: "Bearer OWA-SECRET-T", "x-anchormailbox": "SMTP:damien@ex.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  const before = p.fetchCalls.length;
+  const results = await p.ctx.window.__trameOutlookProbe();
+  // La sonde a bien repris le jeton d'Outlook.
+  assert.equal((p.ctx as any).__lastInit.headers.Authorization, "Bearer OWA-SECRET-T");
+  assert.equal((p.ctx as any).__lastInit.headers["X-AnchorMailbox"], "SMTP:damien@ex.fr");
+  assert.equal((p.ctx as any).__lastInit.credentials, "include");
+  assert.ok(results.every((r: any) => r.signed === true && typeof r.status === "number"));
+  // Ce qui remonte au moteur : étiquette, statut, signed — jamais le jeton.
+  const sent = p.sent.find((m: any) => m.args?.payload?.kind === "probe");
+  for (const r of sent.args.payload.results) assert.deepEqual(Object.keys(r).sort(), ["label", "signed", "status"]);
+  assert.ok(!/OWA-SECRET-T|damien@ex\.fr/.test(JSON.stringify(p.sent)), "un jeton a fuité");
+  // Sans jeton retenu (autre hôte), la sonde le dit.
+  const q = outlookPage("outlook.office.com");
+  const r2 = await q.ctx.window.__trameOutlookProbe();
+  assert.ok(r2.every((r: any) => r.signed === false));
 });

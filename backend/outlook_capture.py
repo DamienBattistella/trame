@@ -54,7 +54,7 @@ def clean_probe(results: Any) -> list[dict]:
         label = str(r.get("label") or "")
         status = r.get("status")
         if PROBE_LABEL.fullmatch(label) and type(status) is int and 0 <= status < 1000:
-            out.append({"label": label, "status": status})
+            out.append({"label": label, "status": status, "signed": r.get("signed") is True})
     return out
 
 
