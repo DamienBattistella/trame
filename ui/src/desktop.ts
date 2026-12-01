@@ -108,6 +108,16 @@ export async function outlookWebShape(): Promise<void> {
   }
 }
 
+/** Exécute une op mail (voie B, JSON) dans la fenêtre Outlook web. */
+export async function outlookWebRun(cmd: string): Promise<string | null> {
+  try {
+    await tauri()?.core?.invoke("outlook_web_run", { cmd });
+    return null;
+  } catch (e) {
+    return String(e);
+  }
+}
+
 /** Auto-test de la lecture voie B dans la fenêtre Outlook web (structure seule). */
 export async function outlookWebSelftest(): Promise<void> {
   try {

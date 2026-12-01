@@ -103,6 +103,9 @@ class Watcher:
 
     def __init__(self, driver: TeamsDriver, brain: Brain, brain_factory: Optional[Callable[[dict], Brain]] = None):
         self.driver = driver
+        # Voie B : la fenêtre Outlook web répond aux ops mail par son propre canal.
+        from drivers.outlook_mail import OutlookMailBridge
+        self.outlook_mail = OutlookMailBridge()
         self.brain = brain
         self.brain_factory = brain_factory
         self.cfg = cfgmod.load()
@@ -771,53 +774,68 @@ class Watcher:
         return {**capture, "window": self._outlook_applied, "native": self._outlook_net or [], "probe": self._outlook_probe,
                 "shape": self._outlook_shape, "selftest": self._outlook_selftest}
 
+    def _mail_driver(self):
+        """Le pilote qui lit les mails : Outlook web (voie B) si c'est la source choisie, sinon
+        la fenêtre Teams (voie A)."""
+        if (self.cfg.get("ui") or {}).get("mail_source") == "outlook" and self.outlook_mail is not None:
+            return self.outlook_mail
+        return self.driver
+
+    def _mail_source(self) -> str:
+        return "outlook" if self._mail_driver() is self.outlook_mail else "teams"
+
     def mail_ready(self) -> dict:
         """Les mails sont-ils lisibles maintenant ? Une question posée à la page, sans appel à
         Graph et sans rien journaliser : l'interface la pose en boucle en attendant le jeton."""
-        if not callable(getattr(self.driver, "mail_ready", None)):
+        d = self._mail_driver()
+        if not callable(getattr(d, "mail_ready", None)):
             return {"ready": False, "can_send": False, "available": False}
         try:
-            out = self.driver.mail_ready()
+            out = d.mail_ready()
         except Exception:
             out = {"ready": False, "can_send": False}
-        return {"ready": out.get("ready") is True, "can_send": out.get("can_send") is True, "available": True}
+        return {"ready": out.get("ready") is True, "can_send": out.get("can_send") is True, "available": True,
+                "source": self._mail_source()}
 
     def mail_inbox(self) -> dict:
         """Les derniers mails de la boîte de réception (au plus 50). Rien n'est écrit dans la
         boîte, rien n'est envoyé au cerveau : c'est une lecture à la demande de l'interface."""
-        if not getattr(self.driver, "can_read_mail", False):
+        d = self._mail_driver()
+        if not getattr(d, "can_read_mail", False):
             raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
         try:
-            with telemetry.span("outlook.inbox") as sp:
-                messages = self.driver.mail_list(50)
+            with telemetry.span("outlook.inbox", source=self._mail_source()) as sp:
+                messages = d.mail_list(50)
                 telemetry.set_attrs(sp, messages=len(messages))
         except Exception as e:
             raise self._mail_failed(e, "Boîte de réception non lue", once=True)
         self._mail_failures.pop("Boîte de réception non lue", None)
         me = self._mail_me()
-        can_send = bool(self.driver.mail_can_send()) if callable(getattr(self.driver, "mail_can_send", None)) else False
-        return {"messages": messages, "me": me, "can_send": can_send}
+        can_send = bool(d.mail_can_send()) if callable(getattr(d, "mail_can_send", None)) else False
+        return {"messages": messages, "me": me, "can_send": can_send, "source": self._mail_source()}
 
     def mail_thread(self, conversation_id: str) -> dict:
         """Les mails d'une conversation, du plus ancien au plus récent, en texte."""
         if not self.MAIL_CONVERSATION.fullmatch(str(conversation_id or "")):
             raise ActionError(422, "Conversation de mail illisible.")
-        if not getattr(self.driver, "can_read_mail", False):
+        d = self._mail_driver()
+        if not getattr(d, "can_read_mail", False):
             raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
         with self._mail_thread_lock:
             try:
-                with telemetry.span("outlook.thread") as sp:
-                    messages = self.driver.mail_thread(conversation_id)
+                with telemetry.span("outlook.thread", source=self._mail_source()) as sp:
+                    messages = d.mail_thread(conversation_id)
                     telemetry.set_attrs(sp, messages=len(messages))
             except Exception as e:
                 raise self._mail_failed(e, "Fil de mails non lu", once=True)
-            cut = getattr(self.driver, "mail_thread_truncated", None)
+            cut = getattr(d, "mail_thread_truncated", None)
             truncated = bool(cut()) if callable(cut) else False
         self._mail_failures.pop("Fil de mails non lu", None)
         return {"messages": messages, "truncated": truncated}
 
     def _mail_me(self) -> dict:
-        me = self.driver.mail_me() if callable(getattr(self.driver, "mail_me", None)) else None
+        d = self._mail_driver()
+        me = d.mail_me() if callable(getattr(d, "mail_me", None)) else None
         me = me if isinstance(me, dict) else {}
         return {"name": str(me.get("name") or ""), "address": str(me.get("address") or "")}
 
@@ -843,6 +861,9 @@ class Watcher:
     def _mail_target(self, message_id: str, conversation_id: str) -> None:
         if not self.MAIL_ID.fullmatch(str(message_id or "")) or not self.MAIL_CONVERSATION.fullmatch(str(conversation_id or "")):
             raise ActionError(422, "Mail illisible.")
+        if self._mail_source() == "outlook":
+            raise ActionError(501, "Répondre par Outlook web n'est pas encore disponible : dépose la réponse depuis Outlook.",
+                              "voie_b_read_only")
         if not callable(getattr(self.driver, "mail_gesture", None)):
             raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
 

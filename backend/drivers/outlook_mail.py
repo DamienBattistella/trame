@@ -1,0 +1,106 @@
+from __future__ import annotations
+import itertools
+import queue
+import threading
+import time
+from typing import Any, Optional
+
+from drivers.mail_ops import MailOps
+
+
+class OutlookBridgeUnavailable(RuntimeError):
+    """Une op mail n'a pas pu passer à la fenêtre Outlook web (pas prête, pas de réponse)."""
+
+
+class OutlookMailBridge(MailOps):
+    """« Outlook intégré » (voie B) : lit la boîte dans la fenêtre Outlook web de Trame, avec le
+    jeton qu'Outlook y pose lui-même (il ne quitte jamais la page). Même protocole que « Teams
+    intégré » : les ops vont à la page par l'interface (/api/outlook-web/op-poll) qui en renvoie
+    les réponses (/api/outlook-web/op-reply). Partage les ops mail de MailOps ; seul le canal change."""
+
+    can_read_mail = True
+    RPC_TIMEOUT = 30.0
+    # Toutes les ops mail sont « quiet » : un échec ne dit rien de repères à recontrôler.
+    _QUIET_OPS = frozenset({"maillist", "mailthread", "mailready", "mailme"})
+
+    def __init__(self) -> None:
+        self._commands: "queue.Queue[dict]" = queue.Queue()
+        self._pending: dict[int, dict] = {}
+        self._lock = threading.Lock()
+        self._ids = itertools.count(1)
+        self._last_poll = 0.0
+
+    # --- canal (points d'entrée HTTP, appelés par l'interface) ---
+    def next_command(self, wait: float = 20.0) -> Optional[dict]:
+        self._last_poll = time.monotonic()
+        end = time.monotonic() + wait
+        while True:
+            try:
+                cmd = self._commands.get(timeout=max(0.0, end - time.monotonic()))
+            except queue.Empty:
+                return None
+            with self._lock:
+                live = cmd["id"] in self._pending
+            if live and time.time() < cmd["deadline"]:
+                return cmd
+            self._last_poll = time.monotonic()
+
+    def deliver(self, cid: int, ok: bool, result: Any = None, error: Optional[str] = None) -> None:
+        with self._lock:
+            slot = self._pending.get(cid)
+        if slot is not None:
+            slot.update(ok=ok, result=result, error=error)
+            slot["event"].set()
+
+    def relay_connected(self) -> bool:
+        return time.monotonic() - self._last_poll < 30.0
+
+    @staticmethod
+    def _dispatched(message: str) -> OutlookBridgeUnavailable:
+        err = OutlookBridgeUnavailable(message)
+        err.dispatched = True
+        return err
+
+    def _rpc(self, op: str, timeout: Optional[float] = None, **args: Any) -> Any:
+        if not self.relay_connected():
+            # Rien n'est parti vers la page : échec net, que l'interface peut relancer.
+            err = OutlookBridgeUnavailable("Outlook intégré : la fenêtre Outlook web de Trame n'est pas prête.")
+            err.reason = "not_ready"
+            raise err
+        cid = next(self._ids)
+        slot = {"event": threading.Event()}
+        with self._lock:
+            self._pending[cid] = slot
+        wait = timeout or self.RPC_TIMEOUT
+        self._commands.put({"id": cid, "op": op, "args": args, "deadline": time.time() + wait,
+                            "deadline_ms": int((time.time() + wait - 1.0) * 1000)})
+        try:
+            if not slot["event"].wait(wait):
+                raise self._dispatched(f"Outlook intégré : pas de réponse à « {op} ».")
+            if not slot.get("ok"):
+                raise self._dispatched(f"Outlook intégré : {slot.get('error') or op + ' a échoué'}")
+            return slot.get("result")
+        finally:
+            with self._lock:
+                self._pending.pop(cid, None)
+
+    # --- noms « pilote » attendus par le watcher (délèguent aux ops de MailOps) ---
+    def mail_list(self, top: int = 50) -> list[dict]:
+        return self.mail_list_api(top)
+
+    def mail_thread(self, conversation_id: str) -> list[dict]:
+        return self.mail_thread_api(conversation_id)
+
+    def mail_thread_truncated(self) -> bool:
+        return self.mail_thread_truncated_api()
+
+    def mail_ready(self) -> dict:
+        return self.mail_ready_api()
+
+    def mail_me(self) -> dict:
+        return self.mail_me_api()
+
+    def mail_can_send(self) -> bool:
+        # La voie B ne sait pas encore envoyer (createReply/send à écrire) : lecture et
+        # proposition seulement. L'interface masque donc « Envoyer ».
+        return False

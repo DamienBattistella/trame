@@ -531,6 +531,29 @@
   };
   // Les ops de lecture de la voie B, pour le moteur (câblage dans une PR suivante).
   window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe };
+  // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
+  // rend son résultat. Seules les ops de lecture existent : une op inconnue échoue proprement.
+  window.__trameOutlookRun = async (cmd) => {
+    const reply = (ok, result, error) => {
+      try {
+        const inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+        if (inv) {
+          const p = inv("outlook_bridge_reply", { payload: { kind: "op", id: cmd && cmd.id, ok, result, error } });
+          if (p && typeof p.catch === "function") p.catch(() => {});
+        }
+      } catch {}
+    };
+    if (!OUTLOOK_PAGE.test(location.hostname)) return reply(false, null, "Outlook n'est pas affiché (connexion ?)");
+    try {
+      const op = cmd && cmd.op;
+      const fn = op && window.__trameOutlookOps[op];
+      if (typeof fn !== "function") return reply(false, null, "op inconnue : " + String(op));
+      const result = await fn((cmd && cmd.args) || {});
+      reply(true, result, null);
+    } catch (e) {
+      reply(false, null, String((e && e.message) || e));
+    }
+  };
 
   window.__trameOutlookShape = async () => {
     if (!OUTLOOK_PAGE.test(location.hostname)) return;
