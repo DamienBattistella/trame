@@ -66,6 +66,8 @@ def clean_selftest(result: Any) -> dict:
             reason = str(s.get("reason") or "")
             return {"ok": False, "reason": reason if PROBE_LABEL.fullmatch(reason) else "error"}
         out = {"ok": True, "count": num(s.get("count"))}
+        if "status" in s:
+            out["status"] = num(s.get("status"))
         if "any_body" in s:
             out["any_body"] = s.get("any_body") is True
         if "truncated" in s:
@@ -79,8 +81,16 @@ def clean_selftest(result: Any) -> dict:
             out["first_fields"]["sensitivity"] = sens if sens in ("normal", "personal", "private", "confidential", "unknown") else "?"
         return out
 
-    return {"me": r.get("me") is True, "list": section(r.get("list")), "thread": section(r.get("thread")),
-            "error": str(r.get("error") or "")[:120] or None}
+    variants = []
+    for v in (r.get("variants") if isinstance(r.get("variants"), list) else [])[:12]:
+        if isinstance(v, dict) and PROBE_LABEL.fullmatch(str(v.get("label") or "")) and type(v.get("status")) is int:
+            variants.append({"label": v["label"], "status": v["status"]})
+    out_section = section(r.get("list"))
+    if isinstance(out_section, dict) and r.get("list") and isinstance(r.get("list"), dict) and "status" in r["list"] and out_section.get("ok") is False:
+        st = r["list"].get("status")
+        out_section["status"] = st if type(st) is int and 0 <= st < 1000 else 0
+    return {"me": r.get("me") is True, "list": out_section, "thread": section(r.get("thread")),
+            "variants": variants, "error": str(r.get("error") or "")[:120] or None}
 
 
 def clean_shape(shapes: Any) -> list[dict]:
