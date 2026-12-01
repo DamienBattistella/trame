@@ -228,6 +228,16 @@ class ReportStateBody(BaseModel):
     path: Optional[str] = Field(default=None, max_length=600)
 
 
+class MeetingRef(BaseModel):
+    meeting_id: str = Field(max_length=300)
+    title: str = Field(default="", max_length=300)
+    date: Optional[str] = Field(default=None, max_length=10)
+
+
+class MeetingReportsBody(BaseModel):
+    meetings: list[MeetingRef] = Field(default_factory=list, max_length=600)
+
+
 class FollowUpSendBody(BaseModel):
     text: Optional[str] = Field(default=None, max_length=8000)
 
@@ -1008,6 +1018,13 @@ def create_app(
         meetings list, so the user does not re-run the skill for nothing."""
         return {"ok": True, "state": watcher.github_report_state(body.meeting_id, body.title, body.date, body.path,
                                                                  gh_auth.status())}
+
+    @app.post("/api/github/meeting-reports")
+    def github_meeting_reports(body: MeetingReportsBody):
+        """Which meetings already have a report in the repos (merged file or open PR),
+        whoever wrote it: same day + title words. Read-only, for the meetings list."""
+        meetings = [{"meetingId": m.meeting_id, "title": m.title, "date": m.date} for m in body.meetings]
+        return {"ok": True, **watcher.github_meeting_reports(meetings, gh_auth.status())}
 
     @app.post("/api/soul")
     def post_soul(body: SoulBody):

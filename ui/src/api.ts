@@ -51,6 +51,8 @@ import {
   AutoReportRecord,
   PublishedRef,
   GithubReportState,
+  MeetingReportsIndex,
+  RepoReport,
   NOTIFICATION_SOUNDS,
   type NotificationSound,
   type CalendarView,
@@ -872,6 +874,31 @@ function demoReportState(meetingId: string): GithubReportState {
   const pub = demoPublishedMeetings.has(meetingId);
   if (!pub) return { repo: null };
   return { repo: DEMO_WRITE_REPO, exists: false, prUrl: `https://github.com/${DEMO_WRITE_REPO}/pull/215`, prNumber: 215, prDraft: true, reason: "une pull request ouvre déjà ce compte-rendu", repoConfident: true };
+}
+
+// Comptes-rendus déjà dans le dépôt de démo, écrits ailleurs que dans Trame : un sûr, un
+// probable, un en PR brouillon, et une réunion sans compte-rendu mais avec un autre du même jour.
+const DEMO_REPORTS_REPO = "Wifsimster/passerelle";
+function demoMeetingReports(meetings: { meetingId: string; title: string; date: string | null }[]): MeetingReportsIndex {
+  const results: MeetingReportsIndex["results"] = {};
+  const slug = (t: string) => t.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase().slice(0, 50);
+  const rep = (m: { title: string; date: string | null }, folder: string, extra: Partial<RepoReport> = {}): RepoReport => {
+    const label = `${folder}/${m.date}-${slug(m.title)}`;
+    return { repo: DEMO_REPORTS_REPO, path: `docs/reports/${label}.md`, date: m.date ?? "", label,
+      url: `https://github.com/${DEMO_REPORTS_REPO}/blob/HEAD/docs/reports/${label}.md`, sure: true, ...extra };
+  };
+  meetings.forEach((m, i) => {
+    if (!m.date) return;
+    const k = i % 5;
+    if (k === 0) results[m.meetingId] = { match: rep(m, "core"), sameDay: [] };
+    else if (k === 1) results[m.meetingId] = { match: rep(m, "interop", { sure: false }), sameDay: [] };
+    else if (k === 2) {
+      const r = rep(m, "gap", { prNumber: 87, prDraft: true, prUrl: `https://github.com/${DEMO_REPORTS_REPO}/pull/87` });
+      results[m.meetingId] = { match: { ...r, url: r.prUrl! }, sameDay: [] };
+    } else if (k === 3) results[m.meetingId] = { match: null, sameDay: [rep({ title: "Catalogue des rôles", date: m.date }, "core")] };
+    else results[m.meetingId] = { match: null, sameDay: [] };
+  });
+  return { repos: [DEMO_REPORTS_REPO], results, reason: "" };
 }
 
 export type BriefPrefs = Settings["brief"] & { github: boolean };
@@ -2848,6 +2875,18 @@ export function useTrame() {
     return request<{ state: GithubReportState }>("POST", "/api/github/report-state", { meeting_id: m.meetingId, title: m.title, date: m.date, path: m.path ?? null });
   };
 
+  /** Quelles réunions ont déjà un compte-rendu dans les dépôts (fichier fusionné ou PR ouverte), quel qu'en soit l'auteur ? */
+  const githubMeetingReports = async (meetings: { meetingId: string; title: string; date: string | null }[]): Promise<Result<MeetingReportsIndex>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(400);
+      return { ok: true, ...demoMeetingReports(meetings) };
+    }
+    return request<MeetingReportsIndex>("POST", "/api/github/meeting-reports", {
+      meetings: meetings.slice(0, 600).map((m) => ({ meeting_id: m.meetingId, title: m.title.slice(0, 300), date: m.date })),
+    });
+  };
+
   /** Auto-test réel des repères de Teams (fenêtre, messages, zone de saisie). */
   const selftest = async (): Promise<Result<{ selftestOk: boolean }>> => {
     if (!connectedRef.current) return demo(1800, { selftestOk: true });
@@ -3005,6 +3044,7 @@ export function useTrame() {
     autoReports,
     githubPublish,
     githubReportState,
+    githubMeetingReports,
     saveWatchlist,
     refreshConversations,
     uploadSoul,

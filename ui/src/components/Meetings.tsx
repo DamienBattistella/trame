@@ -2,10 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
+  BookCheck,
+  BookDashed,
   CalendarClock,
   Clock,
   Copy,
   Download,
+  ExternalLink,
   FileCheck2,
   FileText,
   FileWarning,
@@ -27,7 +30,7 @@ import {
 import { toast } from "sonner";
 import { Trame } from "@/api";
 import { openExternal } from "@/desktop";
-import { GithubReportState } from "@/types";
+import { GithubReportState, MeetingReports, MeetingReportsIndex, RepoReport } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -59,7 +62,10 @@ const kindOf = (status?: number): "none" | "denied" | "other" => (status === 404
 type ListError = { message: string; status?: number };
 
 // La liste survit au changement d'onglet et sert aussi au Calendrier : la relire rouvre les conversations de réunion dans Teams.
-export const memory: { meetings: Meeting[] | null; directory: string; readAt: Date | null; fetches: Record<string, Fetch> } = {
+export const memory: {
+  meetings: Meeting[] | null; directory: string; readAt: Date | null; fetches: Record<string, Fetch>; crIndex: MeetingReportsIndex | null;
+} = {
+  crIndex: null,
   meetings: null,
   directory: "",
   readAt: null,
@@ -94,12 +100,16 @@ export function Meetings({ trame }: { trame: Trame }) {
   // « Déjà publié ? » : pour chaque réunion dont le compte-rendu est déjà sur son dépôt lié
   // (fichier fusionné ou PR ouverte), de quoi l'afficher sans relancer le skill.
   const [reportStates, setReportStates] = useState<Record<string, GithubReportState>>({});
+  // Comptes-rendus déjà dans les dépôts, quel qu'en soit l'auteur (skill dans un terminal,
+  // collègue, deck) : une seule demande pour toute la liste, rapprochée par jour et titre.
+  const [crIndex, setCrIndex] = useState<MeetingReportsIndex | null>(memory.crIndex);
+  const [crTick, setCrTick] = useState(0);
   // Fenêtre moyenne ou large : la liste et, à côté, le détail de la réunion choisie.
   const split = useMedia("(min-width: 80rem)");
 
   useEffect(() => {
-    Object.assign(memory, { meetings, readAt, directory, fetches });
-  }, [meetings, readAt, directory, fetches]);
+    Object.assign(memory, { meetings, readAt, directory, fetches, crIndex });
+  }, [meetings, readAt, directory, fetches, crIndex]);
 
   // Au premier affichage, la liste gardée sur le poste : elle survit au redémarrage et aux mises à jour.
   useEffect(() => {
@@ -228,9 +238,27 @@ export function Meetings({ trame }: { trame: Trame }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, githubReady, fetches, reportStates]);
+  // Les comptes-rendus des dépôts pour toute la liste : à chaque nouvelle liste, et après une publication.
+  const crKey = useMemo(() => (meetings ?? []).map((m) => `${m.meetingId}@${m.date ?? ""}`).join("|"), [meetings]);
+  useEffect(() => {
+    if (!githubReady || !meetings?.length) return;
+    let live = true;
+    void trame.githubMeetingReports(meetings.map((m) => ({ meetingId: m.meetingId, title: m.title, date: m.date }))).then((res) => {
+      if (live && res.ok) setCrIndex({ repos: res.repos, results: res.results, reason: res.reason });
+    });
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [crKey, githubReady, crTick]);
+  const crOf = (m: Meeting): MeetingReports | undefined => crIndex?.results[m.meetingId];
+  const withReport = (meetings ?? []).filter((m) => crOf(m)?.match).length;
   // Après une publication, réinterroger l'état de la réunion concernée.
-  const forgetState = (meetingId?: string) =>
-    meetingId && setReportStates((p) => { const n = { ...p }; delete n[meetingId]; return n; });
+  const forgetState = (meetingId?: string) => {
+    if (!meetingId) return;
+    setReportStates((p) => { const n = { ...p }; delete n[meetingId]; return n; });
+    setCrTick((t) => t + 1);
+  };
   const groups = useMemo(() => groupByPeriod(visible, new Date()), [visible]);
   const savedCount = (meetings ?? []).filter((m) => savedOf(m)).length;
   const searchable = (meetings?.length ?? 0) > 6;
@@ -299,6 +327,14 @@ export function Meetings({ trame }: { trame: Trame }) {
           <p className="min-w-0 flex-1 text-xs text-pretty text-muted-foreground tabular-nums" aria-live="polite">
             {plural(meetings.length, "réunion")}
             {savedCount > 0 && ` · ${plural(savedCount, "enregistrée")}`}
+            {crIndex && crIndex.repos.length > 0 && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="cursor-default"> · {withReport} avec compte-rendu</span>
+                </TooltipTrigger>
+                <TooltipContent>Comptes-rendus trouvés dans {crIndex.repos.join(", ")}</TooltipContent>
+              </Tooltip>
+            )}
             {readAt && ` · lue ${readLabel(readAt)}`}
           </p>
           {batch ? (
@@ -382,6 +418,7 @@ export function Meetings({ trame }: { trame: Trame }) {
                     reporting={starting === m.meetingId}
                     onReport={() => void startReport(m)}
                     published={reportStates[m.meetingId]}
+                    cr={crOf(m)}
                     selected={selected?.meetingId === m.meetingId}
                     onSelect={split ? () => setSelectedId(m.meetingId) : undefined}
                   />
@@ -408,6 +445,9 @@ export function Meetings({ trame }: { trame: Trame }) {
           reporting={starting === selected.meetingId}
           onReport={() => void startReport(selected)}
           published={reportStates[selected.meetingId]}
+          cr={crOf(selected)}
+          crRepos={crIndex?.repos}
+          crReason={crIndex?.reason}
         />
       )}
       </div>
@@ -512,6 +552,11 @@ type RowProps = {
   onReport: () => void;
   /** État « déjà publié ? » du compte-rendu sur le dépôt lié (absent si non vérifié / pas de dépôt sûr). */
   published?: GithubReportState;
+  /** Compte-rendu trouvé dans les dépôts (quel qu'en soit l'auteur), et ceux du même jour. */
+  cr?: MeetingReports;
+  /** Dépôts fouillés et, s'il n'y en a pas, pourquoi (pour le détail). */
+  crRepos?: string[];
+  crReason?: string;
   /** Fenêtre partagée liste + détail : la ligne se choisit d'un clic. */
   selected?: boolean;
   onSelect?: () => void;
@@ -538,7 +583,7 @@ const STATE_ICON: Record<RowState, { icon: React.ReactNode; label: string }> = {
   error: { icon: <AlertTriangle className="size-4 text-destructive" />, label: "Transcription non récupérée" },
 };
 
-function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, batching, onFetch, onOpen, onReveal, onCopy, onSeries, reporting, onReport, published, selected, onSelect }: RowProps) {
+function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, batching, onFetch, onOpen, onReveal, onCopy, onSeries, reporting, onReport, published, cr, selected, onSelect }: RowProps) {
   const state = rowState(m, fetch, saved);
   const { start, end } = slotOf(m);
   const duration = durationLabel(durationMinutes(start, end));
@@ -612,7 +657,7 @@ function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, bat
               <TooltipContent>Réunion récurrente : afficher ses {repeats} occurrences</TooltipContent>
             </Tooltip>
           )}
-          <PublishedBadge state={published} />
+          {cr?.match ? <RepoReportBadge report={cr.match} /> : <PublishedBadge state={published} />}
         </div>
         <div className="truncate text-xs text-muted-foreground tabular-nums">{when}</div>
         {detail && (
@@ -684,7 +729,7 @@ const longDate = (m: Meeting) => {
 };
 
 /** Fenêtre moyenne ou large : la réunion choisie en entier, titre non tronqué, et ses actions à découvert. */
-function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, onFetch, onOpen, onReveal, onCopy, onSeries, reporting, onReport, published }: Omit<RowProps, "relative" | "selected" | "onSelect">) {
+function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, onFetch, onOpen, onReveal, onCopy, onSeries, reporting, onReport, published, cr, crRepos, crReason }: Omit<RowProps, "relative" | "selected" | "onSelect">) {
   const state = rowState(m, fetch, saved);
   const { start, end } = slotOf(m);
   const duration = durationLabel(durationMinutes(start, end));
@@ -725,7 +770,7 @@ function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, 
           <h2 className="text-base font-semibold text-balance break-words">{m.title}</h2>
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             {STATE_ICON[state].label}
-            <PublishedBadge state={published} />
+            {!cr?.match && <PublishedBadge state={published} />}
           </p>
         </div>
       </div>
@@ -738,6 +783,8 @@ function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, 
           </div>
         ))}
       </dl>
+
+      <RepoReportSection cr={cr} repos={crRepos} reason={crReason} />
 
       <div className="flex flex-col gap-3 border-t pt-4">
         <h3 className="text-sm font-medium text-muted-foreground">Transcription</h3>
@@ -809,6 +856,112 @@ function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, 
         )}
       </div>
     </aside>
+  );
+}
+
+const repoName = (repo: string) => repo.split("/").pop() || repo;
+const reportKind = (r: RepoReport) =>
+  r.prNumber ? `Compte-rendu en pull request${r.prDraft ? " brouillon" : ""} #${r.prNumber}` : r.sure === false ? "Compte-rendu probable" : "Compte-rendu";
+
+/** Pastille de la ligne : un compte-rendu de cette réunion est déjà dans un dépôt (quel
+ *  qu'en soit l'auteur). Vert : fusionné ; orange : dans une PR ouverte ; pointillé : probable
+ *  (même jour, seuls des mots courants du dépôt le rapprochent du titre). Un clic l'ouvre. */
+function RepoReportBadge({ report: r }: { report: RepoReport }) {
+  const pr = Boolean(r.prNumber);
+  const probable = !pr && r.sure === false;
+  const Icon = pr ? GitPullRequest : probable ? BookDashed : BookCheck;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          data-testid="repo-report-badge"
+          onClick={(e) => {
+            e.stopPropagation();
+            void openExternal(r.url);
+          }}
+          aria-label={`${reportKind(r)} sur ${r.repo} : ${r.label}`}
+          className={cn(
+            "pointer-events-auto relative z-[1] inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-2xs font-medium focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none",
+            pr ? "bg-warning/10 text-warning hover:bg-warning/20"
+            : probable ? "text-muted-foreground ring-1 ring-border ring-inset hover:bg-accent hover:text-foreground"
+            : "bg-success/10 text-success hover:bg-success/20"
+          )}
+        >
+          <Icon className="size-3" /> {pr ? "CR en PR" : probable ? "CR ?" : "CR"}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-sm">
+        <div className="font-medium">{reportKind(r)} · {repoName(r.repo)}</div>
+        <div className="font-mono text-2xs break-all opacity-80">{r.label}</div>
+        {r.heading && <div className="mt-0.5 text-pretty">{r.heading}</div>}
+        {probable && <div className="mt-0.5 text-pretty opacity-80">Même jour, nom proche du titre : à vérifier.</div>}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** Détail : le compte-rendu trouvé dans les dépôts, sinon ceux du même jour (le bon y est
+ *  peut-être sous un autre nom), sinon pourquoi rien n'a été cherché. */
+function RepoReportSection({ cr, repos, reason }: { cr?: MeetingReports; repos?: string[]; reason?: string }) {
+  if (!cr && !reason) return null;
+  const r = cr?.match ?? null;
+  const others = cr?.sameDay ?? [];
+  const where = repos?.length ? repos.map(repoName).join(", ") : "";
+  return (
+    <div className="flex flex-col gap-2.5 border-t pt-4" data-testid="repo-report-section">
+      <h3 className="text-sm font-medium text-muted-foreground">Compte-rendu sur GitHub</h3>
+      {r ? (
+        <a
+          href={r.url}
+          onClick={(e) => {
+            e.preventDefault();
+            void openExternal(r.url);
+          }}
+          className={cn(
+            "group/cr flex items-start gap-3 rounded-xl border px-3 py-2.5 transition-colors hover:bg-accent/50",
+            r.prNumber ? "border-warning/30" : r.sure === false ? "border-dashed" : "border-success/30"
+          )}
+        >
+          <span className={cn("mt-0.5 shrink-0", r.prNumber ? "text-warning" : r.sure === false ? "text-muted-foreground" : "text-success")}>
+            {r.prNumber ? <GitPullRequest className="size-4" /> : r.sure === false ? <BookDashed className="size-4" /> : <BookCheck className="size-4" />}
+          </span>
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="text-sm font-medium">{reportKind(r)}</span>
+            {r.heading && <span className="text-sm text-pretty">{r.heading}</span>}
+            <span className="font-mono text-xs break-all text-muted-foreground">{repoName(r.repo)} · {r.label}</span>
+            {r.sure === false && !r.prNumber && (
+              <span className="text-xs text-pretty text-muted-foreground">Même jour, nom proche du titre : à vérifier.</span>
+            )}
+          </span>
+          <ExternalLink className="mt-0.5 size-4 shrink-0 text-muted-foreground opacity-60 group-hover/cr:opacity-100" />
+        </a>
+      ) : reason && !where ? (
+        <p className="text-sm text-pretty text-muted-foreground">{reason}</p>
+      ) : (
+        <p className="text-sm text-pretty text-muted-foreground">Aucun compte-rendu de cette réunion dans {where || "les dépôts"}.</p>
+      )}
+      {others.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <span className="text-xs text-muted-foreground">{r ? "Aussi ce jour-là" : "Comptes-rendus du même jour"}</span>
+          <ul className="flex flex-col">
+            {others.map((o) => (
+              <li key={`${o.repo}:${o.path}`}>
+                <button
+                  type="button"
+                  onClick={() => void openExternal(o.url)}
+                  className="flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs hover:bg-accent"
+                  title={o.heading || o.label}
+                >
+                  {o.prNumber ? <GitPullRequest className="size-3.5 shrink-0 text-warning" /> : <FileText className="size-3.5 shrink-0 text-muted-foreground" />}
+                  <span className="min-w-0 truncate font-mono">{o.label}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
   );
 }
 
