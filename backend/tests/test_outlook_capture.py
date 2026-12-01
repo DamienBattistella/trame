@@ -75,3 +75,24 @@ def test_the_ui_reports_what_it_did_with_an_open_request(make_client):
     assert client.post("/api/outlook-web/applied", json={"open": True, "error": "fenêtre\n refusée " + "x" * 400}).json() == {"ok": True}
     window = client.get("/api/outlook-web/capture").json()["window"]
     assert window["open"] is True and window["error"].startswith("fenêtre refusée") and len(window["error"]) <= 200
+
+
+def test_native_capture_is_kept_apart_and_cleaned(make_client):
+    from outlook_capture import clean_net
+    rows = [{"method": "POST", "host": "outlook.cloud.microsoft", "path": "/owa/service.svc", "action": "FindConversation",
+             "source": "document", "count": 7},
+            {"method": "POST", "host": "outlook.cloud.microsoft", "path": "/owa/service.svc?token=SECRET", "action": "x", "count": 1},
+            {"method": "GET", "host": "outlook.cloud.microsoft", "path": "/ows/api/{id}", "action": "Bearer SECRET",
+             "source": "ailleurs", "count": 2, "secret": "SECRET"},
+            "pas une ligne"]
+    got = clean_net({"kind": "net", "endpoints": rows})
+    assert got == [{"method": "POST", "host": "outlook.cloud.microsoft", "path": "/owa/service.svc", "action": "FindConversation",
+                    "source": "document", "count": 7},
+                   {"method": "GET", "host": "outlook.cloud.microsoft", "path": "/ows/api/{id}", "action": "",
+                    "source": "document", "count": 2}]
+    assert "SECRET" not in str(got)
+    client, _w, _d = make_client()
+    client.post("/api/outlook-web/capture", json=payload())
+    client.post("/api/outlook-web/capture", json={"kind": "net", "endpoints": rows})
+    out = client.get("/api/outlook-web/capture").json()
+    assert out["endpoints"][0]["action"] == "FindItem" and out["native"][0]["action"] == "FindConversation"

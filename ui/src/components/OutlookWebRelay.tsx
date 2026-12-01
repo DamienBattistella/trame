@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { isDesktop, onDesktopEvent, outlookWebClose, outlookWebOpen } from "@/desktop";
+import { isDesktop, onDesktopEvent, outlookWebClose, outlookWebNet, outlookWebOpen } from "@/desktop";
 import { ENGINE } from "@/api";
 
 const API = `http://${ENGINE}`;
@@ -18,8 +18,19 @@ export function OutlookWebRelay() {
         body: JSON.stringify(payload),
       }).catch(() => undefined);
     });
+    let ticks = 0;
     const timer = setInterval(async () => {
       try {
+        // Toutes les 30 s : le relevé natif (appels des workers compris), s'il y en a un.
+        if (++ticks % 3 === 0) {
+          const net = await outlookWebNet();
+          if (net.length)
+            fetch(`${API}/api/outlook-web/capture`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ kind: "net", endpoints: net }),
+            }).catch(() => undefined);
+        }
         const res = await fetch(`${API}/api/outlook-web/wanted`);
         if (!res.ok) return;
         const req = (await res.json())?.request;

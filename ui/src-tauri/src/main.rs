@@ -389,6 +389,161 @@ async fn teams_web_open(app: AppHandle, visible: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Relevé natif du réseau d'Outlook web : la page ne voit pas les appels de ses workers, le
+/// moteur de rendu si. On ne garde que la structure de chaque requête (méthode, hôte, chemin
+/// masqué, nom de l'action OWA, origine) et un compte : jamais un en-tête, un paramètre, un
+/// corps ni un identifiant.
+#[derive(Default)]
+struct OutlookNet(Mutex<std::collections::HashMap<(String, String, String, String, String), u32>>);
+
+const OUTLOOK_NET_MAX: usize = 400;
+
+/// Un segment de chemin tel qu'on peut le garder : les identifiants et adresses sont masqués.
+fn mask_segment(seg: &str) -> String {
+    let lower = seg.to_ascii_lowercase();
+    let b = seg.as_bytes();
+    let guid = b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { *c == b'-' } else { c.is_ascii_hexdigit() });
+    if guid {
+        return "{guid}".into();
+    }
+    if lower.contains('@') || lower.contains("%40") {
+        return "{address}".into();
+    }
+    if seg.len() >= 4 && seg.bytes().all(|c| c.is_ascii_digit()) {
+        return "{n}".into();
+    }
+    if seg.len() >= 20 {
+        return "{id}".into();
+    }
+    if seg.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || c == b'-') {
+        return seg.into();
+    }
+    "{x}".into()
+}
+
+/// La structure d'une requête d'Outlook web, ou rien si elle ne nous regarde pas (autre hôte,
+/// fichier statique). Seul le nom de l'action (`action=FindItem`) est lu dans la requête.
+fn outlook_net_key(method: &str, uri: &str, source: &str) -> Option<(String, String, String, String, String)> {
+    let url = tauri::Url::parse(uri).ok()?;
+    if url.scheme() != "https" {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    const HOSTS: [&str; 5] =
+        ["outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft", "substrate.office.com", "graph.microsoft.com"];
+    if !HOSTS.iter().any(|h| host == *h || host.ends_with(&format!(".{h}"))) {
+        return None;
+    }
+    let path = url.path();
+    let lower = path.to_ascii_lowercase();
+    const STATIC: [&str; 12] = [".js", ".css", ".png", ".svg", ".jpg", ".gif", ".ico", ".woff", ".woff2", ".map", ".json", ".html"];
+    if STATIC.iter().any(|ext| lower.ends_with(ext)) {
+        return None;
+    }
+    let masked: Vec<String> = path.split('/').take(12).map(|s| if s.is_empty() { String::new() } else { mask_segment(s) }).collect();
+    let action = url
+        .query_pairs()
+        .find(|(k, _)| k == "action")
+        .map(|(_, v)| v.into_owned())
+        .filter(|a| {
+            !a.is_empty()
+                && a.len() <= 60
+                && a.bytes().next().is_some_and(|c| c.is_ascii_alphabetic())
+                && a.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.')
+        })
+        .unwrap_or_default();
+    let method = method.to_ascii_uppercase();
+    if !["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].contains(&method.as_str()) {
+        return None;
+    }
+    Some((method, host, masked.join("/"), action, source.to_string()))
+}
+
+/// Compte une requête d'Outlook web dans le relevé natif (borné).
+fn outlook_net_note(app: &AppHandle, method: &str, uri: &str, source: &str) {
+    let Some(key) = outlook_net_key(method, uri, source) else { return };
+    let net = app.state::<OutlookNet>();
+    let Ok(mut seen) = net.0.lock() else { return };
+    if let Some(n) = seen.get_mut(&key) {
+        *n = n.saturating_add(1);
+    } else if seen.len() < OUTLOOK_NET_MAX {
+        seen.insert(key, 1);
+    }
+}
+
+/// Branche le relevé natif sur la fenêtre Outlook web : toutes les requêtes, celles des
+/// workers comprises. La requête n'est ni modifiée ni retenue ; on n'en lit que l'adresse et
+/// la méthode.
+fn watch_outlook_network(app: &AppHandle, w: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        let app = app.clone();
+        let _ = w.with_webview(move |webview| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2WebResourceRequestedEventArgs2, ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT,
+            };
+            use webview2_com::{take_pwstr, WebResourceRequestedEventHandler};
+            use windows::core::{Interface, HSTRING, PWSTR};
+            let Ok(core) = webview.controller().CoreWebView2() else { return };
+            let filter = HSTRING::from("*");
+            // Avec les sources (workers partagés, service worker) quand ce WebView2 le sait ; sinon
+            // le filtre simple, qui couvre déjà la page et ses workers dédiés.
+            let with_sources = core.cast::<ICoreWebView2_22>().is_ok_and(|c| {
+                c.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    &filter,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                )
+                .is_ok()
+            });
+            if !with_sources {
+                let _ = core.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+            }
+            let handler = WebResourceRequestedEventHandler::create(Box::new(move |_sender, args| {
+                let Some(args) = args else { return Ok(()) };
+                let request = args.Request()?;
+                let mut uri = PWSTR::null();
+                request.Uri(&mut uri)?;
+                let uri = take_pwstr(uri);
+                let mut method = PWSTR::null();
+                request.Method(&mut method)?;
+                let method = take_pwstr(method);
+                let mut kind = COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT;
+                if let Ok(args2) = args.cast::<ICoreWebView2WebResourceRequestedEventArgs2>() {
+                    let _ = args2.RequestedSourceKind(&mut kind);
+                }
+                let source = match kind.0 {
+                    4 => "service_worker",
+                    2 => "shared_worker",
+                    _ => "document",
+                };
+                outlook_net_note(&app, &method, &uri, source);
+                Ok(())
+            }));
+            let mut token = 0i64;
+            let _ = core.add_WebResourceRequested(&handler, &mut token);
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (app, w);
+}
+
+/// Le relevé natif d'Outlook web : structure et compte de chaque appel, les plus fréquents d'abord.
+#[tauri::command]
+fn outlook_web_net(net: tauri::State<OutlookNet>) -> Vec<serde_json::Value> {
+    let Ok(seen) = net.0.lock() else { return Vec::new() };
+    let mut rows: Vec<_> = seen.iter().collect();
+    rows.sort_by(|a, b| b.1.cmp(a.1));
+    rows.into_iter()
+        .take(300)
+        .map(|((method, host, path, action, source), count)| {
+            serde_json::json!({ "method": method, "host": host, "path": path, "action": action, "source": source, "count": count })
+        })
+        .collect()
+}
+
 /// Outlook intégré (voie B, relevé) : Outlook web dans une fenêtre de Trame. Même profil
 /// WebView2 que Teams intégré (la session Microsoft déjà ouverte sert aussi ici) et donc mêmes
 /// options : WebView2 exige des options identiques pour un profil partagé. Sa page ne peut
@@ -412,6 +567,10 @@ async fn outlook_web_open(app: AppHandle, visible: bool) -> Result<(), String> {
         .initialization_script(OUTLOOK_BRIDGE)
         .build()
         .map_err(|e| e.to_string())?;
+    if let Ok(mut seen) = app.state::<OutlookNet>().0.lock() {
+        seen.clear();
+    }
+    watch_outlook_network(&app, &w);
     if visible {
         unpark(&w);
     } else {
@@ -559,6 +718,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .manage(Backend(Mutex::new(None)))
+        .manage(OutlookNet::default())
         .manage(tray::Tray::new())
         .invoke_handler(tauri::generate_handler![
             restart_backend,
@@ -574,6 +734,7 @@ fn main() {
             teams_type_trusted,
             outlook_web_open,
             outlook_web_close,
+            outlook_web_net,
             outlook_bridge_reply,
             notify,
             tray::set_tray_badge,

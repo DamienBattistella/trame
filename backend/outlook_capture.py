@@ -40,6 +40,23 @@ def _endpoint(e: Any) -> dict | None:
     }
 
 
+SOURCES = ("document", "shared_worker", "service_worker")
+
+
+def clean_net(payload: Any) -> list[dict]:
+    """Le relevé natif (toutes les requêtes de la fenêtre, workers compris), nettoyé comme l'autre :
+    méthode, hôte, chemin masqué, action, origine et compte, rien d'autre."""
+    rows = payload.get("endpoints") if isinstance(payload, dict) else None
+    out = []
+    for e in (rows if isinstance(rows, list) else [])[:300]:
+        clean = _endpoint({**e, "status": 0, "type": "", "auth": []}) if isinstance(e, dict) else None
+        if clean:
+            source = str(e.get("source") or "")
+            out.append({"method": clean["method"], "host": clean["host"], "path": clean["path"], "action": clean["action"],
+                        "source": source if source in SOURCES else "document", "count": clean["count"]})
+    return out
+
+
 def clean_capture(payload: Any) -> dict:
     """Le relevé tel qu'on le garde : rien d'autre que la structure, borné."""
     s = payload.get("summary") if isinstance(payload, dict) else None

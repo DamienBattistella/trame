@@ -80,6 +80,16 @@ export async function outlookWebOpen(visible: boolean): Promise<string | null> {
   }
 }
 
+/** Le relevé natif d'Outlook web (structure et compte des appels, workers compris) ; vide sans fenêtre. */
+export async function outlookWebNet(): Promise<unknown[]> {
+  try {
+    const rows = await tauri()?.core?.invoke("outlook_web_net");
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function outlookWebClose(): Promise<void> {
   try {
     await tauri()?.core?.invoke("outlook_web_close");

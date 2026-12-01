@@ -145,7 +145,8 @@ TOOLS: list[dict] = [
           "Ce qu'Outlook web (fenêtre « Outlook web » de Trame, voie B) appelle lui-même : méthode, hôte, chemin masqué, "
           "action OWA, statut, type, noms des en-têtes d'authentification. Jamais de valeur, de paramètre ni de contenu. "
           "Appels du fil principal seulement : `workers` > 0 ou `service_worker` = true signifie que des appels faits "
-          "ailleurs n'apparaissent pas. `window` dit si la fenêtre s'est ouverte (ou l'erreur)."),
+          "ailleurs n'apparaissent pas. `window` dit si la fenêtre s'est ouverte (ou l'erreur). `native` : le relevé fait par le moteur de rendu, "
+          "qui voit aussi les appels des workers (méthode, hôte, chemin masqué, action, origine, compte)."),
     # --- mails Outlook (lus sur Graph dans la page Teams) ---
     _tool("list_mails", "Mails reçus",
           "Derniers mails de la boîte de réception Outlook : id, conversation_id, objet, expéditeur, date (ISO), lu ou non, "
