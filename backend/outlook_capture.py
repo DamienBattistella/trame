@@ -44,6 +44,30 @@ SOURCES = ("document", "shared_worker", "service_worker")
 PROBE_LABEL = re.compile(r"[a-z0-9/_.-]{1,40}", re.I)
 
 
+FIELD = re.compile(r"[A-Za-z@][A-Za-z0-9@._-]{0,40}")
+
+
+def _names(v: Any) -> list[str]:
+    return [k for k in (v if isinstance(v, list) else [])[:60] if isinstance(k, str) and FIELD.fullmatch(k)]
+
+
+def clean_shape(shapes: Any) -> list[dict]:
+    """La forme de l'API : par lecture, l'étiquette, le statut, et les NOMS des champs (enveloppe,
+    premier élément, expéditeur). Jamais une valeur."""
+    out = []
+    for s in (shapes if isinstance(shapes, list) else [])[:10]:
+        if not isinstance(s, dict):
+            continue
+        label, status = str(s.get("label") or ""), s.get("status")
+        if not (PROBE_LABEL.fullmatch(label) and type(status) is int and 0 <= status < 1000):
+            continue
+        count = s.get("count")
+        out.append({"label": label, "status": status, "signed": s.get("signed") is True,
+                    "keys": _names(s.get("keys")), "item_keys": _names(s.get("item_keys")), "from_keys": _names(s.get("from_keys")),
+                    "count": count if type(count) is int and 0 <= count < 1000 else None})
+    return out
+
+
 def clean_probe(results: Any) -> list[dict]:
     """Le résultat d'une sonde : par lecture tentée, une étiquette et un code de réponse HTTP,
     rien d'autre (jamais de corps, d'en-tête ni d'identifiant)."""

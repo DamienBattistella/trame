@@ -596,6 +596,21 @@ fn outlook_web_probe(app: AppHandle) -> Result<(), String> {
     w.eval("window.__trameOutlookProbe && window.__trameOutlookProbe()").map_err(|e| e.to_string())
 }
 
+/// Lit la forme de l'API d'Outlook (noms de champs seulement) dans la fenêtre Outlook web.
+#[tauri::command]
+fn outlook_web_shape(app: AppHandle) -> Result<(), String> {
+    let w = app.get_webview_window(OUTLOOK_WEB).ok_or("Outlook web n'est pas ouvert")?;
+    let url = w.url().map_err(|e| e.to_string())?;
+    let host = url.host_str().unwrap_or("");
+    let ok = ["outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft"]
+        .iter()
+        .any(|h| host == *h || host.ends_with(&format!(".{h}")));
+    if !ok {
+        return Err("Outlook n'est pas affiché (connexion en cours ?)".into());
+    }
+    w.eval("window.__trameOutlookShape && window.__trameOutlookShape()").map_err(|e| e.to_string())
+}
+
 /// Ferme la fenêtre Outlook web (le relevé s'arrête avec elle).
 #[tauri::command]
 fn outlook_web_close(app: AppHandle) {
@@ -753,6 +768,7 @@ fn main() {
             outlook_web_close,
             outlook_web_net,
             outlook_web_probe,
+            outlook_web_shape,
             outlook_bridge_reply,
             notify,
             tray::set_tray_badge,

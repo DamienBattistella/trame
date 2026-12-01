@@ -202,3 +202,30 @@ test("sonde signée : resigne avec le jeton qu'Outlook a posé, jamais rendu ; c
   const r2 = await q.ctx.window.__trameOutlookProbe();
   assert.ok(r2.every((r: any) => r.signed === false));
 });
+
+test("forme : rend le NOM des champs d'un mail, jamais leur valeur", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/messages?$top=1", {
+    method: "GET",
+    headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:d@ex.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  // La réponse de forme : une enveloppe {value:[un mail]} avec des valeurs secrètes.
+  (p.ctx as any).fetch = async (_url: string, init: any) => {
+    (p.ctx as any).__lastInit = init;
+    return {
+      status: 200, ok: true, headers: { get: () => "application/json" },
+      text: async () => JSON.stringify({ value: [{ id: "SECRET-ID", conversationId: "SECRET-C", subject: "SECRET-SUBJECT",
+        from: { emailAddress: { name: "SECRET-NAME", address: "secret@ex.fr" } }, isRead: false }] }),
+    };
+  };
+  const shapes = await p.ctx.window.__trameOutlookShape();
+  const msg = shapes.find((x: any) => x.label === "messages");
+  assert.ok(msg.item_keys.includes("subject") && msg.item_keys.includes("conversationId"));
+  assert.ok(msg.from_keys.includes("name") && msg.from_keys.includes("address"));
+  assert.equal(msg.signed, true);
+  // Aucune valeur de mail ne remonte, ni ici ni vers le moteur.
+  assert.ok(!/SECRET-ID|SECRET-C|SECRET-SUBJECT|SECRET-NAME|secret@ex\.fr/.test(JSON.stringify(shapes)), "une valeur a fuité");
+  const sent = p.sent.find((m: any) => m.args?.payload?.kind === "shape");
+  assert.ok(sent && !/SECRET/.test(JSON.stringify(sent)), "une valeur a fuité vers le moteur");
+});

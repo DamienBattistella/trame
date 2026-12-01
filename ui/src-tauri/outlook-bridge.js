@@ -63,7 +63,14 @@
   };
   // Une lecture signée avec le jeton d'Outlook (jamais rendu au moteur), même origine. Rend le
   // statut ; le corps n'est lu QUE si `readBody` est demandé (lecture des mails, pas la sonde).
-  const signedGet = async (path, { readBody = false } = {}) => {
+  // Le NOM des champs (clé-ci) d'un objet, pour confirmer la forme de l'API SANS lire aucune
+  // valeur. Filtré et borné ; sert à écrire la lecture des mails de la voie B contre le bon format.
+  const KEYNAME = /^[A-Za-z@][A-Za-z0-9@._-]{0,40}$/;
+  const keyNames = (o) => {
+    if (!o || typeof o !== "object") return [];
+    return Object.keys(o).filter((k) => KEYNAME.test(k)).slice(0, 60).sort();
+  };
+  const signedGet = async (path, { readBody = false, shape = false } = {}) => {
     const url = location.origin + path;
     const c = credsFor(url);
     const headers = { Accept: "application/json" };
@@ -76,10 +83,23 @@
       return { status: 0, signed: Boolean(c && c.authorization) };
     }
     const out = { status: res.status || 0, signed: Boolean(c && c.authorization) };
-    if (readBody && res.ok) {
+    if ((readBody || shape) && res.ok) {
+      let body = null;
       try {
-        out.json = JSON.parse(await res.text());
+        body = JSON.parse(await res.text());
       } catch {}
+      if (readBody) out.json = body;
+      if (shape && body && typeof body === "object") {
+        // Les clés de l'enveloppe, et celles du premier élément d'une collection : des noms, pas des valeurs.
+        out.keys = keyNames(body);
+        const first = Array.isArray(body.value) ? body.value[0] : null;
+        if (first) {
+          out.item_keys = keyNames(first);
+          const from = first.from || first.sender || null;
+          if (from && typeof from === "object") out.from_keys = keyNames(from.emailAddress || from);
+        }
+        out.count = Array.isArray(body.value) ? body.value.length : undefined;
+      }
     }
     return out;
   };
@@ -331,6 +351,28 @@
     { label: "rest/me", path: "/api/beta/me?$select=id" },
   ];
   let probing = false;
+  // Lecture de la forme de l'API (noms de champs seulement, jamais de valeur), pour écrire la
+  // lecture des mails de la voie B contre le bon format. Déclenchée par Trame.
+  window.__trameOutlookShape = async () => {
+    if (!OUTLOOK_PAGE.test(location.hostname)) return;
+    const shapes = [];
+    for (const pr of [
+      { label: "inbox", path: "/api/beta/me/mailFolders/inbox?$select=id,displayName,unreadItemCount" },
+      { label: "messages", path: "/api/beta/me/mailFolders/inbox/messages?$top=1&$select=id,conversationId,subject,from,toRecipients,receivedDateTime,isRead,bodyPreview,hasAttachments,importance,isDraft" },
+      { label: "me", path: "/api/beta/me?$select=id,displayName,mail,userPrincipalName" },
+    ]) {
+      const r = await signedGet(pr.path, { shape: true });
+      shapes.push({ label: pr.label, status: r.status, signed: r.signed, keys: r.keys || [], item_keys: r.item_keys || [], from_keys: r.from_keys || [], count: r.count });
+    }
+    try {
+      const inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+      if (inv) {
+        const p = inv("outlook_bridge_reply", { payload: { kind: "shape", at: Date.now(), shapes } });
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      }
+    } catch {}
+    return shapes;
+  };
   window.__trameOutlookProbe = async () => {
     if (probing || !OUTLOOK_PAGE.test(location.hostname)) return;
     probing = true;
