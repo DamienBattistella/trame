@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from "react";
+import { inlineSegments } from "./markdownInline.ts";
 
 /**
  * Markdown simple rendu en éléments React (jamais de HTML injecté) : titres, listes,
@@ -10,29 +11,19 @@ export function Markdown({ text, className }: { text: string; className?: string
 }
 
 function inline(text: string, key = 0): ReactNode[] {
-  const out: ReactNode[] = [];
-  const re = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*|_[^_\s][^_]*_)|(\[[^\]]+\]\((https?:\/\/[^\s)]+)\))/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
   let i = 0;
-  while ((m = re.exec(text))) {
-    if (m.index > last) out.push(text.slice(last, m.index));
+  return inlineSegments(text).map((s) => {
+    if (s.kind === "text") return s.text;
     const k = `${key}-${i++}`;
-    if (m[1]) out.push(<code key={k} className="rounded bg-muted px-1 font-mono text-[0.9em]">{m[1].slice(1, -1)}</code>);
-    else if (m[2]) out.push(<strong key={k}>{inline(m[2].slice(2, -2), i)}</strong>);
-    else if (m[3]) out.push(<em key={k}>{m[3].slice(1, -1)}</em>);
-    else if (m[4]) {
-      const label = m[4].slice(1, m[4].indexOf("]("));
-      out.push(
-        <a key={k} href={m[5]} target="_blank" rel="noreferrer noopener" className="text-link underline underline-offset-2">
-          {label}
-        </a>
-      );
-    }
-    last = m.index + m[0].length;
-  }
-  if (last < text.length) out.push(text.slice(last));
-  return out;
+    if (s.kind === "code") return <code key={k} className="rounded bg-muted px-1 font-mono text-[0.9em]">{s.text}</code>;
+    if (s.kind === "strong") return <strong key={k}>{inline(s.text, i)}</strong>;
+    if (s.kind === "em") return <em key={k}>{s.text}</em>;
+    return (
+      <a key={k} href={s.href} target="_blank" rel="noreferrer noopener" className="text-link underline underline-offset-2">
+        {s.text}
+      </a>
+    );
+  });
 }
 
 const cells = (row: string) => row.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());

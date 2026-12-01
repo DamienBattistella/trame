@@ -3226,3 +3226,40 @@ test("chatlist : masquée dans Teams (unpinnedTime plus récent que le dernier m
     "19:ancien@thread.v2": true,
   });
 });
+
+test("chatgesture send : un nom qui en commence un autre (« Lou », « Louis Martin ») mentionne la bonne personne", async () => {
+  const p = teamsPage();
+  p.ctx.crypto = globalThis.crypto;
+  await withTeamsBearer(p);
+  const messages: any = {
+    "1795777000001": msgRaw("1795777000001", { imdisplayname: "Lou", from: "https://x/v1/users/ME/contacts/8:orgid:lou" }),
+    "1795777000002": msgRaw("1795777000002", { imdisplayname: "Louis Martin", from: "https://x/v1/users/ME/contacts/8:orgid:louis" }),
+  };
+  const writes = chatServer(p, messages);
+  const r = (await p.run("chatgesture", { kind: "send", thread: GROUP_ID, text: "@Louis Martin tu valides ? cc @Lou", mentions: ["Lou", "Louis Martin"] })).result;
+  assert.equal(r.ok, true, r.error);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(
+    JSON.parse(writes[0].body.properties.mentions).map((m: any) => [m.displayName, m.mri]),
+    [["Louis", "8:orgid:louis"], ["Martin", "8:orgid:louis"], ["Lou", "8:orgid:lou"]],
+  );
+  assert.match(writes[0].body.content, /Martin<\/span> tu valides \? cc <span[^>]*>Lou<\/span><\/p>$/);
+});
+
+test("saisie dans Teams : à position égale, le nom le plus long est la mention (« Lou » / « Louis Martin »)", () => {
+  // splitMentions est interne au pont : sa source est jouée telle quelle.
+  const start = BRIDGE.indexOf("const splitMentions = (text, names) => {");
+  const end = BRIDGE.indexOf("\n  };", start);
+  assert.ok(start > 0 && end > start);
+  const splitMentions = vm.runInNewContext(`(() => { ${BRIDGE.slice(start, end + 5)} return splitMentions; })()`);
+  const parts = (text: string, names: string[]) => JSON.parse(JSON.stringify(splitMentions(text, names)));
+  assert.deepEqual(parts("@Louis Martin tu valides ?", ["Lou", "Louis Martin"]), [{ mention: "Louis Martin" }, { text: " tu valides ?" }]);
+  assert.deepEqual(parts("@Lou et @Louis Martin", ["Lou", "Louis Martin"]), [{ mention: "Lou" }, { text: " et " }, { mention: "Louis Martin" }]);
+  assert.deepEqual(parts("Salut @Ana Lopez, tu vois avec @Marc ?", ["Marc", "Ana Lopez"]), [
+    { text: "Salut " },
+    { mention: "Ana Lopez" },
+    { text: ", tu vois avec " },
+    { mention: "Marc" },
+    { text: " ?" },
+  ]);
+});

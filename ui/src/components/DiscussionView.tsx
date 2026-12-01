@@ -37,7 +37,8 @@ import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLin
 import { acceptOf, addFiles, isImageFile, limitsShort, limitsText, pastedFiles, rememberSentPreviews, sentMessage, sentPreview } from "@/lib/attachments";
 import { keepSent, lastRead, sentIn, trailingRun, withSent } from "@/lib/sentMessages";
 import { refusePastedFiles } from "@/lib/pasteRefusal";
-import { composeOf, keepCompose, markSending, sendingIn } from "@/lib/composeDrafts";
+import { composeOf, keepCompose, markSending, quoteKey, quoteToAdopt, sameQuote, sendingIn } from "@/lib/composeDrafts";
+import { reactOn } from "@/lib/reactions";
 import { PendingFiles } from "@/components/PendingFiles";
 import type { BriefTarget } from "@/components/BriefSheet";
 
@@ -693,6 +694,9 @@ export function DiscussionView({
     setMeeting(res.meeting);
     setEdge(res.top ? "start" : !gained || want.current >= MAX ? "limit" : null);
   };
+  // L'observateur du haut du fil appelle toujours la version à jour (compte de messages courant).
+  const loadOlderRef = useRef(loadOlder);
+  loadOlderRef.current = loadOlder;
 
   useEffect(() => {
     let live = true;
@@ -791,7 +795,7 @@ export function DiscussionView({
   useEffect(() => {
     const el = sentinel.current;
     if (!el || edge || messages === null) return;
-    const io = new IntersectionObserver(([e]) => e.isIntersecting && loadOlder(), { rootMargin: "120px 0px 0px 0px" });
+    const io = new IntersectionObserver(([e]) => e.isIntersecting && void loadOlderRef.current(), { rootMargin: "120px 0px 0px 0px" });
     io.observe(el);
     return () => io.disconnect();
   }, [edge, messages === null, c.threadId]);
@@ -816,6 +820,17 @@ export function DiscussionView({
     seen.current = next;
     offer(next);
   }, [draft?.proposal]);
+
+  // Une réponse proposée avec citation arrivée pendant que la conversation est ouverte : la
+  // citation suit (retirable), sauf si tu en as déjà choisi une.
+  const draftQuote = quoteKey(draft?.replyTo);
+  const seenQuote = useRef(draftQuote);
+  useEffect(() => {
+    if (draftQuote === seenQuote.current) return;
+    const adopt = quoteToAdopt(seenQuote.current, draft?.replyTo, replyTo, caps.reply);
+    seenQuote.current = draftQuote;
+    if (adopt) setReplyTo(adopt);
+  }, [draftQuote]);
 
   // Conversation qui t'attend (dernier message d'un autre) sans réponse préparée :
   // Trame calcule d'office une proposition, montrée en texte fantôme. Elle ne bloque
@@ -1090,20 +1105,8 @@ export function DiscussionView({
     const res = await trame.reactInThread(c.threadId, refOf(m), reaction, remove);
     setReacting(null);
     if (!res.ok) return toast.error(`${remove ? "Retrait de la réaction" : "Réaction"} ${glyph} impossible`, { description: res.error });
-    setMessages((list) =>
-      (list ?? []).map((x, i) => {
-        if (i !== index || x.text !== m.text) return x;
-        const had = x.reactions ?? [];
-        // Le décompte suit : le tien en plus ou en moins, les autres inchangés.
-        const counts = (x.reaction_counts ?? [])
-          .map((r) => (r.key !== reaction ? r : { ...r, mine: !remove, count: r.count + (remove ? -1 : r.mine ? 0 : 1) }))
-          .filter((r) => r.count > 0);
-        if (!remove && x.reaction_counts && !counts.some((r) => r.key === reaction))
-          counts.push({ key: reaction, emoji: glyph.startsWith(":") ? "" : glyph, count: 1, mine: true });
-        if (remove) return { ...x, reactions: had.filter((r) => r !== reaction), reaction_counts: x.reaction_counts ? counts : undefined };
-        return had.includes(reaction) ? x : { ...x, reactions: [...had, reaction], reaction_counts: x.reaction_counts ? counts : undefined };
-      })
-    );
+    // Par le message lui-même, pas par sa place : dans un canal l'ordre affiché n'est pas celui de la liste.
+    setMessages((list) => reactOn(list ?? [], m, reaction, remove, glyph));
   };
 
   const deleteMessage = async () => {
@@ -1152,10 +1155,13 @@ export function DiscussionView({
 
   const dismiss = async () => {
     if (!draft) return;
+    // La citation venue avec la réponse proposée part avec elle ; celle que tu as choisie reste.
+    const fromDraft = sameQuote(replyTo, draft.replyTo);
     setBusy("dismiss");
     const res = await trame.dismissDraft(draft.id);
     setBusy("idle");
     if (!res.ok) return fail("Impossible d'ignorer la réponse proposée", res.error);
+    if (fromDraft) setReplyTo(null);
     keepCompose(c.threadId, { text: "", files: filesRef.current, replyTo: null, chosen: [], base: "" });
     setText("");
     setGhost("");

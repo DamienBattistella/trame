@@ -1,4 +1,4 @@
-import { MessageHit, SearchScope, ThreadMessage, WatchEntity } from "@/types";
+import type { MessageHit, SearchScope, ThreadMessage, WatchEntity } from "@/types";
 
 /** Même pliage que le moteur (backend/search.py) : sans accents ni casse, espaces
  *  consécutifs réduits à un seul, avec pour chaque caractère plié son index d'origine. */

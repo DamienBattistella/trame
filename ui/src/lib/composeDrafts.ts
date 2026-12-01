@@ -45,3 +45,20 @@ export function markSending(threadId: string): (ok: boolean) => void {
 
 /** L'envoi en cours dans cette conversation : résolu à `true` s'il est parti (ou en file). */
 export const sendingIn = (threadId: string): Promise<boolean> | null => sends.get(threadId) ?? null;
+
+/** Deux citations visent-elles le même message ? Par id quand les deux en ont un, sinon par
+ *  auteur et texte. */
+export const sameQuote = (a: MessageRef | null | undefined, b: MessageRef | null | undefined): boolean =>
+  Boolean(a && b) && (a!.id && b!.id ? a!.id === b!.id : a!.text === b!.text && a!.sender === b!.sender);
+
+/** Ce qui distingue la citation d'une réponse proposée : vide sans citation. */
+export const quoteKey = (ref: MessageRef | null | undefined): string => (ref ? ref.id || `${ref.sender}|${ref.text}` : "");
+
+/** La citation à poser quand celle de la réponse proposée change pendant que la conversation
+ *  est ouverte : la nouvelle, seulement si tu n'en as pas déjà choisi une et que la conversation
+ *  sait citer. Même message visé qu'avant (`seen`) : rien, une citation retirée à la main ne
+ *  revient pas. */
+export function quoteToAdopt(seen: string, proposed: MessageRef | null | undefined, current: MessageRef | null, canReply: boolean): MessageRef | null {
+  if (!proposed || !canReply || current) return null;
+  return quoteKey(proposed) === seen ? null : proposed;
+}

@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuShortcut, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { copyImage } from "@/lib/copyImage";
 import { cn } from "@/lib/utils";
+import { viewerKey } from "@/lib/viewerKeys";
 
 /** Zoom maximal, en multiple de la taille réelle de l'image. */
 const MAX_ZOOM = 8;
@@ -119,11 +120,14 @@ export function ImageViewer({
   const onKeyDown = (e: React.KeyboardEvent) => {
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "c") void copy();
     else if (e.ctrlKey || e.metaKey || e.altKey) return;
-    else if (e.key === "+" || e.key === "=") zoomTo(current.scale * STEP);
-    else if (e.key === "-" || e.key === "_") zoomTo(current.scale / STEP);
-    else if (e.key === "0") setView(null);
-    else if (e.key === "1") zoomTo(1);
-    else return;
+    else {
+      const k = viewerKey(e);
+      if (k === "in") zoomTo(current.scale * STEP);
+      else if (k === "out") zoomTo(current.scale / STEP);
+      else if (k === "fit") setView(null);
+      else if (k === "actual") zoomTo(1);
+      else return;
+    }
     e.preventDefault();
   };
 

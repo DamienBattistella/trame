@@ -1,4 +1,4 @@
-import { fold } from "@/lib/textSearch";
+import { fold } from "./textSearch.ts";
 
 /** Mention en cours de frappe juste avant le curseur : « @Ana Lo » donne { at, query: "Ana Lo" }. */
 export function mentionQuery(text: string, caret: number): { at: number; query: string } | null {
@@ -27,8 +27,9 @@ export function applyMention(text: string, caret: number, at: number, name: stri
   return { text: head + tail, caret: head.length };
 }
 
-/** Mentions choisies encore présentes dans le texte (l'utilisateur a pu en effacer). */
+/** Mentions choisies encore présentes dans le texte (l'utilisateur a pu en effacer). Nom entier
+ *  seulement : « @Lou » effacé n'est pas retrouvé dans « @Louis Martin ». */
 export function mentionsUsed(text: string, chosen: string[]): string[] {
-  const t = text.toLowerCase();
-  return chosen.filter((name, i) => t.includes("@" + name.toLowerCase()) && chosen.findIndex((n) => n.toLowerCase() === name.toLowerCase()) === i);
+  const has = (name: string) => new RegExp("@" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![\\p{L}\\p{N}_])", "iu").test(text);
+  return chosen.filter((name, i) => has(name) && chosen.findIndex((n) => n.toLowerCase() === name.toLowerCase()) === i);
 }
