@@ -704,6 +704,20 @@ export interface MailMessage {
   draft: boolean;
   /** Le texte propre à ce mail (sans la citation des précédents) : seulement dans un fil. */
   body: string;
+  /**
+   * Ses pièces jointes (noms et tailles, jamais le contenu) : seulement dans un fil, et seulement
+   * quand Graph les a données. Absent avec `attachments` vrai : à ouvrir dans Outlook.
+   */
+  files?: MailAttachment[];
+}
+
+/** Une pièce jointe d'un mail. `kind` : file (téléchargeable), item (mail joint), reference (lien OneDrive), other. */
+export interface MailAttachment {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  kind: "file" | "item" | "reference" | "other";
 }
 
 /** Un événement de l'agenda Teams sur un jour (découpé par jour, heure locale). */

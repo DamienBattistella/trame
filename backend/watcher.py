@@ -932,14 +932,19 @@ class Watcher:
 
     def mail_gesture(self, action: str, message_id: str, conversation_id: str, text: str = "",
                      reply_all: bool = False, read: bool = True, subject: str = "",
-                     expect: Optional[list] = None) -> dict:
+                     expect: Optional[list] = None, files: Optional[list] = None) -> dict:
         """Lu / non lu, archive, brouillon de réponse ou envoi dans Outlook, vérifié puis prouvé.
         Jamais rejoué : un envoi qui ne se prouve pas répond 409 « uncertain ». expect : pour un
-        envoi, les adresses confirmées par l'utilisateur, que la page compare au brouillon."""
+        envoi, les adresses confirmées par l'utilisateur, que la page compare au brouillon.
+        files : pièces jointes validées (attachments.parse) pour un brouillon ou un envoi."""
         self._mail_target(message_id, conversation_id)
         if action in ("draft", "send") and not str(text or "").strip():
             raise ActionError(422, "Réponse vide.")
+        if files and action not in ("draft", "send"):
+            raise ActionError(422, "Pièces jointes seulement pour un brouillon ou un envoi.")
         more: dict = {}
+        if files:
+            more["files"] = list(files)
         if action == "send":
             wanted = sorted({str(a or "").strip().lower() for a in (expect or [])} - {""})
             if not wanted or len(wanted) > self.MAIL_EXPECT_MAX or any(len(a) > 200 for a in wanted):
@@ -978,12 +983,33 @@ class Watcher:
             if getattr(e, "draft_left", False):
                 err.message += " Le brouillon reste dans Outlook."
             raise err
+        joined = f" avec {attachmod.describe(files)}" if files else ""
         if action == "draft":
-            self.log("draft", f"Brouillon de réponse déposé dans Outlook : {label}")
+            self.log("draft", f"Brouillon de réponse déposé dans Outlook : {label}{joined}")
         elif action == "send":
-            self.log("sent", f"Réponse envoyée depuis Outlook : {label}")
+            self.log("sent", f"Réponse envoyée depuis Outlook : {label}{joined}")
         elif action == "archive":
             self.log("info", f"Mail archivé : {label}")
+        return out
+
+    MAIL_ATTACHMENT_ID = re.compile(r"[A-Za-z0-9+/=_-]{8,600}")
+
+    def mail_attachment(self, message_id: str, conversation_id: str, attachment_id: str) -> dict:
+        """Le contenu d'une pièce jointe d'un mail, à la demande de l'utilisateur (ouvrir, enregistrer).
+        Rien ne part au cerveau ni ne s'écrit sur le disque : les octets vont à l'interface."""
+        self._mail_target(message_id, conversation_id)
+        if not self.MAIL_ATTACHMENT_ID.fullmatch(str(attachment_id or "")):
+            raise ActionError(422, "Pièce jointe illisible.")
+        if not callable(getattr(self.driver, "mail_attachment", None)):
+            raise ActionError(501, "Pièces jointes de mail indisponibles avec ce pilote Teams.")
+        try:
+            with telemetry.span("outlook.attachment") as sp:
+                out = self.driver.mail_attachment(message_id, conversation_id, attachment_id)
+                telemetry.set_attrs(sp, bytes=int(out.get("size") or 0))
+        except ActionError:
+            raise
+        except Exception as e:
+            raise self._mail_failed(e, "Pièce jointe non ouverte")
         return out
 
     def calendar(self, start: str, end: str, now: Optional[datetime] = None) -> dict:

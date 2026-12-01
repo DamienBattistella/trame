@@ -128,7 +128,12 @@ def _part(m: dict, index: int, total: int, mine: str, target: bool, body_chars: 
         head.append("Cc : " + ", ".join(_who(p) for p in m["cc"]))
     if m.get("received"):
         head.append(f"Date : {_line(m['received'])}")
-    if m.get("attachments"):
+    files = [f for f in m.get("files") or [] if isinstance(f, dict)]
+    if files:
+        # Les noms seulement (le contenu n'est jamais lu) : la réponse peut s'y référer.
+        names = ", ".join(_line(f.get("name"))[:120] for f in files[:10]) + (" …" if len(files) > 10 else "")
+        head.append(f"Pièces jointes (non lues) : {names}")
+    elif m.get("attachments"):
         head.append("(pièce jointe, non lue)")
     body = clean_mail_body(str(m.get("body") or m.get("preview") or ""))[:body_chars]
     # Chaque ligne du texte est citée : un corps de mail ne peut ainsi produire ni en-tête

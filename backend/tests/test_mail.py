@@ -641,3 +641,115 @@ def test_clean_mail_body_real_signature():
            "[dont-print-email-small-green] Veuillez tenir compte de l’environnement")
     assert clean_mail_body(raw) == ("Bonjour,\n\nPPTX dans le répertoire du projet.\n\n4,  Avenue de l'église romane\n\n"
                                     "www.dedalus.com\n\nFrance | https://www.dedalus.com/fr/fr/")
+
+
+# --- Pièces jointes : lister, ouvrir, joindre à une réponse ---------------------------------
+import base64  # noqa: E402
+
+AID = "AAMkADAwATM0MDAAMS1iNjc0LTVjZjQtMDACLTAwATTACH01"
+PDF = base64.b64encode(b"%PDF-1.4 devis").decode()
+
+
+def test_bridge_thread_keeps_attachment_names_never_more():
+    files = [{"id": AID, "name": "  Devis \n v3.pdf ", "type": "application/pdf", "size": 1234, "kind": "file", "contentBytes": "SECRET"},
+             {"id": "court", "name": "x"}, {"id": AID + "2", "name": "RE: lot 2", "size": -4, "kind": "bizarre"}, "pas une pièce"]
+    page = Page({"mailthread": {"ok": True, "messages": [raw(body="b", files=files), raw(id="m2", body="b")]}})
+    got = page.mail_thread_api(CONV)
+    assert got[0]["files"] == [
+        {"id": AID, "name": "Devis v3.pdf", "type": "application/pdf", "size": 1234, "kind": "file"},
+        {"id": AID + "2", "name": "RE: lot 2", "type": "", "size": 0, "kind": "other"},
+    ]
+    # Pas de liste donnée par la page : pas de clé, l'interface renvoie à Outlook.
+    assert "files" not in got[1]
+
+
+def test_bridge_attachment_is_checked_and_bounded():
+    page = Page({"mailattachment": {"ok": True, "name": "Devis.pdf", "type": "application/pdf", "size": 1, "data": PDF}})
+    out = page.mail_attachment_api(MID, CONV, AID)
+    assert out == {"name": "Devis.pdf", "type": "application/pdf", "size": 14, "data": PDF}
+    assert page.calls == [("mailattachment", {"id": MID, "conversationId": CONV, "attachmentId": AID})]
+    for bad in ("pas du base64 !", ""):
+        page = Page({"mailattachment": {"ok": True, "name": "x.pdf", "data": bad}})
+        try:
+            page.mail_attachment_api(MID, CONV, AID)
+            raise AssertionError("aurait dû lever")
+        except WebBridgeDriver.ApiError:
+            pass
+
+
+def test_bridge_gesture_sends_files_only_for_a_reply():
+    import attachments as attachmod
+    files = attachmod.parse([attachmod.AttachmentIn(name="Devis.pdf", type="application/pdf", data=PDF)])
+    page = Page({"mailgesture": {"ok": True, "to": [], "cc": [], "files": ["Devis.pdf"]}})
+    out = page.mail_gesture_api("draft", MID, CONV, "Ci-joint", files=files)
+    assert out["files"] == ["Devis.pdf"]
+    assert page.calls[0][1]["files"] == [{"name": "Devis.pdf", "type": "application/pdf", "data": PDF}]
+    page = Page({"mailgesture": {"ok": True, "read": True}})
+    page.mail_gesture_api("read", MID, CONV, files=files)
+    assert "files" not in page.calls[0][1]
+
+
+def attach_driver(thread):
+    d = full_driver(thread)
+    d.files = []
+
+    def mail_gesture(action, message_id, conversation_id, text="", reply_all=False, read=True, expect=None, files=None):
+        d.gestures.append((action, message_id, conversation_id, text, reply_all, read))
+        d.files.append(files)
+        return {"ok": True, "to": [], "cc": [], **({"files": [f.name for f in files]} if files else {})}
+
+    d.mail_gesture = mail_gesture
+    d.opened = []
+
+    def mail_attachment(message_id, conversation_id, attachment_id):
+        d.opened.append((message_id, conversation_id, attachment_id))
+        return {"name": "Devis.pdf", "type": "application/pdf", "size": 14, "data": PDF}
+
+    d.mail_attachment = mail_attachment
+    return d
+
+
+def test_api_mail_reply_carries_attachments_and_logs_them(make_client):
+    driver = attach_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    r = client.post("/api/mail/gesture", json={"action": "draft", "message_id": MID, "conversation_id": CONV, "text": "Ci-joint",
+                                               "subject": "Devis", "attachments": [{"name": "C:\\temp\\Devis.pdf", "type": "application/pdf", "data": PDF}]})
+    assert r.status_code == 200 and r.json()["files"] == ["Devis.pdf"]
+    assert [f.name for f in driver.files[-1]] == ["Devis.pdf"] and driver.files[-1][0].data == b"%PDF-1.4 devis"
+    assert any(l.level == "draft" and "Devis.pdf" in l.text for l in w.state.logs)
+    # Sans fichier, rien ne change pour le pilote.
+    client.post("/api/mail/gesture", json={"action": "draft", "message_id": MID, "conversation_id": CONV, "text": "Ok"})
+    assert driver.files[-1] is None
+
+
+def test_api_mail_reply_refuses_bad_attachments_before_the_page(make_client):
+    driver = attach_driver([raw()])
+    client, _w, _d = make_client(driver=driver)
+    exe = base64.b64encode(b"MZ").decode()
+    for body in (
+        {"action": "draft", "attachments": [{"name": "outil.exe", "data": exe}]},
+        {"action": "draft", "attachments": [{"name": "a.pdf", "data": PDF}] * 4},
+        {"action": "archive", "attachments": [{"name": "a.pdf", "data": PDF}]},
+    ):
+        r = client.post("/api/mail/gesture", json={"message_id": MID, "conversation_id": CONV, "text": "x", **body})
+        assert r.status_code == 422, body
+    assert driver.gestures == []
+
+
+def test_api_mail_attachment_opens_through_the_driver(make_client):
+    driver = attach_driver([raw()])
+    client, _w, _d = make_client(driver=driver)
+    r = client.get("/api/mail/attachment", params={"message_id": MID, "conversation_id": CONV, "attachment_id": AID})
+    assert r.status_code == 200 and r.json()["data"] == PDF and driver.opened == [(MID, CONV, AID)]
+    r = client.get("/api/mail/attachment", params={"message_id": MID, "conversation_id": CONV, "attachment_id": "x'"})
+    assert r.status_code == 422
+    client, _w, _d = make_client(driver=full_driver([raw()]))
+    r = client.get("/api/mail/attachment", params={"message_id": MID, "conversation_id": CONV, "attachment_id": AID})
+    assert r.status_code == 501
+
+
+def test_brain_sees_attachment_names_not_contents():
+    from brain.mail import thread_text
+    text = thread_text([raw(body="Voici le devis", files=[{"id": AID, "name": "Devis v3.pdf", "size": 9}])])
+    assert "Pièces jointes (non lues) : Devis v3.pdf" in text
+    assert "(pièce jointe, non lue)" in thread_text([raw(body="x")])

@@ -3,7 +3,10 @@ import {
   AlertTriangle,
   Archive,
   ArrowLeft,
+  Download,
   ExternalLink,
+  FileText,
+  ImageIcon,
   Inbox,
   Loader2,
   Lock,
@@ -17,15 +20,17 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { Trame } from "@/api";
-import type { MailFocus, MailMessage, MailPerson } from "@/types";
+import type { MailAttachment, MailFocus, MailMessage, MailPerson, PendingFile } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { InitialsAvatar, Segment } from "@/components/kit";
+import { ImageViewer } from "@/components/ImageViewer";
+import { PendingFiles } from "@/components/PendingFiles";
 import { isDesktop, openExternal, outlookWebClose, outlookWebOpen } from "@/desktop";
 import { cn } from "@/lib/utils";
-import { refusePastedFiles } from "@/lib/pasteRefusal";
+import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
 import { useMedia } from "@/lib/useMedia";
 import { changeMailInbox, mailWatchState, READ_MS, setMailInbox, staleThreads, subscribeMailWatch } from "@/lib/mailWatch";
 import { announcesAttachment, confirmationHolds, expectedAddresses, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
@@ -47,6 +52,8 @@ type Thread = { id: string; messages: MailMessage[]; truncated: boolean };
 const memory: {
   threads: Map<string, Thread>;
   drafts: Map<string, string>;
+  /** Les fichiers choisis pour la réponse, par conversation : gardés avec le texte. */
+  files: Map<string, PendingFile[]>;
   /** Envoi ou brouillon non prouvé, par conversation : survit au changement de fil ou de section. */
   unproven: Map<string, "draft" | "send">;
   owa: boolean;
@@ -54,6 +61,7 @@ const memory: {
   unproven: new Map(),
   threads: new Map(),
   drafts: new Map(),
+  files: new Map(),
   owa: false,
 };
 
@@ -463,10 +471,14 @@ export function MailBox({ trame }: { trame: Trame }) {
                     </header>
                     {m.draft && <span className="text-xs font-medium text-muted-foreground">Brouillon</span>}
                     <MailBodyText text={m.body || m.preview} />
-                    {m.attachments && (
-                      <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <Paperclip className="size-3.5" aria-hidden /> Pièce jointe (à ouvrir dans Outlook)
-                      </span>
+                    {m.files && m.files.length > 0 ? (
+                      <MailFiles trame={trame} message={m} conversationId={open} />
+                    ) : (
+                      m.attachments && (
+                        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                          <Paperclip className="size-3.5" aria-hidden /> Pièce jointe (à ouvrir dans Outlook)
+                        </span>
+                      )
                     )}
                   </article>
                 ))}
@@ -482,6 +494,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                     onReread={() => readThread(open, true)}
                     onSent={() => {
                       memory.drafts.delete(open);
+                      memory.files.delete(open);
                       void readThread(open, true);
                     }}
                   />
@@ -492,6 +505,97 @@ export function MailBox({ trame }: { trame: Trame }) {
         )}
       </div>
     </div>
+  );
+}
+
+const ATTACHMENT_ELSEWHERE: Record<MailAttachment["kind"], string> = {
+  file: "",
+  item: "Mail joint : à ouvrir dans Outlook",
+  reference: "Lien vers un fichier partagé : à ouvrir dans Outlook",
+  other: "À ouvrir dans Outlook",
+};
+
+/**
+ * Les pièces jointes d'un mail : une image s'ouvre dans la visionneuse, un autre fichier
+ * s'enregistre (Téléchargements). Le contenu n'est lu qu'au clic, jamais à l'ouverture du fil.
+ */
+function MailFiles({ trame, message, conversationId }: { trame: Trame; message: MailMessage; conversationId: string }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [zoom, setZoom] = useState<{ src: string; name: string } | null>(null);
+  const fetchFile = async (f: MailAttachment) => {
+    setBusy(f.id);
+    const res = await trame.mailAttachment(message.id, conversationId, f.id);
+    setBusy(null);
+    if (!res.ok) toast.error("Pièce jointe non ouverte", { description: res.error });
+    return res.ok ? res : null;
+  };
+  const save = async (f: MailAttachment) => {
+    if (busy) return;
+    const res = await fetchFile(f);
+    if (!res) return;
+    downloadBase64(res.name, res.type, res.data);
+    toast.success("Pièce jointe téléchargée", { description: res.name });
+  };
+  const view = async (f: MailAttachment) => {
+    if (busy) return;
+    const res = await fetchFile(f);
+    if (res) setZoom({ src: `data:${imageMime(res.name, res.type)};base64,${res.data}`, name: res.name });
+  };
+  return (
+    <ul aria-label="Pièces jointes" className="flex flex-wrap gap-2">
+      {(message.files ?? []).map((f) => {
+        const elsewhere = ATTACHMENT_ELSEWHERE[f.kind];
+        const image = f.kind === "file" && isImageFile(f.name);
+        const size = f.size ? ` · ${humanSize(f.size)}` : "";
+        const icon =
+          busy === f.id ? <Loader2 className="size-4 animate-spin" /> : image ? <ImageIcon className="size-4" /> : f.kind === "item" ? <Mail className="size-4" /> : <FileText className="size-4" />;
+        return (
+          <li key={f.id} className="flex max-w-full items-stretch overflow-hidden rounded-lg border bg-background/60 text-sm" data-testid="mail-file">
+            {elsewhere ? (
+              <span className="flex min-w-0 items-center gap-2 px-2.5 py-1.5 text-muted-foreground" title={elsewhere}>
+                <span className="shrink-0">{icon}</span>
+                <span className="min-w-0 truncate">{f.name}</span>
+                <span className="shrink-0 text-xs">· dans Outlook</span>
+              </span>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void (image ? view(f) : save(f))}
+                  title={image ? `Voir ${f.name}${size}` : `Télécharger ${f.name}${size}`}
+                  className="flex min-w-0 items-center gap-2 px-2.5 py-1.5 text-left hover:bg-background focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-70"
+                >
+                  <span className="shrink-0 text-muted-foreground">{icon}</span>
+                  <span className="min-w-0 truncate">{f.name}</span>
+                  {f.size > 0 && <span className="shrink-0 text-xs text-muted-foreground">{humanSize(f.size)}</span>}
+                </button>
+                {image && (
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void save(f)}
+                    aria-label={`Télécharger ${f.name}`}
+                    title={`Télécharger ${f.name}`}
+                    className="flex items-center border-l px-2 text-muted-foreground hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+                  >
+                    <Download className="size-3.5" />
+                  </button>
+                )}
+              </>
+            )}
+          </li>
+        );
+      })}
+      <ImageViewer
+        open={zoom !== null}
+        onOpenChange={(o) => !o && setZoom(null)}
+        src={zoom?.src ?? null}
+        width={0}
+        height={0}
+        alt={zoom ? `${zoom.name}, joint par ${who(message.from)}` : ""}
+      />
+    </ul>
   );
 }
 
@@ -521,6 +625,23 @@ function Composer({
   onSent: () => void;
 }) {
   const [text, setTextState] = useState(() => memory.drafts.get(conversationId) ?? "");
+  // Les fichiers joints à la réponse : mêmes limites que dans Teams, relus sur le brouillon par la page.
+  const [files, setFilesState] = useState<PendingFile[]>(() => memory.files.get(conversationId) ?? []);
+  const filesRef = useRef(files);
+  const setFiles = (next: PendingFile[]) => {
+    filesRef.current = next;
+    setFilesState(next);
+    if (next.length) memory.files.set(conversationId, next);
+    else memory.files.delete(conversationId);
+  };
+  const picker = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const attach = async (picked: File[]) => {
+    if (!picked.length) return;
+    const res = await addFiles(filesRef.current, picked, DEFAULT_LIMITS);
+    setFiles(res.files);
+    if (res.refused.length) toast.error("Fichier refusé", { description: `${res.refused.join(" ; ")}. Accepté : ${limitsText(DEFAULT_LIMITS)}.` });
+  };
   const [all, setAll] = useState(false);
   const [busy, setBusy] = useState<"idle" | "propose" | "draft" | "send" | "reread">("idle");
   // Ce que la fenêtre d'envoi montre est figé à son ouverture : le mail visé et ses destinataires.
@@ -589,6 +710,7 @@ function Composer({
     const res = await trame.mailGesture({
       action, messageId: target.id, conversationId, text, replyAll: all, subject: target.subject,
       ...(action === "send" ? { expect } : {}),
+      ...(files.length ? { files } : {}),
     });
     setBusy("idle");
     setConfirm(null);
@@ -602,23 +724,42 @@ function Composer({
     }
     setUnproven(null);
     setProposedId(null);
+    const joined = res.files?.length ? ` Pièce${res.files.length > 1 ? "s" : ""} jointe${res.files.length > 1 ? "s" : ""} : ${res.files.join(", ")}.` : "";
     if (action === "draft") {
       const link = res.webLink;
       toast.success("Brouillon déposé dans Outlook", {
-        description: "Relis-le et envoie-le depuis Outlook.",
+        description: `Relis-le et envoie-le depuis Outlook.${joined}`,
         action: link ? { label: "Ouvrir", onClick: () => void openExternal(link) } : undefined,
       });
     } else {
       // Les destinataires prouvés par Outlook, pas ceux que l'interface avait calculés.
       const real = [...(res.to ?? []), ...(res.cc ?? [])];
-      toast.success("Réponse envoyée", { description: (real.length ? real : recipients).map(who).join(", ") });
+      toast.success("Réponse envoyée", { description: `${(real.length ? real : recipients).map(who).join(", ")}.${joined}` });
     }
     setText("");
+    setFiles([]);
     onSent();
   };
 
   return (
-    <div className="flex flex-col gap-3 rounded-xl border bg-card p-4">
+    <div
+      className={cn("flex flex-col gap-3 rounded-xl border bg-card p-4", dragging && "border-link ring-2 ring-link/30")}
+      onDragOver={(e) => {
+        if (!Array.from(e.dataTransfer.types).includes("Files") || busy !== "idle") return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.files.length) return;
+        e.preventDefault();
+        setDragging(false);
+        if (busy === "idle") void attach(Array.from(e.dataTransfer.files));
+      }}
+    >
       <div className="flex flex-wrap items-center gap-3 text-sm">
         <span className="font-medium">Répondre à {who(recipients[0] ?? target.from)}</span>
         {several && (
@@ -642,13 +783,42 @@ function Composer({
       <Textarea
         value={text}
         onChange={(e) => setText(e.target.value)}
-        onPaste={(e) => refusePastedFiles(e, "Trame ne joint pas de fichier à un mail : dépose un brouillon, puis joins le fichier depuis Outlook.")}
+        onPaste={(e) => {
+          const picked = pastedFiles(e.clipboardData);
+          if (!picked.length) return;
+          e.preventDefault();
+          void attach(picked);
+        }}
         placeholder="Ta réponse. La citation du mail d'origine est ajoutée par Outlook."
         className="min-h-32"
         disabled={busy !== "idle"}
         aria-label="Réponse au mail"
       />
+      <PendingFiles files={files} disabled={busy !== "idle"} onRemove={(id) => setFiles(filesRef.current.filter((f) => f.id !== id))} />
+      {dragging && <p className="text-center text-xs text-link">Dépose ici pour joindre · {limitsText(DEFAULT_LIMITS)}</p>}
       <div className="flex flex-wrap items-center gap-2">
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          accept={acceptOf(DEFAULT_LIMITS)}
+          onChange={(e) => {
+            const picked = Array.from(e.target.files ?? []);
+            e.target.value = "";
+            void attach(picked);
+          }}
+        />
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={busy !== "idle"}
+          onClick={() => picker.current?.click()}
+          title={`Joindre un fichier, ou Ctrl+V d'une capture. ${limitsText(DEFAULT_LIMITS)}`}
+          aria-label="Joindre un fichier"
+        >
+          <Paperclip className="size-4" /> Joindre
+        </Button>
         <span className="text-xs text-muted-foreground">À : {recipients.map(who).join(", ")}</span>
         <Button size="sm" className="ml-auto" disabled={!text.trim() || busy !== "idle" || disarmed} onClick={() => void gesture("draft")}>
           {busy === "draft" ? <Loader2 className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
@@ -703,10 +873,16 @@ function Composer({
                 Hors de ton domaine : {(confirm?.outside ?? []).map(who).join(", ")}
               </span>
             )}
-            {announcesAttachment(text) && (
+            {files.length > 0 && (
+              <span className="flex items-start gap-2">
+                <Paperclip className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+                {files.map((f) => `${f.name} (${humanSize(f.size)})`).join(", ")}
+              </span>
+            )}
+            {files.length === 0 && announcesAttachment(text) && (
               <span className="flex items-start gap-2 text-destructive">
                 <Paperclip className="mt-0.5 size-4 shrink-0" aria-hidden />
-                Le texte annonce une pièce jointe, mais Trame n'en joint pas : dépose plutôt un brouillon.
+                Le texte annonce une pièce jointe, mais aucune n'est jointe.
               </span>
             )}
             <p className="line-clamp-6 whitespace-pre-wrap rounded-lg bg-muted p-3">{text}</p>

@@ -62,11 +62,12 @@ Ce que l'exploration prévoyait et qui a changé à la livraison :
 | Op | Graph | Garde-fous |
 |---|---|---|
 | `maillist` | `GET /me/mailFolders/inbox/messages` (50, tri par date) + `GET /me` | champs bornés, aucun en-tête ; ne marque rien comme lu |
-| `mailthread` | `GET /me/messages?$filter=conversationId eq '…'`, `uniqueBody` en texte | id de conversation vérifié ; pages suivies, voir ci-dessous |
+| `mailthread` | `GET /me/messages?$filter=conversationId eq '…'`, `uniqueBody` en texte ; puis `GET /me/messages/{id}/attachments?$select=id,name,contentType,size,isInline` pour les 20 derniers mails qui en ont | id de conversation vérifié ; pages suivies, voir ci-dessous ; pièces jointes : noms et tailles seulement, images du texte (`isInline`) écartées, une liste refusée laisse le mail sans `files` |
+| `mailattachment` | `GET /me/messages/{id}/attachments/{aid}` (taille d'abord, puis `contentBytes`) | mail relu (même conversation) ; fichier seulement (un mail joint ou un lien OneDrive s'ouvre dans Outlook) ; 10 Mo au plus |
 | `mailready` | aucun appel | sondage passif |
 | `mailgesture` `read` | `PATCH /me/messages/{id}` `isRead` | cible relue (même conversation), puis `isRead` relu |
 | `mailgesture` `archive` | `POST /me/messages/{id}/move` `archive` | cible relue |
-| `mailgesture` `draft` | `createReply` / `createReplyAll`, puis `PATCH` du corps (texte en tête, échappé, citation gardée) | brouillon relu (`isDraft`, début du texte) ; lien `webLink` seulement |
+| `mailgesture` `draft` | `createReply` / `createReplyAll`, puis `PATCH` du corps (texte en tête, échappé, citation gardée), puis les fichiers joints (`files`) | brouillon relu (`isDraft`, début du texte, fichiers par nom) ; lien `webLink` seulement |
 | `mailgesture` `send` | le même brouillon, puis `POST …/send` | refusé sans `Mail.Send` ; destinataires vérifiés ; une seule tentative ; voir §4 |
 
 **Un mail rendu par la page** : objet, expéditeur, destinataires (`to`, `cc`), `reply_to`
@@ -79,6 +80,14 @@ Rien d'autre ne sort de la page.
 page), **4 pages au plus, soit 200 mails**. Une page en échec fait échouer toute la lecture.
 `truncated` est vrai quand il restait une suite après ce plafond. `me` (nom, adresse) est le même
 que pour `maillist`.
+
+**Pièces jointes d'une réponse** (`files` de `mailgesture`, 3 fichiers, 10 Mo chacun, 15 Mo au
+total, mêmes types que dans Teams, validés par le moteur avant la page) : sous 3 Mo, un
+`POST …/attachments` (`fileAttachment` en base64) ; au-delà, `createUploadSession` puis des `PUT`
+par morceaux de 3,75 Mo vers l'adresse rendue (Outlook, https), **sans cookie ni jeton** : cette
+adresse porte sa propre autorisation et ne sort jamais de la page. Les fichiers sont ensuite
+relus sur le brouillon par leur nom ; s'il en manque un, un envoi ne part pas (le brouillon
+reste) et un brouillon est dit « non confirmé ».
 
 **Refus**, toujours avec une raison : `no_graph_token`, `expired` (401), `forbidden` (403),
 `recipients_changed`, `uncertain`, `error`. Un 401 ou un 403 sur un geste d'écriture nomme le
@@ -112,8 +121,13 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 
 ## 5. Dans le moteur et l'API
 
-- `GET /api/mail`, `GET /api/mail/ready`, `GET /api/mail/thread?id=` (rend aussi `truncated`),
-  `POST /api/mail/propose` (rend `text`, `message_id`, `reply_all`), `POST /api/mail/gesture`.
+- `GET /api/mail`, `GET /api/mail/ready`, `GET /api/mail/thread?id=` (rend aussi `truncated`, et
+  `files` par mail quand la page a pu les lister), `POST /api/mail/propose` (rend `text`,
+  `message_id`, `reply_all`), `POST /api/mail/gesture` (`attachments` pour un brouillon ou un
+  envoi), `GET /api/mail/attachment?message_id=&conversation_id=&attachment_id=` (contenu en
+  base64, à la demande de l'utilisateur ; rien n'est écrit sur le disque par le moteur).
+- **Pièces jointes reçues et cerveau** : le prompt ne porte que leurs **noms** (« Pièces jointes
+  (non lues) : … »), jamais leur contenu.
 - **Proposer une réponse** (`brain/mail.py`) : SOUL, le fil borné pour tenir dans la limite du
   cerveau (24 000 caractères pour Copilot), sans les brouillons, avec le mail auquel on répond
   nommé et mes propres mails marqués. Chaque mail est délimité de façon non falsifiable : un
@@ -156,16 +170,21 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 - Section **Mails** du rail (Ctrl+2 ; Réunions, Calendrier et Journal passent à Ctrl+3, 4, 5).
 - Onglets Prioritaire / Autres / Tous, enregistrés dans `config.json` (`ui.mail_focus`).
 - Fil en texte ; « Marquer comme lu / non lu », « Archiver ». Ouvrir la boîte ne marque rien.
+- Pièces jointes reçues sous chaque mail (nom, taille) : une image s'ouvre dans la visionneuse
+  (copier, zoomer) avec un bouton pour la télécharger, un autre fichier se télécharge ; un mail
+  joint ou un lien OneDrive est marqué « dans Outlook ». Le contenu n'est lu qu'au clic.
+- Joindre à la réponse : bouton « Joindre », Ctrl+V d'une capture ou glisser-déposer, mêmes
+  limites que dans Teams ; les fichiers restent avec le texte si on change de fil.
 - Fil tronqué : une note dans le fil, et « Proposer une réponse » est coupé (on peut toujours
   écrire et déposer un brouillon).
 - Réponse : « Proposer une réponse », « Répondre à tous », **Déposer dans Brouillons** (défaut,
   bouton principal, « Ouvrir » dans Outlook) ou **Envoyer…** (seulement si le jeton porte
   `Mail.Send` ; sinon le bouton est grisé). La confirmation liste les destinataires (l'adresse
-  de réponse de l'expéditeur quand il en a posé une), signale ceux **hors de ton domaine** et
-  une **pièce jointe annoncée** que Trame ne joint pas.
+  de réponse de l'expéditeur quand il en a posé une), signale ceux **hors de ton domaine**, liste
+  les fichiers joints, et signale une **pièce jointe annoncée** dans le texte quand aucune n'est jointe.
 - Jamais de mode automatique pour les mails.
 
-**MCP** : `list_mails`, `read_mail` (rend `truncated`), `suggest_mail_reply` (lecture),
+**MCP** : `list_mails`, `read_mail` (rend `truncated`, et les noms et tailles des pièces jointes), `suggest_mail_reply` (lecture),
 `draft_mail_reply` (brouillon dans Outlook). **Aucun outil n'envoie un mail**, même avec l'envoi
 autorisé pour Teams. Fil secret ou tronqué : suggestion et brouillon refusés.
 

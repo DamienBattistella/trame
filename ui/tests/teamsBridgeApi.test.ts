@@ -3444,3 +3444,155 @@ test("chatgesture reactmine : mon dernier message n'est pas celui envoyé, ou tr
   assert.equal(r.attempted, false);
   assert.equal(writes.length, 0);
 });
+
+// --- Mails Outlook : pièces jointes (liste, ouverture, ajout au brouillon) -------------------
+const ATT_ID = "AAMkADAwATM0MDAAMS1iNjc0LTVjZjQtMDACLTAwATTACH01";
+const PDF_B64 = Buffer.from("%PDF-1.4 devis").toString("base64");
+
+test("mailthread : les pièces jointes listées par nom et taille, sans contenu ni image du texte", async () => {
+  const p = await mailPage();
+  p.setResponse((url: string) => {
+    if (url.includes("/messages/AAMkMAIL0001/attachments"))
+      return jsonRes({ value: [
+        { "@odata.type": "#microsoft.graph.fileAttachment", id: ATT_ID, name: "Devis.pdf", contentType: "application/pdf", size: 1234, isInline: false, contentBytes: "SECRET-BYTES" },
+        { "@odata.type": "#microsoft.graph.fileAttachment", id: `${ATT_ID}2`, name: "logo.png", contentType: "image/png", size: 900, isInline: true },
+        { "@odata.type": "#microsoft.graph.itemAttachment", id: `${ATT_ID}3`, name: "RE: lot 2", size: 5000, isInline: false },
+      ] });
+    if (url.includes("/messages/AAMkMAIL0002/attachments")) return jsonRes({ error: { code: "ErrorAccessDenied" } }, 403);
+    return jsonRes({ value: [graphMail({ id: "AAMkMAIL0001", uniqueBody: { content: "a" } }), graphMail({ id: "AAMkMAIL0002", receivedDateTime: "2026-11-30T10:00:00Z", uniqueBody: { content: "b" } }), graphMail({ id: "AAMkMAIL0003", hasAttachments: false, receivedDateTime: "2026-11-30T11:00:00Z" })] });
+  });
+  const r = (await p.run("mailthread", { conversationId: MAIL_CONV })).result;
+  assert.equal(r.ok, true);
+  const [m1, m2, m3] = r.messages;
+  assert.deepEqual(JSON.parse(JSON.stringify(m1.files)), [
+    { id: ATT_ID, name: "Devis.pdf", type: "application/pdf", size: 1234, kind: "file" },
+    { id: `${ATT_ID}3`, name: "RE: lot 2", type: "", size: 5000, kind: "item" },
+  ]);
+  // Liste refusée : le fil reste lisible, le mail sans `files`. Sans pièce jointe : rien n'est demandé.
+  assert.equal(m2.files, undefined);
+  assert.equal(m3.files, undefined);
+  assert.ok(!p.fetchCalls.some((c: any) => c.url.includes("/messages/AAMkMAIL0003/attachments")));
+  const list = p.fetchCalls.find((c: any) => c.url.includes("/messages/AAMkMAIL0001/attachments"));
+  assert.match(decodeURIComponent(list.url), /\$select=id,name,contentType,size,isInline/);
+  assert.ok(!JSON.stringify(r).includes("SECRET-BYTES"));
+});
+
+const attachmentRoute = (over: { conv?: string; kind?: string; size?: number } = {}) => (url: string) => {
+  if (url.includes(`/attachments/${ATT_ID}?`))
+    return jsonRes({ "@odata.type": over.kind ?? "#microsoft.graph.fileAttachment", id: ATT_ID, name: "Devis.pdf", contentType: "application/pdf", size: over.size ?? 14, isInline: false });
+  if (url.includes(`/attachments/${ATT_ID}`))
+    return jsonRes({ "@odata.type": "#microsoft.graph.fileAttachment", id: ATT_ID, name: "Devis.pdf", contentType: "application/pdf", size: 14, contentBytes: PDF_B64 });
+  if (url.includes(`/messages/${MAIL_ID}`)) return jsonRes({ id: MAIL_ID, conversationId: over.conv ?? MAIL_CONV });
+  return jsonRes({});
+};
+const contentCalls = (p: any) => p.fetchCalls.filter((c: any) => c.url.endsWith(`/attachments/${ATT_ID}`)).length;
+
+test("mailattachment : le mail vérifié, la taille lue avant, le contenu rendu en base64", async () => {
+  const p = await mailPage();
+  p.setResponse(attachmentRoute());
+  const r = (await p.run("mailattachment", { id: MAIL_ID, conversationId: MAIL_CONV, attachmentId: ATT_ID })).result;
+  assert.deepEqual(JSON.parse(JSON.stringify(r)), { ok: true, name: "Devis.pdf", type: "application/pdf", size: 14, data: PDF_B64 });
+  assert.equal(contentCalls(p), 1);
+  assert.match(p.fetchCalls[p.fetchCalls.length - 1].init.headers.Authorization, /GRAPH/);
+});
+
+test("mailattachment : autre conversation, mail joint ou fichier trop lourd, le contenu n'est jamais lu", async () => {
+  for (const [over, why] of [
+    [{ conv: "AUTRECONVERSATION" }, /plus dans cette conversation/],
+    [{ kind: "#microsoft.graph.itemAttachment" }, /mail joint.*Outlook/],
+    [{ kind: "#microsoft.graph.referenceAttachment" }, /fichier partagé.*Outlook/],
+    [{ size: 40 * 1024 * 1024 }, /trop lourd/],
+  ] as const) {
+    const p = await mailPage();
+    p.setResponse(attachmentRoute(over));
+    const r = (await p.run("mailattachment", { id: MAIL_ID, conversationId: MAIL_CONV, attachmentId: ATT_ID })).result;
+    assert.equal(r.ok, false);
+    assert.match(r.error, why);
+    assert.equal(contentCalls(p), 0);
+  }
+  const p = await mailPage();
+  const bad = (await p.run("mailattachment", { id: MAIL_ID, conversationId: MAIL_CONV, attachmentId: "x' or 1" })).result;
+  assert.equal(bad.ok, false);
+  assert.equal(p.fetchCalls.filter((c: any) => c.url.includes("/attachments")).length, 0);
+});
+
+// La boîte factice, avec des pièces jointes sur le brouillon.
+//   keep : la relecture du brouillon montre-t-elle les fichiers ajoutés ?
+const outlookWithFiles = (over: OutlookOver & { keep?: boolean } = {}) => {
+  const o = outlook(over);
+  const files: string[] = [];
+  const posted: any[] = [];
+  const puts: any[] = [];
+  const UPLOAD = "https://outlook.office.com/api/v2.0/Users('x')/Messages('y')/AttachmentSessions('z')?authtoken=UPLOAD-TOKEN";
+  const route = (url: string, init: any) => {
+    const method = (init && init.method) || "GET";
+    if (url === UPLOAD) {
+      puts.push(init);
+      const [, , end, total] = /bytes (\d+)-(\d+)\/(\d+)/.exec(init.headers["Content-Range"])!.map(Number);
+      if (end + 1 === total) files.push("Gros.pdf");
+      return fakeResponse(end + 1 === total ? "" : '{"nextExpectedRanges":[]}', { status: end + 1 === total ? 201 : 200 });
+    }
+    if (url.includes(`/messages/${DRAFT_ID}/attachments/createUploadSession`)) {
+      posted.push(JSON.parse(init.body));
+      return jsonRes({ uploadUrl: UPLOAD });
+    }
+    if (url.includes(`/messages/${DRAFT_ID}/attachments`) && method === "POST") {
+      const body = JSON.parse(init.body);
+      posted.push(body);
+      files.push(body.name);
+      return jsonRes({ id: "A1" }, 201);
+    }
+    if (url.includes(`/messages/${DRAFT_ID}/attachments`)) return jsonRes({ value: (over.keep === false ? [] : files).map((name) => ({ name, size: 1, isInline: false })) });
+    return o.route(url, init);
+  };
+  return { ...o, route, posted, puts };
+};
+
+test("mailgesture draft : un petit fichier joint au brouillon, relu dessus, nommé dans la réponse", async () => {
+  const p = await mailPage();
+  const o = outlookWithFiles();
+  p.setResponse(o.route);
+  const r = (await p.run("mailgesture", { action: "draft", id: MAIL_ID, conversationId: MAIL_CONV, text: "Ci-joint le devis.", files: [{ name: "Devis.pdf", type: "application/pdf", data: PDF_B64 }] })).result;
+  assert.equal(r.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(r.files)), ["Devis.pdf"]);
+  assert.deepEqual(o.posted[0], { "@odata.type": "#microsoft.graph.fileAttachment", name: "Devis.pdf", contentType: "application/pdf", contentBytes: PDF_B64 });
+});
+
+test("mailgesture draft : un fichier de plus de 3 Mo part par morceaux, sans jeton ni cookie", async () => {
+  const p = await mailPage();
+  const o = outlookWithFiles();
+  p.setResponse(o.route);
+  const big = Buffer.alloc(5 * 1024 * 1024, 7).toString("base64");
+  const r = (await p.run("mailgesture", { action: "draft", id: MAIL_ID, conversationId: MAIL_CONV, text: "Ci-joint.", files: [{ name: "Gros.pdf", type: "application/pdf", data: big }] })).result;
+  assert.equal(r.ok, true);
+  assert.deepEqual(o.posted[0], { AttachmentItem: { attachmentType: "file", name: "Gros.pdf", size: 5 * 1024 * 1024, contentType: "application/pdf" } });
+  assert.equal(o.puts.length, 2);
+  for (const init of o.puts) {
+    assert.equal(init.credentials, "omit");
+    assert.ok(!Object.keys(init.headers).some((k) => /authorization|skypetoken/i.test(k)));
+  }
+  assert.equal(o.puts[0].headers["Content-Range"], `bytes 0-${320 * 1024 * 12 - 1}/${5 * 1024 * 1024}`);
+  assert.equal(o.puts[0].body.length, 320 * 1024 * 12);
+});
+
+test("mailgesture send : une pièce jointe absente du brouillon relu, rien ne part", async () => {
+  const p = await mailPage();
+  const o = outlookWithFiles({ keep: false });
+  p.setResponse(o.route);
+  const r = (await p.run("mailgesture", { ...SEND, files: [{ name: "Devis.pdf", type: "application/pdf", data: PDF_B64 }] })).result;
+  assert.equal(r.ok, false);
+  assert.equal(r.draft_left, true);
+  assert.match(r.error, /rien n'a été envoyé/);
+  assert.equal(sends(p), 0);
+});
+
+test("mailgesture : des fichiers illisibles ou en trop, rien n'est créé", async () => {
+  for (const files of [[{ name: "a.pdf", data: "pas du base64 !" }], Array(4).fill({ name: "a.pdf", data: PDF_B64 }), "pas une liste"]) {
+    const p = await mailPage();
+    const o = outlookWithFiles();
+    p.setResponse(o.route);
+    const r = (await p.run("mailgesture", { action: "draft", id: MAIL_ID, conversationId: MAIL_CONV, text: "x", files })).result;
+    assert.equal(r.ok, false);
+    assert.ok(!p.fetchCalls.some((c: any) => c.url.includes("/createReply")));
+  }
+});
