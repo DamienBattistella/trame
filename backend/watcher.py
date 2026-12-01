@@ -2785,6 +2785,18 @@ class Watcher:
                 "teams_search": bool(self.driver.can_search_people), "teams_error": teams_error,
                 "unsupported": None if self.driver.can_start_chat else self.driver.start_chat_unsupported}
 
+    def conversation_members(self, thread_id: str, fresh: bool = False) -> dict:
+        """Membres d'une conversation de groupe (panneau « Personnes »), lus sur le service de
+        chat : rien n'est ouvert ni touché dans Teams."""
+        read = getattr(self.driver, "conversation_members", None)
+        if read is None or not getattr(self.driver, "can_read_members", False):
+            return {"supported": False, "members": [], "total": 0}
+        try:
+            out = read(thread_id, fresh)
+        except Exception as e:
+            raise ActionError(503, f"Membres indisponibles : {e}")
+        return {"supported": True, "members": out["members"], "total": out.get("total", len(out["members"]))}
+
     def saved_messages(self, limit: int = 50) -> dict:
         """Messages enregistrés dans Teams (« Enregistrés »), lus sur le service de chat."""
         read = getattr(self.driver, "saved_messages", None)

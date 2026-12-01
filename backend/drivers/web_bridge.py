@@ -613,6 +613,28 @@ class WebBridgeDriver(TeamsDriver):
         empty = {str(c) for c in (res.get("empty") or []) if str(c) in want and str(c) not in out}
         return out, empty
 
+    MRI = re.compile(r"8:[A-Za-z0-9:._-]{3,120}")
+
+    def chat_roster_api(self, thread_id: str, fresh: bool = False) -> list[dict]:
+        """Membres d'une conversation de groupe (mri, nom, « moi », administrateur), lus DANS la
+        page sur le service de chat. Lève ApiError sur un refus ou hors d'un groupe."""
+        chat = self.chat_aliases.get(thread_id) or self.chat_id(thread_id)
+        if not chat or not self.GROUP_ID.fullmatch(chat):
+            raise self.ApiError("pas une conversation de groupe")
+        res = self._rpc("chatroster", thread=chat, fresh=bool(fresh), timeout=30)
+        if not isinstance(res, dict) or not res.get("ok"):
+            raise self.ApiError((res or {}).get("error") if isinstance(res, dict) else "réponse illisible de la page",
+                                status=res.get("status") if isinstance(res, dict) else None)
+        out, seen = [], set()
+        for m in res.get("members") or []:
+            mri = str(m.get("mri") or "") if isinstance(m, dict) else ""
+            if not self.MRI.fullmatch(mri) or mri in seen:
+                continue
+            seen.add(mri)
+            out.append({"mri": mri, "name": _one_line(m.get("name"), 200), "me": m.get("me") is True,
+                        "admin": m.get("admin") is True})
+        return out[:500]
+
     def starred_api(self, limit: int = 50) -> dict:
         """Messages enregistrés dans Teams (48:starred), lus DANS la page : auteur, texte, date,
         conversation et message d'origine quand la page les retrouve. Lève ApiError sur un refus."""

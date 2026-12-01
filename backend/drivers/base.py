@@ -326,6 +326,13 @@ class TeamsDriver(ABC):
     # --- new conversation: someone who is not in the list yet ---
     can_start_chat: bool = False
     """True when the driver can open a private chat with someone by name."""
+    can_read_members: bool = False
+    """True when the driver can list the members of a group conversation."""
+
+    def conversation_members(self, thread_id: str, fresh: bool = False) -> dict:
+        """{members: [{name, me, admin, presence, photo}], total} (only when can_read_members)."""
+        return {"members": [], "total": 0}
+
     can_search_people: bool = False
     """True when the driver can search people in Teams (beyond the entourage)."""
     start_chat_unsupported = "ce pilote Teams ne sait pas démarrer une conversation"

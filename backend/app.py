@@ -667,6 +667,11 @@ def create_app(
         # meeting: a meeting chat's join link and whether it is in progress (else null).
         return {"ok": True, "messages": messages, "top": top, "meeting": watcher.thread_meeting(thread_id)}
 
+    @app.get("/api/threads/{thread_id:path}/members")
+    def thread_members(thread_id: str, fresh: bool = False):
+        """Membres d'une conversation de groupe, leur présence et leur photo (lecture seule)."""
+        return {"ok": True, **watcher.conversation_members(thread_id, fresh)}
+
     @app.get("/api/threads/{thread_id:path}/activity")
     def thread_activity(thread_id: str):
         # typing / typing_text: someone is writing; seen: your last message was read.

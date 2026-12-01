@@ -23,6 +23,7 @@ const GROUPS: { label: string; actions: Record<string, string> }[] = [
       activity: "Activité et appels",
       preferences: "Épinglées et réactions récentes",
       saved: "Messages enregistrés",
+      members: "Membres des groupes",
     },
   },
   {

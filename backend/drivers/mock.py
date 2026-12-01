@@ -367,6 +367,19 @@ class MockTeamsDriver(TeamsDriver):
         hits = [n for n in _TEAMS_PEOPLE if all(any(t.startswith(w) for t in _fold(n).split()) for w in words)]
         return hits[:limit]
 
+    # Membres fictifs d'un groupe (démo et aperçu du panneau « Personnes »).
+    can_read_members = True
+
+    def conversation_members(self, thread_id: str, fresh: bool = False) -> dict:
+        if "@thread." not in thread_id:
+            raise RuntimeError("pas une conversation de groupe")
+        people = [("Camille Martin", True, True, "dnd"), ("Sofia Marino", False, False, "available"),
+                  ("Lucas Bernard", False, False, "in_meeting"), ("Nora Haddad", False, True, "busy"),
+                  ("Marc Petit", False, False, "away"), ("Léa Roux", False, False, "available"),
+                  ("Ana Lima", False, False, "offline")]
+        members = [{"name": n, "me": me, "admin": admin, "presence": pr, "photo": None} for n, me, admin, pr in people]
+        return {"members": members, "total": len(members)}
+
     # Messages enregistrés fictifs (démo et aperçu).
     can_read_saved = True
 

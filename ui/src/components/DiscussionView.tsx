@@ -23,6 +23,7 @@ import { OutboxItems } from "@/components/OutboxItems";
 import { UndoAutoBar } from "@/components/UndoAuto";
 import { FollowUpCards } from "@/components/FollowUpCard";
 import { JoinMeeting } from "@/components/JoinMeeting";
+import { GroupMembers } from "@/components/GroupMembers";
 import { PersonAvatar, usePeopleIndex } from "@/components/PersonCard";
 import { findFolded, fold } from "@/lib/textSearch";
 import { applyMention, matchPeople, mentionQuery, mentionsUsed } from "@/lib/mentions";
@@ -925,6 +926,24 @@ export function DiscussionView({
       box.setSelectionRange(next.caret, next.caret);
     });
   };
+  // Depuis le panneau « Personnes » : « @Nom » inséré au curseur de la réponse.
+  const mentionFromList = (name: string) => {
+    const box = composer.current;
+    const at = box ? box.selectionStart : text.length;
+    const before = text.slice(0, at);
+    const after = text.slice(at);
+    const lead = before && !/\s$/.test(before) ? " " : "";
+    const insert = `${lead}@${name} `;
+    const next = before + insert + after.replace(/^ /, "");
+    setText(next);
+    setReview(null);
+    setChosen((list) => (list.includes(name) ? list : [...list, name]));
+    const caret = before.length + insert.length;
+    requestAnimationFrame(() => {
+      box?.focus();
+      box?.setSelectionRange(caret, caret);
+    });
+  };
   // Clavier dans la liste ouverte : vrai si la touche a été prise par la liste.
   const mentionKey = (e: React.KeyboardEvent) => {
     if (!mentioning) return false;
@@ -1317,6 +1336,7 @@ export function DiscussionView({
             <Dotted parts={[meeting ? (meeting.live ? "Réunion en cours" : "Conversation de réunion") : KIND[c.surface], c.presence && PRESENCE[c.presence] ? <PresenceLabel presence={c.presence} /> : null, draft?.senderLabel]} />
           </span>
         </div>
+        {c.surface !== "dm" && <GroupMembers trame={trame} threadId={c.threadId} onMention={caps.mentions ? mentionFromList : undefined} />}
         <JoinMeeting meeting={meeting} />
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1">

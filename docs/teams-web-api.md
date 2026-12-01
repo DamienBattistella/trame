@@ -431,6 +431,16 @@ l'appel 4 s et la relecture de la liste échouait pendant ce temps. Les groupes 
 proposés sous l'id de leur conversation ; un groupe refusé (pause, réseau) est redemandé à
 l'ouverture suivante, un groupe lu sans aucun nom ne l'est plus.
 
+### 13 bis. Membres d'un groupe — op `chatroster`
+
+Le bouton « Personnes » de l'en-tête d'un groupe (comme dans Teams) liste tous ses membres. La
+page relit `GET /v1/threads/{id}?view=msnp24Equivalent` (même chemin, lecture seule), garde les
+membres `8:` (pas les bots `28:`), leur nom (`fetchShortProfile`), « moi » et le rôle `Admin`
+(affiché « Propriétaire »). Gardée 5 min en mémoire de la page, `fresh` relit. Le moteur ajoute
+la présence (`getpresence`) et les photos (middletier, gardées une heure) et expose
+`GET /api/threads/{thread_id}/members?fresh=`. Voie « Membres des groupes » de la carte API.
+Cliquer un membre insère « @Nom » dans la réponse (mention vérifiée par Teams à l'envoi).
+
 ### 14. Préférences de l'utilisateur — ops `chatprefs` et `chatshape`
 
 `GET /v1/users/ME/properties` (lecture seule, chemin exact) porte les réglages Teams de

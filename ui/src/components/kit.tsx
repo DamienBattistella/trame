@@ -159,11 +159,11 @@ export function InitialsAvatar({ name, className, presence }: { name: string; cl
 
 /** L'avatar et sa pastille de présence, sans infobulle : pour un déclencheur qui affiche
  *  lui-même la présence (fiche de la personne). */
-export function BadgedAvatar({ name, presence, className, ...rest }: React.ComponentProps<"span"> & { name: string; presence?: Presence | null }) {
+export function BadgedAvatar({ name, presence, photo, className, ...rest }: React.ComponentProps<"span"> & { name: string; presence?: Presence | null; photo?: string | null }) {
   const small = /\bsize-[5-7]\b/.test(className ?? "");
   return (
     <span {...rest} className="relative inline-flex shrink-0 rounded-full">
-      <PlainAvatar name={name} className={className} />
+      <PlainAvatar name={name} photo={photo} className={className} />
       {presence && PRESENCE[presence] && (
         <PresenceBadge presence={presence} size={small ? "sm" : "md"} className="absolute -right-0.5 -bottom-0.5" />
       )}
@@ -171,8 +171,9 @@ export function BadgedAvatar({ name, presence, className, ...rest }: React.Compo
   );
 }
 
-function PlainAvatar({ name, className }: { name: string; className?: string }) {
-  const photo = usePhoto(name);
+function PlainAvatar({ name, className, photo: given }: { name: string; className?: string; photo?: string | null }) {
+  const known = usePhoto(name);
+  const photo = given || known;
   return (
     <Avatar className={cn("size-9 shrink-0", className)} aria-hidden>
       {photo ? <AvatarImage src={photo} alt="" className="object-cover" /> : null}
