@@ -359,7 +359,12 @@
   // (noms en minuscules, from {name,address}) pour que le moteur traite les deux pareil.
   const OWA_REST = "/api/beta/me";
   const OWA_FIELDS =
-    "Id,ConversationId,Subject,From,ToRecipients,CcRecipients,ReplyTo,ReceivedDateTime,IsRead,BodyPreview,HasAttachments,Importance,InferenceClassification,Sensitivity,IsDraft";
+    "Id,ConversationId,Subject,From,ToRecipients,CcRecipients,ReplyTo,ReceivedDateTime,IsRead,BodyPreview,HasAttachments,Importance,InferenceClassification,IsDraft";
+  // La sensibilité n'est pas un champ de cette API (elle refuse `Sensitivity` dans $select, 400) :
+  // elle se lit dans la propriété étendue MAPI PidTagSensitivity (0x0036), par $expand, avec la
+  // syntaxe d'Outlook web (`PropertyId eq 'Integer 0x36'`, celle qui répond 200 sur le poste).
+  const OWA_SENS_PROP = "Integer 0x36";
+  const OWA_EXPAND = `&$expand=${encodeURIComponent(`SingleValueExtendedProperties($filter=PropertyId eq '${OWA_SENS_PROP}')`)}`;
   const owaCut = (v, n) => String(v == null ? "" : v).replace(/\s+/g, " ").trim().slice(0, n);
   const owaWho = (r) => {
     const a = (r && r.EmailAddress) || {};
@@ -370,13 +375,16 @@
     const t = Date.parse(String(v || ""));
     return Number.isFinite(t) ? `${new Date(t).toISOString().slice(0, 19)}Z` : "";
   };
-  // La sensibilité est un champ direct de l'API REST (« Normal », « Private »…) : on la garde
-  // telle quelle en minuscules ; tout ce qui n'est pas une des quatre valeurs connues est traité
-  // en secret (« unknown »), comme côté moteur. Jamais ouverte par défaut.
+  // PidTagSensitivity : 0 Normal, 1 Personnel, 2 Privé, 3 Confidentiel. Absente = Normal (défaut
+  // MAPI). Valeur illisible = secret (« unknown »), jamais ouverte par défaut.
   const OWA_SENS = ["normal", "personal", "private", "confidential"];
   const owaSensitivity = (m) => {
-    const v = String(m && m.Sensitivity || "").toLowerCase();
-    return OWA_SENS.includes(v) ? v : "unknown";
+    const props = m && Array.isArray(m.SingleValueExtendedProperties) ? m.SingleValueExtendedProperties : null;
+    if (!props) return "normal";
+    const hit = props.find((x) => x && /^integer\s+0x0*36$/i.test(String((x.PropertyId || x.Id) || "").trim()));
+    if (!hit || hit.Value == null || hit.Value === "") return "normal";
+    const n = Number(hit.Value);
+    return Number.isInteger(n) && OWA_SENS[n] ? OWA_SENS[n] : "unknown";
   };
   const owaText = (v) =>
     String(v == null ? "" : v)
@@ -439,7 +447,7 @@
   // La boîte de réception (au plus 100), du plus récent au plus ancien, signée avec le jeton d'Outlook.
   const owaList = async ({ top = 50 } = {}) => {
     const n = Math.max(1, Math.min(100, Math.floor(Number(top)) || 50));
-    const path = `${OWA_REST}/mailFolders/inbox/messages?$select=${OWA_FIELDS}&$orderby=${encodeURIComponent("ReceivedDateTime desc")}&$top=${n}`;
+    const path = `${OWA_REST}/mailFolders/inbox/messages?$select=${OWA_FIELDS}${OWA_EXPAND}&$orderby=${encodeURIComponent("ReceivedDateTime desc")}&$top=${n}`;
     if (!credsFor(location.origin + path)) return OWA_NO_TOKEN;
     const r = await signedGet(path, { readBody: true });
     if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, "boîte de réception illisible");
@@ -450,7 +458,7 @@
     const id = String(conversationId || "");
     if (!owaConv.test(id)) return { ok: false, reason: "error", error: "conversation de mail illisible" };
     const filter = encodeURIComponent(`ConversationId eq '${id}'`);
-    let path = `${OWA_REST}/messages?$filter=${filter}&$select=${OWA_FIELDS},UniqueBody&$top=50`;
+    let path = `${OWA_REST}/messages?$filter=${filter}&$select=${OWA_FIELDS},UniqueBody${OWA_EXPAND}&$top=50`;
     if (!credsFor(location.origin + path)) return OWA_NO_TOKEN;
     const all = [];
     let truncated = false;
@@ -485,25 +493,7 @@
   // mails, sans qu'aucune valeur ne sorte. Déclenché par Trame.
   window.__trameOutlookSelftest = async () => {
     if (!OUTLOOK_PAGE.test(location.hostname)) return;
-    const out = { me: false, list: null, thread: null, variants: [] };
-    // Diagnostic : quelles options la collection des messages accepte-t-elle ? Statut seul.
-    try {
-      const base = "Id,ConversationId,Subject,From,ToRecipients,ReceivedDateTime,IsRead,BodyPreview,HasAttachments,Importance,IsDraft";
-      const V = (sel, extra) => `${OWA_REST}/mailFolders/inbox/messages?$select=${sel}&$top=1${extra || ""}`;
-      const ext = (f) => `&$expand=${encodeURIComponent(`SingleValueExtendedProperties($filter=${f})`)}`;
-      for (const v of [
-        { label: "noselect", path: `${OWA_REST}/mailFolders/inbox/messages?$top=1`, shape: true },
-        { label: "ext_id_0036", path: V(base) + ext("Id eq 'Integer 0x0036'") },
-        { label: "ext_pid_0036", path: V(base) + ext("PropertyId eq 'Integer 0x36'") },
-        { label: "ext_msip", path: V(base) + ext("Id eq 'String {00020386-0000-0000-C000-000000000046} Name msip_labels'") },
-        { label: "classification", path: V(base + ",Classification") },
-      ]) {
-        const r = await signedGet(v.path, { shape: Boolean(v.shape) });
-        const row = { label: v.label, status: r.status };
-        if (v.shape && r.item_keys) row.item_keys = r.item_keys;
-        out.variants.push(row);
-      }
-    } catch {}
+    const out = { me: false, list: null, thread: null };
     try {
       const me = await owaMe();
       out.me = Boolean(me.address);
