@@ -173,7 +173,8 @@ class Watcher:
         # Comptes-rendus de réunion (un skill appliqué à un .vtt, en plusieurs tours).
         self.reports = reportsmod.Reports(self.reflections, lambda: self.brain, self.log)
         # Ouverture de pull requests GitHub pour publier un compte-rendu (écriture, coupée
-        # par défaut). Jamais appelée par le cerveau ni un script : seulement sur un clic.
+        # par défaut). Jamais appelée par le cerveau ni un script : sur un clic, ou par le
+        # compte-rendu automatique quand l'utilisateur l'a activé.
         self.github_writer = ghpublish.GithubWriter()
         # État « déjà publié ? » d'une réunion, mis en cache court (évite d'interroger gh à
         # chaque rendu de la liste des réunions).
@@ -2563,7 +2564,12 @@ class Watcher:
         if not theirs:
             raise ActionError(409, "Aucun message à qui répondre dans cette conversation.")
         last = theirs[-1]
-        summary = "\n".join(f"{m.sender}: {m.text}{reactions_note(m.reaction_counts)}" for m in msgs[:-1])
+        idx = max(i for i, m in enumerate(msgs) if m is last)
+        lines = [f"{m.sender}: {m.text}{reactions_note(m.reaction_counts)}" for m in msgs[:idx]]
+        if msgs[idx + 1:]:
+            lines.append("(Messages arrivés après ce message, pour contexte seulement :)")
+            lines += [f"{m.sender}: {m.text}{reactions_note(m.reaction_counts)}" for m in msgs[idx + 1:]]
+        summary = "\n".join(lines)
         people = self._people_context(last, summary, entity)
         reflection.step(_gathered(len(msgs), people) + _images_seen(images))
         self._brain_call(f"réponse au dernier message de {last.sender}")
@@ -3584,9 +3590,14 @@ class Watcher:
     def _draft_reply(self, summary: str, incoming: str, gh_ctx: str, people: str, images: list[str]) -> str:
         """`brain.draft`, with the thread's images when there are some (a brain without
         vision never gets them: `_brain_view` only picks images for one that has it)."""
-        if images:
-            return self.brain.draft(self.soul, summary, incoming, gh_ctx, people, images=images)
-        return self.brain.draft(self.soul, summary, incoming, gh_ctx, people)
+        if images and getattr(self.brain, "supports_images", False):
+            reply = self.brain.draft(self.soul, summary, incoming, gh_ctx, people, images=images)
+        else:
+            reply = self.brain.draft(self.soul, summary, incoming, gh_ctx, people)
+        # An empty answer is never a reply: no empty draft card, no empty automatic send.
+        if not str(reply or "").strip():
+            raise RuntimeError("le cerveau a rendu une réponse vide")
+        return reply
 
     @staticmethod
     def _as_text(m: IncomingMessage, numbers: Optional[list[Optional[int]]] = None) -> IncomingMessage:
@@ -3683,6 +3694,9 @@ class Watcher:
             self.cfg = new_cfg
             if new_brain is not None:
                 self.brain = new_brain
+                # The cached thread summaries number images the new brain may not see.
+                self._history.clear()
+                self._history_images.clear()
                 self.log("info", f"Cerveau : {'Claude' if merged.brain == 'claude' else 'Copilot'}")
             self.state.brain = merged.brain
             self.state.onboarded = merged.onboarded
@@ -4153,6 +4167,8 @@ class Watcher:
         self.log("info", "Trame réinitialisé : configuration à refaire")
 
     def set_soul(self, content: str, source: personamod.Source = "manuel", note: str = "") -> None:
+        # A file saved by a Windows editor: written in text mode, its CRLF would double.
+        content = content.replace("\r\n", "\n").replace("\r", "\n")
         with self._lock:
             try:
                 cfgmod.save_soul(content)
@@ -4240,7 +4256,7 @@ class Watcher:
         backup_on, backup_dir, backup_chosen = self._backup_cfg()
         state = personamod.load_state()
         signals = self.soul_signals.all()
-        waiting = personamod.pending(signals, str(state.get("last_at", "")))
+        waiting = personamod.pending(signals, str(state.get("last_at") or ""))
         last_backup = self._backup_info
         return {
             "content": self.soul,
@@ -4302,7 +4318,7 @@ class Watcher:
 
     def forget_soul_signals(self) -> None:
         self.soul_signals.clear()
-        personamod.save_state({**personamod.load_state(), "last_at": None})
+        personamod.save_state({**personamod.load_state(), "last_at": ""})
         self.log("info", "Persona : exemples observés oubliés")
 
     def _observe_reply(self, conversation: str, incoming: str, proposal: str, final: str) -> None:
@@ -4343,7 +4359,7 @@ class Watcher:
         enabled, every = self._learning_cfg()
         if not enabled or self._learning:
             return False
-        waiting = personamod.pending(self.soul_signals.all(), str(personamod.load_state().get("last_at", "")))
+        waiting = personamod.pending(self.soul_signals.all(), str(personamod.load_state().get("last_at") or ""))
         if not personamod.due(waiting, every):
             return False
         threading.Thread(target=self._learn_quietly, daemon=True).start()
@@ -4376,7 +4392,7 @@ class Watcher:
             self._learning = True
         try:
             state = personamod.load_state()
-            waiting = personamod.pending(self.soul_signals.all(), str(state.get("last_at", "")))
+            waiting = personamod.pending(self.soul_signals.all(), str(state.get("last_at") or ""))
             if not personamod.informative(waiting):
                 raise ActionError(409, "Rien de nouveau à apprendre : corrige, écarte ou écris quelques réponses d'abord.")
             batch = waiting[-self.LEARN_SIGNALS:]

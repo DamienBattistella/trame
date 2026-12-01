@@ -1,9 +1,11 @@
 """Publishing a meeting report to GitHub as a pull request.
 
-Trame never writes to GitHub on its own: this module is reached only from an explicit
-click in the report dialog, never from the brain, a skill script or Auto mode, and never
-unless the user turned write access on in the settings. Even then the only change it ever
-makes is **one new branch + one new file + one draft pull request**:
+This module is reached from two places only: the explicit button of the report dialog, and
+the automatic report (`autoreport`) when the user enabled it and the repo is a confident
+match. Never from the brain, a skill script or Auto mode, and never unless the user turned
+write access on in the settings. Even then the only change it ever makes is **one new
+branch + one new file + one pull request** (a draft, or a normal one when the repo refuses
+drafts or the user unticked it):
 
 - it never pushes to the base branch (it only opens a PR against it);
 - it never overwrites a file that already exists (it refuses with a 409);

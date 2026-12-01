@@ -991,8 +991,10 @@ def create_app(
 
     @app.post("/api/github/publish")
     def github_publish(body: PublishBody):
-        """Open a draft pull request adding the report's .md to the chosen repo. Reached only
-        from the explicit button, after the user confirmed the repo, branch, path and preview."""
+        """Open a pull request (a draft unless unticked or refused by the repo) adding the
+        report's .md to the chosen repo. This route is the explicit button, after the user
+        confirmed the repo, branch, path and preview; the automatic report calls the same
+        watcher method without a click when the user enabled it."""
         return {"ok": True, **watcher.github_publish(body.report_id, body.repo, body.path, body.draft, gh_auth.status())}
 
     @app.post("/api/github/report-state")

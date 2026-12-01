@@ -457,7 +457,8 @@ def with_knowledge(github_context: str, knowledge: str) -> str:
         "demandé. Reste court (2 à 4 paragraphes brefs), sans citer les fichiers ni dire que tu as lu "
         "une documentation. Quand le cas demandé n'y est pas décrit mot pour mot, applique-lui les "
         "règles qu'ils décrivent et donne la précaution utile. N'invente ni écran, ni commande, ni "
-        "règle absente des extraits ; si rien ne permet de répondre, dis simplement que tu vérifies."
+        "règle absente des extraits ; si rien ne permet de répondre, dis-le simplement et demande la "
+        "précision qui manque, sans promettre de vérifier."
     )
     return f"{github_context}\n\n{block}" if github_context else block
 
