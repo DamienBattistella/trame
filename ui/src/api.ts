@@ -76,6 +76,7 @@ import { playDemoReflection, type DemoPlan } from "@/lib/demoReflection";
 import { demoSkills } from "@/lib/demoSkills";
 import { demoPrompt, demoSession, demoTurn } from "@/lib/demoReport";
 import { setPhotos } from "@/lib/photos";
+import { lostAnswer } from "@/lib/mail";
 
 const BRIEF_RANGES: readonly unknown[] = ["messages", "today", "24h", "7d", "30d"] satisfies BriefRange[];
 
@@ -2121,7 +2122,7 @@ export function useTrame() {
     });
     return res.ok
       ? { ok: true, webLink: res.web_link || undefined, to: (res.to || []).map(mailPerson), cc: (res.cc || []).map(mailPerson), sent: res.sent }
-      : res;
+      : lostAnswer(g.action, res);
   };
   /**
    * Les mails d'une conversation Outlook, du plus ancien au plus récent, en texte. `truncated` :

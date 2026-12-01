@@ -136,7 +136,8 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 - Les mails sont **lus** localement. Rien ne part au cerveau sans un clic « Proposer une
   réponse » sur ce fil (ou un appel explicite d'un outil MCP).
 - **Sensibilité** : la page rend `normal`, `personal`, `private` ou `confidential` (propriété
-  `0x0036`) ; le moteur ramène toute autre valeur à `unknown`. Un mail est **secret** quand sa
+  `0x0036`, `normal` quand elle est absente, `unknown` quand sa valeur est inattendue) ; le moteur
+  ramène toute autre valeur à `unknown`. Un mail est **secret** quand sa
   sensibilité n'est ni `normal` ni `personal` : `unknown` est donc secret. Un fil qui contient un
   mail secret **ne part jamais au cerveau** (403 `confidential`) ; on peut toujours écrire
   soi-même. La même règle (une seule fonction dans le moteur) vaut pour l'interface et pour les
@@ -188,10 +189,16 @@ déjà ouverte sert, sinon on se connecte normalement (fenêtre visible).
 - **Ce qu'il ne fait jamais** : aucun appel, aucune lecture de jeton, cookie, valeur d'en-tête,
   paramètre de requête, adresse, identifiant, corps de requête ou de réponse. Testé
   (`ui/tests/outlookBridge.test.ts`).
-- **Appels du fil principal seulement.** Le script ne voit pas les appels faits par un Worker ou
+- **Le script ne voit que le fil principal.** Il ne voit pas les appels faits par un Worker ou
   par le Service Worker. Il compte les Workers créés (`workers`, un nombre, sans leur URL) et dit
   si un Service Worker contrôle la page (`service_worker`) : `workers` > 0 ou `service_worker` =
-  true signifie que des appels faits hors du fil principal n'apparaissent pas dans le relevé.
+  true signifie que des appels faits hors du fil principal manquent dans `endpoints`.
+- **Relevé natif (WebView2)** : l'application relève aussi, côté fenêtre, toutes les requêtes
+  d'Outlook web, celles des Workers et du Service Worker comprises. Pour chacune : méthode, hôte,
+  chemin masqué, action OWA, `source` (`document`, `shared_worker` ou `service_worker`) et nombre
+  d'appels ; ni statut, ni type de réponse, ni nom d'en-tête. Il part toutes les 30 s (`kind`
+  `net`) et revient dans le champ **`native`** de `GET /api/outlook-web/capture` et de
+  `diagnose_outlook`.
 - **Page de connexion** : le relevé ne part que d'une page Outlook
   (`outlook.office.com`, `outlook.office365.com`, `outlook.cloud.microsoft`). Sur la page de
   connexion Microsoft, rien n'est envoyé.
@@ -207,4 +214,4 @@ déjà ouverte sert, sinon on se connecte normalement (fenêtre visible).
 Étape suivante, une fois le relevé fait sur le poste (ouvrir la boîte, un fil, répondre en
 brouillon dans la fenêtre) : choisir les appels, puis écrire les ops `maillist` / `mailthread` /
 `mailgesture` de la voie B dans ce script, avec les mêmes garde-fous que la voie A. Si le relevé
-montre `workers` > 0 et pas les appels de mail, il faudra d'abord un relevé côté WebView2.
+montre `workers` > 0 ou `service_worker` = true, lire les appels de mail dans `native`.

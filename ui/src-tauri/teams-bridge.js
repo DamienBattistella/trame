@@ -4124,7 +4124,11 @@
   const mailSensitivity = (m) => {
     const props = Array.isArray(m.singleValueExtendedProperties) ? m.singleValueExtendedProperties : [];
     const p = props.find((x) => x && /^integer\s+0x0*36$/i.test(String(x.id || "").trim()));
-    return (p && SENSITIVITY[Number(p.value)]) || "normal";
+    // Propriété absente : normal (Graph l'omet sur la plupart des mails). Présente mais hors 0..3
+    // ou illisible : « unknown », que le moteur traite en secret.
+    if (!p) return "normal";
+    const raw = typeof p.value === "number" ? String(p.value) : String(p.value ?? "").trim();
+    return (/^\d+$/.test(raw) && SENSITIVITY[Number(raw)]) || "unknown";
   };
   // Le jeton Graph de Teams permet-il d'envoyer (Mail.Send) ? Sinon, la réponse reste un brouillon.
   // Lu sur le jeton qui signera l'envoi (/messages/{brouillon}/send n'a pas de jeton propre à son

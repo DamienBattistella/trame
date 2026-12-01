@@ -2937,6 +2937,10 @@ test("maillist : jamais `sensitivity` dans $select (Graph rend 400), la sensibil
           graphMail({ singleValueExtendedProperties: [{ id: "Integer 0x36", value: "3" }] }),
           graphMail({ id: "m2", singleValueExtendedProperties: [{ id: "Integer 0x0036", value: "2" }] }),
           graphMail({ id: "m3" }),
+          graphMail({ id: "m4", singleValueExtendedProperties: [{ id: "Integer 0x36", value: "7" }] }),
+          graphMail({ id: "m5", singleValueExtendedProperties: [{ id: "Integer 0x36", value: "abc" }] }),
+          graphMail({ id: "m6", singleValueExtendedProperties: [{ id: "Integer 0x36", value: null }] }),
+          graphMail({ id: "m7", singleValueExtendedProperties: [{ id: "Integer 0x36", value: 1 }] }),
         ] }))
       : fakeResponse(JSON.stringify({ displayName: "Damien", mail: "damien@ex.fr" })),
   );
@@ -2946,7 +2950,7 @@ test("maillist : jamais `sensitivity` dans $select (Graph rend 400), la sensibil
   const select = /\$select=([^&]*)/.exec(url)![1].split(",");
   assert.ok(!select.includes("sensitivity"), url);
   assert.match(url, /\$expand=singleValueExtendedProperties\(\$filter=id eq 'Integer 0x0036'\)/);
-  assert.equal(JSON.stringify(r.messages.map((m: any) => m.sensitivity)), JSON.stringify(["confidential", "private", "normal"]));
+  assert.equal(JSON.stringify(r.messages.map((m: any) => m.sensitivity)), JSON.stringify(["confidential", "private", "normal", "unknown", "unknown", "unknown", "personal"]));
   assert.equal(r.can_send, false);
 });
 

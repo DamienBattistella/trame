@@ -86,6 +86,18 @@ export function confirmationHolds(
   return confirmed.expect.every((a) => now.has(a));
 }
 
+/**
+ * La demande de brouillon ou d'envoi est partie vers le moteur et sa réponse s'est perdue (pas de
+ * statut, pas de code) : le mail existe peut-être. On le dit incertain, jamais « pas envoyé ».
+ */
+export function lostAnswer<R extends { ok: boolean; error?: string; status?: number; code?: string }>(
+  action: string,
+  res: R
+): R | { ok: false; error: string; code: "uncertain" } {
+  if (res.ok || (action !== "draft" && action !== "send") || res.status !== undefined || res.code) return res;
+  return { ok: false, code: "uncertain", error: "Le moteur n'a pas répondu : vérifie Éléments envoyés et Brouillons avant de recommencer." };
+}
+
 /** Une pièce jointe annoncée dans le texte : Trame n'en joint pas, on prévient avant d'envoyer. */
 export const announcesAttachment = (text: string) => /pi[eè]ces? jointes?|ci-joint|en pj\b|attached/i.test(text);
 

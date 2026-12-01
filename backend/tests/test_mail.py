@@ -178,6 +178,18 @@ def test_api_mail_send_not_proven_is_409_uncertain_and_logged(make_client):
     assert r.status_code == 409 and r.json()["code"] == "uncertain"
     assert len(driver.gestures) == 1
     assert any(l.level == "warn" and "non prouvé" in l.text for l in w.state.logs)
+    assert r.json()["error"].startswith("Envoi non confirmé") and "non envoyé" not in r.json()["error"]
+    assert not any("non envoyé" in l.text for l in w.state.logs)
+
+
+def test_api_mail_draft_not_reread_is_unconfirmed_never_not_dropped(make_client):
+    err = WebBridgeDriver.ApiError("le brouillon n'a pas pu être relu")
+    err.reason, err.draft_left = "uncertain", True
+    client, w, _d = make_client(driver=full_driver([raw()], gesture=err))
+    r = client.post("/api/mail/gesture", json={"action": "draft", "message_id": MID, "conversation_id": CONV, "text": "Ok"})
+    assert r.status_code == 409 and r.json()["code"] == "uncertain"
+    assert r.json()["error"].startswith("Brouillon non confirmé") and "non déposé" not in r.json()["error"]
+    assert not any("non déposé" in l.text for l in w.state.logs)
 
 
 def test_bridge_gesture_keeps_only_safe_fields():

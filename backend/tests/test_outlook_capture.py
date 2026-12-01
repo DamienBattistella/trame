@@ -35,6 +35,12 @@ def test_capture_drops_anything_that_could_carry_a_value():
     assert clean_capture("n'importe quoi")["endpoints"] == []
 
 
+def test_capture_keeps_a_masked_segment_and_still_drops_a_raw_one():
+    assert clean_capture(payload(path="/v1.0/{x}"))["endpoints"][0]["path"] == "/v1.0/{x}"
+    assert clean_capture(payload(path="/v1.0/$batch"))["endpoints"] == []
+    assert clean_capture(payload(path="/api/v2.0/Users('a')/messages"))["endpoints"] == []
+
+
 def test_api_and_mcp_return_the_last_capture(make_client):
     from tests.test_mcp import _enable, _tool
     client, _w, _d = make_client()

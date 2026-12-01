@@ -931,6 +931,13 @@ class Watcher:
                                        "avant de recommencer.", "uncertain")
             what = {"read": "Mail non marqué", "archive": "Mail non archivé", "draft": "Brouillon non déposé",
                     "send": "Mail non envoyé"}.get(action, "Geste refusé")
+            # La page dit « incertain » : le mail est peut-être parti, le brouillon peut-être déposé.
+            # Jamais « non envoyé » ni « non déposé » dans ce cas (sauf brouillon resté : /send n'a pas abouti).
+            if getattr(e, "reason", None) == "uncertain":
+                if action == "send" and not getattr(e, "draft_left", False):
+                    what = "Envoi non confirmé"
+                elif action == "draft":
+                    what = "Brouillon non confirmé"
             err = self._mail_failed(e, what)
             # Un brouillon resté en place : /send n'a pas abouti, rien à chercher dans Éléments envoyés.
             if action == "send" and getattr(e, "reason", None) == "uncertain" and not getattr(e, "draft_left", False):
