@@ -1,9 +1,11 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, type ReactNode } from "react";
 import { inlineSegments } from "./markdownInline.ts";
+
+const MermaidDiagram = lazy(() => import("@/components/MermaidDiagram").then((m) => ({ default: m.MermaidDiagram })));
 
 /**
  * Markdown simple rendu en éléments React (jamais de HTML injecté) : titres, listes,
- * tableaux, citations, blocs de code, gras, italique, code et liens http(s).
+ * tableaux, citations, blocs de code, diagrammes ```mermaid, gras, italique, code et liens http(s).
  * Suffit pour un compte-rendu ; le texte reste copiable tel quel à côté.
  */
 export function Markdown({ text, className }: { text: string; className?: string }) {
@@ -40,11 +42,23 @@ function blocks(text: string): ReactNode[] {
       continue;
     }
     if (line.startsWith("```")) {
+      const lang = line.slice(3).trim().split(/\s+/)[0].toLowerCase();
       const code: string[] = [];
       i++;
       while (i < lines.length && !lines[i].startsWith("```")) code.push(lines[i++]);
+      const closed = i < lines.length;
       i++;
-      out.push(<pre key={k++} className="my-2 overflow-x-auto rounded-lg bg-muted px-3 py-2 font-mono text-xs">{code.join("\n")}</pre>);
+      const pre = <pre key={k++} className="my-2 overflow-x-auto rounded-lg bg-muted px-3 py-2 font-mono text-xs">{code.join("\n")}</pre>;
+      // Un bloc encore ouvert (rapport en cours d'écriture) reste en texte : on ne rend que du Mermaid complet.
+      out.push(
+        lang === "mermaid" && closed ? (
+          <Suspense key={k++} fallback={pre}>
+            <MermaidDiagram code={code.join("\n")} />
+          </Suspense>
+        ) : (
+          pre
+        )
+      );
       continue;
     }
     const h = /^(#{1,6})\s+(.*)$/.exec(line);

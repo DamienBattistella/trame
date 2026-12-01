@@ -42,6 +42,13 @@ const REPORT = `# Compte-rendu — Point interop HL7
 - Les tests OBX passent depuis ce matin.
 - La PR #214 est prête à être fusionnée.
 
+\`\`\`mermaid
+flowchart LR
+    A[Tests OBX verts] --> B{Revue de la PR #214}
+    B -->|Approuvée| C[Fusion]
+    C --> D[Démo interop jeudi]
+\`\`\`
+
 ## Décisions
 - Démo interop maintenue **jeudi à 10 h**.
 
