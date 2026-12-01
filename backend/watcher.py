@@ -42,7 +42,7 @@ from models import (DELETED_TEXT, REACTION_KEY, REACTIONS, reaction_emoji, AppSt
 from drivers.base import DeleteUncertain, EditUncertain, Focus, NeedsView, NotSupported, ReactUncertain, SendUncertain, TeamsDriver, same_message
 from attachments import Attachment
 from brain.base import Brain, clean_reply
-from brain.mail import build_mail_prompt, thread_text as mail_thread_text
+from brain.mail import MIN_THREAD_CHARS as MAIL_MIN_THREAD_CHARS, build_mail_prompt, clean_mail_reply, thread_text as mail_thread_text
 from brain.brief import BriefParseError, build_brief_prompt, parse_brief
 from brain.correct import MAX_CHARS as CORRECT_MAX_CHARS, CorrectionError
 from brain.factcheck import FactCheckParseError, build_factcheck_prompt, parse_factcheck
@@ -112,6 +112,8 @@ class Watcher:
         self.soul_journal = personamod.Journal()
         # État de la copie de secours : en mémoire, refait à chaque démarrage.
         self._backup_info: dict = {}
+        # Dernier échec journalisé par lecture de mails (boîte, fil) : la veille relit en boucle.
+        self._mail_failures: dict[str, tuple] = {}
         # Un SOUL.md retouché hors de Trame (éditeur, copie) devient une version à part
         # entière, restaurable comme les autres ; puis la copie de secours est rafraîchie.
         try:
@@ -638,19 +640,47 @@ class Watcher:
 
     # --- Mails Outlook : lus sur Graph dans la page Teams, en lecture seule ---------------------
     MAIL_CONVERSATION = re.compile(r"[A-Za-z0-9+/=_-]{8,400}")
-    MAIL_STATUS = {"forbidden": 403, "no_graph_token": 503, "expired": 503, "uncertain": 409}
+    MAIL_STATUS = {"forbidden": 403, "no_graph_token": 503, "expired": 503, "not_ready": 503, "uncertain": 409,
+                   "recipients_changed": 409}
+    # Lire un fil puis demander s'il était tronqué se fait en deux appels au pilote : un verrou
+    # garde la paire entière, sinon deux lectures simultanées échangeraient leurs réponses.
+    _mail_thread_lock = threading.Lock()
     MAIL_ID = re.compile(r"[A-Za-z0-9+/=_-]{8,400}")
-    MAIL_SECRET = ("confidential", "private")
+    # Les seules sensibilités qui peuvent partir au cerveau ou à un client MCP : tout le reste
+    # (confidentiel, privé, valeur inconnue ou absente) est traité en secret.
+    MAIL_OPEN = ("normal", "personal")
+    MAIL_EXPECT_MAX = 60
 
-    def _mail_failed(self, e: Exception, what: str) -> ActionError:
+    def mail_secret(self, m: dict) -> bool:
+        """Ce mail est-il confidentiel, privé ou de sensibilité inconnue ? La règle, en un seul endroit."""
+        return str(m.get("sensitivity") or "") not in self.MAIL_OPEN
+
+    def _mail_failed(self, e: Exception, what: str, once: bool = False) -> ActionError:
+        """once : une lecture relancée en boucle par l'interface (veille des mails) ; le même
+        échec n'est journalisé qu'une fois, jusqu'à ce qu'il change ou que la lecture réussisse."""
         reason = getattr(e, "reason", None) or "error"
-        self.log("warn", f"{what} : {e}")
-        return ActionError(self.MAIL_STATUS.get(reason, 502), f"{what} : {e}", reason)
+        seen = (reason, str(e))
+        if not once or self._mail_failures.get(what) != seen:
+            self.log("warn", f"{what} : {e}")
+        if once:
+            self._mail_failures[what] = seen
+        # Sur un refus de Graph (403, 401), la page nomme déjà le geste : pas de second préfixe.
+        text = str(e)
+        message = text[:1].upper() + text[1:] if reason in ("forbidden", "expired") and text else f"{what} : {e}"
+        return ActionError(self.MAIL_STATUS.get(reason, 502), message, reason)
 
     # --- Outlook intégré (voie B) : relevé en lecture seule des appels d'Outlook web ---------
     _outlook_capture: Optional[dict] = None
     # Demande en attente pour la fenêtre Outlook web (MCP) : {"open": bool, "visible": bool}.
     _outlook_request: Optional[dict] = None
+
+    # Ce que l'interface a fait de la dernière demande : {"open": bool, "error": str|None, "at": iso}.
+    _outlook_applied: Optional[dict] = None
+
+    def set_outlook_applied(self, open_: bool, error: Any = None) -> None:
+        """L'interface dit si la fenêtre Outlook web s'est ouverte ou fermée (et sinon pourquoi)."""
+        self._outlook_applied = {"open": bool(open_), "error": " ".join(str(error).split())[:200] if error else None,
+                                 "at": datetime.now().isoformat(timespec="seconds")}
 
     def request_outlook_web(self, open_: bool, visible: bool = False) -> dict:
         """Demande à l'interface d'ouvrir (cachée par défaut) ou de fermer la fenêtre Outlook web ;
@@ -669,7 +699,9 @@ class Watcher:
         self._outlook_capture = outlookmod.clean_capture(payload)
 
     def outlook_capture(self) -> dict:
-        return self._outlook_capture or {"at": None, "page": "", "signed_in": False, "endpoints": [], "sockets": []}
+        capture = self._outlook_capture or {"at": None, "page": "", "signed_in": False, "endpoints": [], "sockets": [],
+                                            "workers": 0, "service_worker": False}
+        return {**capture, "window": self._outlook_applied}
 
     def mail_ready(self) -> dict:
         """Les mails sont-ils lisibles maintenant ? Une question posée à la page, sans appel à
@@ -692,8 +724,9 @@ class Watcher:
                 messages = self.driver.mail_list(50)
                 telemetry.set_attrs(sp, messages=len(messages))
         except Exception as e:
-            raise self._mail_failed(e, "Boîte de réception non lue")
-        me = self.driver.mail_me() if callable(getattr(self.driver, "mail_me", None)) else {"name": "", "address": ""}
+            raise self._mail_failed(e, "Boîte de réception non lue", once=True)
+        self._mail_failures.pop("Boîte de réception non lue", None)
+        me = self._mail_me()
         can_send = bool(self.driver.mail_can_send()) if callable(getattr(self.driver, "mail_can_send", None)) else False
         return {"messages": messages, "me": me, "can_send": can_send}
 
@@ -703,13 +736,41 @@ class Watcher:
             raise ActionError(422, "Conversation de mail illisible.")
         if not getattr(self.driver, "can_read_mail", False):
             raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
-        try:
-            with telemetry.span("outlook.thread") as sp:
-                messages = self.driver.mail_thread(conversation_id)
-                telemetry.set_attrs(sp, messages=len(messages))
-        except Exception as e:
-            raise self._mail_failed(e, "Fil de mails non lu")
-        return {"messages": messages}
+        with self._mail_thread_lock:
+            try:
+                with telemetry.span("outlook.thread") as sp:
+                    messages = self.driver.mail_thread(conversation_id)
+                    telemetry.set_attrs(sp, messages=len(messages))
+            except Exception as e:
+                raise self._mail_failed(e, "Fil de mails non lu", once=True)
+            cut = getattr(self.driver, "mail_thread_truncated", None)
+            truncated = bool(cut()) if callable(cut) else False
+        self._mail_failures.pop("Fil de mails non lu", None)
+        return {"messages": messages, "truncated": truncated}
+
+    def _mail_me(self) -> dict:
+        me = self.driver.mail_me() if callable(getattr(self.driver, "mail_me", None)) else None
+        me = me if isinstance(me, dict) else {}
+        return {"name": str(me.get("name") or ""), "address": str(me.get("address") or "")}
+
+    def mail_whole_thread(self, conversation_id: str) -> list[dict]:
+        """Le fil, seulement s'il a été lu en entier : sur un fil tronqué, ni le dernier mail reçu
+        ni l'absence de mail confidentiel ne sont sûrs, donc rien n'en est déduit."""
+        read = self.mail_thread(conversation_id)
+        if read["truncated"]:
+            raise ActionError(409, "Fil trop long pour être lu en entier : réponds depuis Outlook.", "truncated")
+        return read["messages"]
+
+    def mail_reply_target(self, thread: list[dict]) -> dict:
+        """Le mail auquel répondre : le dernier du fil qui n'est ni un brouillon ni de moi. Sans
+        mon adresse, mes propres mails passeraient pour reçus : on refuse plutôt que de deviner."""
+        mine = self._mail_me()["address"].strip().casefold()
+        if not mine:
+            raise ActionError(503, "Adresse de ta boîte encore inconnue : relis la boîte de réception, puis réessaie.", "no_me")
+        theirs = [m for m in thread if not m.get("draft") and str((m.get("from") or {}).get("address") or "").strip().casefold() != mine]
+        if not theirs:
+            raise ActionError(409, "Aucun mail à qui répondre dans ce fil.")
+        return theirs[-1]
 
     def _mail_target(self, message_id: str, conversation_id: str) -> None:
         if not self.MAIL_ID.fullmatch(str(message_id or "")) or not self.MAIL_CONVERSATION.fullmatch(str(conversation_id or "")):
@@ -717,14 +778,18 @@ class Watcher:
         if not callable(getattr(self.driver, "mail_gesture", None)):
             raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
 
-    def _teams_with(self, name: str) -> str:
-        """Les derniers messages du tête-à-tête Teams avec `name`, s'il est dans la liste : le
-        contexte que n'a pas Outlook. Meilleur effort, vide sinon."""
+    def _teams_dm(self, name: str) -> Optional[WatchEntity]:
         key = " ".join(str(name or "").split()).casefold()
         if not key:
-            return ""
-        entity = next((w for w in self.state.watchlist
-                       if w.surface == Surface.dm and " ".join(w.display_name.split()).casefold() == key), None)
+            return None
+        return next((w for w in self.state.watchlist
+                     if w.surface == Surface.dm and " ".join(w.display_name.split()).casefold() == key), None)
+
+    def _teams_with(self, name: str) -> str:
+        """Les derniers messages du tête-à-tête Teams avec `name`, s'il est dans la liste : le
+        contexte que n'a pas Outlook. Meilleur effort, vide sinon. À n'appeler que pour un
+        expéditeur reconnu par son adresse (`_mail_sender_trusted`), jamais sur son seul nom."""
+        entity = self._teams_dm(name)
         if not entity:
             return ""
         try:
@@ -732,32 +797,63 @@ class Watcher:
         except Exception:
             return ""
 
+    def _mail_sender_trusted(self, sender: str, address: str, mine: str) -> bool:
+        """L'expéditeur est-il bien la personne que son nom affiché désigne ? Le nom se choisit
+        librement : seule l'adresse compte (celle de l'entourage, sinon mon domaine de messagerie)."""
+        addr, me = str(address or "").strip().casefold(), str(mine or "").strip().casefold()
+        if "@" not in addr or "@" not in me:
+            return False
+        known = self.people.find(sender)
+        if known and known.email:
+            return known.email.strip().casefold() == addr
+        return addr.rpartition("@")[2] == me.rpartition("@")[2]
+
     def mail_propose(self, conversation_id: str, reply_all: bool = False) -> dict:
         """Une réponse au dernier mail reçu du fil, rédigée par le cerveau (SOUL, fil, entourage,
         échanges Teams avec l'expéditeur). Rien n'est écrit dans Outlook. Un mail confidentiel ou
-        privé du fil : rien ne part au cerveau."""
-        thread = self.mail_thread(conversation_id)["messages"]
-        me = self.driver.mail_me() if callable(getattr(self.driver, "mail_me", None)) else {"name": "", "address": ""}
-        mine = str(me.get("address") or "").casefold()
-        theirs = [m for m in thread if not m.get("draft") and str((m.get("from") or {}).get("address") or "").casefold() != mine]
-        if not theirs:
-            raise ActionError(409, "Aucun mail à qui répondre dans ce fil.")
-        if any(str(m.get("sensitivity") or "") in self.MAIL_SECRET for m in thread):
+        privé du fil, ou un fil lu en partie seulement : rien ne part au cerveau."""
+        thread = self.mail_whole_thread(conversation_id)
+        if any(self.mail_secret(m) for m in thread):
             raise ActionError(403, "Mail confidentiel ou privé : rien n'est envoyé au cerveau. Réponds depuis Outlook.",
                               "confidential")
-        last = theirs[-1]
+        last = self.mail_reply_target(thread)
+        me = self._mail_me()
         sender = str((last.get("from") or {}).get("name") or "")
-        names = [sender] + [str(p.get("name") or "") for p in (last.get("to") or []) + (last.get("cc") or [])]
+        subject = str(last.get("subject") or "")
+        trusted = self._mail_sender_trusted(sender, str((last.get("from") or {}).get("address") or ""), me["address"])
+        # Un nom affiché se choisit librement, pour un destinataire comme pour l'expéditeur : une
+        # fiche d'entourage n'est jointe que si l'adresse la confirme.
+        names = [str(p.get("name") or "") for p in [last.get("from") or {}] + (last.get("to") or []) + (last.get("cc") or [])
+                 if self._mail_sender_trusted(str(p.get("name") or ""), str(p.get("address") or ""), me["address"])]
         with self._reflect("mail"):
-            reflection.step(f"Fil de mails lu ({len(thread)} mail(s)), réponse au dernier de {sender or 'l expéditeur'}")
+            count = sum(1 for m in thread if not m.get("draft"))
+            reflection.step(f"Fil de mails lu ({count} mail(s)), réponse au dernier de {sender or 'l expéditeur'}")
             people = self.people.context(n for n in names if n.strip())
-            teams = self._teams_with(sender)
+            teams = self._teams_with(sender) if trusted else ""
+            if not trusted and (self.people.find(sender) or self._teams_dm(sender)):
+                reflection.step("Expéditeur non reconnu par son adresse : fiche d'entourage et échanges Teams ignorés")
+            text = mail_thread_text(thread, me["address"], str(last.get("id") or ""))
+
+            def rest(teams_context: str) -> int:
+                return len(build_mail_prompt(self.soul, subject, "", me, people, teams_context, reply_all, last))
+
+            # Un cerveau borné (Copilot : la demande passe en argument de commande) : on retire
+            # d'abord le contexte Teams, puis les mails les plus anciens.
+            budget = getattr(self.brain, "max_prompt_chars", None)
+            if budget:
+                if teams and rest(teams) + len(text) > budget:
+                    teams = ""
+                room = budget - rest(teams)
+                if room < MAIL_MIN_THREAD_CHARS:
+                    raise ActionError(413, f"Demande trop longue pour {self.brain.label or 'ce cerveau'} : "
+                                           "raccourcis le persona ou choisis un autre cerveau.")
+                if len(text) > room:
+                    text = mail_thread_text(thread, me["address"], str(last.get("id") or ""), room)
             reflection.step("Contexte : fil" + (", entourage" if people else "") + (", échanges Teams" if teams else ""))
-            prompt = build_mail_prompt(self.soul, str(last.get("subject") or ""), mail_thread_text(thread), me,
-                                       people, teams, reply_all)
+            prompt = build_mail_prompt(self.soul, subject, text, me, people, teams, reply_all, last)
             self._brain_call(f"réponse au mail de {sender or 'l expéditeur'}")
             try:
-                reply = clean_reply(self.brain.ask(prompt, timeout=120))
+                reply = clean_mail_reply(self.brain.complete(prompt, timeout=120))
             except Exception as e:
                 raise ActionError(502, f"Le cerveau n'a pas pu proposer de réponse : {e}")
             if not reply:
@@ -767,23 +863,42 @@ class Watcher:
         return {"text": reply, "message_id": last.get("id"), "reply_all": reply_all}
 
     def mail_gesture(self, action: str, message_id: str, conversation_id: str, text: str = "",
-                     reply_all: bool = False, read: bool = True, subject: str = "") -> dict:
+                     reply_all: bool = False, read: bool = True, subject: str = "",
+                     expect: Optional[list] = None) -> dict:
         """Lu / non lu, archive, brouillon de réponse ou envoi dans Outlook, vérifié puis prouvé.
-        Jamais rejoué : un envoi qui ne se prouve pas répond 409 « uncertain »."""
+        Jamais rejoué : un envoi qui ne se prouve pas répond 409 « uncertain ». expect : pour un
+        envoi, les adresses confirmées par l'utilisateur, que la page compare au brouillon."""
         self._mail_target(message_id, conversation_id)
         if action in ("draft", "send") and not str(text or "").strip():
             raise ActionError(422, "Réponse vide.")
+        more: dict = {}
+        if action == "send":
+            wanted = sorted({str(a or "").strip().lower() for a in (expect or [])} - {""})
+            if not wanted or len(wanted) > self.MAIL_EXPECT_MAX or any(len(a) > 200 for a in wanted):
+                raise ActionError(422, "Destinataires confirmés manquants ou illisibles : rien n'est envoyé.")
+            more["expect"] = wanted
         label = f"« {subject[:60]} »" if subject else "un mail"
         try:
             with telemetry.span(f"outlook.{action}"):
-                out = self.driver.mail_gesture(action, message_id, conversation_id, text, reply_all, read)
+                out = self.driver.mail_gesture(action, message_id, conversation_id, text, reply_all, read, **more)
         except ActionError:
             raise
         except Exception as e:
+            # La commande est partie vers la page et sa réponse s'est perdue (délai, pont coupé) :
+            # le mail ou le brouillon existe peut-être. Dire « pas envoyé » inviterait au doublon.
+            if action in ("draft", "send") and getattr(e, "dispatched", False):
+                if action == "send":
+                    self.log("warn", f"Envoi de la réponse à {label} non prouvé : vérifie Éléments envoyés avant de renvoyer")
+                    raise ActionError(409, "Envoi non confirmé : Teams n'a pas répondu à temps. Vérifie Éléments envoyés "
+                                           "et Brouillons avant de recommencer.", "uncertain")
+                self.log("warn", f"Brouillon de réponse à {label} non confirmé : vérifie Brouillons avant de recommencer")
+                raise ActionError(409, "Brouillon non confirmé : Teams n'a pas répondu à temps. Vérifie Brouillons "
+                                       "avant de recommencer.", "uncertain")
             what = {"read": "Mail non marqué", "archive": "Mail non archivé", "draft": "Brouillon non déposé",
                     "send": "Mail non envoyé"}.get(action, "Geste refusé")
             err = self._mail_failed(e, what)
-            if action == "send" and getattr(e, "reason", None) == "uncertain":
+            # Un brouillon resté en place : /send n'a pas abouti, rien à chercher dans Éléments envoyés.
+            if action == "send" and getattr(e, "reason", None) == "uncertain" and not getattr(e, "draft_left", False):
                 self.log("warn", f"Envoi de la réponse à {label} non prouvé : vérifie Éléments envoyés avant de renvoyer")
             if getattr(e, "draft_left", False):
                 err.message += " Le brouillon reste dans Outlook."

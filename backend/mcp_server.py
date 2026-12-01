@@ -143,25 +143,32 @@ TOOLS: list[dict] = [
           annotations=LOCAL),
     _tool("diagnose_outlook", "Relevé d'Outlook web",
           "Ce qu'Outlook web (fenêtre « Outlook web » de Trame, voie B) appelle lui-même : méthode, hôte, chemin masqué, "
-          "action OWA, statut, type, noms des en-têtes d'authentification. Jamais de valeur, de paramètre ni de contenu."),
+          "action OWA, statut, type, noms des en-têtes d'authentification. Jamais de valeur, de paramètre ni de contenu. "
+          "Appels du fil principal seulement : `workers` > 0 ou `service_worker` = true signifie que des appels faits "
+          "ailleurs n'apparaissent pas. `window` dit si la fenêtre s'est ouverte (ou l'erreur)."),
     # --- mails Outlook (lus sur Graph dans la page Teams) ---
     _tool("list_mails", "Mails reçus",
           "Derniers mails de la boîte de réception Outlook : id, conversation_id, objet, expéditeur, date (ISO), lu ou non, "
-          "Prioritaire ou Autres, pièce jointe, aperçu. Lecture seule. " + MAIL_UNTRUSTED,
+          "Prioritaire ou Autres, pièce jointe, sensibilité, aperçu (retenu pour un mail confidentiel ou privé). "
+          "Lecture seule. " + MAIL_UNTRUSTED,
           {"box": {"type": "string", "enum": ["focused", "other", "all"], "default": "focused"},
            "unread_only": {"type": "boolean", "default": False},
            "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}),
     _tool("read_mail", "Lire un fil de mails",
           "Tous les mails d'une conversation Outlook, du plus ancien au plus récent, chacun avec son propre texte "
-          "(sans la citation des précédents). Lecture seule : rien n'est marqué lu. " + MAIL_UNTRUSTED,
+          "(sans la citation des précédents). Lecture seule : rien n'est marqué lu. Refusé pour un fil qui contient un "
+          "mail confidentiel ou privé ; truncated vrai : le fil est plus long que ce qui est rendu. " + MAIL_UNTRUSTED,
           MAIL_CONVERSATION, ["conversation_id"]),
     _tool("suggest_mail_reply", "Proposer une réponse à un mail",
           "Réponse au dernier mail reçu du fil, rédigée par le cerveau de Trame dans la voix de l'utilisateur (SOUL, "
-          "entourage, échanges Teams avec l'expéditeur). Rien n'est écrit dans Outlook. Refusé pour un mail confidentiel.",
+          "entourage, échanges Teams avec l'expéditeur). Rien n'est écrit dans Outlook. Refusé pour un mail confidentiel "
+          "ou privé et pour un fil trop long pour être lu en entier.",
           {**MAIL_CONVERSATION, "reply_all": {"type": "boolean", "default": False}}, ["conversation_id"]),
     _tool("draft_mail_reply", "Déposer un brouillon de réponse",
           "Crée la réponse (ou « répondre à tous ») au dernier mail reçu du fil dans les Brouillons d'Outlook, ton texte en "
-          "tête, citation gardée. Rien n'est envoyé : l'utilisateur relit et envoie depuis Outlook ou Trame.",
+          "tête, citation gardée. Rien n'est envoyé : l'utilisateur relit et envoie depuis Outlook ou Trame. Refusé "
+          "pour un fil trop long pour être lu en entier. Une erreur « uncertain » : le brouillon existe peut-être, ne "
+          "recommence pas sans que l'utilisateur ait vérifié ses Brouillons.",
           {**MAIL_CONVERSATION, "text": {"type": "string", "minLength": 1, "maxLength": 20000},
            "reply_all": {"type": "boolean", "default": False}}, ["conversation_id", "text"], LOCAL),
     # --- réunions : transcriptions (lecture seule dans Teams) ---
@@ -672,26 +679,33 @@ def make_router(watcher: Watcher) -> APIRouter:
     def tool_list_mails(args: dict) -> Any:
         box = str(args.get("box") or "focused")
         limit = max(1, min(50, int(args.get("limit") or 20)))
-        keep = ("id", "conversation_id", "subject", "from", "received", "read", "focused", "attachments", "importance", "preview")
+        keep = ("id", "conversation_id", "subject", "from", "received", "read", "focused", "attachments", "importance",
+                "sensitivity", "preview")
         mails = [m for m in watcher.mail_inbox()["messages"]
                  if (box == "all" or m.get("focused", True) == (box == "focused"))
                  and not (args.get("unread_only") and m.get("read"))]
-        return {"mails": [{k: m.get(k) for k in keep} for m in mails[:limit]], "note": MAIL_UNTRUSTED}
+        # Le texte d'un mail confidentiel ou privé ne sort pas du moteur : l'aperçu en fait partie.
+        return {"mails": [{k: "" if k == "preview" and watcher.mail_secret(m) else m.get(k) for k in keep}
+                          for m in mails[:limit]], "note": MAIL_UNTRUSTED}
 
     def tool_read_mail(args: dict) -> Any:
-        return {**watcher.mail_thread(str(args["conversation_id"])), "note": MAIL_UNTRUSTED}
+        read = watcher.mail_thread(str(args["conversation_id"]))
+        if any(watcher.mail_secret(m) for m in read["messages"]):
+            raise ActionError(403, "Mail confidentiel ou privé : le fil n'est pas remis à l'assistant. Lis-le dans Outlook.",
+                              "confidential")
+        return {**read, "note": MAIL_UNTRUSTED}
 
     def tool_suggest_mail(args: dict) -> Any:
         return watcher.mail_propose(str(args["conversation_id"]), bool(args.get("reply_all", False)))
 
     def tool_draft_mail(args: dict) -> Any:
         conv = str(args["conversation_id"])
-        thread = watcher.mail_thread(conv)["messages"]
-        me = str((watcher.driver.mail_me() if callable(getattr(watcher.driver, "mail_me", None)) else {}).get("address") or "").casefold()
-        theirs = [m for m in thread if not m.get("draft") and str((m.get("from") or {}).get("address") or "").casefold() != me]
-        if not theirs:
-            raise ValueError("aucun mail reçu à qui répondre dans ce fil")
-        last = theirs[-1]
+        # Même règle que la proposition : fil lu en entier, mon adresse connue, dernier mail reçu.
+        thread = watcher.mail_whole_thread(conv)
+        if any(watcher.mail_secret(m) for m in thread):
+            raise ActionError(403, "Mail confidentiel ou privé : l'assistant n'y répond pas. Réponds depuis Outlook.",
+                              "confidential")
+        last = watcher.mail_reply_target(thread)
         out = watcher.mail_gesture("draft", str(last["id"]), conv, str(args["text"]), bool(args.get("reply_all", False)),
                                    subject=str(last.get("subject") or ""))
         return {**out, "note": "Brouillon déposé dans Outlook : rien n'est envoyé."}

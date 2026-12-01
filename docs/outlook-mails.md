@@ -1,251 +1,210 @@
-# Exploration — les mails Outlook dans Trame
+# Les mails Outlook dans Trame
 
-Statut : **voie A retenue** (2026-11-30) : le jeton que la session Teams web pose dans la page
-sert aussi aux mails. **Livré** : consultation (Phase 1), proposition de réponse par le cerveau,
-brouillon dans Outlook et envoi confirmé (Phases 2 et 3), lu / non lu, archive, outils MCP.
-**Pas encore essayé sur un vrai Teams** : si Graph répond 403 (droit absent), seules les ops de la
-page changent (voie B). **Reste** : la veille des nouveaux mails (Phase 4).
+Statut (2026-12-01) : **voie A livrée**. Les mails sont lus et écrits sur Microsoft Graph, dans
+la page Teams, avec le jeton Graph que Teams y pose.
 
-Ce document garde l'exploration qui a mené à ce choix, puis décrit ce qui est livré (§9).
+- **Essayé sur le poste le 2026-11-30** : lecture, lu / non lu, archive et brouillons marchent
+  **quand Teams a posé un jeton Graph**.
+- **Droits vérifiés du jeton** : `Mail.Read` et `Mail.ReadWrite`. **Pas `Mail.Send`** : l'envoi
+  reste dans Outlook (le bouton Envoyer est grisé). Le code d'envoi existe et ne sert que si un
+  jeton porte un jour `Mail.Send`.
+- **Limite** : le jeton n'existe que lorsque Teams appelle Graph lui-même, et il disparaît au
+  rechargement de la page. Ouvrir le Calendrier de Trame ne le fait pas apparaître (voir §2).
+  Pour des mails toujours disponibles, la piste est la voie B (§8), dont seule l'étape de relevé
+  est livrée.
 
-## 1. Pourquoi c'est à portée
+Ce document décrit ce qui est livré (§2 à §7), puis la voie B (§8). L'exploration d'origine est
+résumée en §1.
 
-Trame appelle déjà Microsoft Graph dans la page Teams, avec le jeton que Teams y a posé
-(voir `teams-web-api.md`) :
+## 1. D'où ça vient (résumé de l'exploration)
 
-- l'agenda Outlook (`/me/calendarView`, op `calendarevents`) ;
-- les transcriptions de réunion (`/me/onlineMeetings/…/transcripts`, op `graphtranscript`) ;
-- les fichiers partagés (`/shares/{id}/driveItem`).
-
-`graph.microsoft.com`, `outlook.office365.com` et `substrate.office.com` sont déjà dans
-l'allowlist d'hôtes (page et moteur). La boîte mail est la même ressource Graph que
-l'agenda (`/me/messages`). Il ne manque peut-être qu'un **droit** sur le jeton.
-
-## 2. Ce qu'on ne sait pas encore
-
-1. **Les droits du jeton Graph de Teams.** Le client Teams est une application Microsoft dont
-   le jeton Graph porte souvent `Mail.ReadWrite` et `Mail.Send`, mais rien ne le garantit sur
-   le locataire Dedalus (droits accordés, accès conditionnel). Non vérifié.
-2. **La disponibilité du jeton Graph.** Il n'est signable que si Teams a appelé Graph dans la
-   page avec un jeton encore valide. Après un rechargement, Teams ne repasse plus par Graph
-   depuis la fenêtre ; l'agenda s'en sort par le middletier (`beta/me/calendarEvents`). Pour les
-   mails, **aucun repli middletier connu**.
-
-### Phase 0 — la sonde (livrée avec ce document)
-
-`diagnose` rend deux champs de plus, visibles dans *Réglages › Avancé › Diagnostic Teams* :
-
-- `token_grants` : pour chaque audience de jeton que Teams a posée, la liste des droits
-  délégués (`scp`, des noms comme `Mail.Read`), l'état et la durée restante. **Aucun morceau
-  de jeton**, des noms seulement (tests à l'appui).
-- `mail_probe` : `GET /v1.0/me/mailFolders/inbox?$select=id` signé dans la page. Seul le
-  statut remonte : `200` (boîte lisible), `403` (droit absent), `reason: no_graph_token` (Teams
-  n'a pas encore appelé Graph). Au plus une fois toutes les 10 min, jamais de corps.
-
-À faire sur le poste : ouvrir Trame, lancer le
-diagnostic, regarder `token_grants` (audience `https://graph.microsoft.com`) et `mail_probe`.
-Le reste de ce document dépend de ce résultat.
-
-## 3. Trois voies d'accès
+Trame appelait déjà Graph dans la page Teams pour l'agenda, les transcriptions et les fichiers
+partagés ; la boîte mail est la même ressource (`/me/messages`). Trois voies ont été comparées :
 
 | | A. Graph, jeton de Teams | B. « Outlook intégré » | C. Application Graph à soi |
 |---|---|---|---|
-| Principe | ops de mail dans `teams-bridge.js`, signées avec le jeton Graph que Teams a posé | 2ᵉ fenêtre Tauri sur `outlook.office.com/mail/` + `outlook-bridge.js`, même règle « le jeton ne quitte pas la page » | inscription Entra + MSAL, consentement |
-| Droits mail | incertains (sonde) | garantis : ceux d'Outlook web | à demander |
-| Jeton toujours là ? | non (seulement si Teams a appelé Graph) | oui : OWA repose ses jetons en continu, comme le middletier pour Teams | oui |
-| Coût | faible : réutilise le pont, l'allowlist, la signature en page | moyen : nouvelle fenêtre, relevé des API d'OWA, maintenance quand OWA change | demande à la DSI ; le consentement admin a déjà bloqué `Chat.Read` |
-| Connexion | aucune de plus | SSO Entra, une fois | nouvelle |
+| Principe | ops de mail dans `teams-bridge.js`, signées dans la page | 2ᵉ fenêtre sur Outlook web + `outlook-bridge.js` | inscription Entra, consentement |
+| Droits mail | lecture et écriture, pas d'envoi (vérifié) | ceux d'Outlook web | à demander |
+| Jeton toujours là ? | non | oui | oui |
+| État | **livrée** | relevé seulement (§8) | **écartée** : le consentement admin est le blocage qui a fait naître Trame |
 
-**C est écartée** : c'est le blocage qui a fait naître Trame.
+Une sonde (`diagnose` : `token_grants`, des noms de droits seulement, et `mail_probe`, un statut
+seulement) a tranché : les droits de lecture et d'écriture sont là, donc A.
 
-**Recommandation** : décider après la sonde.
+Ce que l'exploration prévoyait et qui a changé à la livraison :
 
-- Si `Mail.ReadWrite` est là **et** que le jeton Graph est présent la plupart du temps :
-  **A** pour la lecture et les brouillons. C'est l'affaire de quelques ops de plus.
-- Si le droit manque ou que le jeton est trop souvent absent : **B**. Plus de travail, mais
-  c'est la symétrie exacte de « Teams intégré » et ça ne dépend plus des habitudes de Teams.
-  Pour B, faire d'abord une session de relevé (capture réseau en lecture seule, comme pour
-  Teams) des appels d'OWA : jeton d'audience `outlook.office.com`, `owa/service.svc`, et
-  éventuels appels Graph d'OWA.
+- un message Graph n'a **pas de champ `sensitivity`** (seul un événement en a un) : la
+  sensibilité est lue dans la propriété étendue MAPI `Integer 0x0036` (ne pas mettre
+  `sensitivity` dans un `$select` de message, Graph répond 400) ;
+- le brouillon se fait par `createReply` / `createReplyAll` **puis** un `PATCH` du corps ;
+- l'outil MCP s'appelle `suggest_mail_reply` ; il n'y a pas de pilote `MailDriver` séparé, les
+  ops sont dans les pilotes Teams web.
 
-Les deux voies partagent tout ce qui suit : moteur, interface, cerveau. Seules les ops de la
-page changent.
+## 2. Le jeton
 
-## 4. Ce que Trame ferait avec les mails
+- Signature **dans la page** : le jeton ne quitte jamais la page, aucun en-tête ne remonte.
+- Il n'est utilisable que si Teams a appelé Graph dans la page avec un jeton encore valide.
+  Quand Graph n'est pas signable, l'agenda de Trame passe par le middletier de Teams, qui **ne
+  pose pas** de jeton Graph : ouvrir le Calendrier n'aide donc pas les mails. Il n'y a pas de
+  repli middletier connu pour les mails.
+- **Attendre sans bruit** : `GET /api/mail/ready` pose une question à la page (op `mailready` :
+  un jeton Graph valide est-il là ? l'envoi est-il permis ?), sans appel à Graph ni ligne de
+  journal. C'est un sondage passif : il ne compte pas comme une opération pour le rechargement
+  du jeton à l'inactivité et ne déplace aucune échéance partagée. La section Mails, bloquée sur
+  `no_graph_token`, la pose toutes les 15 s.
+- Un **401** de Graph invalide le jeton Graph gardé par la page pour cet hôte : `mailready`
+  repasse à faux et les lectures en échec s'arrêtent.
+- Les lectures de boîte faites avec ce jeton apparaissent dans les journaux d'audit Entra sous
+  l'application Teams.
 
-### Consulter (Phase 1, lecture seule)
-
-- **Boîte de réception**, onglets *Prioritaire* / *Autres*
-  (`inferenceClassification`), non lus en tête.
-  `GET /me/mailFolders/inbox/messages?$select=id,subject,from,toRecipients,ccRecipients,receivedDateTime,isRead,conversationId,bodyPreview,hasAttachments,importance,inferenceClassification,sensitivity&$top=50`
-  (tri par date côté Graph).
-- **Un fil** = une `conversationId` : `GET /me/messages?$filter=conversationId eq '…'`. Le tri
-  se fait côté Trame (Graph refuse souvent `$filter` + `$orderby` ici).
-- **Corps en texte** (`Prefer: outlook.body-content-type="text"`) et `uniqueBody` pour ne pas
-  relire dix fois la même citation. Pièces jointes : noms et tailles seulement.
-- **Même règle que les messages Teams** : la page ne rend que les champs métier, bornés en
-  taille, jamais un en-tête ni le jeton.
-
-### Répondre (Phase 2, brouillon ; Phase 3, envoi)
-
-- « **Proposer une réponse** » : même cerveau, même SOUL, même panneau Réflexion. Contexte
-  envoyé au cerveau : le fil du mail **et ce que Trame sait déjà de l'expéditeur côté Teams**
-  (dernières conversations, fiche Entourage). C'est ce que n'a pas Outlook seul.
-- **Sortie par défaut : un brouillon dans Outlook**, pas un envoi.
-  `POST /me/messages/{id}/createReply` (ou `createReplyAll`) avec `comment` = le texte : le
-  brouillon apparaît dans *Brouillons*, citation comprise, et l'utilisateur l'envoie depuis
-  Outlook. Rien ne part sans lui. Le brouillon est relu après dépôt (prouver le geste).
-- **Envoi depuis Trame** (Phase 3), avec confirmation explicite : `POST …/createReply` puis
-  `POST /me/messages/{draft}/send`. Prouvé en retrouvant le message dans *Éléments envoyés*
-  (même `conversationId`, envoyé après le clic). En cas de doute : « peut-être parti »
-  (même logique que `SendUncertain`), jamais de nouvel essai automatique.
-- **Jamais de mode `auto` pour les mails.** Un mail ne se rattrape pas et part souvent à
-  l'extérieur.
-- **Garde-fous** : « Répondre à tous » est un choix explicite. Les destinataires hors du
-  domaine de l'utilisateur sont signalés. Une pièce jointe annoncée dans le texte mais
-  absente est signalée.
-- Plus tard : marquer lu (`PATCH isRead`), archiver (déplacer dans *Archive*).
-
-### Être prévenu (Phase 4)
-
-`GET /me/mailFolders/inbox/messages/delta` toutes les quelques minutes. Pas de webhook :
-Trame n'a pas de serveur joignable depuis Internet. Notification seulement pour les
-expéditeurs ou mots choisis (même logique que la watchlist), pas pour chaque newsletter.
-
-## 5. Dans le moteur
-
-- **Identifiant** : `mail:<conversationId>`, comme `chan:<fil>` pour les réunions de canal. La
-  file « À relire », le journal, le cerveau, la vérification et le MCP marchent alors sans
-  pipeline parallèle.
-- **Nouveau pilote** `MailDriver` (à côté de `TeamsDriver`, pas dedans) : `list_mail`,
-  `read_mail_thread`, `draft_reply`, `send_draft`, `mark_read`. Implémenté par `web_bridge`
-  (voie A) ou par un `outlook_bridge` (voie B), plus un `MockMailDriver` pour la démo et les
-  tests.
-- **Cerveau** : une consigne « mail » (salutation, formule de fin, signature, longueur) et une
-  section `## Mails` facultative dans SOUL.md. Un mail entrant est du **contenu non fiable**
-  (premier vecteur d'hameçonnage) : le cerveau reste sans outils et le prompt le rappelle.
-- **MCP** : `list_mails`, `read_mail`, `propose_mail_reply`. Aucun outil n'envoie, comme
-  pour Teams.
-
-## 6. Dans l'interface
-
-- Une entrée **Mails** dans le rail (icône enveloppe), juste après Discussions (Ctrl+2, les suivantes se décalent).
-- Liste à gauche (Prioritaire/Autres, non lus), fil à droite. Le corps d'un mail est long et
-  structuré : une vue dédiée plutôt que `DiscussionView`.
-- Le composeur reprend « Proposer une réponse », et le bouton principal devient
-  **« Déposer dans Brouillons »** (Phase 2) puis « Envoyer » (Phase 3, confirmation).
-- *Réglages › Outlook* : état de la sonde, activation (désactivée par défaut), dossiers et
-  expéditeurs exclus. Préférences persistées dans la section `ui` / une section `mail` de
-  `config.json` (règles de `CLAUDE.md`).
-
-## 7. Confidentialité : une décision à prendre
-
-Aujourd'hui (DESIGN §2, 2026-11-25) : le contenu des messages **Teams** traités part vers le
-cerveau choisi, sur un compte personnel. Les mails sont un périmètre plus large et plus
-sensible (RH, clients, contrats). Il faut une **nouvelle décision datée**, et à défaut ces
-réglages par défaut :
-
-- les mails sont **lus** localement, mais **rien n'est envoyé au cerveau** sans un clic
-  « Proposer une réponse » sur ce mail-là ;
-- les mails marqués `sensitivity` = *confidential* / *private* ne partent jamais au cerveau ;
-- liste d'exclusion (expéditeurs, domaines, dossiers) ;
-- le README (« Ce qui sort de ton poste ») est mis à jour.
-
-Voie A : les appels de lecture de boîte mail avec le jeton de Teams apparaîtront dans les
-journaux d'audit Entra sous l'application Teams. Ce n'est plus seulement « ce que Teams fait
-déjà » : à assumer, ou à préférer la voie B (Outlook web fait ces appels lui-même).
-
-## 8. Questions ouvertes (avant le choix)
-
-1. Résultat de la sonde : `Mail.Read*` / `Mail.Send` dans le jeton Graph de Teams ?
-   `mail_probe` = 200 ?
-2. Brouillon dans Outlook seulement, ou envoi depuis Trame dès la Phase 3 ?
-3. Boîte principale seulement, ou aussi des boîtes partagées ?
-4. Envoyer le contenu des mails au cerveau (compte perso) : oui, avec quelles exclusions ?
-
-## 9. Ce qui est livré (voie A)
-
-### Dans la page (`teams-bridge.js`)
+## 3. Dans la page (`ui/src-tauri/teams-bridge.js`)
 
 | Op | Graph | Garde-fous |
 |---|---|---|
-| `maillist` | `GET /me/mailFolders/inbox/messages` (50, tri par date) + `GET /me` (qui je suis) | champs bornés, aucun en-tête |
-| `mailthread` | `GET /me/messages?$filter=conversationId eq '…'`, `uniqueBody` en texte | id de conversation vérifié avant l'appel |
+| `maillist` | `GET /me/mailFolders/inbox/messages` (50, tri par date) + `GET /me` | champs bornés, aucun en-tête ; ne marque rien comme lu |
+| `mailthread` | `GET /me/messages?$filter=conversationId eq '…'`, `uniqueBody` en texte | id de conversation vérifié ; pages suivies, voir ci-dessous |
+| `mailready` | aucun appel | sondage passif |
 | `mailgesture` `read` | `PATCH /me/messages/{id}` `isRead` | cible relue (même conversation), puis `isRead` relu |
 | `mailgesture` `archive` | `POST /me/messages/{id}/move` `archive` | cible relue |
-| `mailgesture` `draft` | `createReply` / `createReplyAll`, puis `PATCH` du corps (texte en tête, échappé, citation gardée) | brouillon relu (`isDraft`, début du texte) ; lien `webLink` Outlook seulement |
-| `mailgesture` `send` | le même brouillon, puis `POST …/send` | une seule tentative ; prouvé dans *Éléments envoyés* ; sinon `uncertain`, jamais rejoué |
+| `mailgesture` `draft` | `createReply` / `createReplyAll`, puis `PATCH` du corps (texte en tête, échappé, citation gardée) | brouillon relu (`isDraft`, début du texte) ; lien `webLink` seulement |
+| `mailgesture` `send` | le même brouillon, puis `POST …/send` | refusé sans `Mail.Send` ; destinataires vérifiés ; une seule tentative ; voir §4 |
 
-Refus remontés avec une raison : `no_graph_token` (Teams n'a pas posé de jeton Graph dans la
-page), `expired`, `forbidden` (403, le droit manque), `uncertain`.
+**Un mail rendu par la page** : objet, expéditeur, destinataires (`to`, `cc`), `reply_to`
+(l'adresse de réponse demandée par l'expéditeur, bornée comme `to` et `cc`), dates, lu / non lu,
+aperçu ou corps en texte borné, noms et tailles des pièces jointes, importance, sensibilité.
+Rien d'autre ne sort de la page.
 
-**Constaté sur le poste (2026-11-30)** : `no_graph_token`. Ouvrir le Calendrier de Trame n'y change
-rien : quand Graph n'est pas signable, l'agenda passe par le middletier de Teams, qui ne pose pas
-de jeton Graph. La voie A dépend donc d'un appel Graph que Teams fait lui-même, ce qui n'arrive
-pas de façon fiable dans la fenêtre. Prochaine décision : voie B (Outlook web intégré) ou voie C.
+**Un fil long** : `mailthread` rend `{ ok, messages, me, truncated }`. Il suit
+`@odata.nextLink` (seulement vers `https://graph.microsoft.com/`, même en-tête `Prefer` à chaque
+page), **4 pages au plus, soit 200 mails**. Une page en échec fait échouer toute la lecture.
+`truncated` est vrai quand il restait une suite après ce plafond. `me` (nom, adresse) est le même
+que pour `maillist`.
 
-### Dans le moteur et l'API
+**Refus**, toujours avec une raison : `no_graph_token`, `expired` (401), `forbidden` (403),
+`recipients_changed`, `uncertain`, `error`. Un 401 ou un 403 sur un geste d'écriture nomme le
+geste refusé (marquer, archiver, créer le brouillon, envoyer), pas un droit de lecture.
 
-- `GET /api/mail`, `GET /api/mail/thread?id=`, `POST /api/mail/propose`, `POST /api/mail/gesture`.
-- **Proposer une réponse** (`brain/mail.py`) : SOUL, fil (10 derniers mails, bornés), fiches
-  d'entourage des destinataires, et **les derniers échanges Teams avec l'expéditeur** quand le
-  tête-à-tête est dans la liste. Le prompt rappelle que le mail est une donnée, jamais une
-  consigne. Suivi dans le panneau Réflexion (« Réponse à un mail »).
-- **Confidentiel** : un fil avec un mail `confidential` ou `private` n'est jamais envoyé au
-  cerveau (403 `confidential`) ; on peut toujours écrire soi-même.
+## 4. L'envoi (seulement si le jeton porte `Mail.Send`)
+
+Sur le poste vérifié, le jeton n'a pas ce droit : la page refuse (`forbidden`), le bouton est
+grisé et la réponse reste un brouillon à envoyer depuis Outlook. Si le droit est là :
+
+1. **Destinataires confirmés.** L'interface envoie avec le geste la liste `expect` des adresses
+   que l'utilisateur a confirmées (en minuscules, 60 au plus). La page crée le brouillon, le
+   relit, et compare ses destinataires (`to` + `cc`) à cette liste. S'ils diffèrent, **rien ne
+   part** : `recipients_changed` (409), le brouillon reste dans Outlook. La page rend son lien,
+   mais le moteur ne relaie que le message : l'interface dit de relire le brouillon dans Outlook.
+2. **Photo avant l'envoi.** La page relève les identifiants des éléments envoyés de la
+   conversation juste avant `POST …/send`. Si cette lecture échoue, elle n'envoie pas. La preuve
+   de l'envoi est un nouvel identifiant par rapport à cette photo, pas une comparaison d'heures.
+3. **Une seule tentative.** Un envoi n'est jamais rejoué, ni par la page, ni par le moteur, ni
+   par l'interface.
+
+| Ce qui s'est passé | Raison de la page | Moteur | Interface |
+|---|---|---|---|
+| refusé avant tout envoi, ou 4xx sur `/send` | `error` (`forbidden` pour 403, `expired` pour 401), `draft_left` s'il y a un brouillon | 502 (403 / 503) | « Pas envoyé » |
+| destinataires différents de ceux confirmés | `recipients_changed`, `draft_left` | 409 `recipients_changed` | message, pas de nouvel essai à l'aveugle |
+| `/send` sans réponse ou en 5xx, ou preuve absente | `uncertain` ; mais si le brouillon, relu une fois, est toujours un brouillon : `error` + `draft_left` | 409 `uncertain` | « peut-être parti » |
+| la commande d'envoi est partie vers la page et sa réponse s'est perdue (délai dépassé) | (pas de réponse) | 409 `uncertain`, jamais « pas envoyé » | « peut-être parti » |
+
+Après un `uncertain`, le composeur est désarmé (le texte reste, les boutons d'envoi et de
+brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est parti.
+
+## 5. Dans le moteur et l'API
+
+- `GET /api/mail`, `GET /api/mail/ready`, `GET /api/mail/thread?id=` (rend aussi `truncated`),
+  `POST /api/mail/propose` (rend `text`, `message_id`, `reply_all`), `POST /api/mail/gesture`.
+- **Proposer une réponse** (`brain/mail.py`) : SOUL, le fil borné pour tenir dans la limite du
+  cerveau (24 000 caractères pour Copilot), sans les brouillons, avec le mail auquel on répond
+  nommé et mes propres mails marqués. Chaque mail est délimité de façon non falsifiable : un
+  corps de mail ne peut pas imiter la structure du prompt. Le mail est une **donnée non fiable**,
+  jamais une consigne ; le cerveau reste sans outils. Suivi dans le panneau Réflexion.
+- Le moteur a besoin de **mon adresse** (rendue par `maillist` et `mailthread`) ; s'il ne la
+  connaît pas, il refuse (503 `no_me`) plutôt que de deviner qui parle.
+- **Contexte Teams et fiche d'entourage de l'expéditeur** : seulement quand l'expéditeur est de
+  confiance (son adresse est celle de la fiche d'entourage, sinon même domaine de messagerie que
+  moi). Jamais sur un nom affiché seul.
+- **Fil tronqué** : `mail_propose` et les outils MCP de suggestion et de brouillon refusent un
+  fil tronqué (409 `truncated`) avant de dériver quoi que ce soit ou d'appeler le cerveau.
+- **Cible du geste** : l'interface dépose ou envoie sur le `message_id` rendu par
+  `/api/mail/propose`, en relisant le fil s'il diffère de celui qu'elle affichait.
 - **Journal** : brouillon déposé (`draft`), réponse envoyée (`sent`), envoi non prouvé (`warn`).
   L'objet seulement, jamais le texte.
 
-### Dans l'interface
+## 6. Confidentialité
+
+- Les mails sont **lus** localement. Rien ne part au cerveau sans un clic « Proposer une
+  réponse » sur ce fil (ou un appel explicite d'un outil MCP).
+- **Sensibilité** : la page rend `normal`, `personal`, `private` ou `confidential` (propriété
+  `0x0036`) ; le moteur ramène toute autre valeur à `unknown`. Un mail est **secret** quand sa
+  sensibilité n'est ni `normal` ni `personal` : `unknown` est donc secret. Un fil qui contient un
+  mail secret **ne part jamais au cerveau** (403 `confidential`) ; on peut toujours écrire
+  soi-même. La même règle (une seule fonction dans le moteur) vaut pour l'interface et pour les
+  outils MCP.
+- **Limite : les étiquettes Purview ne sont pas prises en compte.** Une étiquette de
+  confidentialité Microsoft Purview (« Confidentiel », « Interne »…) n'est pas la sensibilité
+  Outlook : Trame ne la lit pas. Un mail étiqueté dans Purview mais de sensibilité `normal` peut
+  donc partir au cerveau si tu cliques « Proposer une réponse ».
+- **MCP** : si le serveur MCP local est activé, ses clients lisent tes mails (`list_mails`,
+  `read_mail`).
+
+## 7. Interface, MCP, veille
+
+**Interface**
 
 - Section **Mails** du rail (Ctrl+2 ; Réunions, Calendrier et Journal passent à Ctrl+3, 4, 5).
 - Onglets Prioritaire / Autres / Tous, enregistrés dans `config.json` (`ui.mail_focus`).
-- Fil en texte ; « Marquer comme lu / non lu », « Archiver ».
+- Fil en texte ; « Marquer comme lu / non lu », « Archiver ». Ouvrir la boîte ne marque rien.
+- Fil tronqué : une note dans le fil, et « Proposer une réponse » est coupé (on peut toujours
+  écrire et déposer un brouillon).
 - Réponse : « Proposer une réponse », « Répondre à tous », **Déposer dans Brouillons** (défaut,
-  bouton principal, « Ouvrir » dans Outlook) ou **Envoyer…** avec une confirmation qui liste les
-  destinataires, signale ceux **hors de ton domaine** et une **pièce jointe annoncée** que Trame
-  ne joint pas.
+  bouton principal, « Ouvrir » dans Outlook) ou **Envoyer…** (seulement si le jeton porte
+  `Mail.Send` ; sinon le bouton est grisé). La confirmation liste les destinataires (l'adresse
+  de réponse de l'expéditeur quand il en a posé une), signale ceux **hors de ton domaine** et
+  une **pièce jointe annoncée** que Trame ne joint pas.
+- Jamais de mode automatique pour les mails.
 
-### MCP
+**MCP** : `list_mails`, `read_mail` (rend `truncated`), `suggest_mail_reply` (lecture),
+`draft_mail_reply` (brouillon dans Outlook). **Aucun outil n'envoie un mail**, même avec l'envoi
+autorisé pour Teams. Fil secret ou tronqué : suggestion et brouillon refusés.
 
-`list_mails`, `read_mail`, `suggest_mail_reply` (lecture), `draft_mail_reply` (brouillon dans
-Outlook). **Aucun outil n'envoie un mail**, même avec l'envoi autorisé pour Teams.
+**Veille** (« Me prévenir des nouveaux mails », `ui.mail_watch`, **désactivée par défaut**) : une
+question à la page par minute ; dès que la boîte est lisible, une lecture au plus toutes les
+3 min. Compteur des fils Prioritaire non lus sur l'entrée Mails du rail ; une seule notification
+par arrivée (toast si Trame est au premier plan, notification Windows sinon, jamais pendant un
+partage d'écran). Rien n'est marqué lu, rien ne part au cerveau.
 
-### Veille et attente du jeton (Phase 4)
-
-- **Attendre le jeton sans bruit** : `GET /api/mail/ready` pose une question à la page (op
-  `mailready` : un jeton Graph valide est-il là ? l'envoi est-il permis ?), **sans appel à Graph ni
-  ligne de journal**. La section Mails, bloquée sur `no_graph_token`, la pose toutes les 15 s et lit
-  la boîte dès que Teams a posé un jeton.
-- **Veille** (« Me prévenir des nouveaux mails », dans Mails, `ui.mail_watch`, **désactivée par
-  défaut**) : une question à la page par minute ; dès que la boîte est lisible, une lecture au plus
-  toutes les 3 min. Compteur des fils Prioritaire non lus sur l'entrée Mails du rail ; une seule
-  notification par arrivée (toast si Trame est au premier plan, notification Windows sinon, jamais
-  pendant un partage d'écran). Rien n'est marqué lu, rien ne part au cerveau.
-
-**Constaté sur le poste (2026-11-30, via le MCP)** : le jeton Graph de Teams porte `Mail.Read` et
-`Mail.ReadWrite` mais pas `Mail.Send` ; il n'apparaît que lorsque Teams appelle Graph lui-même, et
-disparaît au rechargement de la page. La lecture et les brouillons marchent quand il est là ;
-l'envoi reste dans Outlook. Pour des mails toujours disponibles, la voie B reste la piste.
-
-## 10. Voie B, étape 1 : le relevé d'Outlook web
+## 8. Voie B, étape 1 : le relevé d'Outlook web
 
 Pour choisir les API de la voie B sur des faits, Trame peut ouvrir **Outlook web dans sa propre
-fenêtre** (bouton « Outlook web » de la section Mails, application de bureau seulement). Même
-profil WebView2 que Teams intégré : la session Microsoft déjà ouverte sert, sinon on se connecte
-normalement.
+fenêtre** (bouton « Outlook web » de la section Mails, ou outil MCP `open_outlook_web` ;
+application de bureau seulement). Même profil WebView2 que Teams intégré : la session Microsoft
+déjà ouverte sert, sinon on se connecte normalement (fenêtre visible).
 
 - **Ce que fait le script injecté** (`ui/src-tauri/outlook-bridge.js`) : il relève la *forme* des
   appels qu'Outlook web fait lui-même. Méthode, hôte, chemin (segments opaques et adresses
   masqués), nom de l'action OWA (`action=` ou `x-owa-actionname`, par exemple `FindItem`), statut,
-  type de réponse, **noms** des en-têtes d'authentification, URL des WebSockets.
+  type de réponse, **noms** des en-têtes d'authentification, hôte et chemin masqué des WebSockets.
 - **Ce qu'il ne fait jamais** : aucun appel, aucune lecture de jeton, cookie, valeur d'en-tête,
-  paramètre de requête, corps de requête ou de réponse. Testé (`ui/tests/outlookBridge.test.ts`).
+  paramètre de requête, adresse, identifiant, corps de requête ou de réponse. Testé
+  (`ui/tests/outlookBridge.test.ts`).
+- **Appels du fil principal seulement.** Le script ne voit pas les appels faits par un Worker ou
+  par le Service Worker. Il compte les Workers créés (`workers`, un nombre, sans leur URL) et dit
+  si un Service Worker contrôle la page (`service_worker`) : `workers` > 0 ou `service_worker` =
+  true signifie que des appels faits hors du fil principal n'apparaissent pas dans le relevé.
+- **Page de connexion** : le relevé ne part que d'une page Outlook
+  (`outlook.office.com`, `outlook.office365.com`, `outlook.cloud.microsoft`). Sur la page de
+  connexion Microsoft, rien n'est envoyé.
 - **Où va le relevé** : toutes les 30 s vers le moteur (`POST /api/outlook-web/capture`), qui le
   nettoie encore (`backend/outlook_capture.py` : tout ce qui sort du moule est jeté) et le rend à
   `GET /api/outlook-web/capture` et à l'outil MCP **`diagnose_outlook`**.
-- **Fermer** : bouton « Fermer Outlook web », ou la croix de la fenêtre ; le relevé s'arrête avec.
+- **Demande du MCP** : l'interface applique la demande d'ouverture ou de fermeture dans les 10 s
+  et en rend le résultat au moteur (`POST /api/outlook-web/applied` : ouverte ou non, et l'erreur
+  s'il y en a une).
+- **Fermer** : bouton « Fermer Outlook web », la croix de la fenêtre, ou `close_outlook_web` ; le
+  relevé s'arrête avec.
 
 Étape suivante, une fois le relevé fait sur le poste (ouvrir la boîte, un fil, répondre en
 brouillon dans la fenêtre) : choisir les appels, puis écrire les ops `maillist` / `mailthread` /
-`mailgesture` de la voie B dans ce script, avec les mêmes garde-fous que la voie A.
+`mailgesture` de la voie B dans ce script, avec les mêmes garde-fous que la voie A. Si le relevé
+montre `workers` > 0 et pas les appels de mail, il faudra d'abord un relevé côté WebView2.

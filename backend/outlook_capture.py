@@ -56,4 +56,7 @@ def clean_capture(payload: Any) -> dict:
         "signed_in": s.get("signed_in") is True,
         "endpoints": endpoints,
         "sockets": sockets,
+        # Des appels peuvent partir hors du fil principal (workers), que le relevé ne voit pas.
+        "workers": w if type(w := s.get("workers")) is int and 0 <= w < 1000 else 0,
+        "service_worker": s.get("service_worker") is True,
     }

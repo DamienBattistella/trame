@@ -324,16 +324,33 @@
         const u = new URL(String(rawUrl || ""), location.origin);
         const byPath = credsByPath.get(pathKey(u.hostname, u.pathname));
         const byHost = creds.get(u.hostname);
-        if (byPath && expired(byPath) && byHost && !expired(byHost)) return byHost;
+        if (byPath && dead(byPath) && byHost && !dead(byHost)) return byHost;
         return byPath || byHost || null;
       } catch {
         return creds.get(String(rawUrl)) || null;
       }
     };
+    // PRIVÉ À LA PAGE. Jetons que le serveur a refusés (401) alors que leur échéance est encore
+    // loin (révocation, changement de mot de passe) : traités comme expirés. Par VALEUR : nos
+    // propres appels repassent par le hook et reposent le même jeton, ce qui ne le ranime pas ;
+    // un jeton différent posé par Teams sert aussitôt. Borné, jamais sérialisé.
+    const rejected = [];
+    const dead = (v) => expired(v) || Boolean(v && v.authorization && rejected.includes(v.authorization));
+    const reject = (rawUrl) => {
+      const c = credsFor(rawUrl);
+      if (!c || !c.authorization || rejected.includes(c.authorization)) return;
+      rejected.push(c.authorization);
+      if (rejected.length > 8) rejected.shift();
+    };
     // Un bearer encore valide pour cette URL ? (aucune valeur rendue, un booléen)
     const signable = (rawUrl) => {
       const c = credsFor(rawUrl);
-      return Boolean(c && c.authorization && !expired(c));
+      return Boolean(c && c.authorization && !dead(c));
+    };
+    // Droits (`scp`) du jeton qui SIGNERA cette URL : des noms seulement, jamais le jeton.
+    const scopesFor = (rawUrl) => {
+      const c = credsFor(rawUrl);
+      return c && c.authorization && !dead(c) ? String(c.scp || "").split(/\s+/).filter(Boolean) : [];
     };
     // Bearer d'audience api.spaces.skype.com : celui que Teams pose sur ses appels middletier
     // (`/api/mt/…`). C'est le jeton que `authsvc/v1.0/authz` échange contre le jeton du service
@@ -602,7 +619,7 @@
       }
       return b;
     };
-    return { note, noteSocket, noteFrame, authNames, rememberCreds, credsFor, signable, credsSource, grants, mtBearer, whenMtBearer, mtState, mtStamp, wanted: () => wantedAt, mtBase, summary, safeProbe: () => probeUrl };
+    return { note, noteSocket, noteFrame, authNames, rememberCreds, credsFor, signable, reject, scopesFor, credsSource, grants, mtBearer, whenMtBearer, mtState, mtStamp, wanted: () => wantedAt, mtBase, summary, safeProbe: () => probeUrl };
   })();
 
   // --- Service de chat de Teams (chatsvc), appelé DANS la page --------------------------
@@ -4045,7 +4062,7 @@
   // boîte : ni lu/non lu, ni brouillon, ni envoi.
   const GRAPH_ME = "https://graph.microsoft.com/v1.0/me";
   const MAIL_FIELDS =
-    "id,conversationId,subject,from,toRecipients,ccRecipients,receivedDateTime,isRead,bodyPreview,hasAttachments,importance,inferenceClassification,isDraft";
+    "id,conversationId,subject,from,toRecipients,ccRecipients,replyTo,receivedDateTime,isRead,bodyPreview,hasAttachments,importance,inferenceClassification,isDraft";
   // Un message Graph n'a pas de champ `sensitivity` (seul un événement en a un) : la sensibilité
   // d'un mail est la propriété MAPI PidTagSensitivity (0x0036 : 0 normal, 1 personnel, 2 privé,
   // 3 confidentiel), lue en propriété étendue.
@@ -4058,8 +4075,9 @@
     return (p && SENSITIVITY[Number(p.value)]) || "normal";
   };
   // Le jeton Graph de Teams permet-il d'envoyer (Mail.Send) ? Sinon, la réponse reste un brouillon.
-  const mailCanSend = () =>
-    apiCapture.grants().some((g) => /graph\.microsoft\.com/i.test(g.aud) && g.state === "valid" && g.scopes.includes("Mail.Send"));
+  // Lu sur le jeton qui signera l'envoi (/messages/{brouillon}/send n'a pas de jeton propre à son
+  // chemin : repli sur celui de l'hôte), pas sur un autre jeton Graph de la page.
+  const mailCanSend = () => apiCapture.scopesFor(`${GRAPH_ME}/messages/x/send`).includes("Mail.Send");
   const MAIL_CONVERSATION = /^[A-Za-z0-9+/=_-]{8,400}$/;
   const mailWho = (r) => {
     const a = (r && r.emailAddress) || {};
@@ -4077,6 +4095,7 @@
     from: mailWho(m.from),
     to: mailPeople(m.toRecipients),
     cc: mailPeople(m.ccRecipients),
+    reply_to: mailPeople(m.replyTo),
     received: mailAt(m.receivedDateTime),
     read: m.isRead === true,
     preview: oneLine(m.bodyPreview, 300),
@@ -4105,36 +4124,40 @@
     const detail = [oneLine(e.code, 60), oneLine(e.message, 200)].filter(Boolean).join(" : ");
     return detail ? ` (${detail})` : "";
   };
+  // Le texte part de `what` (« mail non archivé », « boîte de réception illisible »…) : un refus
+  // d'écrire ne doit pas se lire comme un refus de lire la boîte.
   const mailFailure = (r, what) =>
     r && r.status === 403
-      ? { ok: false, reason: "forbidden", error: "Le jeton de Teams n'a pas le droit de lire les mails (Graph répond 403)." }
+      ? { ok: false, reason: "forbidden", error: `${what} : Graph refuse (403)${graphDetail(r)}` }
       : r && r.status === 401
-        ? { ok: false, reason: "expired", error: "Le jeton Graph de Teams a expiré : Trame ne peut pas lire la boîte." }
+        ? { ok: false, reason: "expired", error: `${what} : le jeton Graph de Teams a expiré` }
         : { ok: false, reason: "error", error: `${what} : ${(r && (r.error || (r.status && `HTTP ${r.status}${graphDetail(r)}`))) || "réponse illisible"}` };
-  const mailGet = async (url, headers = null) => {
+  // Un 401 de Graph : ce jeton ne sera plus rejoué (`mailready` et `signable` repassent à faux
+  // jusqu'à ce que Teams en pose un autre), sinon la boîte serait relue en échec en boucle.
+  const mailCall = async (req) => {
+    let r;
     try {
-      return await ops.webfetch({ url, method: "GET", sign: true, json: true, cookies: false, headers });
+      r = await ops.webfetch({ ...req, sign: true, json: true, cookies: false });
     } catch (e) {
-      return { ok: false, error: String((e && e.message) || e) };
+      r = { ok: false, error: String((e && e.message) || e) };
     }
+    if (r && r.status === 401) apiCapture.reject(req.url);
+    return r;
   };
+  const mailGet = (url, headers = null) => mailCall({ url, method: "GET", headers });
   // Qui je suis côté Outlook (nom, adresse), gardé le temps de la page : sert à reconnaître mes
   // propres mails et les destinataires extérieurs. Meilleur effort : absent, rien n'est bloqué.
   let mailMe = null;
   const mailWhoAmI = async () => {
     if (mailMe) return mailMe;
     const r = await mailGet(`${GRAPH_ME}?$select=displayName,mail,userPrincipalName`);
-    if (r && r.ok && r.json) mailMe = { name: oneLine(r.json.displayName, 120), address: oneLine(r.json.mail || r.json.userPrincipalName, 200) };
-    return mailMe || { name: "", address: "" };
+    const who = r && r.ok && r.json ? { name: oneLine(r.json.displayName, 120), address: oneLine(r.json.mail || r.json.userPrincipalName, 200) } : null;
+    // Gardé seulement avec une adresse : une réponse vide ne doit pas figer « inconnu ».
+    if (who && who.address) mailMe = who;
+    return who || { name: "", address: "" };
   };
   const MAIL_ID = /^[A-Za-z0-9+/=_-]{8,400}$/;
-  const mailSend = async (url, method, body) => {
-    try {
-      return await ops.webfetch({ url, method, body, sign: true, json: true, cookies: false, headers: { "Content-Type": "application/json" } });
-    } catch (e) {
-      return { ok: false, error: String((e && e.message) || e) };
-    }
-  };
+  const mailSend = (url, method, body) => mailCall({ url, method, body, headers: { "Content-Type": "application/json" } });
   const escapeHtml = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   // Le texte de la réponse en HTML (paragraphes, sauts de ligne), placé en tête du corps que
   // Graph a préparé (signature et citation du mail d'origine gardées en dessous).
@@ -4157,13 +4180,18 @@
   //   read     : marquer lu (read=true) ou non lu ;
   //   archive  : déplacer dans Archive ;
   //   draft    : créer la réponse (ou « répondre à tous ») dans Brouillons, avec le texte en tête ;
-  //   send     : la même, puis l'envoyer ; prouvé dans Éléments envoyés.
-  const mailGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true } = {}) => {
+  //   send     : la même, puis l'envoyer ; prouvé dans Éléments envoyés. `expect` : les adresses
+  //              (en minuscules) que l'utilisateur a confirmées ; si le brouillon de Graph en
+  //              vise d'autres (Reply-To, alias), rien ne part.
+  const mailGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     if (!MAIL_ID.test(mid) || !MAIL_CONVERSATION.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
     if (!["read", "archive", "draft", "send"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
     if ((action === "draft" || action === "send") && !String(text || "").trim()) return { ok: false, reason: "error", error: "réponse vide" };
+    const confirmed = Array.isArray(expect) ? expect.map((a) => String(a || "").trim().toLowerCase()) : [];
+    if (action === "send" && (!confirmed.length || confirmed.length > 60 || confirmed.some((a) => !a || a.length > 200)))
+      return { ok: false, reason: "error", error: "destinataires confirmés absents ou illisibles : rien n'a été envoyé" };
     if (action === "send" && !mailCanSend())
       return { ok: false, reason: "forbidden", error: "Le jeton de Teams n'a pas le droit d'envoyer un mail (Mail.Send) : dépose un brouillon et envoie-le depuis Outlook." };
     const target = `${GRAPH_ME}/messages/${encodeURIComponent(mid)}`;
@@ -4186,7 +4214,6 @@
       return { ok: true, moved_to: oneLine(r.json.id, 400) };
     }
     // Réponse : un brouillon d'abord (createReply / createReplyAll), le texte en tête du corps.
-    const started = Date.now();
     const created = await mailSend(`${target}/${all ? "createReplyAll" : "createReply"}`, "POST", {});
     if (!created || !created.ok || !created.json || !MAIL_ID.test(String(created.json.id || ""))) return mailFailure(created, "brouillon non créé");
     const draftId = String(created.json.id);
@@ -4196,23 +4223,61 @@
     if (!patched || !patched.ok) return { ...mailFailure(patched, "texte non posé dans le brouillon"), draft_left: true };
     const check = await mailGet(`${draft}?$select=id,isDraft,bodyPreview,webLink,toRecipients,ccRecipients`);
     const head = mailFlat(text).slice(0, 40);
-    if (!check || !check.ok || !check.json || check.json.isDraft !== true || !mailFlat(check.json.bodyPreview).startsWith(head.slice(0, Math.min(head.length, 30))))
+    if (!check || !check.ok || !check.json || check.json.isDraft !== true || !mailFlat(check.json.bodyPreview).startsWith(head.slice(0, Math.min(head.length, 30)))) {
+      // Avant l'envoi, rien n'est parti : jamais « uncertain », réservé à l'après-envoi.
+      if (action === "send") {
+        const base = check && !check.ok ? mailFailure(check, "brouillon non relu") : { ok: false, reason: "error", error: "le brouillon n'a pas pu être relu" };
+        return { ...base, error: `${base.error} : rien n'a été envoyé`, draft_left: true };
+      }
       return { ok: false, reason: "uncertain", error: "le brouillon n'a pas pu être relu", draft_left: true };
+    }
     const recipients = { to: mailPeople(check.json.toRecipients), cc: mailPeople(check.json.ccRecipients) };
     const link = String(check.json.webLink || "");
     const webLink = /^https:\/\/outlook\.(office365|office)\.com\//.test(link) ? link.slice(0, 2000) : "";
     if (action === "draft") return { ok: true, draft_id: draftId, web_link: webLink, ...recipients };
+    // Les destinataires que Graph a mis sur le brouillon sont-ils ceux confirmés à l'écran ?
+    const actual = new Set([...recipients.to, ...recipients.cc].map((w) => w.address.trim().toLowerCase()).filter(Boolean));
+    const wanted = new Set(confirmed);
+    // Une liste coupée (plus de 30 par champ) ne se compare pas : refus, comme un écart.
+    const cut = [check.json.toRecipients, check.json.ccRecipients].some((l) => Array.isArray(l) && l.length > 30);
+    if (cut || !actual.size || actual.size !== wanted.size || [...actual].some((a) => !wanted.has(a)))
+      return {
+        ok: false,
+        reason: "recipients_changed",
+        error: "Outlook adresse cette réponse à d'autres destinataires que ceux confirmés : relis le brouillon dans Outlook.",
+        draft_left: true,
+        web_link: webLink,
+        ...recipients,
+      };
+    const left = { draft_left: true, web_link: webLink, ...recipients };
+    // Repère de la preuve : les mails de cette conversation déjà dans Éléments envoyés, relevés
+    // juste avant l'envoi (par id : pas d'horloge, donc ni décalage ni réponse voisine comptée).
+    // Sans ce relevé, ou s'il est incomplet, l'envoi ne pourrait pas être prouvé : rien ne part.
+    const sentBox = `${GRAPH_ME}/mailFolders/sentitems/messages?$filter=${encodeURIComponent(`conversationId eq '${conv}'`)}&$select=id&$top=100`;
+    const snap = await mailGet(sentBox);
+    if (!snap || !snap.ok || !snap.json || !Array.isArray(snap.json.value)) {
+      const base = mailFailure(snap, "Éléments envoyés illisibles");
+      return { ...base, error: `${base.error} : rien n'a été envoyé`, ...left };
+    }
+    if (snap.json["@odata.nextLink"] || snap.json.value.length >= 100)
+      return { ok: false, reason: "error", error: "trop de réponses envoyées dans ce fil pour prouver l'envoi : rien n'a été envoyé, envoie le brouillon depuis Outlook", ...left };
+    const before = new Set(snap.json.value.map((m) => String((m && m.id) || "")));
     const sent = await mailSend(`${draft}/send`, "POST", null);
-    if (!sent || !sent.ok) return { ...mailFailure(sent, "mail non envoyé"), draft_left: true, web_link: webLink };
-    // Preuve : un mail de cette conversation dans Éléments envoyés, parti après le clic.
-    const filter = encodeURIComponent(`conversationId eq '${conv}'`);
+    // Un 4xx est un refus net : rien n'est parti, le brouillon reste.
+    if (sent && typeof sent.status === "number" && sent.status >= 400 && sent.status < 500) return { ...mailFailure(sent, "mail non envoyé"), ...left };
+    // Sans réponse (réseau coupé) ou sur un 5xx, le mail a pu partir quand même : la preuve tranche.
+    const doubtful = !sent || !sent.ok;
     for (let i = 0; i < 4; i++) {
       await sleep(1500);
-      const box = await mailGet(`${GRAPH_ME}/mailFolders/sentitems/messages?$filter=${filter}&$select=id,sentDateTime&$top=10`);
-      const hit = box && box.ok && box.json && Array.isArray(box.json.value)
-        ? box.json.value.find((m) => Date.parse(String(m.sentDateTime || "")) >= started - 60000)
-        : null;
+      const box = await mailGet(sentBox);
+      const hit = box && box.ok && box.json && Array.isArray(box.json.value) ? box.json.value.find((m) => m && m.id && !before.has(String(m.id))) : null;
       if (hit) return { ok: true, sent: true, ...recipients };
+    }
+    if (doubtful) {
+      // Une seule relecture : encore un brouillon, il n'est pas parti ; sinon on ne sait pas.
+      const still = await mailGet(`${draft}?$select=id,isDraft`);
+      if (still && still.ok && still.json && still.json.isDraft === true) return { ...mailFailure(sent, "mail non envoyé"), ...left };
+      return { ok: false, reason: "uncertain", error: "envoi non confirmé : vérifie Éléments envoyés avant de renvoyer", ...recipients };
     }
     return { ok: false, reason: "uncertain", error: "envoyé, mais pas encore vu dans Éléments envoyés : vérifie avant de renvoyer", ...recipients };
   };
@@ -4232,15 +4297,27 @@
     const id = String(conversationId || "");
     if (!MAIL_CONVERSATION.test(id)) return { ok: false, reason: "error", error: "conversation de mail illisible" };
     const filter = encodeURIComponent(`conversationId eq '${id}'`);
-    const url = `${GRAPH_ME}/messages?$filter=${filter}&$select=${MAIL_FIELDS},uniqueBody&${MAIL_EXPAND}&$top=50`;
+    let url = `${GRAPH_ME}/messages?$filter=${filter}&$select=${MAIL_FIELDS},uniqueBody&${MAIL_EXPAND}&$top=50`;
     if (!apiCapture.signable(url)) return NO_GRAPH;
-    const r = await mailGet(url, { Prefer: 'outlook.body-content-type="text"' });
-    if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return mailFailure(r, "fil de mails illisible");
-    const messages = r.json.value
+    // Le fil ENTIER, ou dit tronqué : la garde « confidentiel » et le choix du mail auquel
+    // répondre se font dessus. Au plus 4 pages (200 mails) ; une page en échec, tout échoue.
+    const raw = [];
+    let more = false;
+    for (let page = 0; page < 4 && url; page++) {
+      // `Prefer` à chaque page : sans lui, les corps des pages suivantes reviennent en HTML.
+      const r = await mailGet(url, { Prefer: 'outlook.body-content-type="text"' });
+      if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return mailFailure(r, "fil de mails illisible");
+      raw.push(...r.json.value);
+      const next = String(r.json["@odata.nextLink"] || "");
+      // Une suite qu'on ne suit pas (plafond atteint, lien hors Graph) : le fil est dit tronqué.
+      more = Boolean(next);
+      url = next.startsWith("https://graph.microsoft.com/") && apiCapture.signable(next) ? next : "";
+    }
+    const messages = raw
       .filter((m) => m && typeof m === "object" && String(m.conversationId || "") === id)
       .map((m) => ({ ...mailItem(m), body: mailText(m.uniqueBody && m.uniqueBody.content) }))
       .sort((a, b) => (a.received < b.received ? -1 : a.received > b.received ? 1 : 0));
-    return { ok: true, messages };
+    return { ok: true, messages, me: await mailWhoAmI(), truncated: more };
   };
 
   // --- Transcription d'une réunion lue sur Graph (réunions de canal) ---
@@ -5113,6 +5190,7 @@
     } catch {
       r = { ok: false, status: 0 };
     }
+    if (r && r.status === 401) apiCapture.reject(MAIL_PROBE);
     lastMailProbe = { ok: Boolean(r && r.ok), status: (r && r.status) || 0, source: apiCapture.credsSource(MAIL_PROBE), at: Date.now() };
     return lastMailProbe;
   };
@@ -6300,11 +6378,14 @@
         if (!op) throw new Error(`opération inconnue : ${cmd.op}`);
         if (cmd.deadline_ms && Date.now() > cmd.deadline_ms) throw new Error("commande expirée");
         // Le contrôle tourne à côté des autres opérations : il ne touche pas à leur délai.
-        const own = op !== probe;
-        if (own) {
-          deadline = cmd.deadline_ms || 0;
-          running++;
-        }
+        // `mailready` non plus : un booléen relu en boucle, qui ne compte pas comme activité
+        // (sinon il repousserait sans fin le rechargement au repos).
+        const own = op !== probe && op !== ops.mailready;
+        // Les opérations mail ne passent que par Graph et ne lisent jamais `late()` : elles
+        // n'écrasent pas le délai d'une saisie ou d'un envoi Teams en cours.
+        const graphOnly = op === ops.maillist || op === ops.mailthread || op === ops.mailgesture;
+        if (own && !graphOnly) deadline = cmd.deadline_ms || 0;
+        if (own) running++;
         try {
           reply({ id: cmd.id, ok: true, result: await op(cmd.args || {}) });
         } finally {

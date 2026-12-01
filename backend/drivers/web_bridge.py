@@ -17,7 +17,9 @@ from models import (DELETED_TEXT, REACTION_KEY, CardRef, ReactionCount, reaction
 
 
 class BridgeUnavailable(RuntimeError):
-    pass
+    # Vrai quand la commande est partie vers la page avant l'échec : elle a pu y être exécutée
+    # (un envoi dont la réponse se perd n'est pas un envoi refusé).
+    dispatched = False
 
 
 # Received attachments: what the page reports is checked before it reaches the UI.
@@ -223,7 +225,10 @@ class WebBridgeDriver(TeamsDriver):
 
     def _rpc(self, op: str, timeout: Optional[float] = None, **args: Any) -> Any:
         if not self.relay_connected():
-            raise BridgeUnavailable("Teams intégré : la fenêtre Teams de Trame n'est pas prête.")
+            # Rien n'est parti vers la page : un échec net, que l'interface peut relancer seule.
+            err = BridgeUnavailable("Teams intégré : la fenêtre Teams de Trame n'est pas prête.")
+            err.reason = "not_ready"
+            raise err
         cid = next(self._ids)
         slot = {"event": threading.Event()}
         with self._lock:
@@ -235,18 +240,24 @@ class WebBridgeDriver(TeamsDriver):
                             "deadline_ms": int((time.time() + wait - 1.0) * 1000)})
         try:
             if not slot["event"].wait(wait):
-                raise BridgeUnavailable(f"Teams intégré : pas de réponse à « {op} ».")
+                raise self._dispatched(f"Teams intégré : pas de réponse à « {op} ».")
             result = slot.get("result")
             # Teams a refusé (ou l'opération a planté dans la page) : un repère a peut-être
             # changé, le moteur recontrôle la page plutôt que d'attendre l'heure suivante.
             if op not in self._QUIET_OPS and (not slot.get("ok") or (isinstance(result, dict) and result.get("ok") is False)):
                 self._page_failed()
             if not slot.get("ok"):
-                raise BridgeUnavailable(f"Teams intégré : {slot.get('error') or op + ' a échoué'}")
+                raise self._dispatched(f"Teams intégré : {slot.get('error') or op + ' a échoué'}")
             return result
         finally:
             with self._lock:
                 self._pending.pop(cid, None)
+
+    @staticmethod
+    def _dispatched(message: str) -> BridgeUnavailable:
+        err = BridgeUnavailable(message)
+        err.dispatched = True
+        return err
 
     # Opérations sans geste dans Teams : leur échec ne dit rien des repères.
     _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailthread", "mailgesture", "mailready"})
@@ -812,10 +823,13 @@ class WebBridgeDriver(TeamsDriver):
         return out
 
     # --- Mails Outlook (lecture seule, Graph signé dans la page) ---
-    MAIL_REASONS = ("no_graph_token", "forbidden", "expired", "uncertain")
+    MAIL_REASONS = ("no_graph_token", "forbidden", "expired", "uncertain", "recipients_changed")
     MAIL_ACTIONS = ("read", "archive", "draft", "send")
+    MAIL_SENSITIVITIES = ("normal", "personal", "private", "confidential")
+    MAIL_EXPECT_MAX = 60
     _mail_me: Optional[dict] = None
     _mail_can_send: bool = False
+    _mail_truncated: bool = False
 
     @staticmethod
     def _mail_who(v: Any) -> dict:
@@ -833,13 +847,15 @@ class WebBridgeDriver(TeamsDriver):
             "from": self._mail_who(m.get("from")),
             "to": people(m.get("to")),
             "cc": people(m.get("cc")),
+            "reply_to": people(m.get("reply_to")),
             "received": received if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", received) else "",
             "read": m.get("read") is True,
             "preview": _one_line(m.get("preview"), 300),
             "attachments": m.get("attachments") is True,
             "importance": imp if (imp := _one_line(m.get("importance"), 10)) in ("low", "normal", "high") else "normal",
             "focused": m.get("focused") is not False,
-            "sensitivity": _one_line(m.get("sensitivity"), 20),
+            # Une valeur absente ou inattendue n'est pas « normal » : le moteur la traite en secret.
+            "sensitivity": s if (s := _one_line(m.get("sensitivity"), 20)) in self.MAIL_SENSITIVITIES else "unknown",
             "draft": m.get("draft") is True,
         }
 
@@ -854,11 +870,17 @@ class WebBridgeDriver(TeamsDriver):
         return res
 
     def _mail_rpc(self, op: str, **args: Any) -> list[dict]:
+        if op == "mailthread":
+            # Jusqu'à preuve du contraire : un fil dont la lecture échoue n'est pas « complet ».
+            self._mail_truncated = True
         res = self._mail_call(op, **args)
-        if isinstance(res.get("me"), dict):
-            self._mail_me = self._mail_who(res["me"])
+        # Un /me en échec ne doit pas effacer une adresse déjà connue.
+        if isinstance(res.get("me"), dict) and (me := self._mail_who(res["me"]))["address"]:
+            self._mail_me = me
         if "can_send" in res:
             self._mail_can_send = res.get("can_send") is True
+        if op == "mailthread":
+            self._mail_truncated = res.get("truncated") is True
         return [m for m in res.get("messages") or [] if isinstance(m, dict)]
 
     def mail_ready_api(self) -> dict:
@@ -877,14 +899,26 @@ class WebBridgeDriver(TeamsDriver):
         """Mon nom et mon adresse côté Outlook, tels que la dernière lecture de la boîte les a donnés."""
         return dict(self._mail_me or {"name": "", "address": ""})
 
+    def mail_thread_truncated_api(self) -> bool:
+        """Le DERNIER fil lu était-il incomplet (plus de mails que la page n'en lit) ?"""
+        return self._mail_truncated
+
     def mail_gesture_api(self, action: str, message_id: str, conversation_id: str, text: str = "",
-                         reply_all: bool = False, read: bool = True) -> dict:
+                         reply_all: bool = False, read: bool = True, expect: Optional[list] = None) -> dict:
         """Un geste sur un mail, fait DANS la page : le mail est vérifié (même conversation) avant,
-        le résultat relu après. Lève ApiError (`reason` « uncertain » quand on ne peut pas prouver)."""
+        le résultat relu après. Lève ApiError (`reason` « uncertain » quand on ne peut pas prouver).
+        expect : pour un envoi, les adresses que l'utilisateur a confirmées ; la page n'envoie
+        que si le brouillon créé par Outlook est adressé exactement à elles."""
         if action not in self.MAIL_ACTIONS:
             raise ValueError(f"geste inconnu : {action}")
-        res = self._mail_call("mailgesture", timeout=60, action=action, id=str(message_id),
-                              conversationId=str(conversation_id), text=str(text or ""), all=bool(reply_all), read=bool(read))
+        args: dict = {"action": action, "id": str(message_id), "conversationId": str(conversation_id),
+                      "text": str(text or ""), "all": bool(reply_all), "read": bool(read)}
+        if action == "send":
+            wanted = sorted({str(a or "").strip().lower() for a in (expect or [])} - {""})
+            if not wanted or len(wanted) > self.MAIL_EXPECT_MAX or any(len(a) > 200 for a in wanted):
+                raise ValueError("destinataires confirmés absents ou illisibles : rien n'est envoyé")
+            args["expect"] = wanted
+        res = self._mail_call("mailgesture", timeout=60, **args)
         out: dict = {"ok": True}
         if action == "read":
             out["read"] = res.get("read") is True

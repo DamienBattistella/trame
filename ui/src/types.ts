@@ -652,6 +652,8 @@ export interface MailMessage {
   from: MailPerson;
   to: MailPerson[];
   cc: MailPerson[];
+  /** Répondre à (Reply-To) : quand il y en a, c'est là que part la réponse, pas chez l'expéditeur. */
+  replyTo: MailPerson[];
   /** Date de réception (UTC, ISO) ; null si Graph ne l'a pas donnée. */
   received: Date | null;
   read: boolean;
@@ -660,7 +662,7 @@ export interface MailMessage {
   importance: "low" | "normal" | "high";
   /** Boîte Prioritaire (sinon Autres). */
   focused: boolean;
-  /** normal, personal, private, confidential. */
+  /** normal, personal, private, confidential ; toute autre valeur (unknown, vide) se traite comme confidentielle. */
   sensitivity: string;
   draft: boolean;
   /** Le texte propre à ce mail (sans la citation des précédents) : seulement dans un fil. */

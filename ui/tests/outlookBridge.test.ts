@@ -7,7 +7,7 @@ import vm from "node:vm";
 
 const BRIDGE = readFileSync(new URL("../src-tauri/outlook-bridge.js", import.meta.url), "utf8");
 
-const outlookPage = () => {
+const outlookPage = (hostname = "outlook.office.com") => {
   const sent: any[] = [];
   const fetchCalls: string[] = [];
   const timers: Function[] = [];
@@ -32,12 +32,19 @@ const outlookPage = () => {
       this.url = url;
     }
   }
+  class FakeWorker {
+    script: string;
+    constructor(script: string) {
+      this.script = script;
+    }
+  }
   const ctx: any = {
-    location: { hostname: "outlook.office.com", origin: "https://outlook.office.com", pathname: "/mail/inbox/id/AAQkADAwATM0MDAAMS1iNjc0" },
+    location: { hostname, origin: `https://${hostname}`, pathname: "/mail/inbox/id/AAQkADAwATM0MDAAMS1iNjc0" },
     URL,
     Request: class {},
     XMLHttpRequest: FakeXHR,
     WebSocket: FakeWS,
+    Worker: FakeWorker,
     setTimeout: (f: Function) => timers.push(f),
     setInterval: () => 0,
     fetch: async (url: string) => {
@@ -51,7 +58,7 @@ const outlookPage = () => {
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   vm.runInContext(BRIDGE, ctx);
-  return { ctx, sent, fetchCalls, flush: () => timers.forEach((f) => f()) };
+  return { ctx, sent, fetchCalls, FakeWS, FakeWorker, flush: () => timers.forEach((f) => f()) };
 };
 
 test("relevé : méthode, hôte, chemin masqué, action OWA, noms d'en-têtes ; jamais une valeur", async () => {
@@ -82,4 +89,58 @@ test("relevé : méthode, hôte, chemin masqué, action OWA, noms d'en-têtes ; 
   assert.equal(s.sockets[0].path, "/owa/notificationhub/{id}");
   assert.ok(!/SECRET|damien@ex\.fr|AAQkADAwATM0MDAAMS1iNjc0LTVjZjQ/.test(JSON.stringify(p.sent)), "une valeur a fuité");
   assert.equal(p.fetchCalls.length, 2, "le relevé ne doit faire aucun appel lui-même");
+});
+
+test("WebSocket : une sous-classe garde son prototype, et la socket est toujours relevée", () => {
+  const p = outlookPage();
+  class X extends p.ctx.WebSocket {
+    own() {
+      return 1;
+    }
+  }
+  const x = new X("wss://outlook.office.com/owa/notificationhub?token=SECRET-W");
+  assert.equal(x.own(), 1);
+  assert.ok(x instanceof X);
+  assert.ok(x instanceof p.FakeWS);
+  assert.ok(new p.ctx.WebSocket("wss://outlook.office.com/owa/notificationhub") instanceof p.FakeWS);
+  const s = p.ctx.__trameOutlookSummary();
+  assert.equal(s.sockets.length, 1);
+  assert.equal(s.sockets[0].path, "/owa/notificationhub");
+  assert.equal(s.sockets[0].count, 2);
+  assert.ok(!/SECRET/.test(JSON.stringify(s)), "une valeur a fuité");
+});
+
+test("workers : seulement un compte, pour dire que le relevé ne voit pas leurs appels", () => {
+  const p = outlookPage();
+  assert.equal(p.ctx.__trameOutlookSummary().workers, 0);
+  const w = new p.ctx.Worker("https://res.cdn.office.net/owa/worker-SECRET.js");
+  assert.ok(w instanceof p.FakeWorker);
+  assert.ok(w instanceof p.ctx.Worker);
+  class W extends p.ctx.Worker {}
+  assert.ok(new W("x.js") instanceof W);
+  const s = p.ctx.__trameOutlookSummary();
+  assert.equal(s.workers, 2);
+  assert.equal(s.service_worker, false);
+  p.ctx.navigator = { serviceWorker: { controller: {} } };
+  assert.equal(p.ctx.__trameOutlookSummary().service_worker, true);
+  assert.ok(!/SECRET|worker-/.test(JSON.stringify(s)), "l'URL d'un worker a fuité");
+});
+
+test("page de connexion Microsoft : aucun relevé envoyé", () => {
+  const p = outlookPage("login.microsoftonline.com");
+  p.flush();
+  assert.equal(p.sent.length, 0);
+});
+
+test("relevé refusé par l'application : pas de rejet non géré dans la page", async () => {
+  const p = outlookPage();
+  let handled = false;
+  p.ctx.__TAURI_INTERNALS__.invoke = () => ({
+    catch: (f: Function) => {
+      handled = true;
+      f(new Error("not allowed"));
+    },
+  });
+  p.flush();
+  assert.ok(handled);
 });

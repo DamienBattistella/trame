@@ -6,7 +6,8 @@ const API = `http://${ENGINE}`;
 
 /** Outlook intégré (voie B, relevé) : transmet au moteur le relevé que la page Outlook web
  *  envoie toutes les 30 s (structure des appels seulement), et applique les demandes
- *  d'ouverture ou de fermeture de la fenêtre faites par le MCP (open_outlook_web). */
+ *  d'ouverture ou de fermeture de la fenêtre faites par le MCP (open_outlook_web), puis en rend
+ *  le résultat au moteur. */
 export function OutlookWebRelay() {
   useEffect(() => {
     if (!isDesktop()) return;
@@ -23,8 +24,14 @@ export function OutlookWebRelay() {
         if (!res.ok) return;
         const req = (await res.json())?.request;
         if (!req) return;
-        if (req.open) await outlookWebOpen(req.visible === true);
-        else await outlookWebClose();
+        const err = req.open ? await outlookWebOpen(req.visible === true) : (await outlookWebClose(), null);
+        // Le moteur doit savoir si la fenêtre s'est ouverte : sans ça, diagnose_outlook ne
+        // distingue pas « jamais ouverte » de « pas connecté ».
+        fetch(`${API}/api/outlook-web/applied`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ open: !!req.open, error: err }),
+        }).catch(() => undefined);
       } catch {
         /* moteur indisponible : on redemandera */
       }

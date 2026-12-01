@@ -1251,6 +1251,11 @@ class WebApiDriver:
         """Les mails d'une conversation, du plus ancien au plus récent."""
         return self._inner.mail_thread_api(conversation_id)
 
+    def mail_thread_truncated(self) -> bool:
+        """Le dernier fil lu était-il incomplet ? Vrai aussi quand le pont ne sait pas le dire."""
+        cut = getattr(self._inner, "mail_thread_truncated_api", None)
+        return bool(cut()) if callable(cut) else True
+
     def mail_ready(self) -> dict:
         """La boîte est-elle lisible maintenant (jeton Graph posé par Teams) ? Sans appel à Graph."""
         ready = getattr(self._inner, "mail_ready_api", None)
@@ -1267,9 +1272,9 @@ class WebApiDriver:
         return me() if callable(me) else {"name": "", "address": ""}
 
     def mail_gesture(self, action: str, message_id: str, conversation_id: str, text: str = "",
-                     reply_all: bool = False, read: bool = True) -> dict:
+                     reply_all: bool = False, read: bool = True, expect: Optional[list] = None) -> dict:
         """Lu / non lu, archive, brouillon de réponse ou envoi, vérifié puis prouvé dans la page."""
-        return self._inner.mail_gesture_api(action, message_id, conversation_id, text, reply_all, read)
+        return self._inner.mail_gesture_api(action, message_id, conversation_id, text, reply_all, read, expect=expect)
 
     # Fil d'une réunion de canal : le canal et la publication qui l'annonce.
     CHANNEL_MEETING = re.compile(r"19:[A-Za-z0-9_.=-]{1,200}@thread\.tacv2;messageid=\d{1,20}")

@@ -2567,7 +2567,6 @@ const graphMail = (over: any = {}) => ({
   hasAttachments: true,
   importance: "high",
   inferenceClassification: "focused",
-  sensitivity: "normal",
   isDraft: false,
   "@odata.etag": "SECRET-ETAG",
   ...over,
@@ -2643,14 +2642,31 @@ const mailPage = async () => {
 };
 const jsonRes = (o: any, status = 200) => fakeResponse(JSON.stringify(o), { status });
 // Une boîte Outlook factice : le mail visé, un brouillon, Éléments envoyés.
-const outlook = (over: { conv?: string; sentAt?: string; preview?: string } = {}) => {
-  const state = { isRead: false, draftBody: "", sent: false, patched: [] as any[] };
+//   send       : ce que répond /send ("throw" = réponse perdue, ou un statut HTTP) ;
+//   delivered  : le mail part-il quand /send ne répond pas 2xx ?
+//   sentBefore : ids déjà dans Éléments envoyés avant l'envoi ; sentFails : ce relevé échoue ;
+//   gone       : après l'envoi, le brouillon n'existe plus ; to : destinataires du brouillon.
+type OutlookOver = { conv?: string; preview?: string; send?: "throw" | number; delivered?: boolean; sentBefore?: string[]; sentFails?: boolean; gone?: boolean; to?: string[]; denyMove?: boolean };
+const outlook = (over: OutlookOver = {}) => {
+  const state = { isRead: false, draftBody: "", sent: false, sendTried: false, patched: [] as any[] };
+  // L'aperçu que Graph tire du corps posé : paragraphes séparés, balises ôtées, entités décodées.
+  const previewOf = (html: string) =>
+    html.replace(/<\/p>|<br>/g, "\r\n").replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&").slice(0, 255);
   return {
     state,
     route: (url: string, init: any) => {
       const method = (init && init.method) || "GET";
       const body = init && init.body ? JSON.parse(init.body) : null;
       if (url.includes(`/messages/${DRAFT_ID}/send`)) {
+        state.sendTried = true;
+        if (over.send === "throw") {
+          state.sent = over.delivered === true;
+          throw new Error("connexion coupée");
+        }
+        if (typeof over.send === "number") {
+          state.sent = over.delivered === true;
+          return jsonRes({ error: { code: "ErrorSendRefused", message: "refus" } }, over.send);
+        }
         state.sent = true;
         return fakeResponse("", { status: 202, contentType: "" });
       }
@@ -2658,24 +2674,34 @@ const outlook = (over: { conv?: string; sentAt?: string; preview?: string } = {}
         state.draftBody = body.body.content;
         return jsonRes({ id: DRAFT_ID });
       }
-      if (url.includes(`/messages/${DRAFT_ID}`))
-        return jsonRes({ id: DRAFT_ID, isDraft: true, bodyPreview: over.preview ?? "Merci Ana, je valide le lot 2. Ana Martin a écrit…",
-          webLink: "https://outlook.office365.com/owa/?ItemID=x", toRecipients: [{ emailAddress: { name: "Ana Martin", address: "ana@ex.fr" } }], ccRecipients: [] });
+      if (url.includes(`/messages/${DRAFT_ID}`)) {
+        if (state.sendTried && over.gone) return jsonRes({ error: { code: "ErrorItemNotFound" } }, 404);
+        return jsonRes({ id: DRAFT_ID, isDraft: true, bodyPreview: over.preview ?? previewOf(state.draftBody),
+          webLink: "https://outlook.office365.com/owa/?ItemID=x",
+          toRecipients: (over.to ?? ["ana@ex.fr"]).map((address) => ({ emailAddress: { name: "Ana Martin", address } })), ccRecipients: [] });
+      }
       if (url.includes("/createReply"))
         return jsonRes({ id: DRAFT_ID, body: { contentType: "html", content: "<html><body><p>Signature</p><blockquote>origine</blockquote></body></html>" } }, 201);
-      if (url.includes(`/messages/${MAIL_ID}/move`)) return jsonRes({ id: "NEWID", parentFolderId: "archive" }, 201);
+      if (url.includes(`/messages/${MAIL_ID}/move`))
+        return over.denyMove ? jsonRes({ error: { code: "ErrorAccessDenied", message: "Access is denied." } }, 403) : jsonRes({ id: "NEWID", parentFolderId: "archive" }, 201);
       if (url.includes(`/messages/${MAIL_ID}`) && method === "PATCH") {
         state.isRead = body.isRead;
         state.patched.push(body);
         return jsonRes({ id: MAIL_ID });
       }
       if (url.includes(`/messages/${MAIL_ID}`)) return jsonRes({ id: MAIL_ID, conversationId: over.conv ?? MAIL_CONV, isRead: state.isRead, subject: "Devis" });
-      if (url.includes("/sentitems/"))
-        return jsonRes({ value: state.sent ? [{ id: "S1", sentDateTime: over.sentAt ?? new Date().toISOString() }] : [] });
+      if (url.includes("/sentitems/")) {
+        if (over.sentFails) return jsonRes({ error: { code: "ServiceUnavailable" } }, 503);
+        const ids = new Set(over.sentBefore ?? []);
+        if (state.sent) ids.add("S1");
+        return jsonRes({ value: [...ids].map((id) => ({ id })) });
+      }
       return jsonRes({});
     },
   };
 };
+const SEND = { action: "send", id: MAIL_ID, conversationId: MAIL_CONV, text: "Merci Ana, je valide le lot 2.", expect: ["ana@ex.fr"] };
+const sends = (p: any) => p.fetchCalls.filter((c: any) => c.url.endsWith("/send")).length;
 
 test("mailgesture read : marque lu, puis relit pour le prouver", async () => {
   const p = await mailPage();
@@ -2719,22 +2745,164 @@ test("mailgesture draft all : répondre à tous passe par createReplyAll", async
 
 test("mailgesture send : envoyé une fois, prouvé dans Éléments envoyés", async () => {
   const p = await mailPage();
-  const o = outlook();
+  const o = outlook({ sentBefore: ["S0"] });
   p.setResponse(o.route);
-  const r = (await p.run("mailgesture", { action: "send", id: MAIL_ID, conversationId: MAIL_CONV, text: "Merci Ana, je valide le lot 2." })).result;
+  const r = (await p.run("mailgesture", SEND)).result;
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(r.sent, true);
-  assert.equal(p.fetchCalls.filter((c: any) => c.url.endsWith("/send")).length, 1);
+  assert.equal(sends(p), 1);
+  // Le relevé d'Éléments envoyés précède l'envoi, par id, sans horloge.
+  const calls = p.fetchCalls.map((c: any) => c.url);
+  const snap = calls.findIndex((u: string) => u.includes("/sentitems/"));
+  assert.ok(snap >= 0 && snap < calls.findIndex((u: string) => u.endsWith("/send")));
+  assert.ok(!/sentDateTime/.test(calls[snap]));
 });
 
-test("mailgesture send : pas vu dans Éléments envoyés, « uncertain » et jamais renvoyé", async () => {
+test("mailgesture send : un mail déjà dans Éléments envoyés ne prouve rien, « uncertain » et jamais renvoyé", async () => {
   const p = await mailPage();
-  const o = outlook({ sentAt: "2020-01-01T00:00:00Z" });
+  const o = outlook({ sentBefore: ["S1"] });
   p.setResponse(o.route);
-  const r = (await p.run("mailgesture", { action: "send", id: MAIL_ID, conversationId: MAIL_CONV, text: "Merci Ana, je valide le lot 2." })).result;
+  const r = (await p.run("mailgesture", SEND)).result;
   assert.equal(r.ok, false);
   assert.equal(r.reason, "uncertain");
-  assert.equal(p.fetchCalls.filter((c: any) => c.url.endsWith("/send")).length, 1);
+  assert.equal(r.draft_left, undefined);
+  assert.equal(sends(p), 1);
+});
+
+test("mailgesture send : sans destinataires confirmés, rien n'est créé ni envoyé", async () => {
+  for (const expect of [undefined, [], [""], Array(61).fill("a@ex.fr"), ["x".repeat(201)]]) {
+    const p = await mailPage();
+    p.setResponse(outlook().route);
+    const r = (await p.run("mailgesture", { ...SEND, expect })).result;
+    assert.equal(r.ok, false);
+    assert.equal(r.reason, "error");
+    assert.ok(!p.fetchCalls.some((c: any) => /createReply|\/send$/.test(c.url)));
+  }
+});
+
+test("mailgesture send : Outlook vise d'autres destinataires que ceux confirmés, rien ne part", async () => {
+  for (const to of [["support@vendeur.com"], ["ana@ex.fr", "liste@ex.fr"], []]) {
+    const p = await mailPage();
+    const o = outlook({ to });
+    p.setResponse(o.route);
+    const r = (await p.run("mailgesture", SEND)).result;
+    assert.equal(r.ok, false);
+    assert.equal(r.reason, "recipients_changed");
+    assert.equal(r.draft_left, true);
+    assert.match(r.web_link, /^https:\/\/outlook\.office365\.com\//);
+    assert.equal(JSON.stringify(r.to.map((w: any) => w.address)), JSON.stringify(to));
+    assert.equal(sends(p), 0);
+    assert.ok(!p.fetchCalls.some((c: any) => c.url.includes("/sentitems/")));
+  }
+});
+
+test("mailgesture send : la casse des adresses ne compte pas", async () => {
+  const p = await mailPage();
+  p.setResponse(outlook({ to: ["Ana@Ex.fr"] }).route);
+  const r = (await p.run("mailgesture", { ...SEND, expect: ["ANA@ex.fr"] })).result;
+  assert.equal(r.ok, true, JSON.stringify(r));
+});
+
+test("mailgesture send : brouillon non relu avant l'envoi, « pas envoyé » et non « uncertain »", async () => {
+  const p = await mailPage();
+  p.setResponse(outlook({ preview: "Autre chose" }).route);
+  const r = (await p.run("mailgesture", SEND)).result;
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "error");
+  assert.equal(r.draft_left, true);
+  assert.match(r.error, /rien n'a été envoyé/);
+  assert.equal(sends(p), 0);
+});
+
+test("mailgesture send : Éléments envoyés illisible avant l'envoi, rien ne part", async () => {
+  const p = await mailPage();
+  p.setResponse(outlook({ sentFails: true }).route);
+  const r = (await p.run("mailgesture", SEND)).result;
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "error");
+  assert.equal(r.draft_left, true);
+  assert.equal(sends(p), 0);
+});
+
+test("mailgesture send : réponse de /send perdue ou 503 mais mail parti, prouvé donc envoyé", async () => {
+  for (const send of ["throw", 503] as const) {
+    const p = await mailPage();
+    p.setResponse(outlook({ send, delivered: true }).route);
+    const r = (await p.run("mailgesture", SEND)).result;
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.sent, true);
+    assert.equal(sends(p), 1);
+  }
+});
+
+test("mailgesture send : réponse perdue, rien dans Éléments envoyés, brouillon disparu : « uncertain »", async () => {
+  const p = await mailPage();
+  p.setResponse(outlook({ send: "throw", gone: true }).route);
+  const r = (await p.run("mailgesture", SEND)).result;
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "uncertain");
+  assert.equal(r.draft_left, undefined);
+  assert.equal(sends(p), 1);
+});
+
+test("mailgesture send : 503 et le brouillon est toujours là : pas envoyé, brouillon gardé", async () => {
+  const p = await mailPage();
+  p.setResponse(outlook({ send: 503 }).route);
+  const r = (await p.run("mailgesture", SEND)).result;
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "error");
+  assert.equal(r.draft_left, true);
+  assert.equal(sends(p), 1);
+});
+
+test("mailgesture send : un 400 ou un 403 de /send est un refus net, dit comme un envoi refusé", async () => {
+  const p = await mailPage();
+  p.setResponse(outlook({ send: 400 }).route);
+  const bad = (await p.run("mailgesture", SEND)).result;
+  assert.equal(bad.reason, "error");
+  assert.equal(bad.draft_left, true);
+  // Pas de boucle de preuve : seul le relevé d'avant l'envoi a lu Éléments envoyés.
+  assert.equal(p.fetchCalls.filter((c: any) => c.url.includes("/sentitems/")).length, 1);
+  const q = await mailPage();
+  q.setResponse(outlook({ send: 403 }).route);
+  const denied = (await q.run("mailgesture", SEND)).result;
+  assert.equal(denied.reason, "forbidden");
+  assert.equal(denied.draft_left, true);
+  assert.match(denied.error, /mail non envoyé/);
+  assert.ok(!/lire/.test(denied.error), denied.error);
+  assert.equal(sends(q), 1);
+});
+
+test("mailgesture send : le droit d'envoyer est lu sur le jeton qui signera l'envoi", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.ReadWrite Mail.Send", 7200, "AVEC"));
+  // Le dernier jeton posé sur l'hôte signe /messages/{id}/send : il n'a pas Mail.Send.
+  await graphCall(p, "/v1.0/me/drive", graphJwt("Mail.ReadWrite", 3600, "SANS"));
+  p.setResponse(outlook().route);
+  assert.equal((await p.run("mailready")).result.can_send, false);
+  const r = (await p.run("mailgesture", SEND)).result;
+  assert.equal(r.reason, "forbidden");
+  assert.ok(!p.fetchCalls.some((c: any) => /createReply|\/send$/.test(c.url)));
+});
+
+test("mailgesture draft : plusieurs paragraphes, « & » et chevrons, relus dans l'aperçu du brouillon", async () => {
+  const p = await mailPage();
+  const o = outlook();
+  p.setResponse(o.route);
+  const r = (await p.run("mailgesture", { action: "draft", id: MAIL_ID, conversationId: MAIL_CONV, text: "Bonjour Ana,\n\nJe valide le lot 2 & le <lot 3>.\n\nDamien" })).result;
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.match(o.state.draftBody, /<p>Bonjour Ana,<\/p><p>Je valide le lot 2 &amp; le &lt;lot 3&gt;\.<\/p>/);
+});
+
+test("mailgesture archive : un 403 sur le déplacement parle d'archiver, pas de lire la boîte", async () => {
+  const p = await mailPage();
+  p.setResponse(outlook({ denyMove: true }).route);
+  const r = (await p.run("mailgesture", { action: "archive", id: MAIL_ID, conversationId: MAIL_CONV })).result;
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "forbidden");
+  assert.match(r.error, /mail non archivé/);
+  assert.match(r.error, /ErrorAccessDenied/);
+  assert.ok(!/lire/.test(r.error), r.error);
 });
 
 test("mailgesture draft : un brouillon qui ne relit pas le texte n'est pas déclaré prêt", async () => {
@@ -2794,9 +2962,143 @@ test("mailgesture send : sans Mail.Send, refusé avant de créer le moindre brou
   await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.ReadWrite", 3600, "GRAPH"));
   const o = outlook();
   p.setResponse(o.route);
-  const r = (await p.run("mailgesture", { action: "send", id: MAIL_ID, conversationId: MAIL_CONV, text: "Merci Ana" })).result;
+  const r = (await p.run("mailgesture", { ...SEND, text: "Merci Ana" })).result;
   assert.equal(r.ok, false);
   assert.equal(r.reason, "forbidden");
   assert.match(r.error, /Mail\.Send/);
   assert.ok(!p.fetchCalls.some((c: any) => /createReply|\/send$/.test(c.url)));
+});
+
+
+// --- Mails : fil paginé, Reply-To, jeton refusé par Graph, sondage passif -------------------
+const threadPage = (ids: string[], next = "", over: any = {}) =>
+  fakeResponse(JSON.stringify({ value: ids.map((id, i) => graphMail({ id, receivedDateTime: `2026-11-30T08:${String(10 + i)}:00Z`, ...over })), ...(next ? { "@odata.nextLink": next } : {}) }));
+const ME_RES = () => fakeResponse(JSON.stringify({ displayName: "Damien", mail: "damien@ex.fr" }));
+const isMe = (url: string) => /\/v1\.0\/me\?/.test(url);
+
+test("mailthread : les pages suivantes sont lues (Prefer renvoyé), le fil entier et `me` sortent", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  const NEXT = "https://graph.microsoft.com/v1.0/me/messages?$skip=50";
+  p.setResponse((url: string) =>
+    isMe(url) ? ME_RES()
+      : url === NEXT ? threadPage(["m3"], "", { receivedDateTime: "2026-11-30T09:00:00Z", singleValueExtendedProperties: [{ id: "Integer 0x0036", value: "2" }] })
+        : threadPage(["m1", "m2"], NEXT));
+  const before = p.fetchCalls.length;
+  const r = (await p.run("mailthread", { conversationId: MAIL_CONV })).result;
+  assert.equal(r.ok, true);
+  assert.equal(r.truncated, false);
+  assert.equal(JSON.stringify(r.messages.map((m: any) => m.id)), JSON.stringify(["m1", "m2", "m3"]));
+  assert.equal(r.messages[2].sensitivity, "private");
+  assert.equal(JSON.stringify(r.me), JSON.stringify({ name: "Damien", address: "damien@ex.fr" }));
+  const pages = p.fetchCalls.slice(before).filter((c: any) => !isMe(c.url));
+  assert.equal(pages.length, 2);
+  assert.equal(pages[1].url, NEXT);
+  for (const c of pages) {
+    assert.equal(c.init.headers.Prefer, 'outlook.body-content-type="text"');
+    assert.match(c.init.headers.Authorization, /GRAPH/);
+  }
+});
+
+test("mailthread : au plus 4 pages, puis `truncated` ; un lien hors Graph n'est pas suivi", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  let n = 0;
+  p.setResponse((url: string) => (isMe(url) ? ME_RES() : threadPage([`p${++n}`], `https://graph.microsoft.com/v1.0/me/messages?$skip=${n * 50}`)));
+  let before = p.fetchCalls.length;
+  const capped = (await p.run("mailthread", { conversationId: MAIL_CONV })).result;
+  assert.equal(capped.ok, true);
+  assert.equal(capped.truncated, true);
+  assert.equal(capped.messages.length, 4);
+  assert.equal(p.fetchCalls.slice(before).filter((c: any) => !isMe(c.url)).length, 4);
+
+  p.setResponse((url: string) => (isMe(url) ? ME_RES() : threadPage(["m1"], "https://evil.example.com/v1.0/me/messages?$skip=50")));
+  before = p.fetchCalls.length;
+  const foreign = (await p.run("mailthread", { conversationId: MAIL_CONV })).result;
+  assert.equal(foreign.truncated, true);
+  assert.equal(p.fetchCalls.slice(before).filter((c: any) => !isMe(c.url)).length, 1);
+  assert.ok(!p.fetchCalls.some((c: any) => c.url.includes("evil.example.com")));
+});
+
+test("mailthread : une page suivante en échec fait échouer tout le fil, jamais un fil partiel", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  const NEXT = "https://graph.microsoft.com/v1.0/me/messages?$skip=50";
+  p.setResponse((url: string) => (url === NEXT ? fakeResponse('{"error":{"code":"ServiceUnavailable"}}', { status: 503 }) : threadPage(["m1"], NEXT)));
+  const r = (await p.run("mailthread", { conversationId: MAIL_CONV })).result;
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "error");
+  assert.equal(r.messages, undefined);
+});
+
+test("mailthread : la sensibilité vient de 0x0036, jamais de $select", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  p.setResponse((url: string) =>
+    isMe(url) ? ME_RES()
+      : fakeResponse(JSON.stringify({ value: [
+          graphMail({ id: "m1", receivedDateTime: "2026-11-30T08:00:00Z", singleValueExtendedProperties: [{ id: "Integer 0x36", value: "3" }] }),
+          graphMail({ id: "m2", receivedDateTime: "2026-11-30T09:00:00Z", singleValueExtendedProperties: [{ id: "Integer 0x0036", value: "2" }] }),
+          graphMail({ id: "m3", receivedDateTime: "2026-11-30T10:00:00Z" }),
+        ] })));
+  const before = p.fetchCalls.length;
+  const r = (await p.run("mailthread", { conversationId: MAIL_CONV })).result;
+  const url = decodeURIComponent(p.fetchCalls[before].url);
+  const select = /\$select=([^&]*)/.exec(url)![1].split(",");
+  assert.ok(!select.includes("sensitivity"), url);
+  assert.match(url, /\$expand=singleValueExtendedProperties\(\$filter=id eq 'Integer 0x0036'\)/);
+  assert.equal(JSON.stringify(r.messages.map((m: any) => m.sensitivity)), JSON.stringify(["confidential", "private", "normal"]));
+});
+
+test("maillist : Reply-To demandé à Graph et rendu borné dans `reply_to`", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  const many = Array.from({ length: 40 }, (_, i) => ({ emailAddress: { name: `Liste ${i}`, address: `l${i}@vendeur.com` } }));
+  p.setResponse((url: string) => (isMe(url) ? ME_RES() : fakeResponse(JSON.stringify({ value: [graphMail({ replyTo: many }), graphMail({ id: "m2" })] }))));
+  const before = p.fetchCalls.length;
+  const r = (await p.run("maillist")).result;
+  assert.ok(/\$select=([^&]*)/.exec(decodeURIComponent(p.fetchCalls[before].url))![1].split(",").includes("replyTo"));
+  assert.equal(r.messages[0].reply_to.length, 30);
+  assert.equal(JSON.stringify(r.messages[0].reply_to[0]), JSON.stringify({ name: "Liste 0", address: "l0@vendeur.com" }));
+  assert.equal(JSON.stringify(r.messages[1].reply_to), "[]");
+});
+
+test("mails : un 401 de Graph écarte le jeton (mailready faux, plus d'appel), un nouveau jeton sert aussitôt", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "VIEUX"));
+  assert.equal((await p.run("mailready")).result.ready, true);
+  p.setResponse(() => fakeResponse('{"error":{"code":"InvalidAuthenticationToken"}}', { status: 401 }));
+  const refused = (await p.run("maillist")).result;
+  assert.equal(refused.reason, "expired");
+  assert.equal((await p.run("mailready")).result.ready, false);
+  const before = p.fetchCalls.length;
+  assert.equal((await p.run("maillist")).result.reason, "no_graph_token");
+  assert.equal((await p.run("mailthread", { conversationId: MAIL_CONV })).result.reason, "no_graph_token");
+  assert.equal(p.fetchCalls.length, before);
+  // Teams pose un autre jeton Graph, sur un autre chemin : la boîte est relue avec lui.
+  await graphCall(p, "/v1.0/me/drive", graphJwt("Mail.Read", 3600, "NEUF"));
+  p.setResponse((url: string) => (isMe(url) ? ME_RES() : fakeResponse(JSON.stringify({ value: [graphMail()] }))));
+  assert.equal((await p.run("mailready")).result.ready, true);
+  const at = p.fetchCalls.length;
+  const r = (await p.run("maillist")).result;
+  assert.equal(r.ok, true);
+  assert.match(p.fetchCalls[at].init.headers.Authorization, /NEUF/);
+  assert.ok(!/VIEUX|NEUF|Bearer|SIG-/.test(JSON.stringify(r)));
+});
+
+test("mailready : un sondage passif, qui ne repousse pas le rechargement au repos", async () => {
+  const page = await idlePage();
+  await page.p.run("chatsvc", { path: "/v1/users/ME/conversations" }); // un appel a voulu le jeton
+  page.advance(16000);
+  // Le sondage de la section Mails tombe juste avant le contrôle : il ne compte pas comme activité.
+  assert.equal((await page.p.run("mailready")).result.ok, true);
+  page.tick();
+  assert.equal(page.reloads(), 1);
+  // Une vraie lecture, elle, compte.
+  const busy = await idlePage();
+  await busy.p.run("chatsvc", { path: "/v1/users/ME/conversations" });
+  busy.advance(16000);
+  await busy.p.run("maillist");
+  busy.tick();
+  assert.equal(busy.reloads(), 0);
 });
