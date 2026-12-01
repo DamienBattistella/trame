@@ -31,6 +31,26 @@ export function limitsText(l: AttachmentLimits): string {
 /** Limites en quelques mots, pendant un glisser-déposer. */
 export const limitsShort = (l: AttachmentLimits) => `${l.maxFiles} fichiers au plus, ${humanSize(l.maxFileBytes)} chacun`;
 
+/** Le type MIME d'une image affichable, d'après son type annoncé ou son extension. */
+export const imageMime = (name: string, type = "") => (type.startsWith("image/") ? type : MIME[extOf(name.trim())] ?? "image/png");
+
+/** Enregistre un fichier reçu (contenu en base64) : le navigateur intégré le dépose dans les
+ *  Téléchargements, comme un fichier ouvert depuis Teams. */
+export function downloadBase64(name: string, type: string, data: string, doc: Document = document): void {
+  const bin = atob(data);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const url = URL.createObjectURL(new Blob([bytes], { type: type || "application/octet-stream" }));
+  const a = doc.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.rel = "noopener";
+  doc.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
 /** Valeur de l'attribut accept du sélecteur de fichiers. */
 export const acceptOf = (l: AttachmentLimits) => l.extensions.map((e) => `.${e}`).join(",");
 

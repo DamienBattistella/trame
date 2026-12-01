@@ -371,6 +371,8 @@ class MailGestureBody(BaseModel):
     subject: Optional[str] = Field(default=None, max_length=300)
     # Envoi : les adresses (en minuscules) que l'utilisateur a confirmées dans la boîte de dialogue.
     expect: Optional[list[Annotated[str, Field(max_length=200)]]] = Field(default=None, max_length=60)
+    # Brouillon ou envoi : les fichiers à joindre (mêmes limites que dans Teams).
+    attachments: list[attachmod.AttachmentIn] = Field(default_factory=list, max_length=attachmod.MAX_FILES)
 
 
 class TranscriptBody(BaseModel):
@@ -764,8 +766,20 @@ def create_app(
     @app.post("/api/mail/gesture")
     def mail_gesture(body: MailGestureBody):
         """Lu / non lu, archive, brouillon de réponse ou envoi dans Outlook, vérifié puis prouvé."""
+        if body.attachments and body.action not in ("draft", "send"):
+            raise ActionError(422, "Pièces jointes seulement pour un brouillon ou un envoi.")
+        try:
+            files = attachmod.parse(body.attachments)
+        except attachmod.AttachmentError as e:
+            raise ActionError(422, f"Rien n'a été fait : {e}") from None
         return watcher.mail_gesture(body.action, body.message_id, body.conversation_id, body.text or "",
-                                    body.reply_all, body.read, body.subject or "", expect=body.expect)
+                                    body.reply_all, body.read, body.subject or "", expect=body.expect,
+                                    files=files or None)
+
+    @app.get("/api/mail/attachment")
+    def mail_attachment(message_id: str, conversation_id: str, attachment_id: str):
+        """Le contenu d'une pièce jointe d'un mail (base64, 10 Mo au plus), pour l'ouvrir ou l'enregistrer."""
+        return {"ok": True, **watcher.mail_attachment(message_id, conversation_id, attachment_id)}
 
     @app.get("/api/meetings/known")
     def meetings_known():

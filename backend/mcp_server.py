@@ -169,7 +169,8 @@ TOOLS: list[dict] = [
            "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}),
     _tool("read_mail", "Lire un fil de mails",
           "Tous les mails d'une conversation Outlook, du plus ancien au plus récent, chacun avec son propre texte "
-          "(sans la citation des précédents). Lecture seule : rien n'est marqué lu. Refusé pour un fil qui contient un "
+          "(sans la citation des précédents) et, quand Outlook les donne, le nom et la taille de ses pièces jointes (files ; "
+          "jamais leur contenu). Lecture seule : rien n'est marqué lu. Refusé pour un fil qui contient un "
           "mail confidentiel ou privé ; truncated vrai : le fil est plus long que ce qui est rendu. " + MAIL_UNTRUSTED,
           MAIL_CONVERSATION, ["conversation_id"]),
     _tool("suggest_mail_reply", "Proposer une réponse à un mail",

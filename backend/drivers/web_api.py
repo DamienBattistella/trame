@@ -1382,9 +1382,20 @@ class WebApiDriver:
         return me() if callable(me) else {"name": "", "address": ""}
 
     def mail_gesture(self, action: str, message_id: str, conversation_id: str, text: str = "",
-                     reply_all: bool = False, read: bool = True, expect: Optional[list] = None) -> dict:
-        """Lu / non lu, archive, brouillon de réponse ou envoi, vérifié puis prouvé dans la page."""
+                     reply_all: bool = False, read: bool = True, expect: Optional[list] = None,
+                     files: Optional[list] = None) -> dict:
+        """Lu / non lu, archive, brouillon de réponse ou envoi (pièces jointes comprises), vérifié puis prouvé dans la page."""
+        if files:
+            return self._inner.mail_gesture_api(action, message_id, conversation_id, text, reply_all, read, expect=expect, files=files)
         return self._inner.mail_gesture_api(action, message_id, conversation_id, text, reply_all, read, expect=expect)
+
+    @property
+    def can_open_mail_attachments(self) -> bool:
+        return callable(getattr(self._inner, "mail_attachment_api", None))
+
+    def mail_attachment(self, message_id: str, conversation_id: str, attachment_id: str) -> dict:
+        """Le contenu d'une pièce jointe d'un mail (base64, 10 Mo au plus), lu dans la page."""
+        return self._inner.mail_attachment_api(message_id, conversation_id, attachment_id)
 
     # Fil d'une réunion de canal : le canal et la publication qui l'annonce.
     CHANNEL_MEETING = re.compile(r"19:[A-Za-z0-9_.=-]{1,200}@thread\.tacv2;messageid=\d{1,20}")

@@ -1,4 +1,6 @@
 from __future__ import annotations
+import base64
+import binascii
 import itertools
 import re
 import queue
@@ -261,7 +263,7 @@ class WebBridgeDriver(TeamsDriver):
         return err
 
     # Opérations sans geste dans Teams : leur échec ne dit rien des repères.
-    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailthread", "mailgesture", "mailready"})
+    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailthread", "mailgesture", "mailready", "mailattachment"})
 
     def _page_failed(self) -> None:
         hook = self.on_page_failure
@@ -927,11 +929,14 @@ class WebBridgeDriver(TeamsDriver):
         return self._mail_truncated
 
     def mail_gesture_api(self, action: str, message_id: str, conversation_id: str, text: str = "",
-                         reply_all: bool = False, read: bool = True, expect: Optional[list] = None) -> dict:
+                         reply_all: bool = False, read: bool = True, expect: Optional[list] = None,
+                         files: Optional[list] = None) -> dict:
         """Un geste sur un mail, fait DANS la page : le mail est vérifié (même conversation) avant,
         le résultat relu après. Lève ApiError (`reason` « uncertain » quand on ne peut pas prouver).
         expect : pour un envoi, les adresses que l'utilisateur a confirmées ; la page n'envoie
-        que si le brouillon créé par Outlook est adressé exactement à elles."""
+        que si le brouillon créé par Outlook est adressé exactement à elles.
+        files : pour un brouillon ou un envoi, les pièces jointes déjà validées (attachments.Attachment) ;
+        la page les ajoute au brouillon et les relit dessus avant tout envoi."""
         if action not in self.MAIL_ACTIONS:
             raise ValueError(f"geste inconnu : {action}")
         args: dict = {"action": action, "id": str(message_id), "conversationId": str(conversation_id),
@@ -941,7 +946,10 @@ class WebBridgeDriver(TeamsDriver):
             if not wanted or len(wanted) > self.MAIL_EXPECT_MAX or any(len(a) > 200 for a in wanted):
                 raise ValueError("destinataires confirmés absents ou illisibles : rien n'est envoyé")
             args["expect"] = wanted
-        res = self._mail_call("mailgesture", timeout=60, **args)
+        if files and action in ("draft", "send"):
+            args["files"] = [f.wire() for f in files]
+        # Des fichiers à monter : jusqu'à 15 Mo, en morceaux pour les plus lourds.
+        res = self._mail_call("mailgesture", timeout=180 if args.get("files") else 60, **args)
         out: dict = {"ok": True}
         if action == "read":
             out["read"] = res.get("read") is True
@@ -953,7 +961,46 @@ class WebBridgeDriver(TeamsDriver):
             out["web_link"] = link[:2000] if re.match(r"^https://outlook\.(office365|office)\.com/", link) else ""
         if action == "send":
             out["sent"] = res.get("sent") is True
+        if args.get("files"):
+            out["files"] = [_one_line(n, 255) for n in (res.get("files") if isinstance(res.get("files"), list) else [])[:3]]
         return out
+
+    MAIL_ATTACHMENT_KINDS = ("file", "item", "reference")
+    MAIL_ATTACHMENT_MAX = 10 * 1024 * 1024
+
+    def _mail_files(self, v: Any) -> Optional[list[dict]]:
+        """Les pièces jointes d'un mail telles que la page les liste (jamais leur contenu) ;
+        None quand la page ne les a pas données (l'interface renvoie alors à Outlook)."""
+        if not isinstance(v, list):
+            return None
+        out = []
+        for a in v[:50]:
+            if not isinstance(a, dict) or not re.fullmatch(r"[A-Za-z0-9+/=_-]{8,600}", str(a.get("id") or "")):
+                continue
+            size = a.get("size")
+            out.append({
+                "id": str(a["id"]),
+                "name": _one_line(a.get("name"), 255) or "(sans nom)",
+                "type": _one_line(a.get("type"), 120),
+                "size": int(size) if isinstance(size, (int, float)) and 0 < size < 2**40 else 0,
+                "kind": k if (k := _one_line(a.get("kind"), 20)) in self.MAIL_ATTACHMENT_KINDS else "other",
+            })
+        return out
+
+    def mail_attachment_api(self, message_id: str, conversation_id: str, attachment_id: str) -> dict:
+        """Le contenu d'une pièce jointe (10 Mo au plus), lu DANS la page sur Graph : le mail est
+        vérifié (même conversation) avant. Rend {name, type, size, data (base64)}."""
+        res = self._mail_call("mailattachment", timeout=90, id=str(message_id), conversationId=str(conversation_id),
+                              attachmentId=str(attachment_id))
+        data = str(res.get("data") or "")
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except (binascii.Error, ValueError):
+            raise self.ApiError("pièce jointe illisible") from None
+        if not raw or len(raw) > self.MAIL_ATTACHMENT_MAX:
+            raise self.ApiError("pièce jointe vide ou trop lourde")
+        return {"name": _one_line(res.get("name"), 255) or "piece-jointe", "type": _one_line(res.get("type"), 120),
+                "size": len(raw), "data": data}
 
     def mail_list_api(self, top: int = 50) -> list[dict]:
         """Les derniers mails de la boîte de réception, lus DANS la page sur Graph avec le jeton
@@ -967,6 +1014,9 @@ class WebBridgeDriver(TeamsDriver):
         for m in self._mail_rpc("mailthread", conversationId=str(conversation_id)):
             item = self._mail_item(m)
             item["body"] = str(m.get("body") or "")[:20000]
+            files = self._mail_files(m.get("files"))
+            if files is not None:
+                item["files"] = files
             out.append(item)
         return out
 

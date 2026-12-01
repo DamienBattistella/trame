@@ -56,6 +56,7 @@ import {
   NOTIFICATION_SOUNDS,
   type NotificationSound,
   type CalendarView,
+  type MailAttachment,
   type MailFocus,
   type MailMessage,
   type MailPerson,
@@ -1081,6 +1082,12 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
   return out.filter((e) => e.date >= start && e.date <= end);
 }
 const mailPerson = (p: any): MailPerson => ({ name: String(p?.name || ""), address: String(p?.address || "") });
+const MAIL_ATTACHMENT_KINDS = ["file", "item", "reference"] as const;
+const mapMailAttachment = (a: any): MailAttachment => ({
+  id: String(a?.id || ""), name: String(a?.name || "(sans nom)"), type: String(a?.type || ""),
+  size: Number.isFinite(Number(a?.size)) ? Math.max(0, Number(a.size)) : 0,
+  kind: (MAIL_ATTACHMENT_KINDS as readonly string[]).includes(a?.kind) ? a.kind : "other",
+});
 const mapMail = (m: any): MailMessage => {
   const at = m.received ? new Date(String(m.received)) : null;
   return {
@@ -1090,6 +1097,7 @@ const mapMail = (m: any): MailMessage => {
     received: at && !Number.isNaN(at.getTime()) ? at : null, read: Boolean(m.read), preview: String(m.preview || ""),
     attachments: Boolean(m.attachments), importance: m.importance === "high" || m.importance === "low" ? m.importance : "normal",
     focused: m.focused !== false, sensitivity: String(m.sensitivity || "unknown"), draft: Boolean(m.draft), body: String(m.body || ""),
+    ...(Array.isArray(m.files) ? { files: m.files.map(mapMailAttachment).filter((a: MailAttachment) => a.id) } : {}),
   };
 };
 /** La boîte de démo : quelques mails plausibles, Prioritaire et Autres, sur les dernières heures. */
@@ -1114,7 +1122,45 @@ export type MailGesture = {
   subject?: string;
   /** Envoi : les adresses (en minuscules) que l'utilisateur a confirmées ; la page n'envoie à personne d'autre. */
   expect?: string[];
+  /** Brouillon ou envoi : les fichiers à joindre, relus sur le brouillon avant tout envoi. */
+  files?: PendingFile[];
 };
+/** Les pièces jointes de démo, sur le mail du devis. */
+const DEMO_MAIL_FILES: MailAttachment[] = [
+  { id: "demo-att-devis-pdf", name: "Devis-Hexaflux-v3.pdf", type: "application/pdf", size: 248_310, kind: "file" },
+  { id: "demo-att-planning", name: "planning-lot2.png", type: "image/png", size: 91_204, kind: "file" },
+  { id: "demo-att-mail-fwd", name: "RE: périmètre lot 2", type: "", size: 18_002, kind: "item" },
+];
+/** Le contenu d'une pièce jointe de démo : une image dessinée, ou un petit texte. */
+function demoMailAttachment(attachmentId: string): { name: string; type: string; size: number; data: string } | null {
+  const meta = DEMO_MAIL_FILES.find((f) => f.id === attachmentId && f.kind === "file");
+  if (!meta) return null;
+  if (meta.type === "image/png" && typeof document !== "undefined") {
+    const c = document.createElement("canvas");
+    c.width = 960;
+    c.height = 540;
+    const g = c.getContext("2d");
+    if (g) {
+      g.fillStyle = "#1f2937";
+      g.fillRect(0, 0, c.width, c.height);
+      g.fillStyle = "#93c5fd";
+      ["Cadrage", "Développement", "Recette", "Mise en production"].forEach((label, i) => {
+        g.fillRect(80 + i * 190, 140 + i * 80, 260, 50);
+        g.fillStyle = "#e5e7eb";
+        g.font = "22px sans-serif";
+        g.fillText(label, 90 + i * 190, 172 + i * 80);
+        g.fillStyle = "#93c5fd";
+      });
+      g.fillStyle = "#f9fafb";
+      g.font = "bold 34px sans-serif";
+      g.fillText("Planning lot 2 (démo)", 80, 80);
+    }
+    const data = c.toDataURL("image/png").replace(/^data:[^,]*,/, "");
+    return { name: meta.name, type: meta.type, size: Math.floor((data.length * 3) / 4), data };
+  }
+  const text = "%PDF-1.4\n% Devis de démonstration Trame\n";
+  return { name: meta.name, type: meta.type, size: text.length, data: btoa(text) };
+}
 function demoMail(): MailMessage[] {
   const now = Date.now();
   return DEMO_MAIL.map((d, i) => ({
@@ -1126,7 +1172,7 @@ function demoMail(): MailMessage[] {
 function demoMailThread(conversationId: string): MailMessage[] {
   return demoMail()
     .filter((m) => m.conversationId === conversationId)
-    .map((m) => ({ ...m, body: DEMO_MAIL.find((d) => d.conv === conversationId)?.body ?? "" }));
+    .map((m) => ({ ...m, body: DEMO_MAIL.find((d) => d.conv === conversationId)?.body ?? "", ...(m.attachments ? { files: DEMO_MAIL_FILES } : {}) }));
 }
 const mapMeeting = (m: any): Meeting => ({
   meetingId: m.meeting_id || `${m.thread_id}#${m.mid}`, threadId: m.thread_id, mid: String(m.mid), title: m.title || m.chat || "Réunion",
@@ -2172,20 +2218,22 @@ export function useTrame() {
     return res.ok ? { ok: true, text: res.text, messageId: String(res.message_id || "") } : res;
   };
   /** Un geste sur un mail dans Outlook (lu / non lu, archive, brouillon de réponse, envoi), vérifié puis prouvé. */
-  const mailGesture = async (g: MailGesture): Promise<Result<{ webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean }>> => {
+  const mailGesture = async (g: MailGesture): Promise<Result<{ webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[] }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       await wait(700);
       if (g.action === "draft" || g.action === "send") return { ok: false, error: "Démo : le brouillon et l'envoi se font quand Trame est relié à Teams." };
       return { ok: true };
     }
-    const res = await request<{ web_link?: string; to?: any[]; cc?: any[]; sent?: boolean }>("POST", "/api/mail/gesture", {
+    const res = await request<{ web_link?: string; to?: any[]; cc?: any[]; sent?: boolean; files?: string[] }>("POST", "/api/mail/gesture", {
       action: g.action, message_id: g.messageId, conversation_id: g.conversationId, text: g.text ?? null,
       reply_all: Boolean(g.replyAll), read: g.read ?? true, subject: g.subject ?? null,
       ...(g.expect ? { expect: g.expect } : {}),
+      ...(g.files?.length ? { attachments: g.files.map((f) => ({ name: f.name, type: f.type || null, data: f.data })) } : {}),
     });
     return res.ok
-      ? { ok: true, webLink: res.web_link || undefined, to: (res.to || []).map(mailPerson), cc: (res.cc || []).map(mailPerson), sent: res.sent }
+      ? { ok: true, webLink: res.web_link || undefined, to: (res.to || []).map(mailPerson), cc: (res.cc || []).map(mailPerson), sent: res.sent,
+          files: Array.isArray(res.files) ? res.files.map(String) : [] }
       : lostAnswer(g.action, res);
   };
   /**
@@ -2199,6 +2247,21 @@ export function useTrame() {
     }
     const res = await request<{ messages: any[]; truncated?: boolean }>("GET", `/api/mail/thread?id=${encodeURIComponent(conversationId)}`);
     return res.ok ? { ok: true, messages: res.messages.map(mapMail), truncated: res.truncated === true } : res;
+  };
+  /** Le contenu d'une pièce jointe d'un mail (base64, 10 Mo au plus), pour l'afficher ou l'enregistrer. */
+  const mailAttachment = async (
+    messageId: string,
+    conversationId: string,
+    attachmentId: string
+  ): Promise<Result<{ name: string; type: string; size: number; data: string }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      const file = demoMailAttachment(attachmentId);
+      return file ? demo(400, file) : { ok: false, error: "Démo : cette pièce jointe s'ouvre dans Outlook." };
+    }
+    const q = new URLSearchParams({ message_id: messageId, conversation_id: conversationId, attachment_id: attachmentId });
+    const res = await request<{ name: string; type: string; size: number; data: string }>("GET", `/api/mail/attachment?${q}`);
+    return res.ok ? { ok: true, name: String(res.name || "piece-jointe"), type: String(res.type || ""), size: Number(res.size) || 0, data: String(res.data || "") } : res;
   };
   /** La liste de la dernière lecture, gardée sur le poste (survit aux mises à jour) : Teams n'est pas relu. */
   const knownMeetings = async (): Promise<Result<{ meetings: Meeting[]; directory: string; readAt: Date | null }>> => {
@@ -3015,6 +3078,7 @@ export function useTrame() {
     mailThread,
     mailPropose,
     mailGesture,
+    mailAttachment,
     emojiTone,
     setEmojiTone,
     setNotificationSound,

@@ -4263,7 +4263,7 @@
     if (r && r.status === 401) apiCapture.reject(req.url);
     return r;
   };
-  const mailGet = (url, headers = null) => mailCall({ url, method: "GET", headers });
+  const mailGet = (url, headers = null, limit = undefined) => mailCall({ url, method: "GET", headers, ...(limit ? { limit } : {}) });
   // Qui je suis côté Outlook (nom, adresse), gardé le temps de la page : sert à reconnaître mes
   // propres mails et les destinataires extérieurs. Meilleur effort : absent, rien n'est bloqué.
   let mailMe = null;
@@ -4294,6 +4294,139 @@
     return m ? body.slice(0, m.index + m[0].length) + ours + body.slice(m.index + m[0].length) : ours + body;
   };
   const mailFlat = (t) => String(t || "").replace(/\s+/g, " ").trim().toLowerCase();
+
+  // --- Pièces jointes d'un mail ---
+  // Lues : la liste (nom, type, taille ; jamais le contenu) des mails d'un fil qui en ont, et le
+  // contenu d'UNE pièce jointe quand l'utilisateur l'ouvre. Écrites : les fichiers que
+  // l'utilisateur a choisis, ajoutés au brouillon de réponse avant qu'il soit relu (et envoyé).
+  // Les images insérées dans le texte (isInline) ne sont pas listées : Outlook ne les montre pas
+  // en pièce jointe, et `hasAttachments` les ignore.
+  const MAIL_ATTACHMENT_ID = /^[A-Za-z0-9+/=_-]{8,600}$/;
+  const MAIL_ATTACHMENT_MAX = 10 * 1024 * 1024;
+  const MAIL_FILES_MAX = 3;
+  // Graph : un POST simple pour un fichier de moins de 3 Mo ; au-delà, une session d'envoi.
+  const MAIL_SMALL_FILE = 3 * 1024 * 1024;
+  // Morceaux d'une session d'envoi : un multiple de 320 Kio, sous les 4 Mo par requête.
+  const MAIL_CHUNK = 320 * 1024 * 12;
+  // L'adresse d'une session d'envoi porte son propre jeton : elle n'est appelée qu'en https vers
+  // Outlook, sans cookie ni en-tête d'auth, et ne sort jamais de la page.
+  const MAIL_UPLOAD_URL = /^https:\/\/(outlook\.office\.com|outlook\.office365\.com|outlook\.cloud\.microsoft|graph\.microsoft\.com)\//i;
+  const MAIL_ATTACHMENT_KIND = {
+    "#microsoft.graph.fileAttachment": "file",
+    "#microsoft.graph.itemAttachment": "item",
+    "#microsoft.graph.referenceAttachment": "reference",
+  };
+  const attachmentKind = (a) => MAIL_ATTACHMENT_KIND[String((a && a["@odata.type"]) || "")] || "other";
+  const mailAttachmentItem = (a) => {
+    const size = Number(a.size);
+    return {
+      id: String(a.id),
+      name: oneLine(a.name, 255) || "(sans nom)",
+      type: oneLine(a.contentType, 120),
+      size: Number.isFinite(size) && size > 0 ? Math.floor(size) : 0,
+      kind: attachmentKind(a),
+    };
+  };
+  const attachmentsUrl = (messageId) => `${GRAPH_ME}/messages/${encodeURIComponent(messageId)}/attachments`;
+  // La liste des pièces jointes d'un mail ; null si Graph ne l'a pas donnée (le fil reste lisible).
+  const mailAttachmentList = async (messageId) => {
+    if (!MAIL_ID.test(String(messageId || ""))) return null;
+    const r = await mailGet(`${attachmentsUrl(messageId)}?$select=id,name,contentType,size,isInline&$top=50`);
+    if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return null;
+    return r.json.value
+      .filter((a) => a && typeof a === "object" && a.isInline !== true && MAIL_ATTACHMENT_ID.test(String(a.id || "")))
+      .slice(0, 50)
+      .map(mailAttachmentItem);
+  };
+  const B64 = /^[A-Za-z0-9+/]*={0,2}$/;
+  const b64Size = (b64) => Math.floor((b64.length * 3) / 4) - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
+  // Le contenu d'une pièce jointe, à la demande de l'utilisateur : le mail est vérifié (même
+  // conversation), la taille lue avant le contenu (rien de plus de 10 Mo n'est téléchargé).
+  // Un mail joint ou un lien OneDrive ne se télécharge pas ici : il s'ouvre dans Outlook.
+  const mailAttachment = async ({ id = "", conversationId = "", attachmentId = "" } = {}) => {
+    const mid = String(id || "");
+    const conv = String(conversationId || "");
+    const aid = String(attachmentId || "");
+    if (!MAIL_ID.test(mid) || !MAIL_CONVERSATION.test(conv) || !MAIL_ATTACHMENT_ID.test(aid)) return { ok: false, reason: "error", error: "pièce jointe illisible" };
+    const target = `${GRAPH_ME}/messages/${encodeURIComponent(mid)}`;
+    if (!apiCapture.signable(target)) return NO_GRAPH;
+    const seen = await mailGet(`${target}?$select=id,conversationId`);
+    if (!seen || !seen.ok || !seen.json) return mailFailure(seen, "mail introuvable");
+    if (String(seen.json.conversationId || "") !== conv) return { ok: false, reason: "error", error: "ce mail n'est plus dans cette conversation" };
+    const url = `${attachmentsUrl(mid)}/${encodeURIComponent(aid)}`;
+    const meta = await mailGet(`${url}?$select=id,name,contentType,size,isInline`);
+    if (!meta || !meta.ok || !meta.json) return mailFailure(meta, "pièce jointe introuvable");
+    const item = mailAttachmentItem({ ...meta.json, id: aid });
+    if (item.kind !== "file") return { ok: false, reason: "error", error: `« ${item.name} » est ${item.kind === "item" ? "un mail joint" : item.kind === "reference" ? "un lien vers un fichier partagé" : "d'un type inconnu"} : ouvre-le dans Outlook` };
+    if (item.size > MAIL_ATTACHMENT_MAX * 1.1) return { ok: false, reason: "error", error: `« ${item.name} » est trop lourd pour Trame : ouvre-le dans Outlook` };
+    const r = await mailGet(url, null, 16_000_000);
+    if (!r || !r.ok || !r.json) return mailFailure(r, `« ${item.name} » non lu`);
+    const data = String(r.json.contentBytes || "");
+    if (!data || !B64.test(data) || data.length % 4 !== 0) return { ok: false, reason: "error", error: `« ${item.name} » : contenu illisible` };
+    if (b64Size(data) > MAIL_ATTACHMENT_MAX) return { ok: false, reason: "error", error: `« ${item.name} » est trop lourd pour Trame : ouvre-le dans Outlook` };
+    return { ok: true, name: item.name, type: item.type, size: b64Size(data), data };
+  };
+  // Les fichiers à joindre, tels que le moteur les a validés (nom, type, base64) ; null si illisibles.
+  const mailFilesIn = (files) => {
+    if (files == null) return [];
+    if (!Array.isArray(files) || files.length > MAIL_FILES_MAX) return null;
+    const out = [];
+    for (const f of files) {
+      const name = oneLine(f && f.name, 255);
+      const data = String((f && f.data) || "");
+      if (!name || !data || !B64.test(data) || data.length % 4 !== 0 || b64Size(data) > MAIL_ATTACHMENT_MAX) return null;
+      out.push({ name, type: oneLine(f.type, 200) || "application/octet-stream", data });
+    }
+    return out;
+  };
+  const b64Bytes = (b64) => {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  };
+  // Un fichier ajouté au brouillon : POST simple sous 3 Mo, sinon session d'envoi par morceaux.
+  const mailAddFile = async (draft, f) => {
+    const size = b64Size(f.data);
+    const what = `« ${f.name} » non joint`;
+    if (size < MAIL_SMALL_FILE) {
+      const r = await mailSend(`${draft}/attachments`, "POST", { "@odata.type": "#microsoft.graph.fileAttachment", name: f.name, contentType: f.type, contentBytes: f.data });
+      return r && r.ok ? { ok: true } : mailFailure(r, what);
+    }
+    const s = await mailSend(`${draft}/attachments/createUploadSession`, "POST", { AttachmentItem: { attachmentType: "file", name: f.name, size, contentType: f.type } });
+    const up = String((s && s.json && s.json.uploadUrl) || "");
+    if (!s || !s.ok) return mailFailure(s, what);
+    if (!MAIL_UPLOAD_URL.test(up)) return { ok: false, reason: "error", error: `${what} : adresse d'envoi inattendue` };
+    const bytes = b64Bytes(f.data);
+    for (let start = 0; start < bytes.length; start += MAIL_CHUNK) {
+      const end = Math.min(bytes.length, start + MAIL_CHUNK);
+      let res;
+      try {
+        res = await fetch(up, {
+          method: "PUT",
+          credentials: "omit",
+          headers: { "Content-Type": "application/octet-stream", "Content-Range": `bytes ${start}-${end - 1}/${bytes.length}` },
+          body: bytes.subarray(start, end),
+        });
+      } catch (e) {
+        return { ok: false, reason: "error", error: `${what} : échec réseau (${oneLine((e && e.message) || e, 120)})` };
+      }
+      if (!res.ok) return { ok: false, reason: "error", error: `${what} : HTTP ${res.status}` };
+    }
+    return { ok: true };
+  };
+  // Les fichiers voulus sont-ils tous sur le brouillon ? Comparés par nom (casse ignorée), un par un.
+  const mailFilesOn = async (draft, files) => {
+    const r = await mailGet(`${draft}/attachments?$select=name,size,isInline&$top=50`);
+    if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return false;
+    const names = r.json.value.map((a) => String((a && a.name) || "").trim().toLowerCase());
+    return files.every((f) => {
+      const i = names.indexOf(f.name.trim().toLowerCase());
+      if (i < 0) return false;
+      names.splice(i, 1);
+      return true;
+    });
+  };
   // Un geste sur un mail : vérifier la cible (le mail existe, même conversation), agir une fois,
   // puis prouver le résultat en relisant. Jamais rejoué : en cas de doute, « uncertain ».
   //   read     : marquer lu (read=true) ou non lu ;
@@ -4302,12 +4435,16 @@
   //   send     : la même, puis l'envoyer ; prouvé dans Éléments envoyés. `expect` : les adresses
   //              (en minuscules) que l'utilisateur a confirmées ; si le brouillon de Graph en
   //              vise d'autres (Reply-To, alias), rien ne part.
-  const mailGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null } = {}) => {
+  //   files      : pour draft et send, les fichiers à joindre ({name, type, data en base64}) ; ils
+  //                sont ajoutés au brouillon puis relus sur lui avant tout envoi.
+  const mailGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     if (!MAIL_ID.test(mid) || !MAIL_CONVERSATION.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
     if (!["read", "archive", "draft", "send"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
     if ((action === "draft" || action === "send") && !String(text || "").trim()) return { ok: false, reason: "error", error: "réponse vide" };
+    const attach = action === "draft" || action === "send" ? mailFilesIn(files) : [];
+    if (!attach) return { ok: false, reason: "error", error: "pièces jointes illisibles : rien n'a été fait" };
     const confirmed = Array.isArray(expect) ? expect.map((a) => String(a || "").trim().toLowerCase()) : [];
     if (action === "send" && (!confirmed.length || confirmed.length > 60 || confirmed.some((a) => !a || a.length > 200)))
       return { ok: false, reason: "error", error: "destinataires confirmés absents ou illisibles : rien n'a été envoyé" };
@@ -4340,6 +4477,17 @@
     const bodyHtml = (created.json.body && created.json.body.content) || "";
     const patched = await mailSend(draft, "PATCH", { body: { contentType: "HTML", content: withReply(bodyHtml, text) } });
     if (!patched || !patched.ok) return { ...mailFailure(patched, "texte non posé dans le brouillon"), draft_left: true };
+    // Les fichiers, un par un, puis relus sur le brouillon : un envoi ne part jamais sans eux.
+    const nothingSent = (r) => (action === "send" ? { ...r, error: `${r.error} : rien n'a été envoyé` } : r);
+    for (const f of attach) {
+      const added = await mailAddFile(draft, f);
+      if (!added.ok) return { ...nothingSent(added), draft_left: true };
+    }
+    if (attach.length && !(await mailFilesOn(draft, attach))) {
+      const lost = { ok: false, reason: action === "send" ? "error" : "uncertain", error: "les pièces jointes n'ont pas pu être relues sur le brouillon" };
+      return { ...nothingSent(lost), draft_left: true };
+    }
+    const joined = attach.map((f) => f.name);
     const check = await mailGet(`${draft}?$select=id,isDraft,bodyPreview,webLink,toRecipients,ccRecipients`);
     const head = mailFlat(text).slice(0, 40);
     if (!check || !check.ok || !check.json || check.json.isDraft !== true || !mailFlat(check.json.bodyPreview).startsWith(head.slice(0, Math.min(head.length, 30)))) {
@@ -4353,7 +4501,7 @@
     const recipients = { to: mailPeople(check.json.toRecipients), cc: mailPeople(check.json.ccRecipients) };
     const link = String(check.json.webLink || "");
     const webLink = /^https:\/\/outlook\.(office365|office)\.com\//.test(link) ? link.slice(0, 2000) : "";
-    if (action === "draft") return { ok: true, draft_id: draftId, web_link: webLink, ...recipients };
+    if (action === "draft") return { ok: true, draft_id: draftId, web_link: webLink, files: joined, ...recipients };
     // Les destinataires que Graph a mis sur le brouillon sont-ils ceux confirmés à l'écran ?
     const actual = new Set([...recipients.to, ...recipients.cc].map((w) => w.address.trim().toLowerCase()).filter(Boolean));
     const wanted = new Set(confirmed);
@@ -4390,7 +4538,7 @@
       await sleep(1500);
       const box = await mailGet(sentBox);
       const hit = box && box.ok && box.json && Array.isArray(box.json.value) ? box.json.value.find((m) => m && m.id && !before.has(String(m.id))) : null;
-      if (hit) return { ok: true, sent: true, ...recipients };
+      if (hit) return { ok: true, sent: true, files: joined, ...recipients };
     }
     if (doubtful) {
       // Une seule relecture : encore un brouillon, il n'est pas parti ; sinon on ne sait pas.
@@ -4436,6 +4584,16 @@
       .filter((m) => m && typeof m === "object" && String(m.conversationId || "") === id)
       .map((m) => ({ ...mailItem(m), body: mailText(m.uniqueBody && m.uniqueBody.content) }))
       .sort((a, b) => (a.received < b.received ? -1 : a.received > b.received ? 1 : 0));
+    // Les pièces jointes des 20 mails les plus récents qui en ont, quatre lectures à la fois. Une
+    // liste que Graph refuse laisse le mail sans `files` (l'interface renvoie alors à Outlook).
+    const withFiles = messages.filter((m) => m.attachments && MAIL_ID.test(m.id)).slice(-20);
+    for (let i = 0; i < withFiles.length; i += 4)
+      await Promise.all(
+        withFiles.slice(i, i + 4).map(async (m) => {
+          const list = await mailAttachmentList(m.id);
+          if (list) m.files = list;
+        })
+      );
     return { ok: true, messages, me: await mailWhoAmI(), truncated: more };
   };
 
@@ -5361,6 +5519,7 @@
     mailthread: (args) => mailThread(args || {}),
     // Un geste sur un mail (lu, archive, brouillon de réponse, envoi), vérifié puis prouvé.
     mailgesture: (args) => mailGesture(args || {}),
+    mailattachment: (args) => mailAttachment(args || {}),
     // La boîte est-elle lisible maintenant (jeton Graph valide posé par Teams) ? Aucun appel
     // réseau : un booléen lu dans la page, pour attendre le jeton sans rien journaliser.
     mailready: () => ({ ok: true, ready: apiCapture.signable(MAIL_PROBE), can_send: mailCanSend() }),
@@ -5381,7 +5540,8 @@
     // credential n'a encore été observé pour l'hôte, l'appel part en cookies seuls (et pourra
     // échouer en 401 → repli DOM côté moteur).
     // cookies : false pour Graph, qui refuse un appel avec cookies (CORS « * ») ; le jeton signe seul.
-    webfetch: async ({ url, method = "GET", body = null, headers = null, json = true, sign = true, cookies = true }) => {
+    // limit : taille maximale du texte gardé (2 Mo par défaut ; plus pour une pièce jointe de mail).
+    webfetch: async ({ url, method = "GET", body = null, headers = null, json = true, sign = true, cookies = true, limit = 2_000_000 }) => {
       let u;
       try {
         u = new URL(String(url || ""), location.origin);
@@ -5420,7 +5580,7 @@
       try {
         text = await res.text();
       } catch {}
-      const LIMIT = 2_000_000;
+      const LIMIT = Math.max(1, Math.min(16_000_000, Math.floor(Number(limit)) || 2_000_000));
       const clipped = text.length > LIMIT ? text.slice(0, LIMIT) : text;
       if (json && /json/i.test(ct)) {
         try {
@@ -6525,7 +6685,7 @@
         const own = op !== probe && op !== ops.mailready;
         // Les opérations mail ne passent que par Graph et ne lisent jamais `late()` : elles
         // n'écrasent pas le délai d'une saisie ou d'un envoi Teams en cours.
-        const graphOnly = op === ops.maillist || op === ops.mailthread || op === ops.mailgesture;
+        const graphOnly = op === ops.maillist || op === ops.mailthread || op === ops.mailgesture || op === ops.mailattachment;
         if (own && !graphOnly) {
           while (stale()) {
             if (cmd.deadline_ms && Date.now() + 200 > cmd.deadline_ms) throw new Error("geste précédent encore en cours dans Teams");
