@@ -30,6 +30,10 @@ import { useMedia } from "@/lib/useMedia";
 import { changeMailInbox, mailWatchState, READ_MS, setMailInbox, staleThreads, subscribeMailWatch } from "@/lib/mailWatch";
 import { announcesAttachment, confirmationHolds, expectedAddresses, gestureFailure, gestureTarget, isSecret, mailHint, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
 
+const SOURCES: readonly { value: "teams" | "outlook"; label: string }[] = [
+  { value: "teams", label: "Teams" },
+  { value: "outlook", label: "Outlook web" },
+];
 const FOCUS: readonly { value: MailFocus; label: string }[] = [
   { value: "focused", label: "Prioritaire" },
   { value: "other", label: "Autres" },
@@ -314,6 +318,9 @@ export function MailBox({ trame }: { trame: Trame }) {
           {unread > 0 && <span className="text-sm font-normal text-muted-foreground">· {unread} non lu{unread > 1 ? "s" : ""}</span>}
         </h1>
         <Segment value={focus} onChange={trame.setMailFocus} label="Boîte" options={FOCUS} />
+        {isDesktop() && (
+          <Segment value={trame.mailSource} onChange={trame.setMailSource} label="Source des mails" options={SOURCES} />
+        )}
         <label className="flex items-center gap-2 text-xs text-muted-foreground">
           <Switch checked={trame.mailWatch} onCheckedChange={trame.setMailWatch} aria-label="Me prévenir des nouveaux mails" />
           Me prévenir des nouveaux mails
@@ -521,6 +528,8 @@ function Composer({
   const [text, setTextState] = useState(() => memory.drafts.get(conversationId) ?? "");
   const [all, setAll] = useState(false);
   const [busy, setBusy] = useState<"idle" | "propose" | "draft" | "send" | "reread">("idle");
+  // Voie B (Outlook web) : on lit et on propose, mais déposer/envoyer n'est pas encore écrit.
+  const voieB = trame.mailSource === "outlook";
   // Ce que la fenêtre d'envoi montre est figé à son ouverture : le mail visé et ses destinataires.
   const [confirm, setConfirm] = useState<null | { targetId: string; expect: string[]; recipients: MailPerson[]; outside: MailPerson[] }>(null);
   // Le mail auquel le moteur a répondu en proposant : le brouillon ou l'envoi doit viser le même.
@@ -648,19 +657,27 @@ function Composer({
       />
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-muted-foreground">À : {recipients.map(who).join(", ")}</span>
-        <Button size="sm" className="ml-auto" disabled={!text.trim() || busy !== "idle" || disarmed} onClick={() => void gesture("draft")}>
-          {busy === "draft" ? <Loader2 className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
-          Déposer dans Brouillons
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={!canSend || !text.trim() || busy !== "idle" || disarmed || expect.length === 0}
-          onClick={() => setConfirm({ targetId: target.id, expect, recipients, outside })}
-          title={canSend ? undefined : "Le jeton de Teams n'a pas le droit d'envoyer un mail : dépose un brouillon et envoie-le depuis Outlook."}
-        >
-          <Send className="size-4" /> Envoyer…
-        </Button>
+        {voieB ? (
+          <span className="ml-auto text-xs text-muted-foreground">
+            Voie B (Outlook web) : lecture et proposition. Copie la réponse et envoie-la depuis Outlook ; le dépôt automatique arrive bientôt.
+          </span>
+        ) : (
+          <>
+            <Button size="sm" className="ml-auto" disabled={!text.trim() || busy !== "idle" || disarmed} onClick={() => void gesture("draft")}>
+              {busy === "draft" ? <Loader2 className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
+              Déposer dans Brouillons
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!canSend || !text.trim() || busy !== "idle" || disarmed || expect.length === 0}
+              onClick={() => setConfirm({ targetId: target.id, expect, recipients, outside })}
+              title={canSend ? undefined : "Le jeton de Teams n'a pas le droit d'envoyer un mail : dépose un brouillon et envoie-le depuis Outlook."}
+            >
+              <Send className="size-4" /> Envoyer…
+            </Button>
+          </>
+        )}
       </div>
       {unproven === "send" && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs">

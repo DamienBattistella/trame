@@ -186,6 +186,10 @@ CALENDAR_VIEWS = ("week", "work_week", "day")
 # Mails : l'onglet de la boîte de réception, comme dans Outlook (Prioritaire, Autres) ou tout.
 MailFocus = Literal["focused", "other", "all"]
 MAIL_FOCUS = ("focused", "other", "all")
+# D'où Trame lit les mails : « teams » = voie A (jeton Graph posé par Teams), « outlook » = voie B
+# (fenêtre Outlook web de Trame, jeton posé par Outlook).
+MailSource = Literal["teams", "outlook"]
+MAIL_SOURCES = ("teams", "outlook")
 EmojiTone = Literal[0, 1, 2, 3, 4, 5]
 # Réglages › Entourage : la liste alphabétique ou l'organigramme.
 EntourageView = Literal["list", "org"]
@@ -210,6 +214,7 @@ class UiSettings(BaseModel):
     entourage_view: EntourageView = "list"
     org_depth: OrgDepth = 3
     mail_focus: MailFocus = "focused"
+    mail_source: MailSource = "teams"
     # Veille des mails : relire la boîte toutes les 3 min et prévenir des nouveaux Prioritaire.
     mail_watch: bool = False
     # Volet « Activité Teams » : ne montrer que ce que Teams tient pour non lu.
@@ -323,6 +328,7 @@ class UiPatch(_Patch):
     entourage_view: Optional[EntourageView] = None
     org_depth: Optional[OrgDepth] = None
     mail_focus: Optional[MailFocus] = None
+    mail_source: Optional[MailSource] = None
     mail_watch: Optional[bool] = None
     activity_unread_only: Optional[bool] = None
     notifications: Optional[bool] = None
@@ -446,6 +452,7 @@ def _ui(u: dict) -> UiSettings:
         entourage_view="org" if u.get("entourage_view") == "org" else "list",
         org_depth=depth if type(depth := u.get("org_depth")) is int and 1 <= depth <= 6 else 3,
         mail_focus=focus if (focus := u.get("mail_focus")) in MAIL_FOCUS else "focused",
+        mail_source=src if (src := u.get("mail_source")) in MAIL_SOURCES else "teams",
         mail_watch=u.get("mail_watch") is True,
         activity_unread_only=u.get("activity_unread_only") is True,
         notifications=u.get("notifications") is not False,

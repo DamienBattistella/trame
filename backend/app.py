@@ -1132,6 +1132,18 @@ def create_app(
             raise ActionError(409, "Teams intégré n'est pas activé.")
         return d
 
+    @app.get("/api/outlook-web/op-poll")
+    def outlook_web_op_poll():
+        """L'interface réclame la prochaine op mail pour la fenêtre Outlook web (voie B)."""
+        cmd = watcher.outlook_mail.next_command(20.0)
+        return {"ok": True, "command": cmd}
+
+    @app.post("/api/outlook-web/op-reply")
+    def outlook_web_op_reply(body: BridgeReply):
+        """La fenêtre Outlook web rend le résultat d'une op mail (voie B)."""
+        watcher.outlook_mail.deliver(body.id, body.ok, body.result, body.error)
+        return {"ok": True}
+
     @app.get("/api/teams-web/poll")
     def teams_web_poll():
         bridge = _bridge()
