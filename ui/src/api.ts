@@ -1466,6 +1466,7 @@ export function useTrame() {
   }, [connected]);
   const updateSettings = async (patch: SettingsPatch): Promise<Result<{ settings: Settings }>> => {
     if (!connectedRef.current && !demoRef.current) return { ok: false, error: OFFLINE };
+    const prevBrain = stateRef.current.brain;
     if (patch.brain) setState((s) => ({ ...s, brain: patch.brain! }));
     if (!connectedRef.current) {
       await wait(350);
@@ -1474,7 +1475,11 @@ export function useTrame() {
       return { ok: true, settings: localSettings };
     }
     const res = await request<{ settings: unknown }>("PUT", "/api/settings", settingsPatchToWire(patch));
-    if (!res.ok) return res;
+    if (!res.ok) {
+      // Refusé par le moteur : le cerveau affiché redevient celui d'avant (sauf s'il a changé entre-temps).
+      if (patch.brain) setState((s) => (s.brain === patch.brain ? { ...s, brain: prevBrain } : s));
+      return res;
+    }
     const settings = mapSettings(res.settings);
     setState((s) => ({ ...s, brain: settings.brain, onboarded: settings.onboarded }));
     applyPrefs(settings);

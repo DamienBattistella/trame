@@ -5,7 +5,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Callable, Iterable, Optional
 from models import DELETED_TEXT, CardRef, IncomingMessage, LinkRef, MessageRef, Surface, WatchEntity
-from drivers.base import TeamsDriver, same_message
+from drivers.base import TeamsDriver, _flat, same_message
 import teams_check
 
 _SEED = [
@@ -264,6 +264,9 @@ class MockTeamsDriver(TeamsDriver):
         rows = self._thread(thread_id)
         if ref.id:
             row = next((r for r in rows if r[0] == ref.id), None)
+            # Sans texte (image ou fichier seul), l'id et l'auteur suffisent, comme sur le service de chat.
+            if row and not ref.text.strip():
+                return row[0] if not ref.sender.strip() or _flat(ref.sender) == _flat(row[2]) else None
             return row[0] if row and same_message(ref, row[2], row[3]) else None
         return next((r[0] for r in reversed(rows) if same_message(ref, r[2], r[3])), None)
 

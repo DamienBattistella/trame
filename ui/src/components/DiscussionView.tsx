@@ -1180,7 +1180,7 @@ export function DiscussionView({
   // (quand Teams sait citer) et le cerveau rédige pour lui. Rien ne part sans ton envoi.
   const proposeOn = (m: ThreadMessage) => {
     if (busy !== "idle") return;
-    if (caps.reply) setReplyTo(refOf(m));
+    if (caps.reply && m.text.trim()) setReplyTo(refOf(m));
     setProposingFor(refOf(m));
     requestAnimationFrame(() => composer.current?.focus());
     void suggest(proposalRef(m), m.mine);
@@ -1401,7 +1401,8 @@ export function DiscussionView({
                 const live = messages !== null && !m.local && m.at !== "à l'instant" && !m.deleted;
                 // Tes propres messages aussi, comme dans Teams.
                 const canReact = live && caps.react;
-                const canReply = live && caps.reply;
+                // Pas de citation d'une image ou d'un fichier seul : Teams n'aurait aucun extrait à citer.
+                const canReply = live && caps.reply && Boolean(m.text.trim());
                 // Seulement tes messages, connus de Teams par leur identifiant.
                 const canDelete = live && caps.delete && m.mine && Boolean(m.id);
                 // Texte, aperçus de lien compris (gardés tant que l'adresse reste) : citation,

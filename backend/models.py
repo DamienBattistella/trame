@@ -2,7 +2,7 @@ from __future__ import annotations
 import re
 from enum import Enum
 from typing import Annotated, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from presence import Presence
 from teams_check import TeamsCheck
@@ -231,8 +231,15 @@ class MessageRef(BaseModel):
 
     id: Optional[str] = Field(default=None, max_length=200)
     sender: str = Field(default="", max_length=200)
-    text: str = Field(min_length=1, max_length=8000)
+    # Vide pour une image ou un fichier seul : l'identifiant désigne alors le message.
+    text: str = Field(default="", max_length=8000)
     at: str = Field(default="", max_length=40)
+
+    @model_validator(mode="after")
+    def _id_or_text(self) -> "MessageRef":
+        if not (self.id or "").strip() and not self.text.strip():
+            raise ValueError("message sans identifiant ni texte")
+        return self
 
 
 class Draft(BaseModel):

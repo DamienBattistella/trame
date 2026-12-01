@@ -107,7 +107,11 @@ def test_empty_text_refused(make_client, text):
 def test_too_long_and_unknown_thread(make_client):
     brain = _brain()
     client, _w, _d = make_client(brain=brain)
-    assert _check(client, text="x" * 4001).status_code == 422
+    r = _check(client, text="x" * 4001)
+    assert r.status_code == 422
+    # Une phrase en français, pas le texte anglais de la validation.
+    assert "trop long pour la vérification (4000 caractères au plus)" in r.json()["error"]
+    assert "String should" not in r.json()["error"]
     assert _check(client, thread="19:inconnu@thread.v2").status_code == 404
     assert brain.prompts == []
 

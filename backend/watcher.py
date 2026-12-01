@@ -3391,6 +3391,7 @@ class Watcher:
 
     # --- fact check of a message about to be sent ---
     FACT_CHECK_MESSAGES = 30
+    CHECK_MAX_CHARS = 4000
 
     def _people_cards(self, names: Iterable[str], text: str) -> list[str]:
         """Cards of the people speaking, then of those named in full in the message."""
@@ -3474,6 +3475,8 @@ class Watcher:
         body = (text or "").strip()
         if not body:
             raise ActionError(422, "Le message à vérifier est vide.")
+        if len(body) > self.CHECK_MAX_CHARS:
+            raise ActionError(422, f"Message trop long pour la vérification ({self.CHECK_MAX_CHARS} caractères au plus).")
         with self._reflect("check", thread_id):
             check = self._fact_check(entity, body, target)
             bad = sum(c.verdict == "contredit" for c in check.claims)

@@ -12,7 +12,7 @@ from fastapi import Body, FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import attachments as attachmod
@@ -167,6 +167,14 @@ class TextBody(BaseModel):
     # Noms écrits « @Nom » dans le texte, à transformer en vraies mentions Teams.
     mentions: list[str] = Field(default_factory=list, max_length=10)
 
+    @field_validator("reply_to")
+    @classmethod
+    def _quotable(cls, ref: Optional[MessageRef]) -> Optional[MessageRef]:
+        # Une citation a besoin d'un extrait : pas de réponse citée à une image ou un fichier seul.
+        if ref is not None and not ref.text.strip():
+            raise ValueError("impossible de citer un message sans texte")
+        return ref
+
 
 class SkillToggleBody(BaseModel):
     enabled: bool
@@ -275,7 +283,8 @@ class SuggestBody(BaseModel):
 
 
 class CheckBody(BaseModel):
-    text: str = Field(max_length=4000)
+    # La limite utile (Watcher.CHECK_MAX_CHARS) est dite en français par le moteur.
+    text: str = Field(max_length=100_000)
     # La réponse cite ce message : la vérification le prend comme contexte.
     message: Optional[MessageRef] = None
 
@@ -402,6 +411,38 @@ def _error(status: int, message: str, code: Optional[str] = None) -> JSONRespons
     return JSONResponse(status_code=status, content={"ok": False, "error": message, **({"code": code} if code else {})})
 
 
+class EngineErrors:
+    """An unexpected exception in a route is answered here, inside CORSMiddleware, as the
+    usual `{ok: false, error}`. Left to Starlette, the 500 is produced outside CORS: the
+    installed app cannot read it and announces an unreachable engine."""
+
+    def __init__(self, app, log: Callable[[str, str], None]):
+        self.app = app
+        self.log = log
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        started = False
+
+        async def wrapped(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, wrapped)
+        except Exception as e:
+            if started:
+                raise
+            try:
+                self.log("warn", f"Erreur interne du moteur ({scope.get('path', '')}) : {type(e).__name__}: {e}")
+            except Exception:
+                pass
+            await _error(500, f"Erreur interne du moteur : {type(e).__name__}")(scope, receive, send)
+
+
 def create_app(
     driver: Optional[TeamsDriver] = None,
     brain: Optional[Brain] = None,
@@ -428,6 +469,8 @@ def create_app(
     # Loopback-only server. Allow the dev origin (Vite) and the packaged Tauri origin
     # (tauri://localhost, http(s)://tauri.localhost) — otherwise POST actions are
     # blocked by CORS in the installed app.
+    # Added first, so it runs inside CORS: its 500 carries the CORS headers too.
+    app.add_middleware(EngineErrors, log=watcher.log)
     app.add_middleware(
         CORSMiddleware,
         allow_origin_regex=ALLOWED_ORIGIN.pattern,
