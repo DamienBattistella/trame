@@ -51,6 +51,38 @@ def _names(v: Any) -> list[str]:
     return [k for k in (v if isinstance(v, list) else [])[:60] if isinstance(k, str) and FIELD.fullmatch(k)]
 
 
+def clean_selftest(result: Any) -> dict:
+    """L'auto-test de lecture voie B : seulement des statuts, des nombres et des booléens (présence
+    de champs, sensibilité) ; jamais une valeur de mail."""
+    r = result if isinstance(result, dict) else {}
+
+    def num(v):
+        return v if type(v) is int and 0 <= v < 100000 else None
+
+    def section(s):
+        if not isinstance(s, dict):
+            return None
+        if s.get("ok") is not True:
+            reason = str(s.get("reason") or "")
+            return {"ok": False, "reason": reason if PROBE_LABEL.fullmatch(reason) else "error"}
+        out = {"ok": True, "count": num(s.get("count"))}
+        if "any_body" in s:
+            out["any_body"] = s.get("any_body") is True
+        if "truncated" in s:
+            out["truncated"] = s.get("truncated") is True
+        if "unknown_sensitivity" in s:
+            out["unknown_sensitivity"] = num(s.get("unknown_sensitivity"))
+        ff = s.get("first_fields")
+        if isinstance(ff, dict):
+            sens = str(ff.get("sensitivity") or "")
+            out["first_fields"] = {k: ff.get(k) is True for k in ("id", "subject", "from_address", "received")}
+            out["first_fields"]["sensitivity"] = sens if sens in ("normal", "personal", "private", "confidential", "unknown") else "?"
+        return out
+
+    return {"me": r.get("me") is True, "list": section(r.get("list")), "thread": section(r.get("thread")),
+            "error": str(r.get("error") or "")[:120] or None}
+
+
 def clean_shape(shapes: Any) -> list[dict]:
     """La forme de l'API : par lecture, l'étiquette, le statut, et les NOMS des champs (enveloppe,
     premier élément, expéditeur). Jamais une valeur."""

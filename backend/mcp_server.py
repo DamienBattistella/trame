@@ -145,6 +145,10 @@ TOOLS: list[dict] = [
           "Dans la fenêtre Outlook web déjà ouverte, essaie quelques lectures de la boîte avec la session de la page et "
           "n'en garde que le code de réponse HTTP (jamais de contenu) : sert à savoir quelle API répond pour la voie B. "
           "Le résultat suit dans diagnose_outlook (`probe`) après quelques secondes.", annotations=LOCAL),
+    _tool("selftest_outlook", "Auto-test lecture Outlook",
+          "Dans la fenêtre Outlook web déjà ouverte, lit la boîte et un fil par l'API d'Outlook (voie B) et n'en rend que "
+          "la STRUCTURE (statuts, nombres, présence de champs), pour confirmer que la lecture marche sans sortir aucun "
+          "contenu. Résultat dans diagnose_outlook (`selftest`).", annotations=LOCAL),
     _tool("shape_outlook", "Forme de l'API Outlook",
           "Dans la fenêtre Outlook web déjà ouverte, lit la FORME des réponses de l'API (le NOM des champs d'un mail, "
           "jamais leur valeur) pour écrire la lecture des mails de la voie B. Résultat dans diagnose_outlook (`shape`).",
@@ -780,6 +784,7 @@ def make_router(watcher: Watcher) -> APIRouter:
         "open_outlook_web": lambda a: watcher.request_outlook_web(True, bool(a.get("visible", False))),
         "probe_outlook": lambda _a: watcher.request_outlook_probe(),
         "shape_outlook": lambda _a: watcher.request_outlook_shape(),
+        "selftest_outlook": lambda _a: watcher.request_outlook_selftest(),
         "close_outlook_web": lambda _a: watcher.request_outlook_web(False),
     }
     SEND_TOOLS = {t["name"] for t in TOOLS if t["_send"]}

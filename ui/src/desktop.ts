@@ -108,6 +108,15 @@ export async function outlookWebShape(): Promise<void> {
   }
 }
 
+/** Auto-test de la lecture voie B dans la fenêtre Outlook web (structure seule). */
+export async function outlookWebSelftest(): Promise<void> {
+  try {
+    await tauri()?.core?.invoke("outlook_web_selftest");
+  } catch {
+    /* fenêtre absente */
+  }
+}
+
 export async function outlookWebClose(): Promise<void> {
   try {
     await tauri()?.core?.invoke("outlook_web_close");

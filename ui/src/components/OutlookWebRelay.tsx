@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { isDesktop, onDesktopEvent, outlookWebClose, outlookWebNet, outlookWebOpen, outlookWebProbe, outlookWebShape } from "@/desktop";
+import { isDesktop, onDesktopEvent, outlookWebClose, outlookWebNet, outlookWebOpen, outlookWebProbe, outlookWebSelftest, outlookWebShape } from "@/desktop";
 import { ENGINE } from "@/api";
 
 const API = `http://${ENGINE}`;
@@ -41,6 +41,10 @@ export function OutlookWebRelay() {
         }
         if (req.shape) {
           await outlookWebShape();
+          return;
+        }
+        if (req.selftest) {
+          await outlookWebSelftest();
           return;
         }
         const err = req.open ? await outlookWebOpen(req.visible === true) : (await outlookWebClose(), null);
