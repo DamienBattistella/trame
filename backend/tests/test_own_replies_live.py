@@ -40,3 +40,67 @@ def test_received_and_manual_sends_update_the_thread(make_client):
     assert client.post("/api/threads/19%3Abb22%40thread.v2/send", json={"text": "Salut"}).json() == {"ok": True}
     assert watcher.state.thread_updates[DM] == after_received + 1
     assert client.get("/api/state").json()["thread_updates"][DM] == after_received + 1
+
+
+def test_a_reread_without_the_message_just_sent_is_not_cached(make_client, monkeypatch):
+    # Teams can list a sent message a moment after confirming it. A reread made in between
+    # must not hide it for HISTORY_TTL: it is served, but the next request reads again.
+    client, watcher, _driver = make_client()
+    theirs = _msg(DM, "Tu as la capture ?")
+    mine = IncomingMessage(thread_id=DM, sender="Moi", text="La voici", received_at="10:01", surface=Surface.dm,
+                           from_me=True)
+    reads = []
+
+    def read(thread_id, name, last_n, purpose="Lecture"):
+        reads.append(thread_id)
+        return ([theirs] if len(reads) == 1 else [theirs, mine]), True
+
+    monkeypatch.setattr(watcher, "_read_history_focused", read)
+    assert client.post("/api/threads/19%3Abb22%40thread.v2/send", json={"text": "La voici"}).json() == {"ok": True}
+    assert [m["text"] for m in watcher.thread_messages(DM)] == ["Tu as la capture ?"]
+    assert DM not in watcher._thread_cache
+    # Second read: the message is there, and this one is kept.
+    assert [m["text"] for m in watcher.thread_messages(DM)] == ["Tu as la capture ?", "La voici"]
+    assert DM in watcher._thread_cache and DM not in watcher._just_sent
+    watcher.thread_messages(DM)
+    assert len(reads) == 2
+
+
+def test_a_reread_is_cached_again_once_the_wait_for_the_sent_message_is_over(make_client, monkeypatch):
+    client, watcher, _driver = make_client()
+    reads = []
+
+    def read(thread_id, name, last_n, purpose="Lecture"):
+        reads.append(thread_id)
+        return [_msg(DM, "Tu as la capture ?")], True
+
+    monkeypatch.setattr(watcher, "_read_history_focused", read)
+    assert client.post("/api/threads/19%3Abb22%40thread.v2/send", json={"text": "La voici"}).json() == {"ok": True}
+    watcher.thread_messages(DM)
+    assert DM not in watcher._thread_cache
+    at, text, names, known = watcher._just_sent[DM]
+    watcher._just_sent[DM] = (at - watcher.JUST_SENT_TTL - 1, text, names, known)
+    watcher.thread_messages(DM)
+    watcher.thread_messages(DM)
+    assert DM in watcher._thread_cache and len(reads) == 2
+
+
+def test_an_older_message_with_the_same_words_does_not_stand_for_the_one_just_sent(make_client, monkeypatch):
+    client, watcher, _driver = make_client()
+    old = IncomingMessage(thread_id=DM, sender="Moi", text="ok je regarde", received_at="09:00", surface=Surface.dm,
+                          from_me=True, id="m1")
+    new = IncomingMessage(thread_id=DM, sender="Moi", text="ok", received_at="10:01", surface=Surface.dm,
+                          from_me=True, id="m2")
+    reads = []
+
+    def read(thread_id, name, last_n, purpose="Lecture"):
+        reads.append(thread_id)
+        return ([old] if len(reads) < 3 else [old, new]), True
+
+    monkeypatch.setattr(watcher, "_read_history_focused", read)
+    watcher.thread_messages(DM)  # the conversation was open: "m1" is known before the send
+    assert client.post("/api/threads/19%3Abb22%40thread.v2/send", json={"text": "ok"}).json() == {"ok": True}
+    assert [m["id"] for m in watcher.thread_messages(DM)] == ["m1"]
+    assert DM not in watcher._thread_cache
+    assert [m["id"] for m in watcher.thread_messages(DM)] == ["m1", "m2"]
+    assert DM in watcher._thread_cache

@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { AlertTriangle, Clock, Loader2, Paperclip, RotateCcw, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { isImageFile, sentPreview } from "@/lib/attachments";
 import { cn } from "@/lib/utils";
 import type { QueuedSend, Trame } from "@/api";
 
@@ -38,6 +39,11 @@ export function OutboxItems({ trame, threadId }: { trame: Trame; threadId: strin
           >
             <div className="rounded-2xl rounded-tr-md border border-dashed border-primary/40 bg-primary/5 px-3.5 py-2 text-sm whitespace-pre-wrap">
               {q.text}
+              {/* L'image qui attend de partir se voit, pas seulement son nom (tant que Trame reste ouvert). */}
+              {q.files.map((name) => {
+                const src = isImageFile(name) ? sentPreview(threadId, name) : null;
+                return src ? <img key={name} src={src} alt={`Aperçu de ${name}`} className={cn("max-h-40 w-auto max-w-full rounded-lg border object-contain", q.text && "mt-1.5")} /> : null;
+              })}
               {q.files.length > 0 && (
                 <span className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
                   <Paperclip className="size-3.5" /> {q.files.join(", ")}

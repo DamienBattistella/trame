@@ -1,4 +1,4 @@
-import type { AttachmentLimits, PendingFile } from "@/types";
+import type { AttachmentLimits, PendingFile, ThreadMessage } from "@/types";
 
 /** Limites par défaut, identiques à celles du moteur (backend/attachments.py). */
 export const DEFAULT_LIMITS: AttachmentLimits = {
@@ -50,7 +50,14 @@ function readBase64(file: File): Promise<string> {
  *  captures successives ne se confondent pas. */
 export function pastedFiles(data: DataTransfer | null, now: Date = new Date()): File[] {
   if (!data || data.getData("text/plain").trim()) return [];
-  const files = Array.from(data.files);
+  let files = Array.from(data.files ?? []);
+  // Certains presse-papiers ne remplissent que `items` : la capture y est quand même.
+  if (!files.length) {
+    files = Array.from(data.items ?? [])
+      .filter((it) => it.kind === "file")
+      .map((it) => it.getAsFile())
+      .filter((f): f is File => f !== null);
+  }
   const stamp = [now.getFullYear(), now.getMonth() + 1, now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()]
     .map((n, i) => String(n).padStart(i ? 2 : 4, "0"))
     .join("")
@@ -63,6 +70,57 @@ export function pastedFiles(data: DataTransfer | null, now: Date = new Date()): 
   });
 }
 
+const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp" };
+
+/** Un fichier en attente qui est une image affichable : montré en vignette, pas en puce. */
+export const isPendingImage = (f: Pick<PendingFile, "name" | "type">) => isImageFile(f.name);
+
+/** L'image d'un fichier en attente, affichable telle quelle (ses octets sont déjà là). */
+// Gardée par fichier : la même chaîne (plusieurs Mo) n'est pas reconstruite à chaque rendu.
+const previewUrls = new WeakMap<object, string>();
+export function previewUrl(f: Pick<PendingFile, "name" | "type" | "data">): string {
+  const known = previewUrls.get(f);
+  if (known) return known;
+  const url = `data:${f.type.startsWith("image/") ? f.type : MIME[extOf(f.name.trim())] ?? "image/png"};base64,${f.data}`;
+  previewUrls.set(f, url);
+  return url;
+}
+
+/** Le message que tu viens d'envoyer, tel qu'il se montre dans le fil avant que Teams ne le
+ *  rende : ses images affichées (pas leur nom), ses autres fichiers en puce. */
+export function sentMessage(text: string, files: PendingFile[], replyTo: ThreadMessage["replyTo"] = null): ThreadMessage {
+  const images = files.filter(isPendingImage).map((f) => ({ data: previewUrl(f), width: 0, height: 0 }));
+  const others = files.filter((f) => !isPendingImage(f)).map((f) => ({ name: f.name, url: "" }));
+  return {
+    sender: "Toi",
+    text,
+    at: "à l'instant",
+    mine: true,
+    local: true,
+    replyTo,
+    ...(images.length ? { images } : {}),
+    ...(others.length ? { files: others } : {}),
+  };
+}
+
+// Images que tu as envoyées d'ici, par conversation et nom de fichier : Teams les rend en
+// fichier (lien SharePoint), dont l'aperçu peut tarder ou manquer. Celle-ci est déjà là.
+// En mémoire seulement, bornée : les plus anciennes sortent.
+const sentPreviews = new Map<string, string>();
+const SENT_PREVIEWS = 24;
+const previewKey = (threadId: string, name: string) => `${threadId}\n${name.trim().toLowerCase()}`;
+
+export function rememberSentPreviews(threadId: string, files: PendingFile[]): void {
+  for (const f of files.filter(isPendingImage)) {
+    const key = previewKey(threadId, f.name);
+    sentPreviews.delete(key);
+    sentPreviews.set(key, previewUrl(f));
+  }
+  while (sentPreviews.size > SENT_PREVIEWS) sentPreviews.delete(sentPreviews.keys().next().value!);
+}
+
+export const sentPreview = (threadId: string, name: string): string | null => sentPreviews.get(previewKey(threadId, name)) ?? null;
+
 /** Ajoute aux fichiers déjà choisis ceux que les limites acceptent ; seuls ceux-là sont lus.
  *  Rend aussi la raison de chaque refus, à montrer telle quelle. */
 export async function addFiles(
@@ -74,12 +132,12 @@ export async function addFiles(
   const refused: string[] = [];
   let total = files.reduce((n, f) => n + f.size, 0);
   for (const f of picked) {
-    if (!l.extensions.includes(extOf(f.name))) refused.push(`« ${f.name} » : type de fichier non autorisé`);
+    if (files.some((x) => x.name === f.name && x.size === f.size)) refused.push(`« ${f.name} » est déjà joint`);
+    else if (!l.extensions.includes(extOf(f.name))) refused.push(`« ${f.name} » : type de fichier non autorisé`);
     else if (f.size === 0) refused.push(`« ${f.name} » est vide`);
     else if (f.size > l.maxFileBytes) refused.push(`« ${f.name} » dépasse ${humanSize(l.maxFileBytes)}`);
     else if (files.length >= l.maxFiles) refused.push(`« ${f.name} » : ${l.maxFiles} fichiers au plus`);
     else if (total + f.size > l.maxTotalBytes) refused.push(`« ${f.name} » : plus de ${humanSize(l.maxTotalBytes)} au total`);
-    else if (files.some((x) => x.name === f.name && x.size === f.size)) continue;
     else {
       try {
         const data = await readBase64(f);

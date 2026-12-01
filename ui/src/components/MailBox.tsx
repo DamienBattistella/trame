@@ -25,6 +25,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { InitialsAvatar, Segment } from "@/components/kit";
 import { isDesktop, openExternal, outlookWebClose, outlookWebOpen } from "@/desktop";
 import { cn } from "@/lib/utils";
+import { refusePastedFiles } from "@/lib/pasteRefusal";
 import { useMedia } from "@/lib/useMedia";
 import { changeMailInbox, mailWatchState, READ_MS, setMailInbox, staleThreads, subscribeMailWatch } from "@/lib/mailWatch";
 import { announcesAttachment, confirmationHolds, expectedAddresses, gestureFailure, gestureTarget, isSecret, mailHint, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
@@ -639,6 +640,7 @@ function Composer({
       <Textarea
         value={text}
         onChange={(e) => setText(e.target.value)}
+        onPaste={(e) => refusePastedFiles(e, "Trame ne joint pas de fichier à un mail : dépose un brouillon, puis joins le fichier depuis Outlook.")}
         placeholder="Ta réponse. La citation du mail d'origine est ajoutée par Outlook."
         className="min-h-32"
         disabled={busy !== "idle"}

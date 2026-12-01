@@ -9,6 +9,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Textarea } from "@/components/ui/textarea";
 import { AutoToggle, Dotted, InitialsAvatar, PRESENCE, PresenceLabel, shake } from "@/components/kit";
 import { cn } from "@/lib/utils";
+import { refusePastedFiles } from "@/lib/pasteRefusal";
 import { Trame } from "@/api";
 import { LinkCards } from "@/components/LinkCards";
 import { PersonAvatar, usePeopleIndex } from "@/components/PersonCard";
@@ -160,6 +161,7 @@ export function ConversationSheet({ trame, conversation, onClose }: { trame: Tra
             placeholder={`Écrire à ${live.displayName}…`}
             value={text}
             onChange={(e) => setText(e.target.value)}
+            onPaste={(e) => refusePastedFiles(e, "Ce volet n'envoie que du texte : pour joindre une image ou un fichier, ouvre la conversation dans Discussions.")}
             onKeyDown={(e) => {
               // Entrée envoie, Maj+Entrée va à la ligne (pas pendant une saisie IME).
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {

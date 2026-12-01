@@ -1,3 +1,4 @@
+import { refusePastedFiles } from "@/lib/pasteRefusal";
 import { useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { BellRing, Clock, Loader2, Send, X } from "lucide-react";
@@ -80,6 +81,7 @@ function FollowUpCard({ trame, item }: { trame: Trame; item: FollowUpItem }) {
       <Textarea
         value={text}
         onChange={(e) => setText(e.target.value)}
+        onPaste={(e) => refusePastedFiles(e, "Une relance ne porte que du texte : envoie le fichier depuis la zone de réponse de la conversation.")}
         aria-label="Relance proposée"
         className="min-h-12 resize-none bg-background"
         onKeyDown={(e) => {
