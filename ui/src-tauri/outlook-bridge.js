@@ -1,12 +1,15 @@
 // Outlook intégré : relevé en lecture seule des appels qu'Outlook web fait lui-même.
 //
-// Ce script est injecté dans la fenêtre Outlook web de Trame. Il ne fait AUCUN appel, ne lit
+// Ce script est injecté dans la fenêtre Outlook web de Trame. Le relevé qu'il renvoie ne contient
 // AUCUN jeton, cookie ni valeur d'en-tête d'authentification, et AUCUN contenu (ni corps de
-// requête, ni corps de réponse, ni paramètre de requête). Il garde seulement la STRUCTURE de ce
-// qu'Outlook web appelle : méthode, hôte, chemin dont les segments opaques sont masqués, statut,
-// type de réponse, NOMS des en-têtes d'authentification présents, et le nom de l'action OWA
-// (`action=` ou `x-owa-actionname`, un nom comme « FindItem »). Le résumé part vers Trame toutes
-// les 30 s, pour choisir les API de la voie B (voir docs/outlook-mails.md).
+// requête, ni corps de réponse, ni paramètre de requête) : seulement la STRUCTURE de ce
+// qu'Outlook web appelle (méthode, hôte, chemin masqué, statut, type, NOMS des en-têtes d'auth,
+// nom de l'action OWA). Il part vers Trame toutes les 30 s (voir docs/outlook-mails.md).
+//
+// PRIVÉ À LA PAGE : pour sonder puis lire la boîte (voie B), le script retient en mémoire de la
+// page le jeton (Authorization, X-AnchorMailbox) qu'Outlook pose LUI-MÊME sur ses propres appels,
+// afin de resigner un appel vers CE MÊME hôte, exactement comme la page Teams le fait pour Graph.
+// Ce jeton n'est JAMAIS renvoyé au moteur, jamais mis dans un relevé, jamais journalisé.
 //
 // Limite : seuls les appels du fil principal sont vus. Ceux d'un Worker ou du Service Worker
 // n'apparaissent pas ; le relevé le dit (`workers`, `service_worker`) sans rien lire d'eux.
@@ -18,6 +21,68 @@
   const HOSTS =
     /(^|\.)(outlook\.office\.com|outlook\.office365\.com|outlook\.cloud\.microsoft|substrate\.office\.com|graph\.microsoft\.com|attachments\.office\.net|res\.cdn\.office\.net)$/i;
   const AUTH_NAME = /^(authorization|cookie|x-anchormailbox|x-owa-canary|.*token.*)$/i;
+  // PRIVÉ À LA PAGE — jamais exposé. Le dernier jeton qu'Outlook a posé par hôte, pour resigner
+  // nos propres lectures vers CE MÊME hôte. Interdiction d'ajouter `creds` à un objet renvoyé.
+  const creds = new Map(); // hôte -> { authorization, anchor, canary, at }
+  const headerValue = (headers, name) => {
+    try {
+      if (!headers) return "";
+      const want = name.toLowerCase();
+      if (typeof headers.get === "function") return headers.get(name) || headers.get(want) || "";
+      if (Array.isArray(headers)) {
+        const hit = headers.find(([k]) => String(k).toLowerCase() === want);
+        return hit ? String(hit[1] || "") : "";
+      }
+      for (const k of Object.keys(headers)) if (k.toLowerCase() === want) return String(headers[k] || "");
+    } catch {}
+    return "";
+  };
+  const rememberCreds = (rawUrl, headers) => {
+    try {
+      const u = new URL(String(rawUrl || ""), location.origin);
+      if (!HOSTS.test(u.hostname) || !headers) return;
+      const authorization = headerValue(headers, "authorization");
+      const anchor = headerValue(headers, "x-anchormailbox");
+      const canary = headerValue(headers, "x-owa-canary");
+      if (!authorization && !anchor && !canary) return;
+      const prev = creds.get(u.hostname) || {};
+      creds.set(u.hostname, {
+        authorization: authorization || prev.authorization || "",
+        anchor: anchor || prev.anchor || "",
+        canary: canary || prev.canary || "",
+        at: Date.now(),
+      });
+    } catch {}
+  };
+  const credsFor = (rawUrl) => {
+    try {
+      return creds.get(new URL(String(rawUrl || ""), location.origin).hostname) || null;
+    } catch {
+      return null;
+    }
+  };
+  // Une lecture signée avec le jeton d'Outlook (jamais rendu au moteur), même origine. Rend le
+  // statut ; le corps n'est lu QUE si `readBody` est demandé (lecture des mails, pas la sonde).
+  const signedGet = async (path, { readBody = false } = {}) => {
+    const url = location.origin + path;
+    const c = credsFor(url);
+    const headers = { Accept: "application/json" };
+    if (c && c.authorization) headers.Authorization = c.authorization;
+    if (c && c.anchor) headers["X-AnchorMailbox"] = c.anchor;
+    let res;
+    try {
+      res = await fetch(url, { method: "GET", credentials: "include", cache: "no-store", headers });
+    } catch {
+      return { status: 0, signed: Boolean(c && c.authorization) };
+    }
+    const out = { status: res.status || 0, signed: Boolean(c && c.authorization) };
+    if (readBody && res.ok) {
+      try {
+        out.json = JSON.parse(await res.text());
+      } catch {}
+    }
+    return out;
+  };
   const ACTION = /^[A-Za-z][A-Za-z0-9.]{0,59}$/;
   const MAX = 200;
   const seen = new Map();
@@ -122,10 +187,12 @@
           if (isReq) {
             auth = names(input.headers);
             action = actionOf(u, input.headers);
+            rememberCreds(url, input.headers);
           }
           if (init && init.headers) {
             for (const n of names(init.headers)) auth.add(n);
             action = action || actionOf(u, init.headers);
+            rememberCreds(url, init.headers);
           }
           action = action || actionOf(u, null);
         } catch {}
@@ -158,7 +225,11 @@
         try {
           const n = String(name);
           const meta = this.__trameOwa;
-          if (meta && AUTH_NAME.test(n)) meta.auth.add(n.toLowerCase());
+          if (meta && AUTH_NAME.test(n)) {
+            meta.auth.add(n.toLowerCase());
+            const low = n.toLowerCase();
+            if (/^(authorization|x-anchormailbox|x-owa-canary)$/.test(low)) (meta.creds ||= {})[low] = String(value || "");
+          }
           if (meta && n.toLowerCase() === "x-owa-actionname" && ACTION.test(String(value || ""))) meta.action = String(value);
         } catch {}
         return oSet.apply(this, arguments);
@@ -166,6 +237,11 @@
       XP.send = function () {
         try {
           const meta = this.__trameOwa;
+          if (meta && meta.creds) rememberCreds(meta.url, {
+            authorization: meta.creds.authorization,
+            "x-anchormailbox": meta.creds["x-anchormailbox"],
+            "x-owa-canary": meta.creds["x-owa-canary"],
+          });
           if (meta) {
             this.addEventListener("loadend", () => {
               try {
@@ -258,20 +334,10 @@
     probing = true;
     const results = [];
     for (const pr of PROBES) {
-      let status = 0;
-      try {
-        // Même origine, session de la page ; la réponse n'est pas lue, seul son statut compte.
-        const res = await fetch(location.origin + pr.path, {
-          method: "GET",
-          credentials: "include",
-          headers: { Accept: "application/json" },
-          cache: "no-store",
-        });
-        status = res.status || 0;
-      } catch {
-        status = 0;
-      }
-      results.push({ label: pr.label, status });
+      // Signée avec le jeton qu'Outlook a posé (jamais rendu) ; le corps n'est pas lu, seul le
+      // statut compte, et `signed` dit si un jeton était disponible.
+      const r = await signedGet(pr.path);
+      results.push({ label: pr.label, status: r.status, signed: r.signed });
     }
     probing = false;
     try {
