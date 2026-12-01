@@ -1342,7 +1342,7 @@ export function DiscussionView({
           <div className="flex items-center gap-1">
             <AutoToggle
               name={c.displayName}
-              mode={c.watch ? c.mode : "draft"}
+              mode={c.mode}
               onChange={(v) => trame.setAuto(c.threadId, v === "auto").then((r) => !r.ok && toast.error("Modification impossible", { description: r.error }))}
             />
             {onFavorite && (

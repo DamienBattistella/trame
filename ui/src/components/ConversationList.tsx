@@ -1,20 +1,19 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Check, Circle, Hash, RefreshCw, Search, User, Users, X } from "lucide-react";
+import { Circle, Hash, RefreshCw, Search, User, Users, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { GroupList, Segment, spring } from "@/components/kit";
 import { cn } from "@/lib/utils";
 import { ConversationSort as Sort, Surface, WatchEntity } from "@/types";
 
-type Filter = "all" | Surface | "watched" | "unread";
+type Filter = "all" | Surface | "unread";
 
 const FILTERS: { id: Filter; label: string; icon?: React.ElementType }[] = [
   { id: "all", label: "Tous" },
   { id: "dm", label: "1:1", icon: User },
   { id: "group", label: "Groupes", icon: Users },
   { id: "channel", label: "Canaux", icon: Hash },
-  { id: "watched", label: "Suivies", icon: Check },
   { id: "unread", label: "Non lus", icon: Circle },
 ];
 
@@ -37,12 +36,11 @@ const sortKey = (c: WatchEntity) => c.displayName.replace(/^#/, "");
 const FEW = 6;
 const norm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
-/** Liste de conversations à grande échelle : recherche, filtres, sélection en masse,
- *  zone défilante à hauteur fixe. Partagée par le wizard et le panneau. */
+/** Liste de conversations à grande échelle : recherche, filtres, zone défilante à hauteur
+ *  fixe. Partagée par le wizard et le panneau. Toutes sont suivies : rien à cocher. */
 export function ConversationList({
   items,
   renderRow,
-  onBulk,
   onRefresh,
   filters = true,
   className = "h-[40vh]",
@@ -52,11 +50,10 @@ export function ConversationList({
   onSortChange,
 }: {
   items: WatchEntity[];
-  /** Tri imposé (enregistré ailleurs) ; sans lui, « Suivies d'abord » le temps de l'écran. */
+  /** Tri imposé (enregistré ailleurs) ; sans lui, les plus récentes d'abord. */
   sort?: Sort;
   onSortChange?: (sort: Sort) => void;
   renderRow: (c: WatchEntity) => React.ReactNode;
-  onBulk?: (ids: string[], watch: boolean) => void;
   /** Relit la liste dans Teams. */
   onRefresh?: () => Promise<unknown>;
   filters?: boolean;
@@ -70,15 +67,8 @@ export function ConversationList({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const hasRecency = items.some((c) => typeof c.rank === "number");
-  const [ownSort, setOwnSort] = useState<Sort>("watched");
+  const [ownSort, setOwnSort] = useState<Sort>("recent");
   const sort = sortProp ?? ownSort;
-  // « Suivies d'abord » : l'ordre est figé quand ce tri s'applique (au choix, ou dès que
-  // la liste arrive), pour qu'une ligne ne saute pas sous le doigt quand on la coche.
-  const [pinned, setPinned] = useState<Set<string>>(new Set());
-  const loaded = items.length > 0;
-  useEffect(() => {
-    if (sort === "watched") setPinned(new Set(items.filter((c) => c.watch).map((c) => c.threadId)));
-  }, [sort, loaded]);
   const [refreshing, setRefreshing] = useState(false);
   const chooseSort = (s: Sort) => {
     setOwnSort(s);
@@ -100,7 +90,6 @@ export function ConversationList({
       dm: base.filter((c) => c.surface === "dm").length,
       group: base.filter((c) => c.surface === "group").length,
       channel: base.filter((c) => c.surface === "channel").length,
-      watched: base.filter((c) => c.watch).length,
       unread: base.filter((c) => c.unread).length,
     } as Record<Filter, number>;
   }, [items, query]);
@@ -112,18 +101,11 @@ export function ConversationList({
         .filter(
           (c) =>
             filter === "all" ||
-            (filter === "watched" ? c.watch : filter === "unread" ? c.unread : c.surface === filter)
+            (filter === "unread" ? c.unread : c.surface === filter)
         )
-        .sort((a, b) => {
-          const base = sort !== "alpha" && hasRecency ? byRecent : byName;
-          const first = sort === "watched" ? Number(pinned.has(b.threadId)) - Number(pinned.has(a.threadId)) : 0;
-          return first || base(a, b);
-        }),
-    [items, query, filter, sort, hasRecency, pinned]
+        .sort(sort !== "alpha" && hasRecency ? byRecent : byName),
+    [items, query, filter, sort, hasRecency]
   );
-
-  const allVisibleWatched = visible.length > 0 && visible.every((c) => c.watch);
-  const watchedTotal = items.filter((c) => c.watch).length;
 
   const rows = (
           <div className="divide-y divide-border">
@@ -206,7 +188,6 @@ export function ConversationList({
               value={sort}
               onChange={chooseSort}
               options={[
-                { value: "watched", label: "Suivies d'abord" },
                 ...(hasRecency ? [{ value: "recent" as const, label: "Récentes" }] : []),
                 { value: "alpha", label: "A à Z" },
               ]}
@@ -227,7 +208,7 @@ export function ConversationList({
         <span className="flex items-center gap-3">
           {footer ?? (
             <span className="tabular-nums">
-              {watchedTotal} suivie{watchedTotal > 1 ? "s" : ""} sur {items.length}
+              {items.length} conversation{items.length > 1 ? "s" : ""}, toutes suivies
             </span>
           )}
           {onRefresh && (
@@ -242,15 +223,6 @@ export function ConversationList({
             </button>
           )}
         </span>
-        {onBulk && visible.length > 0 && (
-          <button
-            onClick={() => onBulk(visible.map((c) => c.threadId), !allVisibleWatched)}
-            className="font-medium text-link hover:underline"
-          >
-            {allVisibleWatched ? "Tout décocher" : "Tout cocher"}
-            {visible.length !== items.length && ` (${visible.length})`}
-          </button>
-        )}
       </div>
     </div>
   );

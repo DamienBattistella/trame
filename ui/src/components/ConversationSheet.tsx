@@ -103,7 +103,7 @@ export function ConversationSheet({ trame, conversation, onClose }: { trame: Tra
           </div>
           <AutoToggle
             name={live.displayName}
-            mode={live.watch ? live.mode : "draft"}
+            mode={live.mode}
             onChange={(v) => trame.setAuto(live.threadId, v === "auto").then((r) => !r.ok && toast.error("Modification impossible", { description: r.error }))}
           />
           <Button variant="ghost" size="icon" className="size-8 rounded-full" aria-label="Ouvrir dans Teams" title="Ouvrir dans Teams" onClick={openInTeams}>

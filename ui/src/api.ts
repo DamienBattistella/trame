@@ -447,7 +447,7 @@ export const orgDepthOf = (v: unknown): number =>
   typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= ORG_DEPTH_MAX ? v : 3;
 const toneOf = (v: unknown): SkinTone => (typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 5 ? (v as SkinTone) : 0);
 const toSound = (v: unknown): NotificationSound => (NOTIFICATION_SOUNDS.includes(v as NotificationSound) ? (v as NotificationSound) : "off");
-const toSort = (v: unknown): ConversationSort => (v === "recent" || v === "alpha" ? v : "watched");
+const toSort = (v: unknown): ConversationSort => (v === "alpha" ? v : "recent");
 const toCheckMinutes = (v: unknown): UpdateCheckMinutes =>
   UPDATE_CHECK_CHOICES.includes(v as UpdateCheckMinutes) ? (v as UpdateCheckMinutes) : 15;
 function mapCheck(c: any): FactCheck {
@@ -799,7 +799,7 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false, lan: false },
   teamsWeb: { enabled: false },
-  ui: { conversationSort: "watched", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused", activityUnreadOnly: false, mailWatch: false, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
+  ui: { conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused", activityUnreadOnly: false, mailWatch: false, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
 };
 const localBriefs = new Map<string, Brief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).
@@ -1717,7 +1717,7 @@ export function useTrame() {
       teamsError: text(res.teams_error),
     };
   };
-  /** Ouvre (ou crée) la conversation privée dans Teams ; elle rejoint la liste, non suivie. */
+  /** Ouvre (ou crée) la conversation privée dans Teams ; elle rejoint la liste (suivie, comme toutes). */
   const startConversation = async (name: string): Promise<Result<{ conversation: WatchEntity }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
@@ -1728,7 +1728,7 @@ export function useTrame() {
         threadId: `19:demo-${foldName(name).replace(/[^a-z0-9]+/g, "")}@unq.gbl.spaces`,
         displayName: name,
         surface: "dm",
-        watch: false,
+        watch: true,
         mode: "draft",
         namedPeople: [],
         rank: 0,
@@ -1826,7 +1826,7 @@ export function useTrame() {
     if (!res.ok) return res;
     return { ok: true, supported: Boolean(res.supported), total: Number(res.total) || 0, conversations: (res.conversations ?? []).map(mapWatch) };
   };
-  /** Ajoute à la liste, non suivie, une conversation trouvée dans les anciennes. */
+  /** Ajoute à la liste une conversation trouvée dans les anciennes. */
   const openOlder = async (threadId: string): Promise<Result<{ conversation: WatchEntity }>> => {
     if (!connectedRef.current) return { ok: false, error: OFFLINE };
     const res = await request<{ conversation: any }>("POST", "/api/conversations/older/open", { thread_id: threadId });
@@ -1835,7 +1835,7 @@ export function useTrame() {
     setState((s) => (s.watchlist.some((w) => w.threadId === conversation.threadId) ? s : { ...s, watchlist: [conversation, ...s.watchlist] }));
     return { ok: true, conversation };
   };
-  /** Ajoute à la liste, non suivie, la conversation d'une réunion du calendrier (« 19:meeting_… »). */
+  /** Ajoute à la liste la conversation d'une réunion du calendrier (« 19:meeting_… »). */
   const openMeetingChat = async (chatId: string, title: string): Promise<Result<{ conversation: WatchEntity }>> => {
     const threadId = `title-${chatId}`;
     const known = stateRef.current.watchlist.find((w) => w.threadId === threadId);
@@ -1843,7 +1843,7 @@ export function useTrame() {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       await wait(400);
-      const conversation: WatchEntity = { threadId, displayName: title, surface: "group", watch: false, mode: "draft", namedPeople: [], rank: 0 };
+      const conversation: WatchEntity = { threadId, displayName: title, surface: "group", watch: true, mode: "draft", namedPeople: [], rank: 0 };
       demoStarted.add(threadId);
       setState((s) => ({ ...s, watchlist: [conversation, ...s.watchlist] }));
       return { ok: true, conversation };
@@ -2641,12 +2641,12 @@ export function useTrame() {
     return { ok: true, check };
   };
 
-  /** Zone de danger : réglages par défaut, plus rien de suivi, configuration à refaire. */
+  /** Zone de danger : réglages par défaut, plus rien en Auto, configuration à refaire. */
   const factoryReset = async (): Promise<Result> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       await wait(600);
-      setState((s) => ({ ...s, drafts: [], logs: [], onboarded: false, watchlist: s.watchlist.map((w) => ({ ...w, watch: false, mode: "draft" })) }));
+      setState((s) => ({ ...s, drafts: [], logs: [], onboarded: false, watchlist: s.watchlist.map((w) => ({ ...w, mode: "draft" })) }));
       return { ok: true };
     }
     return request("POST", "/api/reset", { confirm: "RESET" });
@@ -2857,23 +2857,11 @@ export function useTrame() {
     return { ok: true, selftestOk: Boolean(res.selftest_ok) };
   };
 
-  const toggleWatch = (threadId: string) => {
-    const cur = stateRef.current.watchlist.find((w) => w.threadId === threadId);
-    if (!cur) return Promise.resolve<Result>({ ok: true });
-    const watch = !cur.watch;
-    return applyWatch([{ threadId, watch, mode: cur.mode }], () =>
-      request("POST", `/api/watch/${encodeURIComponent(threadId)}`, { watch })
-    );
-  };
-  const setWatchMany = (threadIds: string[], watch: boolean) => {
-    const next = snapshot(threadIds).map((e) => ({ ...e, watch }));
-    return applyWatch(next, () => saveWatchlist(next));
-  };
-  /** Bouton robot : activer le mode Auto suit aussi la conversation, le couper la garde suivie en brouillons. */
+  /** Bouton robot : toute conversation est suivie ; le robot la passe en Auto ou la remet en brouillons. */
   const setAuto = (threadId: string, on: boolean) => {
     const cur = stateRef.current.watchlist.find((w) => w.threadId === threadId);
     if (!cur) return Promise.resolve<Result>({ ok: true });
-    const next: WatchlistEntry[] = [{ threadId, watch: on || cur.watch, mode: on ? "auto" : "draft" }];
+    const next: WatchlistEntry[] = [{ threadId, watch: true, mode: on ? "auto" : "draft" }];
     return applyWatch(next, () => saveWatchlist(next));
   };
   const setMode = (threadId: string, mode: Mode) => {
@@ -3073,8 +3061,6 @@ export function useTrame() {
     uploadPeople,
     removePeople,
     selftest,
-    toggleWatch,
-    setWatchMany,
     setMode,
     setAuto,
     toggleFavorite,

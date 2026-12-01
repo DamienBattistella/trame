@@ -51,9 +51,9 @@ test("Alt+lettre : la lettre tapée (AZERTY compris), jamais avec Ctrl (AltGr) n
   assert.equal(altLetter(key({ key: "a" })), null);
 });
 
-test("actions de conversation : Alt+F, S, M, A, et rien d'autre", () => {
+test("actions de conversation : Alt+F, M, A, et rien d'autre (tout est suivi : plus d'Alt+S)", () => {
   assert.equal(conversationActionFromKey(key({ altKey: true, key: "f" })), "favorite");
-  assert.equal(conversationActionFromKey(key({ altKey: true, key: "s" })), "follow");
+  assert.equal(conversationActionFromKey(key({ altKey: true, key: "s" })), null);
   assert.equal(conversationActionFromKey(key({ altKey: true, key: "m" })), "read");
   assert.equal(conversationActionFromKey(key({ altKey: true, key: "a" })), "archive");
   assert.equal(conversationActionFromKey(key({ altKey: true, key: "d" })), null);

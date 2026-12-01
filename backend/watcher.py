@@ -1250,7 +1250,7 @@ class Watcher:
             notice = Notice(id=str(uuid.uuid4())[:8], thread_id=msg.thread_id,
                             conversation=entity.display_name if entity else msg.sender,
                             **{"from": msg.sender}, text=msg.text, at=msg.received_at, surface=msg.surface,
-                            mentioned=mentioned, followed=bool(entity and entity.watch))
+                            mentioned=mentioned, followed=True)
             with self._lock:
                 self.state.notices = [notice, *self.state.notices][: self.MAX_NOTICES]
         except Exception:
@@ -1275,9 +1275,11 @@ class Watcher:
             return None
         self.state.screen_sharing = False
 
-        entity = next((w for w in self.state.watchlist if w.thread_id == msg.thread_id and w.watch), None)
+        # Toute conversation est suivie ; une conversation pas encore dans la liste (nouveau
+        # chat) est traitée comme les autres, en brouillon.
+        entity = next((w for w in self.state.watchlist if w.thread_id == msg.thread_id), None)
         if entity is None:
-            return None
+            entity = WatchEntity(thread_id=msg.thread_id, display_name=msg.sender, surface=msg.surface)
         triggers = cfg.get("triggers", {})
         self_names = self._self_names()
         if self._is_own_message(msg, self_names):
@@ -2850,7 +2852,7 @@ class Watcher:
 
     def open_older(self, thread_id: str) -> WatchEntity:
         """Ouvre une conversation trouvée dans « Anciennes conversations » : elle rejoint la liste,
-        non suivie (comme une nouvelle conversation), et se lit sans être ouverte dans Teams."""
+        (comme une nouvelle conversation), et se lit sans être ouverte dans Teams."""
         with self._lock:
             known = next((w for w in self.state.watchlist if w.thread_id == thread_id), None)
         if known is not None:
@@ -2869,7 +2871,7 @@ class Watcher:
         return entity
 
     def open_meeting_chat(self, chat_id: str) -> WatchEntity:
-        """Ouvre la conversation d'une réunion du calendrier : elle rejoint la liste, non suivie,
+        """Ouvre la conversation d'une réunion du calendrier : elle rejoint la liste,
         et se lit sans être ouverte dans Teams. Déjà dans la liste : rendue telle quelle."""
         thread_id = f"title-{chat_id}"
         with self._lock:
@@ -2949,10 +2951,11 @@ class Watcher:
             self._observe("rejeté", gone.from_, gone.incoming, original, "")
 
     def catchup(self) -> int:
-        """Process unread messages of watched threads, always as drafts (never auto-send)."""
+        """Process unread messages of every listed conversation (all are followed), always as
+        drafts (never auto-send). Archived conversations are left alone."""
         if self.state.paused:
             raise ActionError(409, "Trame est en pause : rattrapage impossible.")
-        watched = [w.thread_id for w in self.state.watchlist if w.watch]
+        watched = [w.thread_id for w in self.state.watchlist if w.thread_id not in self.state.archived]
         try:
             unread = self.driver.list_unread(watched)
         except Exception as e:
@@ -2983,9 +2986,9 @@ class Watcher:
         return entity
 
     def set_watch(self, thread_id: str, watch: bool) -> None:
-        with self._lock:
-            self._entity(thread_id).watch = watch
-        self._persist_watchlist()
+        """Toute conversation est suivie : il n'y a plus rien à suivre ou ne plus suivre. Gardé
+        pour les anciens clients, sans effet (seule l'existence de la conversation est vérifiée)."""
+        self._entity(thread_id)
 
     # --- favoris : épinglés en haut de la liste, dans l'ordre choisi ---
     def _apply_live_list(self, shown: list[WatchEntity]) -> None:
@@ -3029,7 +3032,7 @@ class Watcher:
 
     def sync_pinned_from_teams(self) -> Optional[str]:
         """Aligne les favoris de Trame sur les épinglées de Teams (elles font foi) : celles qui
-        manquent à la liste y entrent (non suivies, comme une ancienne conversation ouverte),
+        manquent à la liste y entrent (comme une ancienne conversation ouverte),
         puis l'ordre et l'appartenance suivent Teams. Rien ne bouge tant qu'une épinglée ne se
         relie pas à une conversation (liste pas encore complète) : la raison est rendue."""
         if not getattr(self.driver, "teams_pins_authoritative", False):
@@ -3236,7 +3239,7 @@ class Watcher:
         done: list[str] = []
         for w in candidates:
             if archiving.protected(w.thread_id, favorites=favorites, drafts=drafts, follow_ups=follow,
-                                   auto=w.watch and w.mode == "auto"):
+                                   auto=w.mode == "auto"):
                 continue
             seen = self._seen_at.get(w.thread_id)
             if archiving.is_stale(archiving.last_activity(w.last_activity, seen, now), days, now.date()):
@@ -3329,8 +3332,6 @@ class Watcher:
                     entity = known[thread_id].model_copy()
                     by_id[thread_id] = entity
                     added.append(entity)
-                if watch is not None:
-                    entity.watch = watch
                 if mode is not None:
                     entity.mode = mode  # type: ignore[assignment]
                 count += 1
@@ -4526,7 +4527,7 @@ class Watcher:
 
     def _merge(self, discovered: list[WatchEntity]) -> list[WatchEntity]:
         """Teams is the source of names and kinds; the saved list only keeps the user's
-        choices (followed, mode, named people). Entries saved by older versions under the
+        choices (mode, named people). Entries saved by older versions under the
         raw rail label ("name:Chat X Offline Last message …") are carried over to the
         clean id, then dropped."""
         if not discovered:
@@ -4538,14 +4539,14 @@ class Watcher:
             unstable = not w.thread_id.startswith("name:") and rail_label.stable_id(w.thread_id) is None
             if unstable:
                 target = by_name.get(w.display_name.casefold())
-                if target and target != w.thread_id and (target not in by_id or (w.watch and not by_id[target].watch)):
+                if target and target != w.thread_id and (target not in by_id or (w.mode == "auto" and by_id[target].mode != "auto")):
                     by_id[target] = w
                 continue
             if w.thread_id.startswith("name:"):
                 clean = "name:" + rail_label.parse(w.thread_id[5:]).name
                 if clean != w.thread_id:
                     prev = by_id.get(clean)
-                    if prev is None or (w.watch and not prev.watch):
+                    if prev is None or (w.mode == "auto" and prev.mode != "auto"):
                         by_id[clean] = w
         # A chat saved under its name (started from Trame, or listed without an id), now
         # listed with Teams' own id (page or chat service): the choices follow it.
@@ -4556,7 +4557,7 @@ class Watcher:
             target = by_name.get(rail_label.parse(w.thread_id[5:]).name.casefold())
             if target and target != w.thread_id and not target.startswith("name:"):
                 prev = by_id.get(target)
-                if prev is None or (w.watch and not prev.watch):
+                if prev is None or (w.mode == "auto" and prev.mode != "auto"):
                     by_id[target] = w
                 moved.add(w.thread_id)
                 if w.thread_id in self._started:
@@ -4579,7 +4580,7 @@ class Watcher:
             if w.thread_id in moved:
                 continue
             if w.thread_id not in found and w.thread_id not in legacy and (
-                    w.watch or w.thread_id in self._started or w.thread_id in self.state.favorites
+                    w.mode == "auto" or w.named_people or w.thread_id in self._started or w.thread_id in self.state.favorites
                     or w.thread_id in self.state.archived):
                 out.append(w)
         # Seules les entrées vues dans cette lecture disent l'état réel : une entrée reprise de
@@ -4617,7 +4618,7 @@ class Watcher:
             "# Trame : journaux",
             f"Version : {os.environ.get('TRAME_VERSION', 'dev')} · exporté le {datetime.now():%d/%m/%Y %H:%M:%S}",
             f"Cerveau : {self.state.brain} · Teams vérifié : {'oui' if self.state.selftest_ok else 'non'} · "
-            f"en pause : {'oui' if self.state.paused else 'non'} · conversations suivies : "
+            f"en pause : {'oui' if self.state.paused else 'non'} · conversations suivies (toutes) : "
             f"{sum(1 for w in self.state.watchlist if w.watch)}",
             "",
             "## Journal",

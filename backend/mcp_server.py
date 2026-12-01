@@ -99,7 +99,7 @@ TOOLS: list[dict] = [
     _tool("get_settings", "Réglages", "Réglages de Trame (cerveau, sécurité, résumé, GitHub, télémétrie). Sans le jeton MCP."),
     # --- lecture ---
     _tool("list_conversations", "Discussions",
-          "Discussions Teams connues de Trame : nom, type, suivie, favorite, archivée, mode, non-lu, dernière activité, réponse à relire. "
+          "Discussions Teams connues de Trame : nom, type, favorite, archivée, mode, non-lu, dernière activité, réponse à relire. "
           "Les favorites (épinglées par l'utilisateur dans Trame) viennent en premier, dans son ordre ; "
           "pinned_in_teams : épinglée dans Teams. " + UNTRUSTED,
           {"status": {"type": "string", "enum": ["all", "review", "unread", "followed"], "default": "all"},
@@ -126,8 +126,8 @@ TOOLS: list[dict] = [
           "d'origine et thread_id quand Trame sait l'ouvrir. Lu sur le service de chat, sans ouvrir Teams. " + UNTRUSTED,
           {"limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}}),
     _tool("list_activity", "Activité Teams et appels",
-          "Flux « Activité » de Teams : mentions, réponses et réactions à tes messages, y compris dans les conversations "
-          "non suivies et les canaux (kind, type Teams, date ISO, auteur, conversation, thread_id quand il se déduit, aperçu, unread : non lu dans Teams), "
+          "Flux « Activité » de Teams : mentions, réponses et réactions à tes messages, y compris dans les canaux "
+          "et les conversations hors de la liste (kind, type Teams, date ISO, auteur, conversation, thread_id quand il se déduit, aperçu, unread : non lu dans Teams), "
           "et derniers appels (entrant ou sortant, manqué, durée, avec qui). Lu sur le service de chat, sans ouvrir Teams. " + UNTRUSTED,
           {"kind": {"type": "string", "enum": ["mention", "reply", "reaction", "other"],
                     "description": "Ne garder que ce type d'activité"},
@@ -227,8 +227,9 @@ TOOLS: list[dict] = [
           ["draft_id", "text"], LOCAL),
     _tool("dismiss_draft", "Écarter une réponse", "Retire une réponse de « À relire » sans l'envoyer.",
           {"draft_id": {"type": "string"}}, ["draft_id"], {**LOCAL, "destructiveHint": True}),
-    _tool("follow_conversation", "Suivre une discussion",
-          "Suivre ou non une discussion. mode=auto (réponse envoyée seule) exige l'envoi autorisé dans Réglages › MCP.",
+    _tool("follow_conversation", "Mode d'une discussion",
+          "Toutes les discussions sont suivies (Trame y prépare des brouillons) ; règle seulement le mode : draft ou "
+          "auto (réponse envoyée seule, exige l'envoi autorisé dans Réglages › MCP). « follow » est ignoré.",
           {**TARGET, "follow": {"type": "boolean", "default": True},
            "mode": {"type": "string", "enum": ["draft", "auto"]}}, annotations=LOCAL),
     _tool("set_paused", "Pause", "Met Trame en pause (plus aucune réponse préparée ni envoyée) ou le relance.",
@@ -548,7 +549,7 @@ def make_router(watcher: Watcher) -> APIRouter:
         listed = sorted(watcher.state.watchlist, key=lambda w: favorites.get(w.thread_id, len(favorites)))
         for w in listed:
             review = w.thread_id in drafts
-            if status == "review" and not review or status == "unread" and not w.unread or status == "followed" and not w.watch:
+            if status == "review" and not review or status == "unread" and not w.unread or False:
                 continue
             if q and q not in w.display_name.casefold():
                 continue
@@ -636,7 +637,6 @@ def make_router(watcher: Watcher) -> APIRouter:
         mode = args.get("mode")
         if mode == "auto" and not send_allowed():
             raise ActionError(403, "Le mode Auto envoie seul : il faut d'abord autoriser l'envoi dans Réglages › MCP.")
-        watcher.set_watch(tid, bool(args.get("follow", True)))
         if mode:
             watcher.set_mode(tid, mode)
         w = next(w for w in watcher.state.watchlist if w.thread_id == tid)
@@ -874,9 +874,9 @@ def make_router(watcher: Watcher) -> APIRouter:
 
     def static_resources() -> list[dict]:
         out = list(RESOURCES)
-        # Les discussions favorites puis suivies, directement lisibles (une ressource par discussion).
+        # Les discussions favorites puis les autres non archivées (toutes suivies), directement lisibles (une ressource par discussion).
         favorites = {t: i for i, t in enumerate(watcher.state.favorites)}
-        listed = [w for w in watcher.state.watchlist if w.watch or w.thread_id in favorites]
+        listed = [w for w in watcher.state.watchlist if w.thread_id not in watcher.state.archived or w.thread_id in favorites]
         listed.sort(key=lambda w: favorites.get(w.thread_id, len(favorites)))
         for w in listed[:100]:
             out.append({"uri": conversation_uri(w.thread_id), "name": "conversation", "title": w.display_name,

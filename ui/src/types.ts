@@ -138,7 +138,7 @@ export interface Settings {
   ui: { conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme; notificationSound: NotificationSound; calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone; entourageView: EntourageView; orgDepth: number; mailFocus: MailFocus; activityUnreadOnly: boolean; mailWatch: boolean; notifications: boolean; notifyScope: "all" | "direct" | "mentions"; notifyQuiet: boolean; notifyQuietFrom: string; notifyQuietTo: string };
 }
 
-export type ConversationSort = "watched" | "recent" | "alpha";
+export type ConversationSort = "recent" | "alpha";
 export type Theme = "dark" | "light";
 /** Vue du calendrier : la semaine en colonnes, ou un seul jour. */
 /** « week » : 7 jours ; « work_week » : lundi au vendredi, comme Teams ; « day » : un jour. */

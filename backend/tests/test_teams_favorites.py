@@ -159,7 +159,7 @@ def test_trame_favorites_follow_teams_pins_and_missing_ones_join_the_list(make_c
     watcher.driver = PinnedDriver(prefs={"pinned": [PROD, OLD, SOFIA], "pinned_total": 3, "pinned_unlinked": {}, "recent_reactions": []})
     watcher.state.favorites = [LUCAS, SOFIA, CHIARA]
     assert watcher.sync_pinned_from_teams() is None
-    assert any(w.thread_id == OLD and not w.watch for w in watcher.state.watchlist)  # entrée, non suivie
+    assert any(w.thread_id == OLD and w.watch for w in watcher.state.watchlist)  # entrée, suivie comme toutes
     assert watcher.state.favorites == [SOFIA, PROD, OLD]
     # La section « Favoris » de la page ne décide plus.
     watcher._page_favorites([LUCAS])

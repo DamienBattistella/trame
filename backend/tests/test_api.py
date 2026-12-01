@@ -125,10 +125,11 @@ def test_catchup_forces_draft_mode(make_client):
     r = client.post("/api/catchup")
     assert r.status_code == 200
     body = r.json()
-    assert body["ok"] is True and body["queued"] == 3
+    # Toutes les conversations sont suivies : chaque non-lu a son brouillon.
+    assert body["ok"] is True and body["queued"] == 4
     assert driver.typed == []
     threads = {d.thread_id for d in watcher.state.drafts}
-    assert threads == {DM_AUTO, DM_DRAFT, "19:cc33@thread.v2"}
+    assert threads == {DM_AUTO, DM_DRAFT, "19:cc33@thread.v2", "19:ee55@thread.v2"}
     assert next(d for d in watcher.state.drafts if d.thread_id == DM_AUTO).mode == "auto"
 
 
@@ -169,7 +170,7 @@ def test_settings_get(make_client):
         "telemetry": {"enabled": False, "endpoint": "", "include_content": False},
         "mcp": {"enabled": False, "token": "", "allow_send": False, "lan": False},
         "teams_web": {"enabled": True},
-        "ui": {"conversation_sort": "watched", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "activity_unread_only": False, "mail_watch": False,
+        "ui": {"conversation_sort": "recent", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "activity_unread_only": False, "mail_watch": False,
             "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00"},
     }
 
@@ -195,9 +196,9 @@ def test_settings_put_partial_hot_swap_and_persist(make_client, fresh_home):
     assert client.get("/api/state").json()["brain"] == "copilot"
 
 
-def test_conversation_sort_defaults_to_watched_and_persists(make_client, fresh_home):
+def test_conversation_sort_defaults_to_recent_and_persists(make_client, fresh_home):
     client, _watcher, _driver = make_client()
-    assert client.get("/api/settings").json()["settings"]["ui"]["conversation_sort"] == "watched"
+    assert client.get("/api/settings").json()["settings"]["ui"]["conversation_sort"] == "recent"
     r = client.put("/api/settings", json={"ui": {"conversation_sort": "alpha"}})
     assert r.status_code == 200 and r.json()["settings"]["ui"]["conversation_sort"] == "alpha"
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
@@ -349,7 +350,7 @@ def test_update_check_minutes_defaults_to_15_and_persists(make_client, fresh_hom
     r = client.put("/api/settings", json={"ui": {"update_check_minutes": 60}})
     assert r.status_code == 200
     ui = r.json()["settings"]["ui"]
-    assert ui == {"conversation_sort": "watched", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "activity_unread_only": False, "mail_watch": False,
+    assert ui == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "activity_unread_only": False, "mail_watch": False,
             "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["update_check_minutes"] == 60
@@ -372,7 +373,7 @@ def test_theme_defaults_to_dark_and_persists_without_losing_other_ui_keys(make_c
     client.put("/api/settings", json={"ui": {"update_check_minutes": 60}})
     r = client.put("/api/settings", json={"ui": {"theme": "light", "notification_sound": "off"}})
     assert r.status_code == 200
-    assert r.json()["settings"]["ui"] == {"conversation_sort": "watched", "update_check_minutes": 60, "theme": "light", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "activity_unread_only": False, "mail_watch": False,
+    assert r.json()["settings"]["ui"] == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "light", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "activity_unread_only": False, "mail_watch": False,
             "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["theme"] == "light"
@@ -487,7 +488,6 @@ def test_watchlist_bulk_validation(make_client):
 
 def test_per_thread_endpoints_still_work(make_client):
     client, watcher, _driver = make_client()
-    assert client.post("/api/watch/19:ee55@thread.v2", json={"watch": True}).json() == {"ok": True}
     assert client.post("/api/mode/19:ee55@thread.v2", json={"mode": "auto"}).json() == {"ok": True}
     e = next(w for w in watcher.state.watchlist if w.thread_id == "19:ee55@thread.v2")
     assert e.watch and e.mode == "auto"
@@ -696,14 +696,35 @@ def _incoming(thread_id="19:bb22@thread.v2", sender="Lucas", text="Salut"):
     return IncomingMessage(thread_id=thread_id, sender=sender, text=text, surface=Surface.dm, received_at="13:22")
 
 
-def test_received_message_is_announced_even_when_not_followed(make_client):
+def test_message_in_a_chat_not_yet_listed_is_announced_and_drafted(make_client):
+    # Toute conversation est suivie, même un nouveau chat pas encore dans la liste.
     client, watcher, _driver = make_client()
-    for w in watcher.state.watchlist:
-        w.watch = False
     watcher._on_message(_incoming(thread_id="name:Inconnue", sender="Chiara", text="Tu as 5 min ?"))
     notice = client.get("/api/state").json()["notices"][0]
     assert (notice["from"], notice["text"], notice["conversation"]) == ("Chiara", "Tu as 5 min ?", "Chiara")
-    assert watcher.state.drafts == []
+    assert notice["followed"] is True
+    assert [(d.thread_id, d.mode) for d in watcher.state.drafts] == [("name:Inconnue", "draft")]
+
+
+def test_every_conversation_is_followed_even_from_an_old_save(make_client):
+    from models import WatchEntity, Surface
+    # Une sauvegarde d'avant (« watch": false ») est lue suivie : Trame y prépare la réponse.
+    e = WatchEntity(thread_id="19:x@thread.v2", display_name="X", surface=Surface.dm, watch=False)
+    assert e.watch is True
+    _client, watcher, _driver = make_client()
+    watcher._on_message(_incoming(thread_id="19:ee55@thread.v2", sender="Chiara Rossi", text="Tu peux regarder ?"))
+    assert any(d.thread_id == "19:ee55@thread.v2" for d in watcher.state.drafts)
+
+
+def test_catchup_leaves_archived_conversations_alone(make_client):
+    client, watcher, driver = make_client()
+    asked = []
+    real = driver.list_unread
+    driver.list_unread = lambda ids=None: (asked.append(set(ids)), real(ids))[1]
+    watcher.state.archived = {"19:ee55@thread.v2": object()}
+    client.post("/api/catchup")
+    listed = {w.thread_id for w in watcher.state.watchlist}
+    assert asked == [listed - {"19:ee55@thread.v2"}]
 
 
 def test_own_messages_and_sent_replies_are_not_announced(make_client):

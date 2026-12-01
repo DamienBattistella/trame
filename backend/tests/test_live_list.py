@@ -44,8 +44,8 @@ def test_engine_follows_the_live_list(make_client):
     by = {w.thread_id: w for w in watcher.state.watchlist}
     # Non-lu et heure de Teams ; les choix de l'utilisateur restent.
     assert (by[H10].unread, by[H10].last_activity, by[H10].watch, by[H10].mode) == (True, "10:54", True, "auto")
-    # Nouvelle conversation dans la liste : ajoutée, non suivie.
-    assert by[VICTOR].unread and not by[VICTOR].watch
+    # Nouvelle conversation dans la liste : ajoutée, suivie comme toutes.
+    assert by[VICTOR].unread and by[VICTOR].watch
     # Hors de l'écran : état gardé, rangée après celles qu'on voit.
     assert (by[OLD].unread, by[OLD].rank) == (True, 3)
     assert sorted(watcher.state.watchlist, key=lambda w: w.rank)[:3] == [by[H10], by[VICTOR], by[ISA]]

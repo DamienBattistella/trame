@@ -90,7 +90,7 @@ export function NewConversation({
     onOpened(res.conversation.threadId);
     onOpenChange(false);
     toast.success(`Conversation avec ${res.conversation.displayName} ouverte`, {
-      description: "Elle est dans la liste, non suivie. Tu peux y écrire comme dans les autres.",
+      description: "Elle est dans la liste : Trame y prépare tes réponses, comme partout.",
     });
   };
 

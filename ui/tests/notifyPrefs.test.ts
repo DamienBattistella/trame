@@ -13,12 +13,12 @@ test("par défaut, tout est notifié, un message = une notification", () => {
   assert.deepEqual(toasts([n({})], DEFAULT_PREFS, at(10)), [{ title: "Lucas Bernard", body: "Salut" }]);
 });
 
-test("« privé, mentions et suivies » laisse passer ces trois-là seulement", () => {
+test("« privés et mentions » laisse passer ces deux-là seulement (tout est suivi)", () => {
   const p = prefs({ scope: "direct" });
   const group = { surface: "group" as const, threadId: "g", conversation: "Équipe", from: "Ana" };
   assert.equal(toasts([n(group)], p, at(10)).length, 0);
   assert.equal(toasts([n({ ...group, mentioned: true })], p, at(10)).length, 1);
-  assert.equal(toasts([n({ ...group, followed: true })], p, at(10)).length, 1);
+  assert.equal(toasts([n({ ...group, followed: true })], p, at(10)).length, 0);
   assert.equal(toasts([n({})], p, at(10)).length, 1);
 });
 

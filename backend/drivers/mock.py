@@ -12,9 +12,9 @@ _SEED = [
     WatchEntity(thread_id="19:aa11@thread.v2", display_name="Sofia Marino", surface=Surface.dm, watch=True, mode="auto"),
     WatchEntity(thread_id="19:bb22@thread.v2", display_name="Lucas Bernard", surface=Surface.dm, watch=True, mode="draft"),
     WatchEntity(thread_id="19:cc33@thread.v2", display_name="Équipe Interop", surface=Surface.group, watch=True, mode="draft", named_people=["Sofia Marino"]),
-    WatchEntity(thread_id="19:dd44@thread.v2", display_name="#prod-incidents", surface=Surface.channel, watch=False, mode="draft"),
-    WatchEntity(thread_id="19:ee55@thread.v2", display_name="Chiara Rossi", surface=Surface.dm, watch=False, mode="draft"),
-    WatchEntity(thread_id="19:meeting_ff66@thread.v2", display_name="Point interop hebdo", surface=Surface.group, watch=False, mode="draft"),
+    WatchEntity(thread_id="19:dd44@thread.v2", display_name="#prod-incidents", surface=Surface.channel, watch=True, mode="draft"),
+    WatchEntity(thread_id="19:ee55@thread.v2", display_name="Chiara Rossi", surface=Surface.dm, watch=True, mode="draft"),
+    WatchEntity(thread_id="19:meeting_ff66@thread.v2", display_name="Point interop hebdo", surface=Surface.group, watch=True, mode="draft"),
 ]
 
 # Conversations de réunion : le lien de la réunion, et si elle est en cours.

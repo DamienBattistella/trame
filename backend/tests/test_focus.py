@@ -201,7 +201,7 @@ def test_merge_takes_names_from_teams_and_migrates_raw_labels(make_client):
                     display_name="Chat Bertrand GAUTHIER Offline Last message salut 25/11", surface=Surface.dm,
                     watch=True, mode="auto"),
         WatchEntity(thread_id="19:old@thread.v2", display_name="Ancien nom", surface=Surface.dm, watch=False),
-        WatchEntity(thread_id="19:gone@thread.v2", display_name="Disparu suivi", surface=Surface.dm, watch=True),
+        WatchEntity(thread_id="19:gone@thread.v2", display_name="Disparu en Auto", surface=Surface.dm, mode="auto"),
     ]
     merged = watcher._merge([
         WatchEntity(thread_id="name:Bertrand GAUTHIER", display_name="Bertrand GAUTHIER", surface=Surface.dm),
@@ -277,9 +277,9 @@ def test_thread_history_goes_back_and_reports_the_start(make_client):
     assert client.get(f"/api/threads/{t}/messages?last=300").json()["top"] is True and len(driver.opened) == opened
 
 
-def test_received_message_drops_cached_history_even_unfollowed(make_client):
+def test_received_message_drops_cached_history(make_client):
     client, watcher, driver = make_client(driver=_looking_at(MockTeamsDriver(interval=9999)))
-    unfollowed = next(w for w in watcher.state.watchlist if not w.watch)
+    unfollowed = next(w for w in watcher.state.watchlist if w.thread_id == "19:ee55@thread.v2")
     t = unfollowed.thread_id.replace(":", "%3A").replace("@", "%40")
     client.get(f"/api/threads/{t}/messages")
     opened = len(driver.opened)

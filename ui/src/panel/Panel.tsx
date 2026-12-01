@@ -209,7 +209,6 @@ function Watchlist({ trame, onBrief }: { trame: Trame; onBrief: OpenBrief }) {
         items={trame.state.watchlist}
         sort={trame.conversationSort}
         onSortChange={trame.setConversationSort}
-        onBulk={(ids, watch) => trame.setWatchMany(ids, watch).then(report("Mise à jour groupée impossible"))}
         onRefresh={() =>
           trame.refreshConversations().then((res) => {
             if (!res.ok) toast.error("Actualisation impossible", { description: res.error });
@@ -227,7 +226,7 @@ function Watchlist({ trame, onBrief }: { trame: Trame; onBrief: OpenBrief }) {
             >
               <InitialsAvatar name={c.displayName} presence={c.presence} className="size-8" />
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className={cn("truncate transition-colors duration-200", !c.watch && "text-muted-foreground", c.unread && "font-semibold text-foreground")}>{c.displayName}</span>
+                <span className={cn("truncate transition-colors duration-200", c.unread && "font-semibold text-foreground")}>{c.displayName}</span>
                 {c.namedPeople.length > 0 && (
                   <span className="truncate text-xs text-muted-foreground">réagit à {c.namedPeople.join(", ")}</span>
                 )}
@@ -241,7 +240,7 @@ function Watchlist({ trame, onBrief }: { trame: Trame; onBrief: OpenBrief }) {
             </span>
             <AutoToggle
               name={c.displayName}
-              mode={c.watch ? c.mode : "draft"}
+              mode={c.mode}
               onChange={(v) => trame.setAuto(c.threadId, v === "auto").then(report(`Impossible de changer le mode de « ${c.displayName} »`))}
             />
           </div>
@@ -1001,7 +1000,7 @@ function DangerZone({ trame, onReset }: { trame: Trame; onReset: () => void }) {
           <div className="flex min-w-0 flex-1 flex-col">
             <span className="text-sm font-medium">Réinitialiser Trame</span>
             <span className="text-xs text-muted-foreground">
-              Réglages par défaut ; conversations suivies, brouillons, SOUL.md effacés, entourage remis à celui livré avec Trame. Tes connexions Claude et GitHub sont gardées.
+              Réglages par défaut ; mode Auto, brouillons, SOUL.md effacés, entourage remis à celui livré avec Trame. Tes connexions Claude et GitHub sont gardées.
             </span>
           </div>
           <AnimatePresence mode="popLayout" initial={false}>
@@ -1394,7 +1393,7 @@ function AutoToday({ trame }: { trame: Trame }) {
 
 const SCOPES: { value: NotifyScope; label: string }[] = [
   { value: "all", label: "Tous les messages" },
-  { value: "direct", label: "Messages privés, mentions et conversations suivies" },
+  { value: "direct", label: "Messages privés et mentions" },
   { value: "mentions", label: "Seulement quand on me mentionne" },
 ];
 
