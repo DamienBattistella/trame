@@ -29,6 +29,8 @@ import {
 } from "@/desktop";
 import type { StatusChoice } from "@/types";
 import { cn } from "@/lib/utils";
+import { pendingCount } from "@/lib/pending";
+import { ENGINE_LOST_MS, connectionBadgeState } from "@/lib/connectionBadge";
 import { UndoAutoToasts } from "@/components/UndoAuto";
 import { MailWatch } from "@/components/MailWatch";
 import { OutlookWebRelay } from "@/components/OutlookWebRelay";
@@ -91,7 +93,7 @@ export default function App() {
   togglePauseRef.current = togglePause;
   useEffect(() => onTrayTogglePause(() => togglePauseRef.current(!pausedRef.current)), []);
   // Pastille de l'icône de la zone de notification, comme Teams : une conversation attend
-  // tant qu'elle est non lue ou qu'un brouillon est à relire. Moteur injoignable : éteinte.
+  // tant qu'elle est non lue (hors sourdine) ou qu'un brouillon est à relire. Moteur injoignable : éteinte.
   const pending = trame.connected ? pendingCount(trame.state.watchlist, trame.state.drafts) : 0;
   useEffect(() => void setTrayBadge(pending), [pending]);
   // Statut Teams dans la zone de notification, comme Teams : pastille sur l'icône et
@@ -311,14 +313,27 @@ export default function App() {
  * le démarrage et l'écran « moteur injoignable » s'en chargent) ; « Données d'exemple »
  * en démo navigateur. Teams déconnecté ou modifié a son propre bandeau dans le panneau.
  */
-function pendingCount(watchlist: { threadId: string; unread?: boolean }[], drafts: { threadId: string }[]): number {
-  const ids = new Set(drafts.map((d) => d.threadId));
-  for (const c of watchlist) if (c.unread) ids.add(c.threadId);
-  return ids.size;
-}
-
 function ConnectionBadge({ connected, demo, lost }: { connected: boolean; demo: boolean; lost: boolean }) {
-  const state = demo ? "demo" : !connected && lost ? "offline" : null;
+  // Moteur perdu depuis plus de 15 s (plantage, arrêt) : la reconnexion seule ne le
+  // ramènera pas, le badge devient un bouton qui le relance.
+  const [lostLate, setLostLate] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  useEffect(() => {
+    setLostLate(false);
+    if (connected || !lost || !isDesktop()) return;
+    const t = setTimeout(() => setLostLate(true), ENGINE_LOST_MS);
+    return () => clearTimeout(t);
+  }, [connected, lost]);
+  const retry = async () => {
+    setRetrying(true);
+    await restartBackend();
+    // Le moteur met quelques secondes à démarrer ; la connexion fera disparaître le badge.
+    setTimeout(() => setRetrying(false), 12000);
+  };
+  const badge = connectionBadgeState(connected, demo, lost, lostLate);
+  const state = badge === "stalled" ? "offline" : badge;
+  const stalled = badge === "stalled";
+  const Tag = stalled ? "button" : "div";
   return (
     <AnimatePresence initial={false}>
       {state && (
@@ -331,21 +346,29 @@ function ConnectionBadge({ connected, demo, lost }: { connected: boolean; demo: 
         >
           <Tooltip>
             <TooltipTrigger asChild>
-              <div
-                role="status"
+              <Tag
+                role={stalled ? undefined : "status"}
                 tabIndex={0}
+                {...(stalled ? { type: "button" as const, disabled: retrying, onClick: retry } : {})}
                 className={cn(
                   "flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  state === "offline" ? "bg-destructive/10 text-destructive" : "bg-secondary text-muted-foreground"
+                  state === "offline" ? "bg-destructive/10 text-destructive" : "bg-secondary text-muted-foreground",
+                  stalled && "cursor-pointer hover:bg-destructive/20 disabled:cursor-default disabled:opacity-70"
                 )}
               >
-                {state === "offline" ? <WifiOff className="size-3.5" /> : <FlaskConical className="size-3.5" />}
+                {retrying && stalled ? <Loader2 className="size-3.5 animate-spin" /> : state === "offline" ? <WifiOff className="size-3.5" /> : <FlaskConical className="size-3.5" />}
                 {/* Sous 1024 px, l'en-tête n'a pas la place : icône seule, libellé en infobulle et pour les lecteurs d'écran. */}
-                <span className="sr-only lg:not-sr-only">{state === "offline" ? "Hors ligne" : "Données d'exemple"}</span>
-              </div>
+                <span className="sr-only lg:not-sr-only">
+                  {stalled ? (retrying ? "Redémarrage…" : "Relancer le moteur") : state === "offline" ? "Hors ligne" : "Données d'exemple"}
+                </span>
+              </Tag>
             </TooltipTrigger>
             <TooltipContent>
-              {state === "offline" ? "Moteur injoignable : reconnexion en cours" : "Moteur injoignable : données d'exemple"}
+              {stalled
+                ? "Le moteur de Trame ne répond plus : clique pour le relancer"
+                : state === "offline"
+                  ? "Moteur injoignable : reconnexion en cours"
+                  : "Moteur injoignable : données d'exemple"}
             </TooltipContent>
           </Tooltip>
         </motion.div>

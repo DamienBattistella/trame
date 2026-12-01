@@ -1301,6 +1301,7 @@ class Watcher:
                                              self._people_context(msg, summary, entity), images)
                 reflection.step(f"Réponse reçue ({len(proposal)} caractères)")
                 reflection.result(proposal)
+            self._brain_error = None  # le cerveau répond à nouveau : la page Santé l'oublie
         except Exception as e:
             self._brain_error = f"{datetime.now():%H:%M} · {str(e)[:160]}"
             self.log("warn", f"Rédaction impossible: {e}")
@@ -3697,6 +3698,7 @@ class Watcher:
                 # The cached thread summaries number images the new brain may not see.
                 self._history.clear()
                 self._history_images.clear()
+                self._brain_error = None
                 self.log("info", f"Cerveau : {'Claude' if merged.brain == 'claude' else 'Copilot'}")
             self.state.brain = merged.brain
             self.state.onboarded = merged.onboarded
@@ -4134,6 +4136,7 @@ class Watcher:
             self.cfg = cfg
             if new_brain is not None:
                 self.brain = new_brain
+                self._brain_error = None
             self.soul = cfgmod.load_soul()
             # Les versions survivent : le persona d'avant reste restaurable après coup.
             self.soul_signals.clear()
