@@ -1535,7 +1535,8 @@ export function DiscussionView({
                           <div
                             title={row.tail ? undefined : m.at}
                             className={cn(
-                              "flex max-w-full flex-col gap-1.5 rounded-2xl text-sm leading-5 whitespace-pre-wrap",
+                              // wrap-anywhere : un jeton, une URL ou un hash sans espace revient à la ligne au lieu de déborder.
+                              "flex max-w-full flex-col gap-1.5 rounded-2xl text-sm leading-5 whitespace-pre-wrap wrap-anywhere",
                               // Une image seule (GIF, capture) se montre sans bulle autour, comme dans Teams.
                               imageOnly ? "" : "bg-muted px-3.5 py-2",
                               isEditing && "w-full",
@@ -1573,7 +1574,7 @@ export function DiscussionView({
                                 {edited && <span className="shrink-0 text-xs text-muted-foreground"><Edited /></span>}
                               </div>
                             )}
-                            <div className="flex flex-col gap-1.5 text-sm leading-5 whitespace-pre-wrap">
+                            <div className="flex flex-col gap-1.5 text-sm leading-5 whitespace-pre-wrap wrap-anywhere">
                               {body}
                               <MessageAttachments files={m.files} images={m.images} sender={m.sender} onOpenTeams={openInTeams} onFileLink={fileLink} sentPreview={m.mine ? sentPreviewFor(m) : undefined} />
                             </div>
