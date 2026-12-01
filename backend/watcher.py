@@ -4016,7 +4016,14 @@ class Watcher:
         state = None
         if w.enabled and (gh_status is None or (gh_status.logged_in and self._scope_ok(gh_status.scopes))):
             repos = self._writable_repos(w)
-            if (guess is None or not guess.confident) and s.report:
+            default = self._default_repo(w)
+            if default and default.lower() not in (r.lower() for r in repos):
+                repos.insert(0, default)
+            if (guess is None or not guess.confident) and default:
+                # Most reports go to one repo: the user's default beats a guess from a name
+                # or the brain; only a remembered mapping or a GitHub link outranks it.
+                guess = ghpublish.RepoGuess(default, "dépôt par défaut (Réglages › GitHub)", confident=True)
+            elif (guess is None or not guess.confident) and s.report:
                 guess = ghpublish.confirm_guess(guess, self._choose_repo(s, repos))
             if guess is not None:
                 path, path_reason = self._repo_path(guess.repo, path)
@@ -4039,6 +4046,23 @@ class Watcher:
             return transcriptsmod.split_meeting_id(meeting_id)[0] if meeting_id else ""
         except transcriptsmod.TranscriptError:
             return ""
+
+    @staticmethod
+    def _default_repo(w: settingsmod.GithubWriteSettings) -> str:
+        """The default report repo, only when publishing there is allowed."""
+        d = (w.default_repo or "").strip()
+        if not d:
+            return ""
+        if w.all_repos:
+            return d
+        return next((r for r in w.repos_allowlist if r.lower() == d.lower()), "")
+
+    def github_writable_repos(self, gh_status=None) -> list[str]:
+        """Repos the user may pick in the publish dialog or as the default one."""
+        w, _raw = self._write_cfg()
+        if gh_status is not None and not (gh_status.logged_in and self._scope_ok(gh_status.scopes)):
+            return list(w.repos_allowlist)
+        return self._writable_repos(w)
 
     def _writable_repos(self, w: settingsmod.GithubWriteSettings) -> list[str]:
         try:

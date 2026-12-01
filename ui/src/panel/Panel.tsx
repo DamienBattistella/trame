@@ -20,6 +20,7 @@ import type { BriefTarget } from "@/components/BriefSheet";
 const BriefSheet = lazy(() => import("@/components/BriefSheet").then((m) => ({ default: m.BriefSheet })));
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { GithubConnect } from "@/components/GithubConnect";
+import { RepoCombobox } from "@/components/RepoCombobox";
 import { EntourageSection } from "@/components/EntourageSection";
 import { SoulSettings } from "@/components/SoulSettings";
 import { UpdateFrequencyRow, UpdatesRow } from "@/components/UpdatesRow";
@@ -552,6 +553,20 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
                       <RepoAllowlist
                         repos={github.write.reposAllowlist}
                         onChange={(repos) => update("github", { github: { ...github, write: { ...github.write, reposAllowlist: repos } } })}
+                      />
+                      <DefaultReportRepo
+                        trame={trame}
+                        value={github.write.defaultRepo}
+                        allowlist={github.write.allRepos ? null : github.write.reposAllowlist}
+                        onChange={(defaultRepo) => {
+                          const list = github.write.reposAllowlist;
+                          // En mode liste, choisir un dépôt par défaut l'autorise aussi (sinon il serait ignoré).
+                          const reposAllowlist =
+                            defaultRepo && !github.write.allRepos && !list.some((r) => r.toLowerCase() === defaultRepo.toLowerCase())
+                              ? [...list, defaultRepo]
+                              : list;
+                          update("github", { github: { ...github, write: { ...github.write, defaultRepo, reposAllowlist } } });
+                        }}
                       />
                       <PathTemplate
                         value={github.write.pathTemplate}
@@ -1301,6 +1316,41 @@ function RepoAllowlist({ repos, onChange, label = "Dépôts autorisés" }: { rep
           />
         </motion.form>
       </div>
+    </div>
+  );
+}
+
+/** Dépôt présélectionné à la publication d'un compte-rendu, choisi par recherche. */
+function DefaultReportRepo({
+  trame,
+  value,
+  allowlist,
+  onChange,
+}: {
+  trame: Trame;
+  value: string;
+  allowlist: string[] | null;
+  onChange: (repo: string) => void;
+}) {
+  const [repos, setRepos] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    void trame.githubWritableRepos().then((res) => {
+      if (live && res.ok) setRepos(res.repos);
+    });
+    return () => {
+      live = false;
+    };
+  }, [trame]);
+  const choices = Array.from(new Set([...(value ? [value] : []), ...repos, ...(allowlist ?? [])]));
+  return (
+    <div className="flex flex-col gap-1.5 px-4 py-3">
+      <span className="text-sm">Dépôt par défaut des comptes-rendus</span>
+      <RepoCombobox repos={choices} value={value} onChange={onChange} allowCustom clearable placeholder="Aucun : Trame devine le dépôt" testId="default-report-repo" />
+      <span className="text-xs text-muted-foreground">
+        Présélectionné dans « Publier sur GitHub ». Un dépôt déjà associé à la réunion ou cité par un lien dans la transcription passe devant.
+        {allowlist && value && !allowlist.some((r) => r.toLowerCase() === value.toLowerCase()) && " Ajoute-le aux dépôts autorisés pour qu'il serve."}
+      </span>
     </div>
   );
 }

@@ -39,6 +39,10 @@ class ModelSettings(BaseModel):
 # Where a published meeting report lands, and the branch it rides in on. {date} is the
 # meeting day (ISO), {slug} the de-accented title; the file is always a new .md.
 DEFAULT_PATH_TEMPLATE = "docs/comptes-rendus/{date}-{slug}.md"
+# The repo preselected in the publish dialog when nothing ties the meeting to another one
+# (a remembered mapping or a GitHub link in the transcript). "" = no default.
+DEFAULT_REPORT_REPO = "Dedalus-ERP-PAS/alliage"
+_REPO_NAME_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 
 
 def _clean_repos(v: list[str]) -> list[str]:
@@ -62,11 +66,20 @@ class GithubWriteSettings(BaseModel):
     # After a meeting with a transcript: fetch it, write the report with the meeting-report
     # skill, check it, and open a draft PR in the repo it belongs to. Off until turned on.
     auto_report: bool = False
+    default_repo: str = DEFAULT_REPORT_REPO
 
     @field_validator("repos_allowlist")
     @classmethod
     def _repos(cls, v: list[str]) -> list[str]:
         return _clean_repos(v)
+
+    @field_validator("default_repo")
+    @classmethod
+    def _default_repo(cls, v: str) -> str:
+        v = str(v or "").strip()
+        if v and not _REPO_NAME_RE.match(v):
+            raise ValueError("dépôt par défaut invalide (attendu : organisation/dépôt)")
+        return v
 
     @field_validator("path_template")
     @classmethod
@@ -265,6 +278,7 @@ class GithubWritePatch(_Patch):
     path_template: Optional[str] = None
     draft: Optional[bool] = None
     auto_report: Optional[bool] = None
+    default_repo: Optional[str] = None
 
 
 class GithubPatch(_Patch):
@@ -422,6 +436,12 @@ def from_config(cfg: dict) -> Settings:
     )
 
 
+def _saved_repo(v) -> str:
+    """A hand-edited default repo that is not owner/name is dropped, not fatal."""
+    v = str(v or "").strip() if isinstance(v, str) else ""
+    return v if _REPO_NAME_RE.match(v) else ""
+
+
 def _github_write(w: dict) -> GithubWriteSettings:
     """Tolerates hand-edited config: a bad value falls back to the safe default
     (write off), never breaking the settings API."""
@@ -433,6 +453,7 @@ def _github_write(w: dict) -> GithubWriteSettings:
             path_template=str(w.get("path_template") or DEFAULT_PATH_TEMPLATE),
             draft=bool(w.get("draft", True)),
             auto_report=w.get("auto_report") is True,
+            default_repo=_saved_repo(w.get("default_repo", DEFAULT_REPORT_REPO)),
         )
     except ValueError:
         return GithubWriteSettings()
@@ -505,6 +526,7 @@ def apply(cfg: dict, patch: SettingsPatch) -> tuple[dict, Settings]:
     w["path_template"] = merged.github.write.path_template
     w["draft"] = merged.github.write.draft
     w["auto_report"] = merged.github.write.auto_report
+    w["default_repo"] = merged.github.write.default_repo
     w.setdefault("repo_map", {})  # meeting title → repo, learned on publish; kept across edits
     reply = out.setdefault("reply", {})
     reply["selector_selftest_gate"] = merged.safety.selftest_gate
