@@ -76,9 +76,7 @@ def clean_selftest(result: Any) -> dict:
             out["unknown_sensitivity"] = num(s.get("unknown_sensitivity"))
         ff = s.get("first_fields")
         if isinstance(ff, dict):
-            sens = str(ff.get("sensitivity") or "")
-            out["first_fields"] = {k: ff.get(k) is True for k in ("id", "subject", "from_address", "received")}
-            out["first_fields"]["sensitivity"] = sens if sens in ("normal", "personal", "private", "confidential", "unknown") else "?"
+            out["first_fields"] = {k: ff.get(k) is True for k in ("id", "subject", "from_address", "received", "sensitivity")}
         return out
 
     variants = []

@@ -633,6 +633,9 @@ fn outlook_web_close(app: AppHandle) {
     if let Some(w) = app.get_webview_window(OUTLOOK_WEB) {
         let _ = w.destroy();
     }
+    if let Ok(mut seen) = app.state::<OutlookNet>().0.lock() {
+        seen.clear();
+    }
 }
 
 /// Le relevé d'Outlook web arrive ici ; l'interface de Trame le transmet au moteur.
@@ -761,7 +764,7 @@ fn main() {
     builder
         // The Teams web window is not restored: the plugin would bring it back visible
         // at every launch. It stays hidden unless the user asks to see it.
-        .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&[TEAMS_WEB]).build())
+        .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&[TEAMS_WEB, OUTLOOK_WEB]).build())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
