@@ -700,6 +700,16 @@ class Watcher:
 
     _outlook_shape: Optional[list] = None
 
+    _outlook_selftest: Optional[dict] = None
+
+    def request_outlook_selftest(self) -> dict:
+        """Demande l'auto-test de la lecture voie B (structure seule) dans la fenêtre Outlook web."""
+        self._outlook_request = {"selftest": True}
+        return {"requested": "selftest", "note": "Ouvre d'abord Outlook web ; le résultat suit dans diagnose_outlook (`selftest`)."}
+
+    def set_outlook_selftest(self, result: Any) -> None:
+        self._outlook_selftest = outlookmod.clean_selftest(result)
+
     def request_outlook_shape(self) -> dict:
         """Demande à l'interface de lire la forme de l'API d'Outlook (noms de champs seulement)."""
         self._outlook_request = {"shape": True}
@@ -739,6 +749,9 @@ class Watcher:
         if isinstance(payload, dict) and payload.get("kind") == "shape":
             self.set_outlook_shape(payload.get("shapes"))
             return
+        if isinstance(payload, dict) and payload.get("kind") == "selftest":
+            self.set_outlook_selftest(payload.get("result"))
+            return
         if isinstance(payload, dict) and payload.get("kind") == "net":
             # Le relevé natif (appels des workers compris) arrive à part et ne remplace pas l'autre.
             self._outlook_net = outlookmod.clean_net(payload)
@@ -751,7 +764,7 @@ class Watcher:
         capture = self._outlook_capture or {"at": None, "page": "", "signed_in": False, "endpoints": [], "sockets": [],
                                             "workers": 0, "service_worker": False}
         return {**capture, "window": self._outlook_applied, "native": self._outlook_net or [], "probe": self._outlook_probe,
-                "shape": self._outlook_shape}
+                "shape": self._outlook_shape, "selftest": self._outlook_selftest}
 
     def mail_ready(self) -> dict:
         """Les mails sont-ils lisibles maintenant ? Une question posée à la page, sans appel à

@@ -39,6 +39,7 @@
     "allow-outlook-web-net",
     "allow-outlook-web-probe",
     "allow-outlook-web-shape",
+    "allow-outlook-web-selftest",
     "allow-teams-web-hide",
     "allow-teams-web-visible",
     "allow-teams-web-close",

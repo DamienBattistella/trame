@@ -229,3 +229,66 @@ test("forme : rend le NOM des champs d'un mail, jamais leur valeur", async () =>
   const sent = p.sent.find((m: any) => m.args?.payload?.kind === "shape");
   assert.ok(sent && !/SECRET/.test(JSON.stringify(sent)), "une valeur a fuité vers le moteur");
 });
+
+test("voie B : la boîte et le fil lus par l'API REST d'Outlook, PascalCase ramené au format commun", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  // Outlook pose son jeton (retenu par la page).
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:damien@dedalus.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  const msg = (over: any) => ({
+    Id: "AAMk1", ConversationId: "AAQkCONV0001", Subject: "Devis", IsRead: false, HasAttachments: true, Importance: "High",
+    From: { EmailAddress: { Name: "Ana Martin", Address: "ana@dedalus.fr" } },
+    ToRecipients: [{ EmailAddress: { Name: "Damien", Address: "damien@dedalus.fr" } }],
+    ReceivedDateTime: "2026-12-01T08:00:00Z", InferenceClassification: "Focused", Sensitivity: "Private", IsDraft: false, ...over,
+  });
+  p.ctx.fetch = async (url: string, init: any) => {
+    (p.ctx as any).__lastInit = init;
+    const json = (o: any) => ({ status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (url.includes("/mailFolders/inbox/messages")) return json({ value: [msg({}), msg({ Id: "AAMk2", Sensitivity: "Normal" })] });
+    if (url.includes("/messages?$filter")) return json({ value: [{ ...msg({}), UniqueBody: { Content: "Bonjour,\r\nle devis." } }] });
+    if (url.endsWith("/api/beta/me?$select=DisplayName,EmailAddress")) return json({ DisplayName: "Damien B", EmailAddress: "damien@dedalus.fr" });
+    return json({ value: [] });
+  };
+  const list = await p.ctx.window.__trameOutlookOps.maillist({ top: 10 });
+  assert.equal(list.ok, true);
+  assert.equal(list.messages[0].conversation_id, "AAQkCONV0001");
+  assert.equal(JSON.stringify(list.messages[0].from), JSON.stringify({ name: "Ana Martin", address: "ana@dedalus.fr" }));
+  assert.equal(list.messages[0].sensitivity, "private");
+  assert.equal(list.messages[0].importance, "high");
+  assert.equal(list.messages[0].attachments, true);
+  assert.equal(list.messages[0].focused, true);
+  assert.equal(list.me.address, "damien@dedalus.fr");
+  assert.equal(list.can_send, false);
+  const th = await p.ctx.window.__trameOutlookOps.mailthread({ conversationId: "AAQkCONV0001" });
+  assert.equal(th.messages[0].body, "Bonjour,\nle devis.");
+  assert.equal(th.truncated, false);
+  // Jeton jamais rendu ; chaque lecture signée avec le jeton d'Outlook.
+  assert.equal((p.ctx as any).__lastInit.headers.Authorization, "Bearer OWA-T");
+  assert.ok(!/OWA-T/.test(JSON.stringify(list) + JSON.stringify(th)));
+});
+
+test("voie B : l'auto-test ne rend que la structure, aucune valeur de mail", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:damien@dedalus.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  p.ctx.fetch = async (url: string) => {
+    const json = (o: any) => ({ status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    const m = { Id: "SECRET-ID", ConversationId: "SECRET-CONV", Subject: "SECRET-SUBJECT", IsRead: false,
+      From: { EmailAddress: { Name: "SECRET-NAME", Address: "secret@x.fr" } }, ReceivedDateTime: "2026-12-01T08:00:00Z", Sensitivity: "Confidential" };
+    if (url.includes("/mailFolders/inbox/messages")) return json({ value: [m] });
+    if (url.includes("/messages?$filter")) return json({ value: [{ ...m, UniqueBody: { Content: "SECRET-BODY" } }] });
+    return json({ DisplayName: "SECRET-NAME", EmailAddress: "secret@x.fr" });
+  };
+  const out = await p.ctx.window.__trameOutlookSelftest();
+  assert.equal(out.me, true);
+  assert.equal(out.list.ok, true);
+  assert.equal(out.list.count, 1);
+  assert.equal(out.list.first_fields.subject, true);
+  assert.equal(out.list.first_fields.sensitivity, "confidential");
+  assert.equal(out.thread.any_body, true);
+  assert.ok(!/SECRET-ID|SECRET-CONV|SECRET-SUBJECT|SECRET-NAME|SECRET-BODY|secret@x\.fr/.test(JSON.stringify(p.sent)), "une valeur a fuité");
+});

@@ -611,6 +611,22 @@ fn outlook_web_shape(app: AppHandle) -> Result<(), String> {
     w.eval("window.__trameOutlookShape && window.__trameOutlookShape()").map_err(|e| e.to_string())
 }
 
+/// Auto-test de la lecture voie B dans la fenêtre Outlook web : lit la boîte et un fil et n'en
+/// rend que la structure (voir outlook-bridge.js).
+#[tauri::command]
+fn outlook_web_selftest(app: AppHandle) -> Result<(), String> {
+    let w = app.get_webview_window(OUTLOOK_WEB).ok_or("Outlook web n'est pas ouvert")?;
+    let url = w.url().map_err(|e| e.to_string())?;
+    let host = url.host_str().unwrap_or("");
+    let ok = ["outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft"]
+        .iter()
+        .any(|h| host == *h || host.ends_with(&format!(".{h}")));
+    if !ok {
+        return Err("Outlook n'est pas affiché (connexion en cours ?)".into());
+    }
+    w.eval("window.__trameOutlookSelftest && window.__trameOutlookSelftest()").map_err(|e| e.to_string())
+}
+
 /// Ferme la fenêtre Outlook web (le relevé s'arrête avec elle).
 #[tauri::command]
 fn outlook_web_close(app: AppHandle) {
@@ -769,6 +785,7 @@ fn main() {
             outlook_web_net,
             outlook_web_probe,
             outlook_web_shape,
+            outlook_web_selftest,
             outlook_bridge_reply,
             notify,
             tray::set_tray_badge,

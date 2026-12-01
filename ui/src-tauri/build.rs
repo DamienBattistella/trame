@@ -17,6 +17,7 @@ fn main() {
             "outlook_web_net",
             "outlook_web_probe",
             "outlook_web_shape",
+            "outlook_web_selftest",
             "outlook_bridge_reply",
             "notify",
             "set_tray_badge",

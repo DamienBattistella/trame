@@ -353,6 +353,174 @@
   let probing = false;
   // Lecture de la forme de l'API (noms de champs seulement, jamais de valeur), pour écrire la
   // lecture des mails de la voie B contre le bon format. Déclenchée par Trame.
+  // --- Lecture des mails par l'API REST d'Outlook (voie B), signée avec le jeton d'Outlook ------
+  // L'API REST d'Outlook (/api/beta/me) nomme ses champs en PascalCase (Id, ConversationId,
+  // From{EmailAddress{Name,Address}}, Sensitivity, …). On la ramène au même format que la voie A
+  // (noms en minuscules, from {name,address}) pour que le moteur traite les deux pareil.
+  const OWA_REST = "/api/beta/me";
+  const OWA_FIELDS =
+    "Id,ConversationId,Subject,From,ToRecipients,CcRecipients,ReplyTo,ReceivedDateTime,IsRead,BodyPreview,HasAttachments,Importance,InferenceClassification,Sensitivity,IsDraft";
+  const owaCut = (v, n) => String(v == null ? "" : v).replace(/\s+/g, " ").trim().slice(0, n);
+  const owaWho = (r) => {
+    const a = (r && r.EmailAddress) || {};
+    return { name: owaCut(a.Name, 120), address: owaCut(a.Address, 200) };
+  };
+  const owaPeople = (list) => (Array.isArray(list) ? list : []).slice(0, 30).map(owaWho);
+  const owaAt = (v) => {
+    const t = Date.parse(String(v || ""));
+    return Number.isFinite(t) ? `${new Date(t).toISOString().slice(0, 19)}Z` : "";
+  };
+  // La sensibilité est un champ direct de l'API REST (« Normal », « Private »…) : on la garde
+  // telle quelle en minuscules ; tout ce qui n'est pas une des quatre valeurs connues est traité
+  // en secret (« unknown »), comme côté moteur. Jamais ouverte par défaut.
+  const OWA_SENS = ["normal", "personal", "private", "confidential"];
+  const owaSensitivity = (m) => {
+    const v = String(m && m.Sensitivity || "").toLowerCase();
+    return OWA_SENS.includes(v) ? v : "unknown";
+  };
+  const owaText = (v) =>
+    String(v == null ? "" : v)
+      .replace(/\r\n?/g, "\n")
+      .replace(/[ \t ]+\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+      .slice(0, 20000);
+  const owaItem = (m) => ({
+    id: owaCut(m.Id, 400),
+    conversation_id: owaCut(m.ConversationId, 400),
+    subject: owaCut(m.Subject, 300),
+    from: owaWho(m.From),
+    to: owaPeople(m.ToRecipients),
+    cc: owaPeople(m.CcRecipients),
+    reply_to: owaPeople(m.ReplyTo),
+    received: owaAt(m.ReceivedDateTime),
+    read: m.IsRead === true,
+    preview: owaCut(m.BodyPreview, 300),
+    attachments: m.HasAttachments === true,
+    importance: owaCut(m.Importance, 10).toLowerCase(),
+    focused: String(m.InferenceClassification || "").toLowerCase() !== "other",
+    sensitivity: owaSensitivity(m),
+    draft: m.IsDraft === true,
+  });
+  const owaConv = /^[A-Za-z0-9+/=_.-]{8,400}$/;
+  const OWA_NO_TOKEN = {
+    ok: false,
+    reason: "no_graph_token",
+    error: "Pas de jeton Outlook dans cette session : ouvre Outlook web dans Trame, puis réessaie.",
+  };
+  const owaDetail = (r) => {
+    const e = r && r.json && r.json.error;
+    const msg = e && typeof e === "object" ? owaCut(e.message || (e.code && String(e.code)), 200) : "";
+    return msg ? ` (${msg})` : "";
+  };
+  const owaFailure = (r, what) =>
+    r && r.status === 403
+      ? { ok: false, reason: "forbidden", error: `${what} : Outlook refuse (403)${owaDetail(r)}` }
+      : r && r.status === 401
+        ? { ok: false, reason: "expired", error: `${what} : le jeton d'Outlook a expiré${owaDetail(r)}` }
+        : { ok: false, reason: "error", error: `${what} : ${(r && (owaDetail(r) || (r.status && `HTTP ${r.status}`))) || "réponse illisible"}` };
+  // Mon adresse (celle de la boîte) : tirée de l'ancre que Teams/Outlook pose (« SMTP:moi@… »),
+  // ou d'un appel /me quand il répond. C'est mon identité, pas un contenu.
+  const owaMe = async () => {
+    let address = "", name = "";
+    const c = credsFor(location.origin + OWA_REST);
+    const anchor = (c && c.anchor) || "";
+    const m = /^smtp:([^@\s]+@[^@\s]+)$/i.exec(String(anchor).trim());
+    if (m) address = owaCut(m[1], 200);
+    try {
+      const r = await signedGet(`${OWA_REST}?$select=DisplayName,EmailAddress`, { readBody: true });
+      if (r && r.json) {
+        name = owaCut(r.json.DisplayName, 120);
+        address = address || owaCut(r.json.EmailAddress, 200);
+      }
+    } catch {}
+    return { name, address };
+  };
+  // La boîte de réception (au plus 100), du plus récent au plus ancien, signée avec le jeton d'Outlook.
+  const owaList = async ({ top = 50 } = {}) => {
+    const n = Math.max(1, Math.min(100, Math.floor(Number(top)) || 50));
+    const path = `${OWA_REST}/mailFolders/inbox/messages?$select=${OWA_FIELDS}&$orderby=${encodeURIComponent("ReceivedDateTime desc")}&$top=${n}`;
+    if (!credsFor(location.origin + path)) return OWA_NO_TOKEN;
+    const r = await signedGet(path, { readBody: true });
+    if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, "boîte de réception illisible");
+    return { ok: true, messages: r.json.value.filter((m) => m && typeof m === "object").map(owaItem), me: await owaMe(), can_send: false };
+  };
+  // Un fil : tous les mails d'une conversation (reçus, envoyés), en texte, en suivant la pagination.
+  const owaThread = async ({ conversationId = "" } = {}) => {
+    const id = String(conversationId || "");
+    if (!owaConv.test(id)) return { ok: false, reason: "error", error: "conversation de mail illisible" };
+    const filter = encodeURIComponent(`ConversationId eq '${id}'`);
+    let path = `${OWA_REST}/messages?$filter=${filter}&$select=${OWA_FIELDS},UniqueBody&$top=50`;
+    if (!credsFor(location.origin + path)) return OWA_NO_TOKEN;
+    const all = [];
+    let truncated = false;
+    for (let page = 0; page < 4; page++) {
+      const r = await signedGet(path, { readBody: true });
+      if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, "fil de mails illisible");
+      for (const m of r.json.value)
+        if (m && typeof m === "object" && String(m.ConversationId || "") === id)
+          all.push({ ...owaItem(m), body: owaText(m.UniqueBody && m.UniqueBody.Content) });
+      const next = String(r.json["@odata.nextLink"] || "");
+      if (!next) break; // fin du fil, rien de tronqué
+      // Le lien suivant est absolu : on n'en garde que le chemin, même origine, même hôte autorisé.
+      let rel = "";
+      try {
+        const u = new URL(next, location.origin);
+        if (OUTLOOK_PAGE.test(u.hostname)) rel = u.pathname + u.search;
+      } catch {}
+      if (!rel) {
+        truncated = true; // une page de plus existe, mais son lien n'est pas suivi
+        break;
+      }
+      path = rel;
+      if (page === 3) truncated = true;
+    }
+    all.sort((a, b) => (a.received < b.received ? -1 : a.received > b.received ? 1 : 0));
+    return { ok: true, messages: all, me: await owaMe(), truncated };
+  };
+  const owaReady = () => ({ ok: true, ready: Boolean(credsFor(location.origin + OWA_REST)), can_send: false });
+
+  // Auto-test de la lecture voie B : lit la boîte et un fil, et n'en rend que la STRUCTURE
+  // (statuts, nombres, présence de champs en booléens) pour confirmer le mapping sur de vrais
+  // mails, sans qu'aucune valeur ne sorte. Déclenché par Trame.
+  window.__trameOutlookSelftest = async () => {
+    if (!OUTLOOK_PAGE.test(location.hostname)) return;
+    const out = { me: false, list: null, thread: null };
+    try {
+      const me = await owaMe();
+      out.me = Boolean(me.address);
+      const list = await owaList({ top: 10 });
+      if (!list.ok) out.list = { ok: false, reason: list.reason };
+      else {
+        const first = list.messages[0];
+        out.list = {
+          ok: true,
+          count: list.messages.length,
+          first_fields: first ? { id: Boolean(first.id), subject: Boolean(first.subject), from_address: Boolean(first.from.address),
+            received: Boolean(first.received), sensitivity: first.sensitivity } : null,
+          unknown_sensitivity: list.messages.filter((x) => x.sensitivity === "unknown").length,
+        };
+        if (first && first.conversation_id) {
+          const th = await owaThread({ conversationId: first.conversation_id });
+          out.thread = th.ok ? { ok: true, count: th.messages.length, any_body: th.messages.some((x) => Boolean(x.body)), truncated: th.truncated }
+            : { ok: false, reason: th.reason };
+        }
+      }
+    } catch (e) {
+      out.error = String((e && e.message) || e).slice(0, 120);
+    }
+    try {
+      const inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+      if (inv) {
+        const p = inv("outlook_bridge_reply", { payload: { kind: "selftest", at: Date.now(), result: out } });
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      }
+    } catch {}
+    return out;
+  };
+  // Les ops de lecture de la voie B, pour le moteur (câblage dans une PR suivante).
+  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe };
+
   window.__trameOutlookShape = async () => {
     if (!OUTLOOK_PAGE.test(location.hostname)) return;
     const shapes = [];
