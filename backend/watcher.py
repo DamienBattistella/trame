@@ -199,6 +199,7 @@ class Watcher:
         self._outbox_wake = threading.Event()
         # Réponses envoyées seules (horodatage, conversation, nom, texte) : plafond et « aujourd'hui ».
         self._auto_sent: list[tuple[float, str, str, str]] = []
+        self.last_catchup_unread = 0  # non-lus vus au dernier rattrapage (brouillon ou non)
         # Dernier échec du cerveau (heure et raison), pour la page Santé.
         self._brain_error: Optional[str] = None
         self._started_at = time.time()
@@ -1373,6 +1374,18 @@ class Watcher:
                                      for ts, tid, conv, txt in self._auto_sent
                                      if datetime.fromtimestamp(ts).date() == today]
 
+    def refresh_auto_today(self) -> None:
+        """« Aujourd'hui » : passé minuit, les réponses parties seules la veille en sortent."""
+        if not self.state.auto_today:
+            return
+        today = datetime.now().date()
+        with self._lock:
+            kept = [(ts, tid, conv, txt) for ts, tid, conv, txt in self._auto_sent
+                    if datetime.fromtimestamp(ts).date() == today]
+            if len(kept) != len(self.state.auto_today):
+                self.state.auto_today = [AutoSent(at=datetime.fromtimestamp(ts).strftime("%H:%M"), thread_id=tid,
+                                                  conversation=conv, text=txt) for ts, tid, conv, txt in kept]
+
     # --- undo an automatic reply ---
     UNDO_WINDOW = 30.0
 
@@ -1490,6 +1503,10 @@ class Watcher:
         sender = (msg.sender or "").strip().casefold()
         if sender in ("you", "vous", "moi") or (sender and any(sender == n.strip().casefold() for n in self_names if n.strip())):
             return True
+        # Écrit par quelqu'un d'autre, d'après son identifiant : le même texte que ton dernier
+        # envoi (« Bonjour », « Merci ! ») reste un message reçu, pas l'écho du tien.
+        if msg.from_me is False:
+            return False
         now = time.monotonic()
         with self._lock:
             recent = [(t, x) for t, x in self._sent_recent.get(msg.thread_id, []) if now - t < self.SELF_ECHO_TTL]
@@ -1559,6 +1576,7 @@ class Watcher:
                 return False
             if self._screen_share_guarded():
                 self.state.screen_sharing = True
+                self._why.reason = "Partage d'écran en cours"
                 self.log("warn", "Partage d'écran en cours : aucune saisie dans Teams.")
                 return False
             try:
@@ -1903,16 +1921,19 @@ class Watcher:
         self._outbox_drop(item_id)
         self.log("info", f"Message pour {item.conversation} retiré de la file d'envoi")
 
-    def retry_queued(self, item_id: str) -> None:
+    def retry_queued(self, item_id: str, force: bool = False) -> None:
         """Try again now, at the user's request: also for a refused or uncertain message,
-        which Trame never resends by itself."""
+        which Trame never resends by itself. force: the user has checked Teams and resends
+        anyway what may already be there."""
         item = self._outbox_item(item_id)
         if item.status == "sending":
             raise ActionError(409, "Ce message est en cours d'envoi.")
         if self._outbox_payload.get(item_id, {}).get("lost_files"):
             raise ActionError(409, "Pièce jointe perdue au redémarrage : renvoie ce message toi-même, puis "
                                    "retire-le de la file.")
-        if item.status == "uncertain":
+        if item.status == "uncertain" and force:
+            self._unconfirmed.pop(item.thread_id, None)
+        elif item.status == "uncertain":
             # Peut-être parti : relire le fil avant de renvoyer (aussi après un redémarrage, où la
             # trace de l'envoi incertain n'est plus en mémoire). Déjà là : on le dit, sans renvoyer.
             files = self._outbox_payload.get(item_id, {}).get("files", ())
@@ -2871,6 +2892,7 @@ class Watcher:
         # Without the repo search: ~30 s and 3 code searches a message would stall a batch
         # and exhaust GitHub's 10 code searches a minute.
         queued = sum(1 for m in unread if self._process(m, force_draft=True, research=False) == "draft")
+        self.last_catchup_unread = len(unread)
         self.log("info", f"Rattrapage : {queued} brouillon(s) sur {len(unread)} non-lu(s)")
         return queued
 

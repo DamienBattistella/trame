@@ -235,6 +235,11 @@ class SendBody(TextBody):
     force: bool = False
 
 
+class OutboxRetryBody(BaseModel):
+    # Renvoyer même si le message, resté « peut-être parti », semble déjà dans le fil.
+    force: bool = False
+
+
 def _files(body: Optional[SendBody]) -> list[attachmod.Attachment]:
     try:
         return attachmod.parse(body.attachments if body else [])
@@ -456,6 +461,7 @@ def create_app(
         return _error(exc.status_code, message)
 
     def state_payload() -> str:
+        watcher.refresh_auto_today()
         return watcher.state.model_dump_json(by_alias=True)
 
     @app.get("/api/state")
@@ -589,7 +595,8 @@ def create_app(
 
     @app.post("/api/catchup")
     def catchup():
-        return {"ok": True, "queued": watcher.catchup()}
+        queued = watcher.catchup()
+        return {"ok": True, "queued": queued, "unread": watcher.last_catchup_unread}
 
     @app.get("/api/settings")
     def get_settings():
@@ -872,8 +879,8 @@ def create_app(
         return {"ok": True}
 
     @app.post("/api/outbox/{item_id}/retry")
-    def outbox_retry(item_id: str):
-        watcher.retry_queued(item_id)
+    def outbox_retry(item_id: str, body: Optional[OutboxRetryBody] = None):
+        watcher.retry_queued(item_id, force=bool(body and body.force))
         return {"ok": True}
 
     @app.post("/api/threads/{thread_id:path}/clear-compose")

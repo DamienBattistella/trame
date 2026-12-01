@@ -55,3 +55,23 @@ def test_retrying_an_uncertain_outbox_item_rereads_the_thread_first(make_client)
     r = client.post(f"/api/outbox/{item.id}/retry")
     assert r.status_code == 409 and r.json()["code"] == "maybe_sent"
     assert watcher._outbox_item(item.id).status == "uncertain"
+
+
+def test_forced_retry_of_an_uncertain_outbox_item_resends_without_asking_again(make_client):
+    client, watcher, driver = make_client()
+    watcher.outbox_auto = False
+    tid = watcher.state.watchlist[0].thread_id
+    item = watcher._enqueue(tid, "Lucas", "Coucou", None, (), (), "test")
+    watcher._outbox_update(item, status="uncertain", reason="peut-être parti")
+    watcher.thread_messages = lambda t, n=10, fresh=False: [{"mine": True, "text": "Coucou", "at": "18:22", "files": []}]
+    assert client.post(f"/api/outbox/{item.id}/retry", json={}).status_code == 409
+    assert tid in watcher._unconfirmed
+    r = client.post(f"/api/outbox/{item.id}/retry", json={"force": True})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert watcher._outbox_item(item.id).status == "waiting" and tid not in watcher._unconfirmed
+    # Les autres refus tiennent, même forcés.
+    watcher._outbox_update(item, status="sending")
+    assert client.post(f"/api/outbox/{item.id}/retry", json={"force": True}).status_code == 409
+    watcher._outbox_update(item, status="uncertain")
+    watcher._outbox_payload[item.id]["lost_files"] = True
+    assert client.post(f"/api/outbox/{item.id}/retry", json={"force": True}).status_code == 409

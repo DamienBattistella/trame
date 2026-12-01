@@ -20,6 +20,21 @@ export function OutboxItems({ trame, threadId }: { trame: Trame; threadId: strin
   const items = trame.state.outbox.filter((q) => q.threadId === threadId);
   const act = async (q: QueuedSend, what: "retry" | "cancel") => {
     const res = what === "retry" ? await trame.retryQueued(q.id) : await trame.cancelQueued(q.id);
+    // « Peut-être parti » et déjà visible dans le fil (ou Teams illisible) : rien ne repart
+    // sans que tu le demandes une seconde fois.
+    if (!res.ok && what === "retry" && res.code === "maybe_sent") {
+      return void toast.warning(`Déjà envoyé à ${q.conversation} ?`, {
+        description: res.error,
+        duration: 20000,
+        action: {
+          label: "Renvoyer quand même",
+          onClick: async () => {
+            const forced = await trame.retryQueued(q.id, true);
+            if (!forced.ok) toast.error("Nouvel essai impossible", { description: forced.error });
+          },
+        },
+      });
+    }
     if (!res.ok) toast.error(what === "retry" ? "Nouvel essai impossible" : "Annulation impossible", { description: res.error });
   };
   return (
@@ -63,7 +78,7 @@ export function OutboxItems({ trame, threadId }: { trame: Trame; threadId: strin
               {q.status !== "sending" && (
                 <span className="flex items-center gap-1">
                   <Button variant="ghost" size="sm" className="h-6 rounded-full px-2 text-link" onClick={() => act(q, "retry")}>
-                    <RotateCcw className="size-3.5" /> {q.status === "uncertain" ? "Renvoyer quand même" : "Réessayer"}
+                    <RotateCcw className="size-3.5" /> {q.status === "uncertain" ? "Vérifier et renvoyer" : "Réessayer"}
                   </Button>
                   <Button variant="ghost" size="sm" className="h-6 rounded-full px-2" onClick={() => act(q, "cancel")}>
                     <X className="size-3.5" /> Annuler

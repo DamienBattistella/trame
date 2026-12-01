@@ -155,3 +155,31 @@ def test_new_message_goes_behind_one_still_waiting(make_client):
     assert r["queued"]["reason"].startswith("un message précédent") and driver.typed == []
     watcher.flush_outbox()
     assert [t[1] for t in driver.typed] == ["Avant", "Après"]
+
+
+class LateShareDriver(RelayDriver):
+    """A presentation starts between the readiness check and the typing (under the UI lock)."""
+
+    relay = True
+    calls = 0
+    share_from = 2
+
+    def is_screen_sharing(self) -> bool:
+        self.calls += 1
+        return self.calls >= self.share_from
+
+
+def test_share_starting_right_before_typing_keeps_the_message_waiting(make_client):
+    client, watcher, driver = _client(make_client, LateShareDriver(interval=9999))
+    # Envoi à la main : mis en file, pas « refusé ».
+    r = client.post(SEND, json={"text": "Je regarde ça"})
+    assert r.status_code == 200 and r.json()["queued"]["status"] == "waiting"
+    assert "Partage d'écran" in r.json()["queued"]["reason"] and driver.typed == []
+    # Depuis la file : le message attend la fin de la présentation, il n'est pas « refusé ».
+    driver.calls = 0
+    watcher.flush_outbox()
+    [item] = watcher.state.outbox
+    assert item.status == "waiting" and "Partage d'écran" in item.reason and driver.typed == []
+    driver.share_from = 10 ** 9
+    watcher.flush_outbox()
+    assert driver.typed == [(DM, "Je regarde ça", True)] and watcher.state.outbox == []

@@ -3104,3 +3104,33 @@ test("mailready : un sondage passif, qui ne repousse pas le rechargement au repo
   busy.tick();
   assert.equal(busy.reloads(), 0);
 });
+
+test("chatlist : les mentions du dernier message suivent la ligne (règle « mention » des groupes et canaux)", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const last = (id: string, content: string, extra: any = {}) => ({
+    id, messagetype: "RichText/Html", imdisplayname: "Paul Durand", from: "https://emea.ng.msg.teams.microsoft.com/v1/users/ME/contacts/8:orgid:paul",
+    originalarrivaltime: new Date(Number(id)).toISOString(), content, ...extra,
+  });
+  const list = {
+    conversations: [
+      conv("19:grp@thread.v2", {
+        threadProperties: { topic: "Projet X" },
+        lastMessage: last("1795777000500",
+          '<p><span itemscope itemtype="http://schema.skype.com/Mention" itemid="0">Damien</span> <span itemscope itemtype="http://schema.skype.com/Mention" itemid="1">Battistella</span> tu peux valider ?</p>',
+          { properties: { mentions: JSON.stringify([
+            { "@type": "http://schema.skype.com/Mention", itemid: 0, mri: "8:orgid:damien", mentionType: "person", displayName: "Damien" },
+            { "@type": "http://schema.skype.com/Mention", itemid: 1, mri: "8:orgid:damien", mentionType: "person", displayName: "Battistella" },
+          ]) } }),
+      }),
+      conv("19:autre@thread.v2", { threadProperties: { topic: "Projet Y" }, lastMessage: last("1795777000600", "<p>Sans mention</p>") }),
+    ],
+  };
+  p.setResponse((url: string) => (url.includes("/authsvc/") ? fakeResponse(AUTHZ_ME) : fakeResponse(JSON.stringify(list))));
+  const r = (await p.run("chatlist", {})).result;
+  assert.equal(r.ok, true);
+  const by = Object.fromEntries(r.rows.map((x: any) => [x.id, x]));
+  assert.deepEqual(JSON.parse(JSON.stringify(by["19:grp@thread.v2"].last.mentions)), ["Damien Battistella"]);
+  assert.equal(by["19:grp@thread.v2"].last.text, "Damien Battistella tu peux valider ?");
+  assert.deepEqual(JSON.parse(JSON.stringify(by["19:autre@thread.v2"].last.mentions)), []);
+});

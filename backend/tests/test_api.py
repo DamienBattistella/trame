@@ -762,3 +762,35 @@ def test_org_depth_defaults_to_three_persists_and_keeps_other_ui_choices(make_cl
     path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "ui": saved}), encoding="utf-8")
     client, _watcher, _driver = make_client()
     assert client.get("/api/settings").json()["settings"]["ui"]["org_depth"] == 3
+
+
+def test_a_colleague_writing_the_same_text_as_my_last_send_is_not_my_echo(make_client):
+    _client, watcher, _driver = make_client()
+    tid = "19:bb22@thread.v2"
+    entity = next(w for w in watcher.state.watchlist if w.thread_id == tid)
+    entity.watch, entity.mode = True, "draft"
+    watcher._sent_recent[tid] = [(__import__("time").monotonic(), "Bonjour")]
+    # Auteur inconnu : le garde-fou d'écho tient toujours (jamais de réponse à soi-même).
+    watcher._on_message(_incoming(text="Bonjour"))
+    assert watcher.state.notices == [] and watcher.state.drafts == []
+    # Auteur prouvé par son identifiant : un message reçu comme un autre.
+    msg = _incoming(text="Bonjour").model_copy(update={"from_me": False})
+    watcher._on_message(msg)
+    assert [n.text for n in watcher.state.notices] == ["Bonjour"]
+    assert [d.thread_id for d in watcher.state.drafts] == [tid]
+    # Ton nom reste un garde-fou, même si le service dit « pas de toi ».
+    watcher.cfg.setdefault("triggers", {})["self_names"] = ["Lucas"]
+    assert watcher._is_own_message(msg, watcher._self_names()) is True
+
+
+def test_catchup_reports_unread_messages_that_gave_no_draft(make_client):
+    from models import IncomingMessage, Surface
+    client, watcher, driver = make_client()
+    group = next(w for w in watcher.state.watchlist if w.surface != Surface.dm)
+    group.watch = True
+    driver.list_unread = lambda thread_ids=None: [IncomingMessage(
+        thread_id=group.thread_id, sender="Paul", text="Quelqu'un a vu le build ?", received_at="10:00",
+        surface=group.surface)]
+    body = client.post("/api/catchup").json()
+    assert body == {"ok": True, "queued": 0, "unread": 1}
+    assert watcher.catchup() == 0  # MCP : toujours un entier

@@ -391,3 +391,51 @@ def test_only_the_last_message_without_a_service_read():
     page.rows = [row(GROUP, "group", "Projet X", now - 600000 + 4, sender="Paul", frm="8:orgid:paul", text="dernier")]
     d._chat.primed_at = (now - 600000) / 1000 - 1
     assert [m.text for m in tick(d)] == ["dernier"]
+
+
+def _mentioning(last_id, horizon=0):
+    r = row(GROUP, "group", "Projet X", last_id, sender="Paul Durand", frm="8:orgid:paul",
+            text="Damien Battistella tu peux valider ?", horizon=horizon)
+    r["last"]["mentions"] = ["Damien Battistella", "Damien Battistella", ""]
+    return r
+
+
+def test_mentions_of_the_last_message_reach_the_watcher_live_and_on_catch_up():
+    import safety
+    page = FakePage([row(GROUP, "group", "Projet X", 1000, text="ancien")])
+    d = WebApiDriver(page)
+    tick(d)
+    page.rows = [_mentioning(9_999_999_999_999, horizon=1000)]
+    [live] = tick(d)
+    assert live.mentions == ["Damien Battistella"] and live.surface == Surface.group
+    # La règle d'un groupe (« mention ») se déclenche enfin avec le vrai pilote.
+    assert safety.should_react("group", live.mentions, [], {}, ["Damien Battistella"])
+    [unread] = d.list_unread(["title-" + GROUP])
+    assert unread.mentions == ["Damien Battistella"]
+    # Sans mention : liste vide, comme avant.
+    page.rows = [row(GROUP, "group", "Projet X", 9_999_999_999_999_9, sender="Paul Durand", frm="8:orgid:paul")]
+    assert tick(d)[0].mentions == []
+
+
+def test_author_is_proven_only_when_my_id_is_known():
+    from models import IncomingMessage
+    now = _now_ms()
+
+    class NoId(FakePage):
+        def chat_list(self, sync=""):
+            return {**super().chat_list(sync), "me": ""}
+
+    def history(tid, last_n, since=None):
+        return [IncomingMessage(thread_id=tid, sender="Ana", text="entre deux", received_at="10:01",
+                                surface=Surface.group, id=str(now - 600000 + 2), from_me=False)], False
+
+    for cls, expected in ((FakePage, False), (NoId, None)):
+        page = cls([row(GROUP, "group", "Projet X", now - 600000, sender="Paul", frm="8:orgid:paul", text="bonjour")])
+        page.read_history_api = history
+        d = WebApiDriver(page)
+        tick(d)
+        page.rows = [row(GROUP, "group", "Projet X", now - 600000 + 4, sender="Paul", frm="8:orgid:paul", text="dernier")]
+        d._chat.primed_at = (now - 600000) / 1000 - 1
+        got = tick(d)
+        assert [(m.text, m.from_me) for m in got] == [("entre deux", expected), ("dernier", expected)]
+        assert [m.from_me for m in d.list_unread()] == [expected]

@@ -1446,8 +1446,8 @@ export function useTrame() {
     }
     return res;
   };
-  const catchUp = (): Promise<Result<{ queued: number }>> =>
-    connectedRef.current ? request<{ queued: number }>("POST", "/api/catchup") : demo(1200, { queued: 0 });
+  const catchUp = (): Promise<Result<{ queued: number; unread?: number }>> =>
+    connectedRef.current ? request<{ queued: number; unread?: number }>("POST", "/api/catchup") : demo(1200, { queued: 0 });
 
   const getSettings = async (): Promise<Result<{ settings: Settings }>> => {
     if (!connectedRef.current) {
@@ -2289,8 +2289,9 @@ export function useTrame() {
   /** File d'envoi : retirer un message, ou le réessayer tout de suite. */
   const cancelQueued = (id: string): Promise<Result> =>
     connectedRef.current ? request("POST", `/api/outbox/${encodeURIComponent(id)}/cancel`) : demo(200, {});
-  const retryQueued = (id: string): Promise<Result> =>
-    connectedRef.current ? request("POST", `/api/outbox/${encodeURIComponent(id)}/retry`) : demo(200, {});
+  /** `force` : renvoyer quand même un message « peut-être parti » qui semble déjà dans le fil. */
+  const retryQueued = (id: string, force = false): Promise<Result> =>
+    connectedRef.current ? request("POST", `/api/outbox/${encodeURIComponent(id)}/retry`, force ? { force: true } : undefined) : demo(200, {});
   /** Relances : envoyer (sur ton clic, par le même chemin qu'un envoi à la main),
    *  reporter ou ignorer. `queued` : Teams n'était pas prêt, la relance attend dans la file d'envoi. */
   const dropFollowUp = (id: string) => setState((s) => ({ ...s, followUps: s.followUps.filter((f) => f.id !== id) }));

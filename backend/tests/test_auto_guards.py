@@ -52,6 +52,16 @@ def test_today_recap_lists_what_left_alone(make_client):
     assert client.get("/api/state").json()["auto_today"][0]["text"] == sent.text
 
 
+def test_today_recap_drops_yesterday_after_midnight(make_client):
+    import time
+    client, watcher, _driver = _watcher(make_client)
+    watcher._process(_msg())
+    assert len(client.get("/api/state").json()["auto_today"]) == 1
+    # Trame est resté ouvert : la réponse d'hier ne compte plus pour « aujourd'hui ».
+    watcher._auto_sent = [(time.time() - 86400, tid, conv, txt) for _ts, tid, conv, txt in watcher._auto_sent]
+    assert client.get("/api/state").json()["auto_today"] == []
+
+
 def test_settings_round_trip(make_client):
     client, watcher, _ = make_client()
     r = client.put("/api/settings", json={"safety": {"auto_max_per_hour": 3, "auto_quiet_hours": True,

@@ -2796,6 +2796,8 @@
               files: conv ? conv.files.length : 0,
               images: conv ? conv.images.length : 0,
               at: conv ? conv.at : "",
+              // Personnes mentionnées (@nom) : la règle « mention » d'un groupe ou d'un canal en dépend.
+              mentions: conv ? conv.mentions : [],
             }
           : null,
       };

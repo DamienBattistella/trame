@@ -28,6 +28,7 @@ import presence as presencemod
 import transcripts as transcriptsmod
 from drivers import rail_label
 from drivers.base import DeleteUncertain, EditUncertain, Focus, ReactUncertain, SendUncertain, TeamsDriver
+from drivers.web_bridge import _mentions
 from models import IncomingMessage, MessageRef, Surface, WatchEntity
 
 # Attributs propres au wrapper (les autres sont lus/écrits sur le pilote de la page).
@@ -728,9 +729,13 @@ class WebApiDriver:
             # autres sont relus (sans ouvrir la conversation) et signalés dans l'ordre, avant lui.
             for earlier in self._between(tid, prev, lid):
                 on_message(earlier.model_copy(update={"surface": surface}))
+            # Mentions : celles du dernier message, données par le service (sans elles, la règle
+            # « mention » d'un groupe ou d'un canal ne se déclenche jamais). `from_me=False`
+            # seulement quand ton identifiant est connu : l'auteur est alors prouvé.
             on_message(IncomingMessage(thread_id=tid, sender=str(last.get("sender") or ""), text=text,
                                        received_at=str(last.get("at") or ""), id=lid,
-                                       surface=surface))
+                                       surface=surface, mentions=_mentions(last.get("mentions")),
+                                       from_me=False if st.me else None))
         if st.primed_at is None:
             st.primed_at = now
         self._route("watch", "api")
@@ -760,7 +765,9 @@ class WebApiDriver:
             except ValueError:
                 continue
             if low < mid < high and m.from_me is not True and (m.text or m.files or m.images):
-                out.append(m)
+                # Identifiant inconnu : le service ne sait pas dire qui a écrit (« pas de toi »
+                # par défaut). L'auteur reste alors à vérifier par le nom et l'écho.
+                out.append(m if self._chat.me else m.model_copy(update={"from_me": None}))
         return sorted(out, key=lambda m: int(m.id or 0))
 
     def watch(self, on_message: Callable[[IncomingMessage], None], should_stop: Callable[[], bool]) -> None:
@@ -787,7 +794,9 @@ class WebApiDriver:
             text = _shown_text(last) or "(pièce jointe)"
             out.append(IncomingMessage(thread_id=tid, sender=str(last.get("sender") or ""), text=text,
                                        received_at=str(last.get("at") or ""), id=str(last.get("id")),
-                                       surface=kinds.get(tid, Surface.dm)))
+                                       surface=kinds.get(tid, Surface.dm),
+                                       mentions=_mentions(last.get("mentions")),
+                                       from_me=False if st.me and last.get("from") != st.me else None))
         return out
 
     def chat_map(self) -> dict:
