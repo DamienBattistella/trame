@@ -2,7 +2,7 @@
 // annoncée, mail secret, cible d'une proposition, issue d'un brouillon ou d'un envoi.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailHint, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds } from "../src/lib/mail.ts";
+import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailPreview, unwrapSafeLink, mailHint, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds } from "../src/lib/mail.ts";
 import type { MailMessage } from "../src/types.ts";
 
 const me = { name: "Damien", address: "damien@dedalus.fr" };
@@ -132,4 +132,64 @@ test("un refus net ne propose pas de réessayer ; un fil qui bouge annule la con
   assert.equal(confirmationHolds(confirmed, "m2", ["ana@ex.fr", "marc@client.com"]), false);
   assert.equal(confirmationHolds(confirmed, "m1", ["ana@ex.fr"]), false);
   assert.equal(confirmationHolds(confirmed, "m1", ["ana@ex.fr", "autre@ex.fr"]), false);
+});
+
+test("corps de mail : images retirées, liens en pastille de domaine, mailto et doublons effacés", () => {
+  const raw = [
+    "Décembre est là !",
+    "",
+    "[https://6jjm.mjt.lu/img2/6jjm/d90c3d92-bea3/content]",
+    "",
+    "Un petit air de fêtes [cid:image001.png@01DB]",
+    "Je télécharge un fond d'écran<https://dedalusspa.sharepoint.com/:f:/r/sites/marcom?d=w40&csf=1&e=2uoZi9>",
+    "Écris à Ana<mailto:ana@dedalus.com> ou va sur https://dedalus.com<https://dedalus.com/>",
+    "[Jira] reste tel quel",
+  ].join("\r\n");
+  const { text, links } = mailBody(raw);
+  assert.equal(
+    text,
+    "Décembre est là !\n\nUn petit air de fêtes\nJe télécharge un fond d'écran dedalusspa.sharepoint.com\nÉcris à Ana ou va sur https://dedalus.com\n[Jira] reste tel quel"
+  );
+  assert.deepEqual(links, [{ text: "dedalusspa.sharepoint.com", url: "https://dedalusspa.sharepoint.com/:f:/r/sites/marcom?d=w40&csf=1&e=2uoZi9" }]);
+});
+
+test("corps de mail : image cliquable retirée, adresse en clair interminable raccourcie, Safe Links déballé", () => {
+  const long = "https://dedalusspa.sharepoint.com/" + "x".repeat(120);
+  const safe = "https://eur03.safelinks.protection.outlook.com/?url=" + encodeURIComponent("https://jira.dedalus.com/browse/ALL-156") + "&data=05";
+  const { text, links } = mailBody(`[https://img.example/a.png]<https://example.com/promo>\nVoir ${long}\nTicket<${safe}>`);
+  assert.equal(text, "Voir dedalusspa.sharepoint.com\nTicket jira.dedalus.com");
+  assert.deepEqual(links.map((l) => l.url), [long, "https://jira.dedalus.com/browse/ALL-156"]);
+  assert.equal(unwrapSafeLink("https://a.b/c"), "https://a.b/c");
+  assert.deepEqual(mailBody("Bonjour,\n\nmerci <3"), { text: "Bonjour,\n\nmerci <3", links: [], legal: "" });
+});
+
+test("corps de mail : signature Dedalus réelle (images cid, lien [texte](adresse), Safe Links, mentions légales)", () => {
+  const safe = (u: string) => `https://eur02.safelinks.protection.outlook.com/?url=${encodeURIComponent(u)}&data=05%7C02&reserved=0`;
+  const raw = [
+    "Bonjour,", "", "PPTX dans le répertoire du projet.", "", "Bertrand GAUTHIER", "",
+    "[cid:image003.png@01DD81B1.30C19390]  4,  Avenue de l'église romane", "",
+    "[cid:image005.jpg@01DD81B1.30C19390]  bertrand.gauthier@dedalus.com<mailto:bertrand.gauthier@dedalus.com>", "",
+    `[www.dedalus.com](https://www.dedalus.com)<${safe("https://www.dedalus.com/")}>`, "",
+    `Suivez-nous sur LinkedIn<${safe("https://www.linkedin.com/company/dedalus-group/posts/?feedView=all")}>`, "",
+    "[cid:image006.png@01DD81B1.30C19390]", "",
+    `Dedalus | 92350 Le Plessis-Robinson| France | https://www.dedalus.com/fr/fr/<${safe("https://www.dedalus.com/fr/fr/")}>`, "",
+    "Clause de non-responsabilité du courrier : Ce courrier électronique peut contenir des informations confidentielles.", "",
+    "[dont-print-email-small-green] Veuillez tenir compte de l’environnement avant d’imprimer cet e-mail",
+  ].join("\r\n");
+  const { text, links, legal } = mailBody(raw);
+  assert.equal(
+    text,
+    "Bonjour,\n\nPPTX dans le répertoire du projet.\n\nBertrand GAUTHIER\n\n4,  Avenue de l'église romane\n\nbertrand.gauthier@dedalus.com\n\n" +
+      "www.dedalus.com\n\nSuivez-nous sur LinkedIn linkedin.com\n\nDedalus | 92350 Le Plessis-Robinson| France | https://www.dedalus.com/fr/fr/"
+  );
+  assert.deepEqual(links, [{ text: "www.dedalus.com", url: "https://www.dedalus.com" }, { text: "linkedin.com", url: "https://www.linkedin.com/company/dedalus-group/posts/?feedView=all" }]);
+  assert.match(legal, /^Clause de non-responsabilité/);
+  assert.match(legal, /Veuillez tenir compte de l’environnement/);
+  assert.doesNotMatch(legal, /dont-print/);
+  // Un lien nommé distinct de son adresse : le texte devient cliquable.
+  assert.deepEqual(mailBody("[le guide](https://a.example/g.pdf)<https://track.example/x>").links, [{ text: "le guide", url: "https://a.example/g.pdf" }]);
+});
+
+test("aperçu de la liste : sans images, sur une ligne, image coupée en fin retirée", () => {
+  assert.equal(mailPreview("Au sommaire.\r\n\r\n[https://img.ex/a.png]\r\n\r\nLire<https://a.ex/b> [https://img.lettre-"), "Au sommaire. Lire a.ex");
 });

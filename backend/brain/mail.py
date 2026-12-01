@@ -57,6 +57,68 @@ def _is_mine(m: dict, mine: str) -> bool:
     return bool(mine) and _line((m.get("from") or {}).get("address")).casefold() == mine
 
 
+# Texte d'un mail converti par Exchange : images `[https://…]`, `[cid:…]`, `[texte-alternatif]`,
+# liens `texte<https://…>` ou `[texte](https://…)<https://…>`, Safe Links.
+_IMAGE_RE = re.compile(r"\[(?:https?://|cid:)[^\]\s]*\](?:<[^>\s]+>)?[ \t]*", re.IGNORECASE)
+_ALT_IMAGE_RE = re.compile(r"\[[a-z0-9]+(?:[-_][a-z0-9]+){2,}\][ \t]*")
+_MD_LINK_RE = re.compile(r"\[([^\]\n]{1,200})\]\((https?://[^)\s]+)\)(?:<[^>\s]+>)?", re.IGNORECASE)
+_LINK_RE = re.compile(r"(\S*?)[ \t]?<((?:https?|mailto):[^>\s]+)>", re.IGNORECASE)
+_HOST_RE = re.compile(r"^https?://(?:www\.)?([^/?#:\s]+)", re.IGNORECASE)
+_LEGAL_RE = re.compile(
+    r"(?:^|\n\n)(?=Clause de non-responsabilit|Avertissement de confidentialit|Disclaimer|Confidentiality notice"
+    r"|Veuillez tenir compte de l.environnement|Please consider the environment"
+    r"|Ce (?:courrier|courriel|message|mail|e-mail)[^\n]{0,60}(?:confidenti|pi[eè]ces? jointes?)"
+    r"|This (?:e-?mail|message)[^\n]{0,60}(?:confidential|attachments))",
+    re.IGNORECASE,
+)
+
+
+def _unwrap(url: str) -> str:
+    from urllib.parse import parse_qs, urlsplit
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return url
+    if (u.hostname or "").lower().endswith(".safelinks.protection.outlook.com"):
+        inner = (parse_qs(u.query).get("url") or [""])[0]
+        if re.match(r"https?://", inner, re.IGNORECASE):
+            return inner
+    return url
+
+
+def _same(a: str, b: str) -> bool:
+    return a.rstrip("/").casefold() == b.rstrip("/").casefold()
+
+
+def clean_mail_body(text: str) -> str:
+    """Le corps d'un mail sans le bruit de la conversion en texte : images retirées, lien réduit à
+    son texte suivi du domaine (« fond d'écran (dedalusspa.sharepoint.com) »), mailto effacé,
+    clause de confidentialité finale retirée. Les adresses de suivi interminables mangeaient la
+    place du fil sans rien apprendre au cerveau."""
+    def md(m: re.Match) -> str:
+        return m.group(1)
+
+    def link(m: re.Match) -> str:
+        before, url = m.group(1), m.group(2)
+        if url.lower().startswith("mailto:"):
+            return before
+        url = _unwrap(url)
+        if _same(before, url):
+            return before
+        host = _HOST_RE.match(url)
+        return f"{before} ({host.group(1)})" if host else before
+
+    out = text.replace("\r\n", "\n").replace("\r", "\n")
+    out = _ALT_IMAGE_RE.sub("", _IMAGE_RE.sub("", out))
+    out = _LINK_RE.sub(link, _MD_LINK_RE.sub(md, out))
+    out = re.sub(r"[ \t]+\n", "\n", out)
+    out = re.sub(r"\n{3,}", "\n\n", out).strip()
+    legal = _LEGAL_RE.search(out)
+    if legal and legal.start() > 0 and len(out) - legal.start() < 3000:
+        out = out[: legal.start()].strip()
+    return out
+
+
 def _part(m: dict, index: int, total: int, mine: str, target: bool, body_chars: int) -> str:
     head = [f"[Mail {index}/{total}{' : celui auquel tu réponds' if target else ''}]",
             f"De : {_who(m.get('from') or {})}{' (toi)' if _is_mine(m, mine) else ''}"]
@@ -68,7 +130,7 @@ def _part(m: dict, index: int, total: int, mine: str, target: bool, body_chars: 
         head.append(f"Date : {_line(m['received'])}")
     if m.get("attachments"):
         head.append("(pièce jointe, non lue)")
-    body = str(m.get("body") or m.get("preview") or "").strip()[:body_chars]
+    body = clean_mail_body(str(m.get("body") or m.get("preview") or ""))[:body_chars]
     # Chaque ligne du texte est citée : un corps de mail ne peut ainsi produire ni en-tête
     # (« De : »), ni repère « [Mail n/total] » en début de ligne.
     return "\n".join(head + ["> " + line if line.strip() else ">" for line in body.splitlines()])

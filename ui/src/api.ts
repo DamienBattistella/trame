@@ -1072,7 +1072,8 @@ const DEMO_MAIL: { conv: string; from: MailPerson; subject: string; body: string
   { conv: "demo-conv-copil", from: { name: "Marc Dupont", address: "marc.dupont@exemple.fr" }, subject: "Compte rendu COPIL du 27/11",
     body: "Bonjour à tous,\n\nVoici le compte rendu du COPIL. Points ouverts : planning de la recette, accès à l'environnement de préproduction.\n\nBonne journée,\nMarc", hoursAgo: 5, read: true, focused: true },
   { conv: "demo-conv-news", from: { name: "Lettre Tech Hebdo", address: "news@lettre-tech.exemple" }, subject: "Les nouveautés de la semaine",
-    body: "Au sommaire cette semaine : bases de données, observabilité et une sélection d'articles.", hoursAgo: 20, read: false, focused: false },
+    // Lettre telle qu'Exchange la convertit en texte : images entre crochets, liens `texte<adresse>`.
+    body: "Au sommaire cette semaine : bases de données, observabilité et une sélection d'articles.\r\n\r\n[https://img.lettre-tech.exemple/2026/12/banniere.png]\r\n\r\nPostgreSQL 18 : ce qui change pour les index. Lire l'article<https://lettre-tech.exemple/articles/postgresql-18-index?utm_source=newsletter&utm_medium=email&utm_campaign=hebdo-49&utm_content=article-1>\r\n\r\nObservabilité : tracer sans tout journaliser. Je télécharge le guide<https://exemple.sharepoint.com/:f:/r/sites/tech/Shared%20Documents/Guides/Observabilite%20-%20Tracer%20sans%20tout%20journaliser.pdf?d=w40aeb746a22040aaa24249ac0cde6835&csf=1&web=1&e=2uoZi9>\r\n\r\nUne question ? Écris à la rédaction<mailto:redaction@lettre-tech.exemple>.", hoursAgo: 20, read: false, focused: false },
 ];
 const DEMO_ME: MailPerson = { name: "Damien", address: "damien@exemple.fr" };
 /** Un geste sur un mail, côté interface. */

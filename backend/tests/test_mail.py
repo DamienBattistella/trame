@@ -617,3 +617,27 @@ def test_mcp_does_not_draft_a_reply_on_a_secret_thread(make_client):
     token = _enable(client)
     err, out = _tool(client, token, "draft_mail_reply", conversation_id=CONV, text="Bonjour")
     assert err and "confidentiel" in out and driver.gestures == []
+
+
+def test_clean_mail_body_drops_images_and_shortens_links():
+    from brain.mail import clean_mail_body, thread_text
+    raw = ("Décembre est là !\r\n\r\n[https://6jjm.mjt.lu/img2/x/content]\r\n\r\n"
+           "Je télécharge un fond d'écran<https://dedalusspa.sharepoint.com/:f:/r/sites/marcom?d=w40&e=2uoZi9>\r\n"
+           "Écris à Ana<mailto:ana@dedalus.com> [cid:image001.png@01DB] ou https://dedalus.com<https://dedalus.com/>\r\n[Jira] intact")
+    assert clean_mail_body(raw) == ("Décembre est là !\n\nJe télécharge un fond d'écran (dedalusspa.sharepoint.com)\n"
+                                    "Écris à Ana ou https://dedalus.com\n[Jira] intact")
+    text = thread_text([{"id": "a", "from": {"name": "CI", "address": "ci@dedalus.com"}, "body": raw}])
+    assert "mjt.lu" not in text and "2uoZi9" not in text and "(dedalusspa.sharepoint.com)" in text
+
+
+def test_clean_mail_body_real_signature():
+    from brain.mail import clean_mail_body
+    safe = "https://eur02.safelinks.protection.outlook.com/?url=https%3A%2F%2Fwww.dedalus.com%2Ffr%2Ffr%2F&data=05%7C02&reserved=0"
+    raw = ("Bonjour,\r\n\r\nPPTX dans le répertoire du projet.\r\n\r\n"
+           "[cid:image003.png@01DD81B1.30C19390]  4,  Avenue de l'église romane\r\n\r\n"
+           "[www.dedalus.com](https://www.dedalus.com)<" + safe + ">\r\n\r\n"
+           "France | https://www.dedalus.com/fr/fr/<" + safe + ">\r\n\r\n"
+           "Clause de non-responsabilité du courrier : confidentiel.\r\n\r\n"
+           "[dont-print-email-small-green] Veuillez tenir compte de l’environnement")
+    assert clean_mail_body(raw) == ("Bonjour,\n\nPPTX dans le répertoire du projet.\n\n4,  Avenue de l'église romane\n\n"
+                                    "www.dedalus.com\n\nFrance | https://www.dedalus.com/fr/fr/")
