@@ -267,7 +267,7 @@ def test_mail_ready_asks_the_page_without_calling_graph_nor_logging(make_client)
     client, w, _d = make_client(driver=driver)
     before = len(w.state.logs)
     for _ in range(3):
-        assert client.get("/api/mail/ready").json() == {"ok": True, "ready": False, "can_send": False, "available": True}
+        assert client.get("/api/mail/ready").json() == {"ok": True, "ready": False, "can_send": False, "available": True, "source": "teams"}
     assert len(w.state.logs) == before
     client, _w, _d = make_client()
     assert client.get("/api/mail/ready").json()["available"] is False

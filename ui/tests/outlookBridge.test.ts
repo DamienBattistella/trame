@@ -326,3 +326,25 @@ test("voie B : la sensibilité vient de la propriété étendue (absente=normal,
   assert.ok(!call.includes("Sensitivity"), call);
   assert.ok(call.includes("SingleValueExtendedProperties($filter=PropertyId eq 'Integer 0x36')"), call);
 });
+
+test("voie B : le repartiteur d'op execute une lecture et rend son resultat, sans jeton", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:d@ex.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  p.ctx.fetch = async (url: string) => {
+    const json = (o: any) => ({ status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (url.includes("/mailFolders/inbox/messages")) return json({ value: [{ Id: "I", ConversationId: "AAQkCONV0001", ReceivedDateTime: "2026-12-01T08:00:00Z", From: { EmailAddress: { Name: "Ana", Address: "ana@x.fr" } } }] });
+    return json({ DisplayName: "D", EmailAddress: "d@x.fr" });
+  };
+  await p.ctx.window.__trameOutlookRun({ id: 7, op: "maillist", args: { top: 5 } });
+  const op = p.sent.find((m: any) => m.args?.payload?.kind === "op");
+  assert.ok(op && op.args.payload.id === 7 && op.args.payload.ok === true);
+  assert.equal(op.args.payload.result.messages[0].conversation_id, "AAQkCONV0001");
+  await p.ctx.window.__trameOutlookRun({ id: 8, op: "mailgesture", args: {} });
+  const bad = p.sent.reverse().find((m: any) => m.args?.payload?.kind === "op" && m.args.payload.id === 8);
+  assert.equal(bad.args.payload.ok, false);
+  assert.match(bad.args.payload.error, /op inconnue/);
+  assert.ok(!/OWA-T/.test(JSON.stringify(p.sent)));
+});

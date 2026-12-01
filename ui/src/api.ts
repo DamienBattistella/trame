@@ -58,6 +58,7 @@ import {
   type CalendarView,
   type MailAttachment,
   type MailFocus,
+  type MailSource,
   type MailMessage,
   type MailPerson,
   type EntourageView,
@@ -430,6 +431,7 @@ function mapSettings(s: any): Settings {
       entourageView: s?.ui?.entourage_view === "org" ? "org" : "list",
       orgDepth: orgDepthOf(s?.ui?.org_depth),
       mailFocus: toMailFocus(s?.ui?.mail_focus),
+      mailSource: s?.ui?.mail_source === "outlook" ? "outlook" : "teams",
       activityUnreadOnly: s?.ui?.activity_unread_only === true,
       mailWatch: s?.ui?.mail_watch === true,
       notifications: s?.ui?.notifications !== false,
@@ -705,6 +707,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.entourageView !== undefined) u.entourage_view = p.ui.entourageView;
     if (p.ui.orgDepth !== undefined) u.org_depth = p.ui.orgDepth;
     if (p.ui.mailFocus !== undefined) u.mail_focus = p.ui.mailFocus;
+    if (p.ui.mailSource !== undefined) u.mail_source = p.ui.mailSource;
     if (p.ui.mailWatch !== undefined) u.mail_watch = p.ui.mailWatch;
     if (p.ui.activityUnreadOnly !== undefined) u.activity_unread_only = p.ui.activityUnreadOnly;
     if (p.ui.notifications !== undefined) u.notifications = p.ui.notifications;
@@ -802,7 +805,7 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false, lan: false },
   teamsWeb: { enabled: false },
-  ui: { conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused", activityUnreadOnly: false, mailWatch: false, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
+  ui: { conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused", mailSource: "teams", activityUnreadOnly: false, mailWatch: false, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
 };
 const localBriefs = new Map<string, Brief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).
@@ -1232,6 +1235,7 @@ export function useTrame() {
   const [orgDepth, setOrgDepthState] = useState<number>(localSettings.ui.orgDepth);
   // Onglet de la boîte mail (Prioritaire, Autres, Tous), enregistré dans config.json.
   const [mailFocus, setMailFocusState] = useState<MailFocus>(localSettings.ui.mailFocus);
+  const [mailSource, setMailSourceState] = useState<MailSource>(localSettings.ui.mailSource);
   // Veille des mails (nouveaux Prioritaire, compteur du rail), enregistrée dans config.json.
   const [mailWatch, setMailWatchState] = useState<boolean>(localSettings.ui.mailWatch);
   const [activityUnreadOnly, setActivityUnreadOnlyState] = useState<boolean>(localSettings.ui.activityUnreadOnly);
@@ -1252,6 +1256,7 @@ export function useTrame() {
     setEntourageViewState(s.ui.entourageView);
     setOrgDepthState(s.ui.orgDepth);
     setMailFocusState(s.ui.mailFocus);
+    setMailSourceState(s.ui.mailSource);
     setMailWatchState(s.ui.mailWatch);
     setActivityUnreadOnlyState(s.ui.activityUnreadOnly);
     setNotifyUi(s.ui);
@@ -1652,6 +1657,10 @@ export function useTrame() {
   const setMailFocus = (next: MailFocus) => {
     setMailFocusState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailFocus: next } });
+  };
+  const setMailSource = (next: MailSource) => {
+    setMailSourceState(next);
+    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailSource: next } });
   };
   /** « Non lus » du volet Activité Teams : change tout de suite, puis est enregistré. */
   const setActivityUnreadOnly = (next: boolean) => {
@@ -3069,6 +3078,8 @@ export function useTrame() {
     setCalendarPersonal,
     mailFocus,
     setMailFocus,
+    mailSource,
+    setMailSource,
     mailWatch,
     setMailWatch,
     mailReady,

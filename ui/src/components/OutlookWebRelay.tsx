@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { isDesktop, onDesktopEvent, outlookWebClose, outlookWebNet, outlookWebOpen, outlookWebProbe, outlookWebSelftest, outlookWebShape } from "@/desktop";
+import { isDesktop, onDesktopEvent, outlookWebClose, outlookWebNet, outlookWebOpen, outlookWebProbe, outlookWebRun, outlookWebSelftest, outlookWebShape } from "@/desktop";
 import { ENGINE } from "@/api";
 
 const API = `http://${ENGINE}`;
@@ -11,13 +11,40 @@ const API = `http://${ENGINE}`;
 export function OutlookWebRelay() {
   useEffect(() => {
     if (!isDesktop()) return;
-    const off = onDesktopEvent<unknown>("outlook-bridge-reply", (payload) => {
-      fetch(`${API}/api/outlook-web/capture`, {
+    const off = onDesktopEvent<{ kind?: string }>("outlook-bridge-reply", (payload) => {
+      // Une réponse d'op mail (voie B) va au canal des ops ; le reste est un relevé.
+      const path = payload && payload.kind === "op" ? "/api/outlook-web/op-reply" : "/api/outlook-web/capture";
+      fetch(`${API}${path}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(payload),
       }).catch(() => undefined);
     });
+    // Voie B : boucle qui réclame les ops mail et les fait exécuter dans la fenêtre Outlook web
+    // (ouverte cachée au besoin). La réponse revient par l'événement ci-dessus.
+    let stopped = false;
+    let opened = false;
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const runOps = async () => {
+      while (!stopped) {
+        let res: Response;
+        try {
+          res = await fetch(`${API}/api/outlook-web/op-poll`);
+        } catch {
+          await sleep(5000);
+          continue;
+        }
+        if (!res.ok) {
+          await sleep(2000);
+          continue;
+        }
+        const cmd = (await res.json().catch(() => null))?.command;
+        if (!cmd) continue;
+        if (!opened) opened = (await outlookWebOpen(false)) === null;
+        await outlookWebRun(JSON.stringify(cmd));
+      }
+    };
+    void runOps();
     let ticks = 0;
     const timer = setInterval(async () => {
       try {
@@ -60,6 +87,7 @@ export function OutlookWebRelay() {
       }
     }, 10_000);
     return () => {
+      stopped = true;
       off();
       clearInterval(timer);
     };
