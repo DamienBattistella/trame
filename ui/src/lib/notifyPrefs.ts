@@ -45,7 +45,7 @@ export function inQuietHours(prefs: NotifyPrefs, now: Date): boolean {
 
 export function wanted(n: NoticeLike, prefs: NotifyPrefs): boolean {
   if (prefs.scope === "mentions") return Boolean(n.mentioned);
-  if (prefs.scope === "direct") return n.surface === "dm" || Boolean(n.mentioned) || Boolean(n.followed);
+  if (prefs.scope === "direct") return n.surface === "dm" || Boolean(n.mentioned);
   return true;
 }
 

@@ -21,7 +21,9 @@ class WatchEntity(BaseModel):
     thread_id: str
     display_name: str
     surface: Surface
-    watch: bool = False
+    # Toute conversation est suivie : c'est le cœur de Trame. Le champ reste pour les
+    # anciennes sauvegardes et les clients (toujours vrai) ; seul le mode se choisit.
+    watch: bool = True
     mode: Mode = "draft"
     named_people: list[str] = Field(default_factory=list)
     # Live facts from Teams (not saved): rail position (0 = most recent), time of the
@@ -36,6 +38,11 @@ class WatchEntity(BaseModel):
     presence: Optional[Presence] = None
     # Notifications coupées dans Teams (« Désactiver les notifications »), quand le service le dit.
     muted: bool = False
+
+    @field_validator("watch", mode="before")
+    @classmethod
+    def _always_followed(cls, _v: object) -> bool:
+        return True
 
 
 # Le petit jeu de réactions de Teams : clé stable côté moteur, emoji côté interface.
@@ -353,7 +360,7 @@ class AppState(BaseModel):
     # Tes questions restées sans réponse, avec la relance proposée (jamais envoyée seule).
     follow_ups: list["FollowUp"] = Field(default_factory=list)
     # Conversations épinglées en haut de la liste, dans l'ordre choisi (identifiants).
-    # Indépendant de « Suivie » : une conversation non suivie peut être en favori.
+    # Favoris : épinglés en haut de la liste (toutes les conversations sont suivies).
     favorites: list[str] = Field(default_factory=list)
     # Conversations archivées (identifiant -> détail) : hors des sections principales,
     # de retour au premier message reçu. Rien n'est supprimé, ni dans Trame ni dans Teams.

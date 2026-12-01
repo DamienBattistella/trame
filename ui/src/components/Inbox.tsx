@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { DndContext, DragOverlay, PointerSensor, useDraggable, useDroppable, useSensor, useSensors, type CollisionDetection, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from "@dnd-kit/core";
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, AtSign, Bell, BellOff, BellRing, Bot, CheckCheck, ChevronRight, Clock, EllipsisVertical, EyeOff, History, Inbox as InboxIcon, Loader2, MessagesSquare, PenLine, Search, SquarePen, Star, StarOff, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, AtSign, Bell, BellOff, BellRing, Bot, CheckCheck, ChevronRight, Clock, EllipsisVertical, History, Inbox as InboxIcon, Loader2, PenLine, Search, SquarePen, Star, StarOff, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -32,8 +32,9 @@ const BRIEF_WIDTH = 420;
 /**
  * Trois sections, et une conversation n'en change que si TU la déplaces : épinglée
  * (Favoris), archivée (Archivées), sinon dans « Discussions », la plus récente en haut
- * comme dans Teams. Non lu, réponse à relire, relance et suivi sont des repères sur la
- * ligne (et des filtres), plus des sections : rien n'apparaît ni ne disparaît tout seul.
+ * comme dans Teams. Non lu, réponse à relire et relance sont des repères sur la ligne (et
+ * un filtre), plus des sections : rien n'apparaît ni ne disparaît tout seul. Toutes sont
+ * suivies : Trame prépare tes réponses partout, c'est son cœur.
  */
 type GroupId = "favorites" | "recent" | "archived";
 const GROUPS: { id: GroupId; label: string }[] = [
@@ -43,17 +44,16 @@ const GROUPS: { id: GroupId; label: string }[] = [
 ];
 const OPEN_ALL: Record<GroupId, boolean> = { favorites: false, recent: false, archived: false };
 /** Filtre de « Discussions » : n'agit que sur elle, Favoris reste entier. */
-type Filter = "all" | "unread" | "watched";
+type Filter = "all" | "unread";
 const FILTERS: { id: Filter; label: string; tip: string }[] = [
   { id: "all", label: "Tout", tip: "Toutes les discussions" },
   { id: "unread", label: "Non lus", tip: "Non lus, réponses à relire et relances" },
-  { id: "watched", label: "Suivies", tip: "Celles où Trame prépare tes réponses" },
 ];
 const FILTER_KEY = "trame.inboxFilter";
 const savedFilter = (): Filter => {
   try {
     const v = localStorage.getItem(FILTER_KEY);
-    return v === "unread" || v === "watched" ? v : "all";
+    return v === "unread" ? v : "all";
   } catch {
     return "all";
   }
@@ -156,7 +156,7 @@ export function Inbox({
   const groups = useMemo(() => {
     const q = norm(query);
     const keep = (list: WatchEntity[]) => (query ? list.filter((c) => norm(c.displayName).includes(q)) : list);
-    const shown = (c: WatchEntity) => filter === "all" || (filter === "unread" ? pending(c) : c.watch);
+    const shown = (c: WatchEntity) => filter === "all" || pending(c);
     return {
       favorites: keep(grouped.favorites),
       recent: keep(grouped.recent).filter(shown),
@@ -256,17 +256,9 @@ export function Inbox({
     const id = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-conv]")?.dataset.conv;
     return (id && items.find((c) => c.threadId === id)) || current;
   };
-  /** Suivre ou ne plus suivre, sans toucher aux favoris. */
-  const toggleFollow = (c: WatchEntity) => {
-    trame.setWatchMany([c.threadId], !c.watch).then((r) => {
-      if (!r.ok) return toast.error("Modification impossible", { description: r.error });
-      toast.success(c.watch ? `${c.displayName} n'est plus suivie` : `${c.displayName} suivie`);
-    });
-  };
-  /** Ce que font Alt+F, Alt+S, Alt+M et Alt+A, et leurs commandes dans la palette. */
+  /** Ce que font Alt+F, Alt+M et Alt+A, et leurs commandes dans la palette. */
   const runOn = (c: WatchEntity, action: ConversationAction) => {
     if (action === "favorite") toggleFavorite(c);
-    else if (action === "follow") toggleFollow(c);
     else if (action === "read") {
       if (c.unread) void markRead(c);
       else toast.info(`${c.displayName} est déjà lue`);
@@ -284,7 +276,6 @@ export function Inbox({
     const g = c.displayName;
     commands.push(
       { id: "conv:favorite", group: g, label: isFavorite(c.threadId) ? "Retirer des favoris" : "Ajouter aux favoris", keys: ["Alt", "F"], keywords: ["épingler"], run: () => runOn(c, "favorite") },
-      { id: "conv:follow", group: g, label: c.watch ? "Ne plus suivre" : "Suivre", keys: ["Alt", "S"], run: () => runOn(c, "follow") },
       ...(c.unread ? [{ id: "conv:read", group: g, label: "Marquer comme lu", keys: ["Alt", "M"], run: () => runOn(c, "read") }] : []),
       { id: "conv:mute", group: g, label: c.muted ? "Réactiver les notifications Teams" : "Couper les notifications Teams", keywords: ["sourdine", "silence", "muet"], run: () => void mute(c, !c.muted) },
       { id: "conv:archive", group: g, label: c.threadId in archived ? "Désarchiver" : "Archiver", keys: ["Alt", "A"], run: () => runOn(c, "archive") },
@@ -382,7 +373,7 @@ export function Inbox({
   // ── Glisser-déposer entre sections ─────────────────────────────────────
   /**
    * Range une conversation dans Favoris (à une place donnée), Discussions (hors des favoris
-   * et des archives) ou Archivées. Le suivi n'y est pour rien : c'est Alt+S ou le menu.
+   * et des archives) ou Archivées. Toutes sont suivies.
    * Un toast propose d'annuler.
    */
   const moveTo = async (c: WatchEntity, target: DropTarget, index?: number) => {
@@ -550,11 +541,6 @@ export function Inbox({
             </>
           )}
           <ContextMenuSeparator />
-          <ContextMenuItem onSelect={() => toggleFollow(c)}>
-            {c.watch ? <EyeOff /> : <MessagesSquare />}
-            {c.watch ? "Ne plus suivre" : "Suivre (Trame prépare les réponses)"}
-            <ContextMenuShortcut>Alt+S</ContextMenuShortcut>
-          </ContextMenuItem>
           {c.unread && (
             <ContextMenuItem onSelect={() => void markRead(c)}>
               <CheckCheck />
@@ -780,7 +766,7 @@ export function Inbox({
                         {empty && dragging ? (
                           <p className="mx-2 mb-1 rounded-xl border border-dashed px-3 py-3 text-center text-xs text-muted-foreground">Déposer ici</p>
                         ) : empty ? (
-                          <p className="mx-2 mb-1 px-3 py-3 text-center text-xs text-muted-foreground">{filter === "unread" ? "Rien ne t'attend." : "Aucune discussion suivie."}</p>
+                          <p className="mx-2 mb-1 px-3 py-3 text-center text-xs text-muted-foreground">{filter === "unread" ? "Rien ne t'attend." : "Aucune discussion."}</p>
                         ) : (
                           <ul className="flex flex-col" aria-label={g.id === "favorites" ? "Favoris, dans l'ordre choisi" : undefined}>
                             {list.map((c, i) => (
@@ -832,9 +818,7 @@ export function Inbox({
             </span>
             <p className="font-medium">{firstReview ? "Choisis une discussion" : "Rien à relire"}</p>
             <p className="max-w-xs text-sm text-muted-foreground">
-              {items.some((c) => c.watch)
-                ? "Quand on t'écrit dans une discussion suivie, elle remonte en haut avec la réponse proposée."
-                : "Suis une discussion (Alt+S ou clic droit) pour que Trame prépare tes réponses."}
+              Quand on t'écrit, la discussion remonte en haut avec la réponse proposée.
             </p>
           </div>
         )}
@@ -953,7 +937,7 @@ type Marker = { id: "auto" | "draft" | "followUp" | "unread"; tip: string };
  */
 function rowMarkers(c: WatchEntity, draft: DraftItem | null, followUp: string | null): Marker[] {
   const out: Marker[] = [];
-  if (c.watch && c.mode === "auto") out.push({ id: "auto", tip: AUTO_HINT });
+  if (c.mode === "auto") out.push({ id: "auto", tip: AUTO_HINT });
   if (draft) out.push({ id: "draft", tip: "Réponse à relire : ouvre la conversation pour l'envoyer ou la modifier" });
   else if (followUp) out.push({ id: "followUp", tip: "Relance proposée : ta question est restée sans réponse" });
   else if (c.unread) out.push({ id: "unread", tip: "Non lu" });

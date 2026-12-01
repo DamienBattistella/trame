@@ -11,7 +11,7 @@ import { SoulHelp } from "@/components/SoulHelp";
 import { SoulInsight } from "@/components/SoulInsight";
 import { SoulEditor } from "@/components/SoulEditor";
 import { GithubConnect } from "@/components/GithubConnect";
-import { AutoToggle, GroupList, InitialsAvatar, SelectCircle, StatusDot, Status, pop, shake } from "@/components/kit";
+import { AutoToggle, GroupList, InitialsAvatar, StatusDot, Status, pop, shake } from "@/components/kit";
 import { cn } from "@/lib/utils";
 import { SOUL_MAX_BYTES, Trame } from "@/api";
 import { isDesktop, teamsWebHide, teamsWebOpen } from "@/desktop";
@@ -85,17 +85,11 @@ export function Wizard({ trame, onStart, onFinish }: { trame: Trame; onStart?: (
     touched.current = true;
     setConvs(fn);
   };
-  const watched = convs.filter((c) => c.watch);
-  const autoCount = watched.filter((c) => c.mode === "auto").length;
-  // Décocher repasse en brouillon : la recocher ne la remet jamais en Auto sans le robot.
-  const toggleWatch = (id: string) => edit((cs) => cs.map((c) => (c.threadId === id ? { ...c, watch: !c.watch, mode: c.watch ? "draft" : c.mode } : c)));
-  const setWatchMany = (ids: string[], watch: boolean) => {
-    const set = new Set(ids);
-    edit((cs) => cs.map((c) => (set.has(c.threadId) ? { ...c, watch, mode: watch ? c.mode : "draft" } : c)));
-  };
-  // Le robot coche aussi la conversation ; le couper la laisse cochée, en brouillon.
+  // Toutes les conversations sont suivies (brouillons) ; seul le robot (mode Auto) se choisit.
+  const watched = convs;
+  const autoCount = convs.filter((c) => c.mode === "auto").length;
   const setAuto = (id: string, on: boolean) =>
-    edit((cs) => cs.map((c) => (c.threadId === id ? { ...c, watch: on || c.watch, mode: on ? "auto" : "draft" } : c)));
+    edit((cs) => cs.map((c) => (c.threadId === id ? { ...c, watch: true, mode: on ? "auto" : "draft" } : c)));
   const pickBrain = (b: BrainId) => {
     touched.current = true;
     setBrain(b);
@@ -208,7 +202,7 @@ export function Wizard({ trame, onStart, onFinish }: { trame: Trame; onStart?: (
       const github = trame.githubStatus ? { github: { ...cur.settings.github, enabled: githubConnected } } : {};
       return trame.updateSettings({ brain, ...github, onboarded: true });
     }
-    if (id === "watchlist") return trame.saveWatchlist(convs.map(({ threadId, watch, mode }) => ({ threadId, watch, mode })));
+    if (id === "watchlist") return trame.saveWatchlist(convs.map(({ threadId, mode }) => ({ threadId, watch: true, mode })));
     return trame.uploadSoul(soul!.name, soul!.content);
   };
 
@@ -327,36 +321,27 @@ export function Wizard({ trame, onStart, onFinish }: { trame: Trame; onStart?: (
       ),
     },
     {
-      title: "Quelles conversations ?",
+      title: "Tes conversations",
       sub:
         countdown === 0
-          ? "Coche celles que Trame suit : il te prépare des brouillons. Le robot le laisse répondre seul."
-          : `Coche celles que Trame suit : il te prépare des brouillons. Le robot le laisse répondre seul, après ${countdown} s.`,
+          ? "Trame les suit toutes et te prépare des brouillons. Le robot le laisse répondre seul."
+          : `Trame les suit toutes et te prépare des brouillons. Le robot le laisse répondre seul, après ${countdown} s.`,
       body: (
         <ConversationList
           className="h-[clamp(6rem,calc(100dvh-30rem),26rem)]"
           items={convs}
-          onBulk={setWatchMany}
           renderRow={(c) => {
-            const auto = c.watch && c.mode === "auto";
+            const auto = c.mode === "auto";
             return (
               <div className={cn("flex items-center gap-2 pr-3 transition-colors duration-300", auto && "bg-warning/[0.05]")}>
-                <motion.button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={c.watch}
-                  whileTap={{ scale: 0.985 }}
-                  onClick={() => toggleWatch(c.threadId)}
-                  className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pl-4 transition-colors hover:bg-accent"
-                >
-                  <SelectCircle checked={c.watch} />
+                <div className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pl-4">
                   <InitialsAvatar name={c.displayName} presence={c.presence} className="size-8" />
                   <span className="flex min-w-0 flex-1 flex-col text-left">
-                    <span className={cn("truncate transition-colors", !c.watch && "text-muted-foreground", c.unread && "font-semibold text-foreground")}>{c.displayName}</span>
-                    {c.watch && <span className="truncate text-xs text-muted-foreground">{SURFACE_HINT[c.surface]}</span>}
+                    <span className={cn("truncate transition-colors", c.unread && "font-semibold text-foreground")}>{c.displayName}</span>
+                    <span className="truncate text-xs text-muted-foreground">{SURFACE_HINT[c.surface]}</span>
                   </span>
                   <ConversationMeta c={c} />
-                </motion.button>
+                </div>
                 <AutoToggle name={c.displayName} mode={auto ? "auto" : "draft"} onChange={(v) => setAuto(c.threadId, v === "auto")} />
               </div>
             );
@@ -428,7 +413,7 @@ export function Wizard({ trame, onStart, onFinish }: { trame: Trame; onStart?: (
             {([
               ["Cerveau", brain === "claude" ? "Claude" : "Copilot"],
               ["Conversations", `${watched.length}`],
-              ["En auto", `${watched.filter((c) => c.mode === "auto").length}`],
+              ["En auto", `${autoCount}`],
               ["GitHub", githubConnected ? `Connecté · ${trame.githubStatus?.account ?? ""}` : "Non connecté", !githubConnected],
               ["Ta voix", soul ? soul.name : "Plus tard", !soul],
             ] as [string, string, boolean?][]).map(([label, value, muted], i) => (

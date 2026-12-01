@@ -530,11 +530,6 @@ def create_app(
         watcher.set_paused(body.paused)
         return {"ok": True, "paused": body.paused}
 
-    @app.post("/api/watch/{thread_id:path}")
-    def set_watch(thread_id: str, body: WatchBody):
-        watcher.set_watch(thread_id, body.watch)
-        return {"ok": True}
-
     @app.post("/api/favorite/{thread_id:path}")
     def set_favorite(thread_id: str, body: FavoriteBody):
         return {"ok": True, "favorites": watcher.set_favorite(thread_id, body.favorite)}
@@ -596,13 +591,13 @@ def create_app(
 
     @app.post("/api/conversations/older/open")
     def open_older_conversation(body: OpenOlderBody):
-        """Ajoute à la liste, non suivie, une conversation trouvée dans les anciennes."""
+        """Ajoute à la liste une conversation trouvée dans les anciennes."""
         entity = watcher.open_older(body.thread_id)
         return {"ok": True, "conversation": json.loads(entity.model_dump_json())}
 
     @app.post("/api/conversations/meeting/open")
     def open_meeting_conversation(body: OpenMeetingChatBody):
-        """Ajoute à la liste, non suivie, la conversation d'une réunion du calendrier."""
+        """Ajoute à la liste la conversation d'une réunion du calendrier."""
         entity = watcher.open_meeting_chat(body.chat_id)
         return {"ok": True, "conversation": json.loads(entity.model_dump_json())}
 

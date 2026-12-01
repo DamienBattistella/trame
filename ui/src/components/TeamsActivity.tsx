@@ -94,7 +94,7 @@ const TONE: Record<ActionTone, string> = {
  *  dans toutes les conversations, notifications d'applications et derniers appels. Chaque ligne
  *  dit l'action précise, le lieu (canal, réunion, groupe…) et l'application qui notifie. Comme
  *  dans Teams, ce qui n'est pas lu ressort (point, gras) et « Non lus » ne garde que ça. Un clic
- *  ouvre la conversation dans la liste (non suivie si elle n'y était pas). */
+ *  ouvre la conversation dans la liste (ajoutée si elle n’y était pas). */
 export function TeamsActivity({
   trame,
   open,

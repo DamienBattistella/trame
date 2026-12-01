@@ -6,14 +6,14 @@ export const mockConversations: WatchEntity[] = withRecency([
   { threadId: "19:aa11@thread.v2", displayName: "Sofia Marino", surface: "dm", watch: true, mode: "auto", namedPeople: [] },
   { threadId: "19:bb22@thread.v2", displayName: "Lucas Bernard", surface: "dm", watch: true, mode: "draft", namedPeople: [] },
   { threadId: "19:cc33@thread.v2", displayName: "Équipe Interop", surface: "group", watch: true, mode: "draft", namedPeople: ["Sofia Marino"] },
-  { threadId: "19:dd44@thread.v2", displayName: "#prod-incidents", surface: "channel", watch: false, mode: "draft", namedPeople: [] },
-  { threadId: "19:ee55@thread.v2", displayName: "Chiara Rossi", surface: "dm", watch: false, mode: "draft", namedPeople: [] },
+  { threadId: "19:dd44@thread.v2", displayName: "#prod-incidents", surface: "channel", watch: true, mode: "draft", namedPeople: [] },
+  { threadId: "19:ee55@thread.v2", displayName: "Chiara Rossi", surface: "dm", watch: true, mode: "draft", namedPeople: [] },
   { threadId: "19:ff66@thread.v2", displayName: "Projet FHIR Passerelle", surface: "group", watch: true, mode: "draft", namedPeople: ["Lucas Bernard"] },
   ...extraConversations(),
 ]).map(withPresence);
 
 /** Démo : trois favoris, avec leurs indicateurs (réponse à relire, relance, envoi auto),
- *  dont une conversation non suivie : favori ≠ suivie. */
+ *  toutes suivies, comme dans Trame. */
 export const mockFavorites: string[] = ["19:cc33@thread.v2", "19:ee55@thread.v2", "19:aa11@thread.v2"];
 
 /** Démo : un statut Teams varié pour chaque conversation privée, quelques-unes sans
@@ -60,7 +60,7 @@ function extraConversations(): WatchEntity[] {
     threadId: `19:x${surface}${i}@thread.v2`,
     displayName,
     surface,
-    watch: false,
+    watch: true,
     mode: "draft",
     namedPeople: [],
   });

@@ -82,13 +82,13 @@ def test_people_search_says_why_teams_was_not_searched_during_screen_share(make_
     assert client2.get("/api/people/search", params={"q": "alice"}).json()["teams_error"] is None
 
 
-def test_start_opens_the_chat_adds_it_unfollowed_and_it_can_be_written_to(make_client, fresh_home):
+def test_start_opens_the_chat_adds_it_and_it_can_be_written_to(make_client, fresh_home):
     client, watcher, driver = make_client()
     _load(client)
     r = client.post("/api/conversations/start", json={"name": "Hugo Lannes"}).json()
     assert r["ok"]
     conv = r["conversation"]
-    assert conv["display_name"] == "Hugo Lannes" and conv["surface"] == "dm" and conv["watch"] is False
+    assert conv["display_name"] == "Hugo Lannes" and conv["surface"] == "dm" and conv["watch"] is True
     assert driver.active_thread() == conv["thread_id"]
     state = client.get("/api/state").json()
     assert state["watchlist"][0]["thread_id"] == conv["thread_id"]

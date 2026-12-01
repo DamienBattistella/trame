@@ -172,7 +172,7 @@ class TeamsWebSettings(BaseModel):
     enabled: bool = True
 
 
-ConversationSort = Literal["watched", "recent", "alpha"]
+ConversationSort = Literal["recent", "alpha"]
 # Minutes between two looks for a new release while the app runs (0: at launch only).
 UpdateCheckMinutes = Literal[0, 5, 15, 60, 360]
 UPDATE_CHECK_CHOICES = (0, 5, 15, 60, 360)
@@ -198,7 +198,7 @@ NOTIFY_SCOPES = ("all", "direct", "mentions")
 
 class UiSettings(BaseModel):
     """Interface preferences, kept in config.json (in %APPDATA%) so updates keep them."""
-    conversation_sort: ConversationSort = "watched"
+    conversation_sort: ConversationSort = "recent"
     update_check_minutes: UpdateCheckMinutes = 15
     theme: Theme = "dark"
     notification_sound: NotificationSound = "off"
@@ -436,7 +436,7 @@ def _ui(u: dict) -> UiSettings:
     u = u if isinstance(u, dict) else {}
     sort, every = u.get("conversation_sort"), u.get("update_check_minutes")
     return UiSettings(
-        conversation_sort=sort if sort in ("watched", "recent", "alpha") else "watched",
+        conversation_sort=sort if sort in ("recent", "alpha") else "recent",
         update_check_minutes=every if type(every) is int and every in UPDATE_CHECK_CHOICES else 15,
         theme="light" if u.get("theme") == "light" else "dark",
         notification_sound=sound if (sound := u.get("notification_sound")) in NOTIFICATION_SOUNDS else "off",

@@ -13,7 +13,7 @@ const DEBOUNCE_MS = 250;
 
 /** « Anciennes conversations » : celles que Teams connaît et que la liste ne montre pas, de la
  *  plus récente à la plus ancienne, filtrées par nom. Rien n'est ouvert dans Teams ; une
- *  conversation ne rejoint la liste (non suivie) que quand on la choisit. */
+ *  conversation ne rejoint la liste que quand on la choisit. */
 export function OlderConversations({
   trame,
   open,
@@ -76,7 +76,7 @@ export function OlderConversations({
     }
     onOpened(res.conversation.threadId);
     onOpenChange(false);
-    toast.success(`${res.conversation.displayName} est dans la liste`, { description: "Non suivie : tu peux la lire et y répondre." });
+    toast.success(`${res.conversation.displayName} est dans la liste`, { description: "Trame y prépare tes réponses, comme partout." });
   };
 
   return (

@@ -43,7 +43,7 @@ export const isNewConversationKey = (e: KeyboardEvent) => ctrlLetter(e, "n");
 export const isSearchKey = (e: KeyboardEvent) => ctrlLetter(e, "f");
 
 /** Alt+lettre sur la conversation visée (celle qui a le focus dans la liste, sinon l'ouverte). */
-export const CONVERSATION_KEYS = { f: "favorite", s: "follow", m: "read", a: "archive" } as const;
+export const CONVERSATION_KEYS = { f: "favorite", m: "read", a: "archive" } as const;
 export type ConversationAction = (typeof CONVERSATION_KEYS)[keyof typeof CONVERSATION_KEYS];
 export function conversationActionFromKey(e: KeyboardEvent): ConversationAction | null {
   const l = altLetter(e);
@@ -117,11 +117,10 @@ export const SHORTCUTS: ShortcutGroup[] = [
     title: "Conversation",
     items: [
       { keys: [["Alt", "F"]], label: "Épingler ou retirer la conversation des favoris" },
-      { keys: [["Alt", "S"]], label: "Suivre ou ne plus suivre la conversation" },
       { keys: [["Alt", "M"]], label: "Marquer la conversation comme lue" },
       { keys: [["Alt", "A"]], label: "Archiver ou désarchiver la conversation" },
       { keys: [["Ctrl", "Maj", "↑"], ["Ctrl", "Maj", "↓"]], label: "Monter / descendre le favori (dans la liste)" },
-      { keys: [["Maj", "F10"]], label: "Menu de la conversation : favoris, suivre, marquer comme lu, archiver" },
+      { keys: [["Maj", "F10"]], label: "Menu de la conversation : favoris, marquer comme lu, archiver" },
     ],
   },
   {
