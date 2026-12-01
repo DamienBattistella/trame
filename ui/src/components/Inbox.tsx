@@ -29,16 +29,35 @@ import type { BriefTarget } from "@/components/BriefSheet";
 const BriefSheet = lazy(() => import("@/components/BriefSheet").then((m) => ({ default: m.BriefSheet })));
 const BRIEF_WIDTH = 420;
 
-type GroupId = "favorites" | "review" | "followUp" | "unread" | "followed" | "others" | "archived";
+/**
+ * Trois sections, et une conversation n'en change que si TU la déplaces : épinglée
+ * (Favoris), archivée (Archivées), sinon dans « Discussions », la plus récente en haut
+ * comme dans Teams. Non lu, réponse à relire, relance et suivi sont des repères sur la
+ * ligne (et des filtres), plus des sections : rien n'apparaît ni ne disparaît tout seul.
+ */
+type GroupId = "favorites" | "recent" | "archived";
 const GROUPS: { id: GroupId; label: string }[] = [
   { id: "favorites", label: "Favoris" },
-  { id: "review", label: "À relire" },
-  { id: "followUp", label: "À relancer" },
-  { id: "unread", label: "Non lus" },
-  { id: "followed", label: "Suivies" },
-  { id: "others", label: "Autres" },
+  { id: "recent", label: "Discussions" },
   { id: "archived", label: "Archivées" },
 ];
+const OPEN_ALL: Record<GroupId, boolean> = { favorites: false, recent: false, archived: false };
+/** Filtre de « Discussions » : n'agit que sur elle, Favoris reste entier. */
+type Filter = "all" | "unread" | "watched";
+const FILTERS: { id: Filter; label: string; tip: string }[] = [
+  { id: "all", label: "Tout", tip: "Toutes les discussions" },
+  { id: "unread", label: "Non lus", tip: "Non lus, réponses à relire et relances" },
+  { id: "watched", label: "Suivies", tip: "Celles où Trame prépare tes réponses" },
+];
+const FILTER_KEY = "trame.inboxFilter";
+const savedFilter = (): Filter => {
+  try {
+    const v = localStorage.getItem(FILTER_KEY);
+    return v === "unread" || v === "watched" ? v : "all";
+  } catch {
+    return "all";
+  }
+};
 const KIND = { dm: "Conversation privée", group: "Groupe", channel: "Canal" } as const;
 
 const norm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
@@ -69,7 +88,16 @@ export function Inbox({
     setSelected(threadId);
     setFound(hit);
   };
-  const [collapsed, setCollapsed] = useState<Record<GroupId, boolean>>({ favorites: false, review: false, followUp: false, unread: false, followed: false, others: true, archived: true });
+  const [collapsed, setCollapsed] = useState<Record<GroupId, boolean>>({ favorites: false, recent: false, archived: true });
+  const [filter, setFilterState] = useState<Filter>(savedFilter);
+  const setFilter = (f: Filter) => {
+    setFilterState(f);
+    try {
+      localStorage.setItem(FILTER_KEY, f);
+    } catch {
+      /* préférence non retenue : rien de grave */
+    }
+  };
   const [catching, setCatching] = useState(false);
   // Panneau ancré à droite : le résumé, ou la réflexion du modèle pendant une action.
   const [dock, setDock] = useState<"brief" | "reflection" | null>(null);
@@ -98,7 +126,7 @@ export function Inbox({
       ...watchlist,
       ...[...draftOf.values()]
         .filter((d) => !known.has(d.threadId))
-        .map((d) => ({ threadId: d.threadId, displayName: d.from, surface: d.surface, watch: true, mode: d.mode, namedPeople: [] })),
+        .map((d) => ({ threadId: d.threadId, displayName: d.from, surface: d.surface, watch: true, mode: d.mode, namedPeople: [], rank: -1 })),
     ];
     const listed = new Set(base.map((c) => c.threadId));
     return [
@@ -109,26 +137,15 @@ export function Inbox({
     ];
   }, [watchlist, draftOf, followUpOf]);
 
-  // Un favori n'apparaît qu'une fois, dans « Favoris » : ses indicateurs (à relire,
-  // relance, non lu, présence) restent sur sa ligne.
+  // La section ne dépend que de tes choix (épingler, archiver) : un message reçu fait
+  // monter la conversation dans sa section, il ne la change pas de section.
   // Archivée : seulement dans « Archivées », jusqu'au prochain message reçu (le moteur la ramène).
-  const groupOf = (c: WatchEntity): GroupId =>
-    c.threadId in archived
-      ? "archived"
-      : favIndex.has(c.threadId)
-      ? "favorites"
-      : draftOf.has(c.threadId)
-      ? "review"
-      : followUpOf.has(c.threadId)
-        ? "followUp"
-        : c.unread
-          ? "unread"
-          : c.watch
-            ? "followed"
-            : "others";
+  const groupOf = (c: WatchEntity): GroupId => (c.threadId in archived ? "archived" : favIndex.has(c.threadId) ? "favorites" : "recent");
+  /** Quelque chose t'attend : non lu, réponse à relire ou relance. */
+  const pending = (c: WatchEntity) => !!c.unread || draftOf.has(c.threadId) || followUpOf.has(c.threadId);
 
   const grouped = useMemo(() => {
-    const out: Record<GroupId, WatchEntity[]> = { favorites: [], review: [], followUp: [], unread: [], followed: [], others: [], archived: [] };
+    const out: Record<GroupId, WatchEntity[]> = { favorites: [], recent: [], archived: [] };
     for (const c of items) out[groupOf(c)].push(c);
     for (const g of Object.values(out)) g.sort(byRecent);
     // Les favoris gardent l'ordre choisi par l'utilisateur, pas l'activité.
@@ -137,21 +154,20 @@ export function Inbox({
   }, [items, draftOf, followUpOf, favIndex, archived]);
 
   const groups = useMemo(() => {
-    if (!query) return grouped;
     const q = norm(query);
-    const keep = (list: WatchEntity[]) => list.filter((c) => norm(c.displayName).includes(q));
+    const keep = (list: WatchEntity[]) => (query ? list.filter((c) => norm(c.displayName).includes(q)) : list);
+    const shown = (c: WatchEntity) => filter === "all" || (filter === "unread" ? pending(c) : c.watch);
     return {
       favorites: keep(grouped.favorites),
-      review: keep(grouped.review),
-      followUp: keep(grouped.followUp),
-      unread: keep(grouped.unread),
-      followed: keep(grouped.followed),
-      others: keep(grouped.others),
+      recent: keep(grouped.recent).filter(shown),
       archived: keep(grouped.archived),
     };
-  }, [grouped, query]);
+  }, [grouped, query, filter]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Première réponse à relire, dans l'ordre de la liste.
+  const firstReview = useMemo(() => GROUPS.flatMap((g) => grouped[g.id]).find((c) => draftOf.has(c.threadId)) ?? null, [grouped, draftOf]);
 
   const all = GROUPS.flatMap((g) => groups[g.id]);
+  const unreadCount = useMemo(() => grouped.recent.filter(pending).length, [grouped, draftOf, followUpOf]); // eslint-disable-line react-hooks/exhaustive-deps
   // Pour Ctrl+K : toutes les conversations, même celles qu'une recherche cache ; favoris d'abord.
   const everything = useMemo(() => GROUPS.flatMap((g) => grouped[g.id]), [grouped]);
   // From every conversation, not the filtered ones: searching must not close the
@@ -160,8 +176,8 @@ export function Inbox({
 
   // Première ouverture : la première réponse à relire, sinon rien de choisi.
   useEffect(() => {
-    if (!selected && groups.review[0]) select(groups.review[0].threadId);
-  }, [groups.review.length]);
+    if (!selected && firstReview) select(firstReview.threadId);
+  }, [firstReview?.threadId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Clavier ────────────────────────────────────────────────────────────
   const [switching, setSwitching] = useState(takeSwitcherRequest);
@@ -177,6 +193,8 @@ export function Inbox({
     if (!target) return;
     const inList = sidebar.current?.contains(document.activeElement) ?? false;
     setCollapsed((s) => ({ ...s, [groupOf(target)]: false }));
+    // Un filtre pourrait la cacher : on revient à « Tout ».
+    if (groupOf(target) === "recent" && !groups.recent.some((c) => c.threadId === threadId)) setFilter("all");
     select(threadId);
     // Le focus suit : sur la conversation dans la liste si on y était, sinon dans la zone de réponse.
     requestAnimationFrame(() =>
@@ -363,21 +381,22 @@ export function Inbox({
 
   // ── Glisser-déposer entre sections ─────────────────────────────────────
   /**
-   * Range une conversation dans Favoris (à une place donnée), Suivies ou Autres, avec les
-   * mêmes actions que l'étoile et l'interrupteur « Suivie ». Un toast propose d'annuler.
+   * Range une conversation dans Favoris (à une place donnée), Discussions (hors des favoris
+   * et des archives) ou Archivées. Le suivi n'y est pour rien : c'est Alt+S ou le menu.
+   * Un toast propose d'annuler.
    */
   const moveTo = async (c: WatchEntity, target: DropTarget, index?: number) => {
     const id = c.threadId;
     const prevFavs = [...favorites];
     const wasFav = prevFavs.includes(id);
-    const prevWatch = c.watch;
+    const wasArchived = id in archived;
     const fail = (r: { ok: boolean; error?: string }) => {
       if (!r.ok) toast.error("Déplacement impossible", { description: r.error });
       return !r.ok;
     };
     if (target === "archived") return archive(c, true);
     // Ranger une conversation archivée ailleurs la sort d'abord des archives.
-    if (id in archived && fail(await trame.setArchived(id, false))) return;
+    if (wasArchived && fail(await trame.setArchived(id, false))) return;
     if (target === "favorites") {
       const order = prevFavs.filter((t) => t !== id);
       const at = index === undefined ? order.length : Math.max(0, Math.min(index, order.length));
@@ -390,32 +409,21 @@ export function Inbox({
       if (at < order.length - 1 && fail(await trame.reorderFavorites(order))) return;
       setCollapsed((st) => ({ ...st, favorites: false }));
     } else {
-      const watch = target === "followed";
-      if (!wasFav && prevWatch === watch && !(id in archived)) {
-        toast.info(watch ? `${c.displayName} est déjà suivie` : `${c.displayName} n'est déjà plus suivie`);
-        return;
-      }
+      if (!wasFav && !wasArchived) return;
       if (wasFav && fail(await trame.toggleFavorite(id))) return;
-      if (prevWatch !== watch && fail(await trame.setWatchMany([id], watch))) return;
-      setCollapsed((st) => ({ ...st, [target]: false }));
+      setCollapsed((st) => ({ ...st, recent: false }));
     }
     // Annuler défait exactement ce qui vient d'être fait, avec les mêmes actions.
     const undo = async () => {
-      if (c.threadId in archived) await trame.setArchived(id, true);
+      if (wasArchived) await trame.setArchived(id, true);
       if (target === "favorites") return void (await trame.toggleFavorite(id));
       if (wasFav) {
         await trame.toggleFavorite(id);
         await trame.reorderFavorites(prevFavs);
       }
-      if (prevWatch !== (target === "followed")) await trame.setWatchMany([id], prevWatch);
     };
-    const stays = draftOf.has(id) ? "À relire" : followUpOf.has(id) ? "À relancer" : c.unread ? "Non lus" : null;
-    const text =
-      target === "favorites" ? `${c.displayName} ajoutée aux favoris` : target === "followed" ? `${c.displayName} suivie` : `${c.displayName} n'est plus suivie`;
-    toast.success(text, {
-      description: target !== "favorites" && stays ? `Elle reste dans « ${stays} » tant que c'est le cas.` : undefined,
-      action: { label: "Annuler", onClick: () => void undo() },
-    });
+    const text = target === "favorites" ? `${c.displayName} ajoutée aux favoris` : wasFav ? `${c.displayName} retirée des favoris` : `${c.displayName} désarchivée`;
+    toast.success(text, { action: { label: "Annuler", onClick: () => void undo() } });
   };
 
   /** Archiver (ou désarchiver) : la conversation quitte les sections, rien n'est supprimé. */
@@ -541,32 +549,12 @@ export function Inbox({
               </ContextMenuItem>
             </>
           )}
-          {/* L'équivalent clavier du glisser-déposer : ranger la conversation ailleurs. */}
           <ContextMenuSeparator />
-          {fav ? (
-            <>
-              <ContextMenuItem onSelect={() => void moveTo(c, "followed")}>
-                <MessagesSquare />
-                Déplacer vers Suivies
-              </ContextMenuItem>
-              <ContextMenuItem onSelect={() => void moveTo(c, "others")}>
-                <EyeOff />
-                Déplacer vers Autres (ne plus suivre)
-              </ContextMenuItem>
-            </>
-          ) : c.watch ? (
-            <ContextMenuItem onSelect={() => void moveTo(c, "others")}>
-              <EyeOff />
-              Ne plus suivre
-              <ContextMenuShortcut>Alt+S</ContextMenuShortcut>
-            </ContextMenuItem>
-          ) : (
-            <ContextMenuItem onSelect={() => void moveTo(c, "followed")}>
-              <MessagesSquare />
-              Suivre
-              <ContextMenuShortcut>Alt+S</ContextMenuShortcut>
-            </ContextMenuItem>
-          )}
+          <ContextMenuItem onSelect={() => toggleFollow(c)}>
+            {c.watch ? <EyeOff /> : <MessagesSquare />}
+            {c.watch ? "Ne plus suivre" : "Suivre (Trame prépare les réponses)"}
+            <ContextMenuShortcut>Alt+S</ContextMenuShortcut>
+          </ContextMenuItem>
           {c.unread && (
             <ContextMenuItem onSelect={() => void markRead(c)}>
               <CheckCheck />
@@ -680,7 +668,8 @@ export function Inbox({
             onOpenChange={setBrowsingOlder}
             onOpened={(threadId) => {
               setQuery("");
-              setCollapsed({ favorites: false, review: false, followUp: false, unread: false, followed: false, others: false, archived: false });
+              setCollapsed(OPEN_ALL);
+              setFilter("all");
               setSelected(threadId);
             }}
           />
@@ -698,7 +687,8 @@ export function Inbox({
             onOpenChange={setBrowsingActivity}
             onOpened={(threadId) => {
               setQuery("");
-              setCollapsed({ favorites: false, review: false, followUp: false, unread: false, followed: false, others: false, archived: false });
+              setCollapsed(OPEN_ALL);
+              setFilter("all");
               setSelected(threadId);
             }}
           />
@@ -709,7 +699,8 @@ export function Inbox({
             onOpened={(threadId) => {
               // La conversation peut tomber dans un groupe replié (« Autres ») : on l'ouvre.
               setQuery("");
-              setCollapsed({ favorites: false, review: false, followUp: false, unread: false, followed: false, others: false, archived: false });
+              setCollapsed(OPEN_ALL);
+              setFilter("all");
               setSelected(threadId);
             }}
           />
@@ -736,9 +727,10 @@ export function Inbox({
           <nav aria-label="Discussions" onKeyDown={onListKey} className="flex flex-col px-2 pb-3">
             {GROUPS.map((g) => {
               const list = groups[g.id];
-              // Pendant un glisser, Favoris, Suivies et Autres s'affichent même vides : on peut y déposer.
+              // Pendant un glisser, chaque section s'affiche même vide : on peut y déposer.
+              // « Discussions » reste visible quand un filtre la vide, pour pouvoir le changer.
               const empty = list.length === 0;
-              if (empty && !(dragging && isDropTarget(g.id) && !query)) return null;
+              if (empty && !(dragging && !query) && !(g.id === "recent" && filter !== "all")) return null;
               const closed = collapsed[g.id] && !query;
               const state = !dragging ? "idle" : overGroup !== g.id ? (isDropTarget(g.id) ? "target" : "idle") : isDropTarget(g.id) ? "over" : "refused";
               return (
@@ -753,6 +745,30 @@ export function Inbox({
                     {g.label}
                     <span className="ml-auto tabular-nums">{list.length}</span>
                   </button>
+                  {g.id === "recent" && !closed && (
+                    <div role="radiogroup" aria-label="Filtrer les discussions" className="mx-2 mb-1 flex gap-1">
+                      {FILTERS.map((f) => (
+                        <Tooltip key={f.id}>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={filter === f.id}
+                              onClick={() => setFilter(f.id)}
+                              className={cn(
+                                "rounded-full px-2.5 py-0.5 text-xs transition-colors",
+                                filter === f.id ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                              )}
+                            >
+                              {f.label}
+                              {f.id === "unread" && unreadCount > 0 && <span className="ml-1 tabular-nums">{unreadCount}</span>}
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent>{f.tip}</TooltipContent>
+                        </Tooltip>
+                      ))}
+                    </div>
+                  )}
                   <AnimatePresence initial={false}>
                     {!closed && (
                       <motion.div
@@ -761,8 +777,10 @@ export function Inbox({
                         exit={{ height: 0, opacity: 0 }}
                         className="overflow-hidden"
                       >
-                        {empty ? (
+                        {empty && dragging ? (
                           <p className="mx-2 mb-1 rounded-xl border border-dashed px-3 py-3 text-center text-xs text-muted-foreground">Déposer ici</p>
+                        ) : empty ? (
+                          <p className="mx-2 mb-1 px-3 py-3 text-center text-xs text-muted-foreground">{filter === "unread" ? "Rien ne t'attend." : "Aucune discussion suivie."}</p>
                         ) : (
                           <ul className="flex flex-col" aria-label={g.id === "favorites" ? "Favoris, dans l'ordre choisi" : undefined}>
                             {list.map((c, i) => (
@@ -812,11 +830,11 @@ export function Inbox({
             <span className="grid size-12 place-items-center rounded-full bg-secondary text-muted-foreground">
               <InboxIcon className="size-5" />
             </span>
-            <p className="font-medium">{groups.review.length ? "Choisis une discussion" : "Rien à relire"}</p>
+            <p className="font-medium">{firstReview ? "Choisis une discussion" : "Rien à relire"}</p>
             <p className="max-w-xs text-sm text-muted-foreground">
-              {groups.followed.length + groups.review.length > 0
-                ? "Quand on t'écrit dans une discussion suivie, la réponse proposée apparaît en haut à gauche."
-                : "Glisse des discussions dans Suivies pour que Trame prépare tes réponses."}
+              {items.some((c) => c.watch)
+                ? "Quand on t'écrit dans une discussion suivie, elle remonte en haut avec la réponse proposée."
+                : "Suis une discussion (Alt+S ou clic droit) pour que Trame prépare tes réponses."}
             </p>
           </div>
         )}
@@ -905,7 +923,7 @@ function SidebarItem({ c, draft, followUp, active, onClick }: { c: WatchEntity; 
       <InitialsAvatar name={c.displayName} presence={c.presence} className="relative size-8" />
       <span className="relative flex min-w-0 flex-1 flex-col">
         <span className="flex items-center gap-2">
-          <span className={cn("min-w-0 flex-1 truncate text-sm", (c.unread || draft || followUp) && "font-semibold", !c.watch && !draft && !followUp && !c.unread && "text-muted-foreground")}>
+          <span className={cn("min-w-0 flex-1 truncate text-sm", (c.unread || draft || followUp) && "font-semibold")}>
             {c.displayName}
           </span>
           {c.lastActivity && <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{c.lastActivity}</span>}
@@ -999,14 +1017,9 @@ function FavoriteStar({ favorite, name, onToggle }: { favorite: boolean; name: s
 
 // ── Glisser-déposer ─────────────────────────────────────────────────────────
 
-type DropTarget = "favorites" | "followed" | "others" | "archived";
-/** Seules ces sections reçoivent une conversation : les autres suivent un état calculé par Trame. */
-const isDropTarget = (g: GroupId | null): g is DropTarget => g === "favorites" || g === "followed" || g === "others" || g === "archived";
-const REFUSED: Partial<Record<GroupId, string>> = {
-  review: "« À relire » suit les réponses que Trame prépare",
-  followUp: "« À relancer » suit les questions restées sans réponse",
-  unread: "« Non lus » suit les messages que tu n'as pas lus",
-};
+type DropTarget = GroupId;
+/** Chaque section reçoit une conversation : Favoris l'épingle, Discussions la désépingle, Archivées l'archive. */
+const isDropTarget = (g: GroupId | null): g is DropTarget => g !== null;
 
 /**
  * Position du pointeur à l'écran pendant un glisser. Les coordonnées de dnd-kit ajoutent
@@ -1081,7 +1094,7 @@ function DraggableRow({
   );
 }
 
-/** Section de la liste : cible de dépôt (Favoris, Suivies, Autres) ou refus visible (états calculés). */
+/** Section de la liste, cible de dépôt (Favoris, Discussions, Archivées). */
 function DropSection({ group, state, label, children }: { group: GroupId; state: "idle" | "target" | "over" | "refused"; label: string; children: React.ReactNode }) {
   const { setNodeRef } = useDroppable({ id: `group:${group}`, data: { group } });
   return (
@@ -1117,25 +1130,13 @@ function InsertLine({ edge }: { edge: "top" | "bottom" }) {
 
 /** Aperçu sous le pointeur : la conversation, et ce que le dépôt va faire (ou pourquoi il est refusé). */
 function DragPreview({ c, group }: { c: WatchEntity; group: GroupId | null }) {
-  const hint =
-    group === "favorites"
-      ? "Favoris"
-      : group === "followed"
-        ? "Suivre"
-        : group === "others"
-          ? "Ne plus suivre"
-          : group === "archived"
-            ? "Archiver"
-            : group
-              ? REFUSED[group]
-              : null;
-  const refused = group !== null && !isDropTarget(group);
+  const hint = group === "favorites" ? "Favoris" : group === "recent" ? "Discussions" : group === "archived" ? "Archiver" : null;
   return (
     <div className="flex w-72 cursor-grabbing items-center gap-3 rounded-xl border bg-popover px-2 py-2 shadow-lg">
       <InitialsAvatar name={c.displayName} className="size-8" />
       <span className="flex min-w-0 flex-col">
         <span className="truncate text-sm font-medium">{c.displayName}</span>
-        {hint && <span className={cn("text-xs", refused ? "line-clamp-2 text-muted-foreground" : "truncate text-link")}>{refused ? `Pas ici : ${hint}` : hint}</span>}
+        {hint && <span className="truncate text-xs text-link">{hint}</span>}
       </span>
     </div>
   );
