@@ -2055,6 +2055,8 @@ test("chatmeetings : une carte par fin d'appel (mid = message de fin), créneau 
   assert.equal(first.transcript, true);
   assert.equal(later.transcript, false);
   assert.equal(later.when, "samedi 28 novembre 2026 11:20 - 11:30");
+  // Sans jeton Graph posé par Teams, l'agenda n'est pas interrogé : jamais d'appel non signé.
+  assert.ok(!p.fetchCalls.some((c: any) => c.url.startsWith("https://graph.microsoft.com/")), "appel à Graph sans jeton");
 });
 
 test("chatmeetings : appels transcrits d'un groupe et d'un tête-à-tête aussi (seuls les transcrits)", async () => {

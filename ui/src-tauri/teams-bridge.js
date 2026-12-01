@@ -3786,6 +3786,9 @@
       const to = new Date(from.getTime() + 86400000);
       const url = `https://graph.microsoft.com/v1.0/me/calendarView?startDateTime=${encodeURIComponent(from.toISOString())}&endDateTime=${encodeURIComponent(to.toISOString())}&$select=subject,start,end,onlineMeeting&$top=100`;
       let list = [];
+      // Sans jeton Graph posé par Teams, l'appel partirait sans signature et Graph le refuserait
+      // (401), une fois par jour de réunion : on ne demande rien, le créneau de l'appel reste.
+      if (!apiCapture.signable(url)) return list;
       try {
         const r = await ops.webfetch({ url, method: "GET", sign: true, json: true, cookies: false, headers: { Prefer: 'outlook.timezone="UTC"' } });
         if (r && r.ok && r.json && Array.isArray(r.json.value)) {
