@@ -193,6 +193,9 @@ class Watcher:
         # Dernier envoi à la main resté « non confirmé », par conversation : (heure, texte,
         # noms des fichiers). Un nouvel essai du même contenu relit d'abord la conversation.
         self._unconfirmed: dict[str, tuple[float, str, tuple[str, ...]]] = {}
+        # Dernier envoi confirmé par conversation (heure, texte, fichiers) : tant que la
+        # relecture du fil ne le montre pas, elle n'est pas gardée en cache.
+        self._just_sent: dict[str, tuple[float, str, tuple[str, ...], Optional[frozenset[str]]]] = {}
         self._outbox_wake = threading.Event()
         # Réponses envoyées seules (horodatage, conversation, nom, texte) : plafond et « aujourd'hui ».
         self._auto_sent: list[tuple[float, str, str, str]] = []
@@ -1575,6 +1578,11 @@ class Watcher:
                 self._remember_sent(thread_id, text)
             if focus.ok and send:
                 self._unconfirmed.pop(thread_id, None)
+                # Mes messages déjà lus avant cet envoi (par identifiant) : un ancien « ok » ne
+                # passera pas pour celui qui vient de partir.
+                cached = self._thread_cache.get(thread_id)
+                known = frozenset(m["id"] for m in cached[1] if m.get("mine") and m.get("id")) if cached else None
+                self._just_sent[thread_id] = (time.monotonic(), text, tuple(f.name for f in files), known)
                 self._touch(thread_id)
             if focus.ok and send and react:
                 try:
@@ -2086,8 +2094,24 @@ class Watcher:
                 "quote": m.quote.model_dump() if m.quote else None, "mentions": list(m.mentions), "edited": m.edited,
                 "thread_root": m.thread_root}
                for m in msgs]
-        self._thread_cache[thread_id] = (time.monotonic(), out, last_n, top)
+        if self._shows_last_send(thread_id, out):
+            self._thread_cache[thread_id] = (time.monotonic(), out, last_n, top)
         return out, top
+
+    def _shows_last_send(self, thread_id: str, out: list[dict]) -> bool:
+        """A reread made right after a send can come back without the message just sent
+        (Teams has not listed it yet). Kept in cache, it would hide that message for
+        HISTORY_TTL: it is served once, and the next request reads the conversation again."""
+        rec = self._just_sent.get(thread_id)
+        if not rec:
+            return True
+        at, text, names, known = rec
+        if time.monotonic() - at > self.JUST_SENT_TTL or any(
+                m.get("mine") and attachmod.shows(m, text, names) and not (known and m.get("id") in known)
+                for m in out[-10:]):
+            self._just_sent.pop(thread_id, None)
+            return True
+        return False
 
     def thread_meeting(self, thread_id: str) -> Optional[dict]:
         """For a meeting chat, the link to join the meeting in Teams and whether it is in
@@ -4265,6 +4289,8 @@ class Watcher:
 
     # --- helpers ---
     HISTORY_TTL = 120.0
+    # How long a reread that lacks the message just sent is not cached.
+    JUST_SENT_TTL = 45.0
 
     def _read_context_focused(self, thread_id: str, last_n: int) -> Optional[list[IncomingMessage]]:
         """The last messages read in the page: the conversation is opened just long enough,

@@ -37,6 +37,7 @@ import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLin
 import { acceptOf, addFiles, isImageFile, limitsShort, limitsText, pastedFiles, rememberSentPreviews, sentMessage, sentPreview } from "@/lib/attachments";
 import { keepSent, lastRead, sentIn, trailingRun, withSent } from "@/lib/sentMessages";
 import { refusePastedFiles } from "@/lib/pasteRefusal";
+import { composeOf, keepCompose, markSending, sendingIn } from "@/lib/composeDrafts";
 import { PendingFiles } from "@/components/PendingFiles";
 import type { BriefTarget } from "@/components/BriefSheet";
 
@@ -704,17 +705,46 @@ export function DiscussionView({
   useEffect(() => {
     setMessages(null);
     setMeeting(null);
-    setPending([]);
-    setText("");
+    // Ce que tu écrivais ici avant d'aller voir une autre conversation revient tel quel.
+    const kept = composeOf(c.threadId);
+    setPending(kept?.files ?? []);
+    setText(kept?.text ?? "");
+    setChosen(kept?.chosen ?? []);
     setGhost(draft?.proposal ?? "");
     setGhostHidden(false);
-    base.current = "";
+    base.current = kept?.base ?? "";
     seen.current = draft?.proposal ?? "";
     setFresher(null);
+    // Une proposition arrivée entre-temps : elle remplace celle acceptée sans retouche,
+    // elle est seulement offerte à côté d'un texte que tu as écrit (même règle que `offer`).
+    const next = draft?.proposal ?? "";
+    if (kept?.text && next && next !== kept.base) {
+      if (kept.base && kept.text.trim() === kept.base.trim()) {
+        setText(next);
+        base.current = next;
+      } else setFresher(next);
+    }
+    // Revenu pendant l'envoi lancé d'ici : la zone reste verrouillée jusqu'à son issue.
+    const going = sendingIn(c.threadId);
+    if (going) {
+      setBusy("send");
+      void going.then((ok) => {
+        if (!mounted.current) return;
+        setBusy("idle");
+        if (!ok) return;
+        setPending(composeOf(c.threadId)?.files ?? []);
+        setText("");
+        setGhost("");
+        setReplyTo(null);
+        setChosen([]);
+        base.current = "";
+        setMessages((m) => (m ? withMine(m) : m));
+      });
+    }
     setReview(null);
     setUndo(null);
     // Une réponse préparée pour un message précis arrive avec sa citation (retirable).
-    setReplyTo(caps.reply && draft?.replyTo ? draft.replyTo : null);
+    setReplyTo(caps.reply ? kept?.replyTo ?? draft?.replyTo ?? null : null);
     setCheck(null);
     setReacting(null);
     setEdge(null);
@@ -722,6 +752,22 @@ export function DiscussionView({
     const unread = c.unread;
     load().then((ok) => ok && unread && markRead());
   }, [c.threadId]);
+
+  // La saisie en cours (texte, pièces jointes, citation) est gardée par conversation, en
+  // mémoire : changer de conversation ne la perd plus. Un message parti la vide.
+  const restored = useRef(false);
+  useEffect(() => {
+    // Le premier passage précède la restauration ci-dessus : il n'écrase pas ce qui est gardé.
+    if (!restored.current) {
+      restored.current = true;
+      return;
+    }
+    // Pendant un envoi, ce qui est gardé ne bouge pas : son issue décide (vidé s'il part).
+    if (sendingIn(c.threadId)) return;
+    // La citation d'une réponse proposée appartient au brouillon : seule celle que tu as choisie est gardée.
+    const own = replyTo && draft?.replyTo && (replyTo.id && draft.replyTo.id ? replyTo.id === draft.replyTo.id : replyTo.text === draft.replyTo.text && replyTo.sender === draft.replyTo.sender) ? null : replyTo;
+    keepCompose(c.threadId, { text, files, replyTo: own, chosen, base: base.current });
+  }, [text, files, replyTo, chosen]);
 
   // Fil vivant : la conversation se relit dès qu'elle change, sans perdre l'historique
   // déjà remonté : message reçu (suivie ou non), mais aussi réponse envoyée par Trame
@@ -964,9 +1010,14 @@ export function DiscussionView({
     // Le dernier message relu avant l'envoi : ce qui arrive après lui est ce message-ci.
     const after = lastRead(messages);
     const afterRun = trailingRun(messages, after);
+    const sent = markSending(c.threadId);
     const res = draft
       ? await trame.sendDraft(draft.id, body, target, mentions, files, force)
       : await trame.sendInThread(c.threadId, body, target, mentions, files, force);
+    // Parti (ou en file) : ce qui était gardé pour cette conversation sort tout de suite,
+    // même si tu es allé en voir une autre entre-temps. Sinon tout reste, pour réessayer.
+    if (res.ok) keepCompose(c.threadId, { text: "", files: filesRef.current.filter((f) => !files.some((s) => s.id === f.id)), replyTo: null, chosen: [], base: "" });
+    sent(res.ok);
     setBusy("idle");
     // Après l'envoi, le curseur reste dans la zone de saisie (envoi par Entrée comme par le
     // bouton), sauf si l'utilisateur est allé ailleurs entre-temps.
@@ -1105,6 +1156,7 @@ export function DiscussionView({
     const res = await trame.dismissDraft(draft.id);
     setBusy("idle");
     if (!res.ok) return fail("Impossible d'ignorer la réponse proposée", res.error);
+    keepCompose(c.threadId, { text: "", files: filesRef.current, replyTo: null, chosen: [], base: "" });
     setText("");
     setGhost("");
     base.current = "";

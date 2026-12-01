@@ -1705,7 +1705,7 @@
         // Teams téléverse le fichier (OneDrive) avant de permettre l'envoi, sans griser
         // Envoyer : on attend la fin, en gardant de quoi envoyer et confirmer avant que le
         // moteur abandonne.
-        const end = Math.max(Date.now() + 2000, (deadline || Date.now() + 60000) - 20000);
+        const end = Math.max(Date.now() + 2000, (due() || Date.now() + 60000) - 20000);
         if (!(await uploaded(box, end))) return { how, error: "téléversement toujours en cours" };
         await waitFor(sendReady, 1500);
         return { how };
@@ -1823,8 +1823,46 @@
           return id ? !ids.has(id) : !els.has(el);
         });
   };
-  let deadline = 0;
-  const late = () => deadline && Date.now() > deadline;
+  // >>> deadlines
+  // Chaque commande a son propre délai, celui pendant lequel le moteur attend sa réponse.
+  // Plusieurs tournent à la fois (la veille relit la liste pendant un envoi) : un délai
+  // unique, réécrit par la dernière arrivée, coupait à 2 s l'attente d'un téléversement.
+  // Un geste d'écriture en cours fait foi (le moteur les enchaîne sous son verrou, ils ne
+  // se chevauchent pas) : rien ne part après que le moteur a cessé d'attendre. Sans geste
+  // d'écriture, une lecture n'est pas écourtée par une autre plus brève. `favorite` n'en
+  // est pas : il part hors du verrou et ne lit jamais son délai.
+  const WRITE_OPS = new Set(["type", "react", "reactlast", "delete", "edit", "setstatusfor", "setstatus", "setnote", "clearcompose", "markread", "newchat"]);
+  const inFlight = new Map();
+  const hold = (cmd) => {
+    const key = {};
+    inFlight.set(key, { ms: cmd.deadline_ms || 0, write: WRITE_OPS.has(cmd.op) });
+    return () => inFlight.delete(key);
+  };
+  /** Le délai qui s'applique maintenant (ms epoch), 0 s'il n'y en a pas. */
+  const due = () => {
+    let write = Infinity;
+    let read = 0;
+    let open = false;
+    for (const c of inFlight.values()) {
+      if (c.write) write = Math.min(write, c.ms || Infinity);
+      else if (!c.ms) open = true;
+      else read = Math.max(read, c.ms);
+    }
+    if ([...inFlight.values()].some((c) => c.write)) return write === Infinity ? 0 : write;
+    return open ? 0 : read;
+  };
+  const late = () => {
+    const at = due();
+    return at > 0 && Date.now() > at;
+  };
+  /** Un geste d'écriture a dépassé son délai et n'a pas encore rendu la main (preuve
+   *  d'envoi, nettoyage de la zone) : la commande suivante attend qu'il ait fini, sinon
+   *  elle hériterait de son retard et échouerait sans raison. */
+  const stale = () => {
+    for (const c of inFlight.values()) if (c.write && c.ms > 0 && Date.now() > c.ms) return true;
+    return false;
+  };
+  // <<< deadlines
 
   // --- Réunion de la conversation ouverte (lecture seule) ---
   // Une conversation de réunion porte, dans son en-tête, un bouton « Rejoindre » sans lien :
@@ -6235,7 +6273,7 @@
         transcriptTab().click();
         if (!(await waitFor(() => recapFrame()?.contentWindow, 20000))) return { ok: false, reason: "frame", ...info, error: "iframe de la transcription absente" };
         recapFrame().scrollIntoView({ block: "start" });
-        const res = await askFrame(probe ? "probe" : "collect", Math.max(5000, (deadline || Date.now() + 60000) - Date.now() - 3000));
+        const res = await askFrame(probe ? "probe" : "collect", Math.max(5000, (due() || Date.now() + 60000) - Date.now() - 3000));
         return { ...info, recap_when: recapWhen(), ...res };
       } finally {
         document.querySelector('[role="tab"][data-tid="tab-item-com.microsoft.chattabs.chat"]')?.click();
@@ -6384,11 +6422,18 @@
         // Les opérations mail ne passent que par Graph et ne lisent jamais `late()` : elles
         // n'écrasent pas le délai d'une saisie ou d'un envoi Teams en cours.
         const graphOnly = op === ops.maillist || op === ops.mailthread || op === ops.mailgesture;
-        if (own && !graphOnly) deadline = cmd.deadline_ms || 0;
+        if (own && !graphOnly) {
+          while (stale()) {
+            if (cmd.deadline_ms && Date.now() + 200 > cmd.deadline_ms) throw new Error("geste précédent encore en cours dans Teams");
+            await new Promise((r) => setTimeout(r, 200));
+          }
+        }
+        const release = own && !graphOnly ? hold(cmd) : null;
         if (own) running++;
         try {
           reply({ id: cmd.id, ok: true, result: await op(cmd.args || {}) });
         } finally {
+          if (release) release();
           if (own) {
             running--;
             lastOpEnd = Date.now();
