@@ -106,6 +106,8 @@ class Session:
     rev: int = 0
     # Written without anyone to answer (automatic reports): the skill is told not to ask.
     autonomous: bool = False
+    # Lancé par le compte-rendu automatique (reste vrai une fois rouvert par l'utilisateur).
+    automatic: bool = False
     _cancelled: bool = False
 
     def as_dict(self, prompts: bool = True) -> dict:
@@ -222,6 +224,21 @@ class Reports:
             s = next((x for x in self._sessions if x.report), None)
             return s.as_dict(prompts=False) if s else None
 
+    def pending_for(self, meeting_id: str) -> Optional[dict]:
+        """Le compte-rendu automatique de cette réunion qui attend l'utilisateur (rédigé, pas
+        publié) : le clic « Compte-rendu » le rouvre au lieu d'en écrire un autre. Rouvert, il a
+        désormais un lecteur : les tours suivants peuvent poser des questions."""
+        if not meeting_id:
+            return None
+        with self._lock:
+            s = next((x for x in self._sessions if x.meeting_id == meeting_id and x.automatic and x.report
+                      and x.status == "done" and not x.published), None)
+            if s is None:
+                return None
+            s.autonomous = False
+            s.rev += 1
+            return s.as_dict()
+
     # --- acting ---
     def start(self, skill: skillsmod.Skill, vtt_path: Path, title: str, meeting_id: str, autonomous: bool = False) -> dict:
         try:
@@ -246,7 +263,7 @@ class Reports:
         s = Session(id=f"cr{next(self._ids)}", title=title or vtt_path.stem, meeting_id=meeting_id, skill=skill,
                     body=body, vtt_path=vtt_path, vtt=vtt, cues=cues,
                     provider=getattr(brain, "label", "") or "cerveau", model=getattr(brain, "model", "") or "",
-                    autonomous=autonomous)
+                    autonomous=autonomous, automatic=autonomous)
         with self._lock:
             self._sessions.insert(0, s)
             del self._sessions[MAX_SESSIONS:]
@@ -360,8 +377,11 @@ class Reports:
                     s.refs.append(skillsmod.Loaded(name, rel, text))
                     reflection.skill_loaded(s.skill.name, rel)
                 else:
-                    raw = ""
+                    raise ReportError(502, "Le cerveau a demandé trop de fichiers de référence sans rendre "
+                                           "de compte-rendu.")
                 message, question, options, report = parse_answer(raw)
+                if not report and not question and not message:
+                    raise ReportError(502, "Le cerveau n'a rendu ni compte-rendu ni question.")
                 if not report and not question and not s.report:
                     # The tags were forgotten: the answer is the report.
                     report, message = message, ""

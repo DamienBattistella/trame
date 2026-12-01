@@ -254,7 +254,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
     }
     memory.directory = res.directory;
     setFetches((f) => ({ ...f, [m.meetingId]: { state: "ok", saved: res } }));
-    setMeetings((ms) => ms?.map((x) => (x.meetingId === m.meetingId ? { ...x, organizer: res.organizer || x.organizer, saved: { path: res.path, name: res.name } } : x)) ?? ms);
+    setMeetings((ms) => ms?.map((x) => (x.meetingId === m.meetingId ? { ...x, transcript: true, organizer: res.organizer || x.organizer, saved: { path: res.path, name: res.name } } : x)) ?? ms);
     toast.success("Transcription enregistrée", { description: res.name, action: { label: "Ouvrir", onClick: () => void openFile(res.path) } });
   };
   const openFile = async (path: string, reveal = false) => {

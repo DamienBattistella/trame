@@ -298,10 +298,20 @@ def file_name(title: str, day: Optional[date]) -> str:
 
 
 def saved_file(directory: Path, title: str, day: Optional[date]) -> Optional[Path]:
-    """Le .vtt déjà enregistré pour cette réunion dans ce dossier (même nom que save), sinon None."""
-    path = directory / file_name(title, day)
+    """Le .vtt déjà enregistré pour cette réunion dans ce dossier (même nom que save), sinon None.
+    Une transcription récupérée à nouveau est enregistrée « … (2).vtt », « … (3).vtt » (save
+    n'écrase jamais) : c'est la plus récente de cette suite qui compte."""
+    name = file_name(title, day)
+    path = directory / name
     try:
-        return path if path.is_file() else None
+        if not path.is_file():
+            return None
+        for n in range(2, 51):
+            nxt = directory / f"{name[:-4]} ({n}).vtt"
+            if not nxt.is_file():
+                break
+            path = nxt
+        return path
     except OSError:
         return None
 

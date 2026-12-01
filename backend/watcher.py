@@ -1069,10 +1069,13 @@ class Watcher:
         key = transcriptsmod.meeting_id(thread_id, str(mid))
         if organizer:
             self._meeting_owners[key] = organizer
-            known, read_at = transcriptsmod.load_meetings(home)
-            if any(m["meeting_id"] == key and m.get("organizer") != organizer for m in known):
-                transcriptsmod.store_meetings(home, [{**m, "organizer": organizer} if m["meeting_id"] == key else m
-                                                     for m in known], read_at or "")
+        # La transcription existe bel et bien : la réunion est marquée « avec transcription »
+        # (réunion de canal dont le fil ne la signalait pas), sinon son .vtt n'est plus montré.
+        known, read_at = transcriptsmod.load_meetings(home)
+        if any(m["meeting_id"] == key and (not m.get("transcript") or (organizer and m.get("organizer") != organizer))
+               for m in known):
+            transcriptsmod.store_meetings(home, [{**m, "transcript": True, "organizer": organizer or m.get("organizer") or ""}
+                                                 if m["meeting_id"] == key else m for m in known], read_at or "")
         vtt = transcriptsmod.build_vtt(cues, title=title, day=day, when=when, organizer=organizer)
         transcriptsmod.parse_vtt(vtt)
         complete = bool(res.get("complete", True)) and not res.get("gaps")
@@ -3805,6 +3808,11 @@ class Watcher:
         if found is None:
             raise ActionError(404, f"Skill « {skill} » introuvable : installe-le dans un dossier de skills "
                                    "(Réglages › Skills), puis recharge la liste.")
+        if thread_id and mid:
+            # Un compte-rendu automatique attend ton clic : c'est lui qui s'ouvre, pas un nouveau.
+            pending = self.reports.pending_for(transcriptsmod.meeting_id(thread_id, mid))
+            if pending is not None:
+                return pending
         folder = transcriptsmod.chosen_dir(cfgmod._home())
         vtt: Optional[Path] = None
         candidate = Path(path) if path else None
@@ -3818,8 +3826,8 @@ class Watcher:
                 when = date.fromisoformat(day) if day else None
             except ValueError:
                 when = None
-            candidate = folder / transcriptsmod.file_name(title, when)
-            if title and candidate.is_file():
+            candidate = transcriptsmod.saved_file(folder, title, when) if title else None
+            if candidate is not None:
                 vtt = candidate
             elif thread_id and mid:
                 saved = self.save_transcript(thread_id, mid)
@@ -3974,8 +3982,10 @@ class Watcher:
                                    "autorisés (Réglages › GitHub).")
         target = (path or "").strip() or ghpublish.report_path(w.path_template, self._date_of(s), s.title)
         use_draft = w.draft if draft is None else bool(draft)
+        # Compte-rendu automatique publié sans personne dans la boucle : ne pas dire qu'il a été relu.
+        reviewed = ("sans relecture humaine" if getattr(s, "autonomous", False) else "relu par l'utilisateur")
         body = (f"Compte-rendu de la réunion « {s.title} », préparé par Trame avec le skill "
-                f"`{s.skill.name}` et relu par l'utilisateur.\n\n"
+                f"`{s.skill.name}`, {reviewed}.\n\n"
                 f"- Transcription : `{s.vtt_path.name}` ({s.cues} prises de parole)\n"
                 f"- Brouillon : à relire et compléter avant fusion.\n")
         try:

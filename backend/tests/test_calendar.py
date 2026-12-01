@@ -212,6 +212,11 @@ def test_api_channel_meeting_listed_from_the_calendar_and_its_transcript_saved(m
     assert saved["ok"] and saved["name"] == "2026-11-26 Revue d'équipe.vtt", saved
     assert driver.graph_asked == [(CHAN_JOIN, 1795003480000)]
     assert "<v Ana Martin>Bonjour à tous</v>" in Path(saved["path"]).read_text(encoding="utf-8")
+    # Le fil du canal ne signalait pas de transcription : la réunion est désormais marquée, et son
+    # .vtt reste montré après rechargement de la liste.
+    known = next(x for x in client.get("/api/meetings/known").json()["meetings"] if x["meeting_id"] == saved["meeting_id"])
+    assert known["transcript"] is True
+    assert known["saved"] and known["saved"]["name"] == "2026-11-26 Revue d'équipe.vtt", known
 
 
 def test_api_channel_transcript_refusals_are_explained(make_client):

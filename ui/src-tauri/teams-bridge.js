@@ -3840,6 +3840,7 @@
       if (!apiCapture.signable(url)) return list;
       try {
         const r = await ops.webfetch({ url, method: "GET", sign: true, json: true, cookies: false, headers: { Prefer: 'outlook.timezone="UTC"' } });
+        if (r && r.status === 401) apiCapture.reject(url); // jeton refusé : plus d'appel avec lui
         if (r && r.ok && r.json && Array.isArray(r.json.value)) {
           list = r.json.value
             .map((e) => ({
@@ -4074,6 +4075,7 @@
       } catch (e) {
         r = { ok: false, error: String((e && e.message) || e) };
       }
+      if (r && r.status === 401) apiCapture.reject(url); // jeton refusé : plus d'appel avec lui
       if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) {
         if (page === 0) return { ok: false, error: (r && (r.error || (r.status && `HTTP ${r.status}`))) || "agenda refusé par Graph" };
         break;
@@ -4392,12 +4394,20 @@
     if (join.protocol !== "https:" || !/^teams\.microsoft\.com$/i.test(join.hostname) || !join.pathname.startsWith("/l/meetup-join/"))
       return { ok: false, reason: "not_found", error: "ce n'est pas un lien de réunion Teams" };
     const G = "https://graph.microsoft.com/v1.0";
-    if (!apiCapture.credsFor(`${G}/me/onlineMeetings`))
+    // `signable`, pas seulement « un jeton connu » : un jeton expiré ou déjà refusé partirait
+    // quand même, et son 401 passerait pour un droit absent.
+    if (!apiCapture.signable(`${G}/me/onlineMeetings`))
       return { ok: false, reason: "error", error: "Teams n'a pas encore appelé Graph dans cette session : réessaie dans un instant" };
     const get = (url, json = true) => ops.webfetch({ url, method: "GET", sign: true, json, cookies: false });
     const refused = (r, what) => {
       const st = (r && r.status) || 0;
-      if (st === 401 || st === 403) return { ok: false, reason: "denied", error: `Graph refuse la lecture ${what} (HTTP ${st})` };
+      // 401 : le jeton lui-même est refusé (expiré, révoqué), pas un droit absent. Il est écarté
+      // (plus aucun appel Graph avec lui) et l'essai reste à refaire dès que Teams en pose un autre.
+      if (st === 401) {
+        apiCapture.reject(`${G}/me/onlineMeetings`);
+        return { ok: false, reason: "error", error: "le jeton Graph de Teams a expiré : réessaie dans un instant" };
+      }
+      if (st === 403) return { ok: false, reason: "denied", error: `Graph refuse la lecture ${what} (HTTP ${st})` };
       if (st === 404) return { ok: false, reason: "not_found", error: `${what} introuvable sur Graph` };
       return { ok: false, reason: "error", error: (r && r.error) || `Graph ${st || "injoignable"}` };
     };

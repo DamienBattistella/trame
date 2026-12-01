@@ -2408,8 +2408,76 @@ test("calendarevents : Graph refuse (jeton révoqué) → l'agenda du middletier
   assert.equal(r.ok, true);
   assert.equal(r.events.length, 3);
   mt = 403;
+  // Le jeton refusé est écarté (test suivant) : Teams en pose un autre, que Graph refuse aussi.
+  await p.ctx.window.fetch("https://graph.microsoft.com/v1.0/me/events", { headers: { authorization: "Bearer GRAPH-SECRET-2" } });
+  await new Promise((r) => setImmediate(r));
   const both = (await p.run("calendarevents", { start: "2026-11-23", end: "2026-11-29" })).result;
   assert.equal(JSON.stringify(both), JSON.stringify({ ok: false, error: "HTTP 401" }));
+});
+
+test("calendarevents : un 401 de Graph écarte le jeton, la lecture suivante ne rappelle pas Graph", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  await p.ctx.window.fetch("https://graph.microsoft.com/v1.0/me/events", { headers: { authorization: "Bearer GRAPH-SECRET" } });
+  await new Promise((r) => setImmediate(r));
+  const graphAuth: string[] = [];
+  let graph = 401;
+  p.setResponse((url: string, init: any) => {
+    if (url.startsWith("https://graph.microsoft.com/v1.0/me/calendarView")) {
+      graphAuth.push((init && init.headers && init.headers.Authorization) || "");
+      return graph === 200 ? fakeResponse(JSON.stringify({ value: [] })) : fakeResponse("{}", { status: graph });
+    }
+    if (url.includes("/beta/me/calendarEvents")) return fakeResponse(JSON.stringify({ value: MT_AGENDA("19:meeting_abc@thread.v2") }));
+    return fakeResponse("{}", { status: 404 });
+  });
+  const first = (await p.run("calendarevents", { start: "2026-11-23", end: "2026-11-29" })).result;
+  assert.equal(first.ok, true);
+  assert.equal(graphAuth.length, 1);
+  // Même jeton, toujours loin de son échéance : Graph n'est plus appelé, le middletier sert.
+  const second = (await p.run("calendarevents", { start: "2026-11-23", end: "2026-11-29" })).result;
+  assert.equal(second.ok, true);
+  assert.equal(second.events.length, 3);
+  assert.equal(graphAuth.length, 1);
+  // Un autre jeton posé par Teams sert aussitôt.
+  await p.ctx.window.fetch("https://graph.microsoft.com/v1.0/me/events", { headers: { authorization: "Bearer GRAPH-NEUF" } });
+  await new Promise((r) => setImmediate(r));
+  graph = 200;
+  const third = (await p.run("calendarevents", { start: "2026-11-23", end: "2026-11-29" })).result;
+  assert.equal(third.ok, true);
+  assert.equal(graphAuth[1], "Bearer GRAPH-NEUF");
+});
+
+test("chatmeetings : un 401 de Graph sur l'agenda du jour écarte le jeton (plus d'appel Graph ensuite)", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  await p.ctx.window.fetch("https://graph.microsoft.com/v1.0/me/events", { headers: { authorization: "Bearer GRAPH-SECRET" } });
+  await new Promise((r) => setImmediate(r));
+  const MEET = "19:meeting_refus401@thread.v2";
+  const start = new Date("2026-11-24T11:01:05").getTime();
+  const end = new Date("2026-11-24T12:11:22").getTime();
+  const msgs = [
+    { id: String(start), messagetype: "Event/Call", content: "<partlist></partlist>" },
+    { id: String(end), messagetype: "Event/Call", content: "<ended/>" },
+  ];
+  let graphCalls = 0;
+  p.setResponse((url: string) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_TWO);
+    if (url.startsWith("https://graph.microsoft.com/")) {
+      graphCalls++;
+      return fakeResponse("{}", { status: 401 });
+    }
+    if (url.includes("/beta/me/calendarEvents")) return fakeResponse(JSON.stringify({ value: [] }));
+    if (url.includes(`/conversations/${encodeURIComponent(MEET)}/messages`)) return fakeResponse(JSON.stringify({ messages: msgs }));
+    return fakeResponse("{}", { status: 404 });
+  });
+  const r = (await p.run("chatmeetings", { threads: [MEET], topics: { [MEET]: "Point hebdo" } })).result;
+  // Le créneau de l'appel reste, la lecture n'échoue pas.
+  assert.equal(r.chats[0].recaps[0].when, "mardi 24 novembre 2026 11:01 - 12:11");
+  assert.equal(graphCalls, 1);
+  // L'agenda, lu ensuite avec le même jeton : Graph n'est pas rappelé.
+  const cal = (await p.run("calendarevents", { start: "2026-11-23", end: "2026-11-29" })).result;
+  assert.equal(cal.ok, true);
+  assert.equal(graphCalls, 1);
 });
 
 test("chatmeetings : réunion de canal, lue dans le fil de sa publication (« canal;messageid=… »)", async () => {
@@ -2507,6 +2575,44 @@ test("graphtranscript : la réunion par son lien, la transcription de CETTE occu
   const n = urls.length;
   assert.equal((await p.run("graphtranscript", { joinUrl: "https://evil.test/l/meetup-join/x", at })).result.ok, false);
   assert.equal(urls.length, n);
+});
+
+test("graphtranscript : jeton Graph refusé (401) → « error » à réessayer, jeton écarté, un nouveau jeton sert aussitôt", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const JOIN = "https://teams.microsoft.com/l/meetup-join/19%3acanal42%40thread.tacv2/1795000000000?context=%7b%22Tid%22%3a%22t%22%7d";
+  await p.ctx.window.fetch("https://graph.microsoft.com/v1.0/me/events", { headers: { authorization: "Bearer GRAPH-SECRET" } });
+  await new Promise((r) => setImmediate(r));
+  const auth: string[] = [];
+  p.setResponse((url: string, init: any) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_TWO);
+    if (url.startsWith("https://graph.microsoft.com/") && !url.endsWith("/me/events")) {
+      const a = (init && init.headers && init.headers.Authorization) || "";
+      auth.push(a);
+      if (a !== "Bearer GRAPH-NEUF") return fakeResponse("{}", { status: 401 });
+      if (url.includes("/me/onlineMeetings?")) return fakeResponse(JSON.stringify({ value: [{ id: "MSo1N2Y5" }] }));
+      if (url.endsWith("/transcripts")) return fakeResponse(JSON.stringify({ value: [{ id: "this", createdDateTime: "2026-11-26T10:01:00Z", endDateTime: "2026-11-26T10:58:30Z" }] }));
+      if (url.includes("/transcripts/this/content")) return fakeResponse("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n<v Ana Martin>Bonjour</v>\n", { contentType: "text/vtt" });
+    }
+    return fakeResponse("{}", { status: 404 });
+  });
+  const at = new Date("2026-11-26T10:58:00Z").getTime();
+  // Un 401 n'est pas un droit absent : pas « denied » (qui retire le bouton pour réessayer).
+  const first = (await p.run("graphtranscript", { joinUrl: JOIN, at })).result;
+  assert.equal(first.ok, false);
+  assert.equal(first.reason, "error");
+  assert.match(first.error, /réessaie/);
+  assert.equal(auth.length, 1);
+  // Même jeton : plus aucun appel Graph.
+  const again = (await p.run("graphtranscript", { joinUrl: JOIN, at })).result;
+  assert.equal(again.reason, "error");
+  assert.equal(auth.length, 1);
+  // Teams pose un autre jeton : la lecture passe.
+  await p.ctx.window.fetch("https://graph.microsoft.com/v1.0/me/events", { headers: { authorization: "Bearer GRAPH-NEUF" } });
+  await new Promise((r) => setImmediate(r));
+  const ok = (await p.run("graphtranscript", { joinUrl: JOIN, at })).result;
+  assert.equal(ok.ok, true, ok.error);
+  assert.ok(auth.length > 1 && auth.slice(1).every((a) => a === "Bearer GRAPH-NEUF"), JSON.stringify(auth));
 });
 
 

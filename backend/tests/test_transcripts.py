@@ -399,6 +399,20 @@ def test_saved_file(tmp_path):
     assert t.saved_file(tmp_path / "absent", "Point interop", day) is None
 
 
+def test_saved_file_is_the_newest_refetch(tmp_path):
+    # « Récupérer à nouveau » écrit « … (2).vtt » : c'est lui qui compte après un rechargement.
+    day = date(2026, 11, 24)
+    name = t.file_name("Point hebdo", day)
+    t.save(tmp_path, name, "WEBVTT\n\nincomplet\n")
+    second = t.save(tmp_path, name, "WEBVTT\n\ncomplet\n")
+    assert second.name == "2026-11-24 Point hebdo (2).vtt"
+    assert t.saved_file(tmp_path, "Point hebdo", day) == second
+    # Un trou dans la suite n'est pas suivi : « (3) » sans « (2) » ne compte pas.
+    (tmp_path / "2026-11-24 Autre (3).vtt").write_text("WEBVTT\n", encoding="utf-8")
+    (tmp_path / "2026-11-24 Autre.vtt").write_text("WEBVTT\n", encoding="utf-8")
+    assert t.saved_file(tmp_path, "Autre", day) == tmp_path / "2026-11-24 Autre.vtt"
+
+
 def test_api_meetings_sorted_most_recent_first(make_client):
     client, _w, _d = make_client()
     meetings = client.get("/api/meetings").json()["meetings"]
