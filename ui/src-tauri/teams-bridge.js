@@ -1725,6 +1725,7 @@
     }
     dropAttachments(box);
   };
+  // >>> compose-state
   // Ce qui occupe la zone de saisie, sans son texte : du texte tapé, des pièces jointes
   // (leurs noms), des éléments sans texte (image collée…).
   const composeState = (box) => {
@@ -1751,6 +1752,10 @@
       .join(" et ");
     return { ok: false, busy: true, error: `zone de saisie non vide : ${what || "contenu non identifié"} attend dans Teams` };
   };
+  // Avant tout envoi : du texte OU une pièce jointe en attente (hors de l'éditeur, donc
+  // invisible dans son texte) bloque, sinon elle partirait avec le message suivant.
+  const occupied = (box) => Boolean(box.innerText.trim() || composeState(box).files.length);
+  // <<< compose-state
   const NEW_CHAT = LM.new_chat;
   const TO_FIELD = LM.people_picker;
   // Recherche de Teams : champ du haut, page de résultats, bouton Conversation de la barre
@@ -3017,7 +3022,7 @@
           let best = null;
           for (const p of people) {
             const i = rest.toLowerCase().indexOf("@" + p.name.toLowerCase());
-            if (i >= 0 && (!best || i < best.i)) best = { i, p };
+            if (i >= 0 && (!best || i < best.i || (i === best.i && p.name.length > best.p.name.length))) best = { i, p };
           }
           if (!best) {
             html += linkify(esc(rest));
@@ -4668,7 +4673,9 @@
       return false;
     }
   };
+  // >>> split-mentions
   // « Salut @Ana Lopez, tu vois avec @Marc ? » -> morceaux de texte et mentions, dans l'ordre.
+  // Deux noms au même endroit (« Marc » et « Marc Dupont ») : le plus long l'emporte.
   const splitMentions = (text, names) => {
     const out = [];
     let rest = text;
@@ -4676,7 +4683,7 @@
       let best = null;
       for (const n of names) {
         const i = rest.toLowerCase().indexOf("@" + n.toLowerCase());
-        if (i >= 0 && (!best || i < best.i)) best = { i, n };
+        if (i >= 0 && (!best || i < best.i || (i === best.i && n.length > best.n.length))) best = { i, n };
       }
       if (!best) {
         out.push({ text: rest });
@@ -4688,6 +4695,7 @@
     }
     return out;
   };
+  // <<< split-mentions
   const closePopup = () =>
     document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
   // Une mention : null si elle est en place, sinon la raison.
@@ -4731,7 +4739,7 @@
     if (!isOpen(name)) return { ok: false, error: "autre conversation ouverte" };
     let box = editor();
     if (!box) return { ok: false, error: "zone de saisie introuvable" };
-    if (box.innerText.trim()) return notEmpty(box);
+    if (occupied(box)) return notEmpty(box);
     const fail = (error) => {
       clear(box);
       return { ok: false, error };
@@ -4829,8 +4837,14 @@
       return { el, sender, text: bodyOf(el), id: msgId(el) };
     });
   };
+  // >>> find-message
   const sameText = (a, b) => norm(a).slice(0, 80) === norm(b).slice(0, 80);
+  // Un id de message de Teams (nombre) : deux ids de cette forme qui diffèrent désignent deux
+  // messages différents.
+  const SERVER_ID = /^\d{10,20}$/;
   // Le message choisi par l'utilisateur, vérifié par son auteur et son texte : jamais un autre.
+  // Sans l'id demandé à l'écran, un jumeau (même auteur, même texte, autre id) n'est pas pris :
+  // l'appelant remonte le fil jusqu'au bon message.
   const findMessage = ({ id, sender, text }) => {
     const all = thread().filter((m) => m.text);
     const ok = (m) => sameText(m.text, text) && (!sender || !m.sender || norm(m.sender) === norm(sender));
@@ -4838,9 +4852,11 @@
       const m = all.find((x) => x.id === id);
       if (m) return ok(m) ? m : null;
     }
-    for (let i = all.length - 1; i >= 0; i--) if (ok(all[i])) return all[i];
+    const other = (m) => Boolean(id) && SERVER_ID.test(id) && SERVER_ID.test(m.id || "") && m.id !== id;
+    for (let i = all.length - 1; i >= 0; i--) if (ok(all[i]) && !other(all[i])) return all[i];
     return null;
   };
+  // <<< find-message
   const press = (el) => {
     for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
       const Ctor = type.startsWith("pointer") ? PointerEvent : MouseEvent;
@@ -5708,12 +5724,9 @@
       if (!isOpen(name)) return { ok: false, error: "autre conversation ouverte" };
       let box = editor();
       if (!box) return { ok: false, error: "zone de saisie introuvable" };
-      if (box.innerText.trim()) return notEmpty(box);
+      if (occupied(box)) return notEmpty(box);
       const withFiles = Array.isArray(files) && files.length > 0;
       if (withFiles && !send) return { ok: false, error: "pièce jointe sans envoi refusée" };
-      if (withFiles && removeButtons(composeRoot(box)).length) {
-        return { ok: false, error: "une pièce jointe attend déjà dans la zone de saisie de Teams" };
-      }
       const fail = async (error) => {
         if (quote) unquote(box);
         clear(box);
@@ -5879,20 +5892,20 @@
       robot.click();
       return { ok: true };
     },
-    // Supprime un de TES messages : retrouvé par son id, son auteur, son texte et son heure,
+    // Supprime un de TES messages : retrouvé par son id, son auteur et son texte,
     // « Modifier » présent dans sa barre (message à toi), puis « … » → « Supprimer » et la
     // confirmation de Teams si elle s'affiche. Fait seulement quand Teams le montre supprimé.
     delete: async ({ name, message }) => {
       if (!isOpen(name)) return { ok: false, error: "autre conversation ouverte" };
       const found = await lookup(message);
       if (!found || !found.id) return { ok: false, error: "message introuvable ou différent de celui choisi : rien n'a été supprimé" };
-      if (isDeleted(found.el)) return { ok: false, error: "message déjà supprimé" };
-      const at = flat(found.el.querySelector("time")?.innerText || "");
-      if (message.at && at && norm(at) !== norm(message.at)) {
+      // Ceinture avant un geste irréversible : l'id demandé, s'il est connu, est celui trouvé.
+      if (SERVER_ID.test(message.id || "") && found.id !== message.id) {
         unhover();
         toBottom();
-        return { ok: false, error: "heure du message différente de celle choisie : rien n'a été supprimé" };
+        return { ok: false, error: "message introuvable ou différent de celui choisi : rien n'a été supprimé" };
       }
+      if (isDeleted(found.el)) return { ok: false, error: "message déjà supprimé" };
       const fail = (error) => {
         escape();
         unhover();
@@ -5932,6 +5945,12 @@
       if (!isOpen(name)) return { ok: false, error: "autre conversation ouverte" };
       const found = await lookup(message);
       if (!found || !found.id) return { ok: false, error: "message introuvable ou différent de celui choisi : rien n'a été modifié" };
+      // Ceinture avant un geste irréversible : l'id demandé, s'il est connu, est celui trouvé.
+      if (SERVER_ID.test(message.id || "") && found.id !== message.id) {
+        unhover();
+        toBottom();
+        return { ok: false, error: "message introuvable ou différent de celui choisi : rien n'a été modifié" };
+      }
       if (isDeleted(found.el)) return { ok: false, error: "message supprimé : rien n'a été modifié" };
       const fail = (error) => {
         escape();

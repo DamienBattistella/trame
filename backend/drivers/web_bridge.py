@@ -998,6 +998,10 @@ class WebBridgeDriver(TeamsDriver):
         res = self._rpc("meetingshapes", chats=chats, per=per, timeout=30)
         return res if isinstance(res, dict) else {"ok": False, "error": "réponse illisible de la page"}
 
+    # Réponses du relais ou de la page qui prouvent que l'opération n'a pas commencé.
+    _GESTURE_NOT_RUN = ("n'est pas prête", "n'est pas affiché", "commande expirée",
+                        "geste précédent encore en cours", "opération inconnue")
+
     def chat_gesture(self, kind: str, thread_id: str, timeout: float = 25.0, **args: Any) -> dict:
         """Un geste sur le service de chat (markread, react, delete, send), fait DANS la page :
         vérifié avant (bon message, le sien pour supprimer) puis prouvé par relecture.
@@ -1011,6 +1015,10 @@ class WebBridgeDriver(TeamsDriver):
         try:
             res = self._rpc("chatgesture", kind=kind, thread=chat, timeout=timeout, **args)
         except Exception as e:
+            # Refus rendu avant que le geste ne commence (Teams pas affiché, commande expirée…) :
+            # rien n'est parti, la page prend le relais et son échec net peut être relancé.
+            if isinstance(e, BridgeUnavailable) and any(s in str(e) for s in self._GESTURE_NOT_RUN):
+                return {"ok": False, "attempted": False, "error": str(e)}
             # Sans réponse de la page, on ne sait pas si le geste est parti.
             return {"ok": False, "attempted": True, "uncertain": True, "error": str(e)}
         return res if isinstance(res, dict) else {"ok": False, "attempted": True, "uncertain": True,
