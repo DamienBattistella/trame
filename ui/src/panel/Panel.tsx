@@ -108,8 +108,9 @@ export function Panel({
         "mx-auto flex h-full flex-col overflow-hidden",
         tab === "inbox"
           ? "w-full"
-          : // Le calendrier est une grille, pas du texte : il prend toute la largeur, même au-delà de 1600 px.
-            cn("w-full px-4 pt-5 sm:px-6 xl:px-8", tab !== "calendar" && "max-w-[100rem]")
+          : // Le calendrier est une grille, les mails une liste et un fil côte à côte (le fil garde lui-même
+            // une largeur de lecture) : ils prennent toute la largeur, même au-delà de 1600 px.
+            cn("w-full px-4 pt-5 sm:px-6 xl:px-8", tab !== "calendar" && tab !== "mail" && "max-w-[100rem]")
       )}
     >
       <AnimatePresence initial={false}>

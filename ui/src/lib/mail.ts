@@ -1,4 +1,5 @@
 import type { MailMessage, MailPerson } from "../types.ts";
+import type { TextLink } from "./linkify.ts";
 
 /** Ce qu'on peut faire quand Graph n'a pas répondu, selon la raison donnée par la page. */
 export function mailHint(f: { status?: number; code?: string }): string {
@@ -119,3 +120,87 @@ export function gestureFailure(
   if (f.code === "recipients_changed" || f.code === "error") return { title, description: f.error, disarm: false };
   return { title, description: f.code ? `${f.error} ${mailHint(f)}` : f.error, disarm: false };
 }
+
+/**
+ * Le corps d'un mail tel qu'Exchange le convertit en texte, rendu lisible. La conversion écrit
+ * chaque image `[https://…]`, `[cid:…]` ou `[texte-alternatif]`, chaque lien `texte<https://…>`
+ * ou `[texte](https://…)<https://…>` : on retire les images, le texte d'un lien devient cliquable
+ * quand il est distinct, sinon l'adresse devient une pastille courte (le domaine). Une adresse en
+ * clair très longue est raccourcie de même ; un lien Safe Links mène à l'adresse qu'il protège.
+ * `legal` : la clause de confidentialité en fin de mail, à montrer repliée.
+ */
+export function mailBody(raw: string): { text: string; links: TextLink[]; legal: string } {
+  const links: TextLink[] = [];
+  const target = (url: string): string | null => {
+    const u = unwrapSafeLink(url);
+    try {
+      const p = new URL(u);
+      return p.protocol === "http:" || p.protocol === "https:" ? u : null;
+    } catch {
+      return null;
+    }
+  };
+  const chip = (url: string): string => {
+    const t = target(url);
+    if (!t) return "";
+    const host = new URL(t).hostname.replace(/^www\./, "");
+    links.push({ text: host, url: t });
+    return host;
+  };
+  const same = (a: string, b: string) => a.replace(/\/$/, "").toLowerCase() === b.replace(/\/$/, "").toLowerCase();
+  const all = raw
+    .replace(/\r\n?/g, "\n")
+    // Images : retirées, y compris quand elles sont elles-mêmes un lien (`[https://img]<https://…>`),
+    // avec les espaces qui les séparaient du texte (signatures : « [cid:…]  +33 6… »).
+    .replace(/\[(?:https?:\/\/|cid:)[^\]\s]*\](?:<[^>\s]+>)?[ \t]*/gi, "")
+    // Image sans adresse, nommée par son texte alternatif : « [dont-print-email-small-green] ».
+    // Minuscules et au moins trois mots liés : « [Jira] » ou « [ALL-156] » restent.
+    .replace(/\[[a-z0-9]+(?:[-_][a-z0-9]+){2,}\][ \t]*/g, "")
+    // Liens, en une seule passe pour qu'ils restent dans l'ordre du texte (linkify les retrouve
+    // dans cet ordre) : `[texte](adresse)<suivi>`, `texte<adresse>` (adresse identique au texte qui
+    // la précède, ou mailto : disparaît), adresse en clair interminable.
+    .replace(
+      /\[([^\]\n]{1,200})\]\((https?:\/\/[^)\s]+)\)(?:<[^>\s]+>)?|(\S*?)[ \t]?<((?:https?|mailto):[^>\s]+)>|(?<![\p{L}\p{N}_])https?:\/\/[^\s<>"]{80,}/giu,
+      (whole: string, label?: string, labelUrl?: string, before?: string, url?: string) => {
+        if (label !== undefined && labelUrl !== undefined) {
+          const t = target(labelUrl);
+          if (t && !same(label, t)) links.push({ text: label, url: t });
+          return t && same(label, t) ? t : label;
+        }
+        if (url === undefined) return chip(whole) || whole;
+        const b = before ?? "";
+        if (/^mailto:/i.test(url)) return b;
+        const t = target(url);
+        if (!t || same(b, t) || same(b, url)) return b;
+        return `${b} ${chip(t)}`;
+      }
+    )
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  // Clause de confidentialité ou rappel écologique en fin de mail : un dernier paragraphe qui commence ainsi.
+  const legalAt = all.search(LEGAL_RE);
+  if (legalAt > 0 && all.length - legalAt < 3000)
+    return { text: all.slice(0, legalAt).trim(), links, legal: all.slice(legalAt).trim() };
+  return { text: all, links, legal: "" };
+}
+
+const LEGAL_RE =
+  /(?<=^|\n\n)(?:Clause de non-responsabilit|Avertissement de confidentialit|Ce (?:courrier|courriel|message|mail|e-mail)[^\n]{0,60}(?:confidenti|pi[eè]ces? jointes?)|Disclaimer|Confidentiality notice|This (?:e-?mail|message)[^\n]{0,60}(?:confidential|attachments)|Veuillez tenir compte de l.environnement|Please consider the environment)/i;
+
+/** Lien Safe Links (`*.safelinks.protection.outlook.com/?url=…`) : l'adresse qu'il protège. */
+export function unwrapSafeLink(url: string): string {
+  try {
+    const u = new URL(url);
+    if (/\.safelinks\.protection\.outlook\.com$/i.test(u.hostname)) {
+      const inner = u.searchParams.get("url");
+      if (inner && /^https?:\/\//i.test(inner)) return inner;
+    }
+  } catch {}
+  return url;
+}
+
+/** Aperçu d'un mail dans la liste : le corps nettoyé sur une ligne, sans image coupée en fin
+ *  d'aperçu (« … [https://img.ex »). */
+export const mailPreview = (preview: string): string =>
+  mailBody(preview.replace(/\[(?:https?:\/\/|cid:)[^\]\s]*$/i, "")).text.replace(/\s+/g, " ").trim();

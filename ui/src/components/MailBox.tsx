@@ -28,7 +28,8 @@ import { cn } from "@/lib/utils";
 import { refusePastedFiles } from "@/lib/pasteRefusal";
 import { useMedia } from "@/lib/useMedia";
 import { changeMailInbox, mailWatchState, READ_MS, setMailInbox, staleThreads, subscribeMailWatch } from "@/lib/mailWatch";
-import { announcesAttachment, confirmationHolds, expectedAddresses, gestureFailure, gestureTarget, isSecret, mailHint, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
+import { announcesAttachment, confirmationHolds, expectedAddresses, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
+import { MessageText } from "@/components/MessageText";
 
 const FOCUS: readonly { value: MailFocus; label: string }[] = [
   { value: "focused", label: "Prioritaire" },
@@ -346,7 +347,7 @@ export function MailBox({ trame }: { trame: Trame }) {
 
       <div className="flex min-h-0 flex-1">
         {showList && (
-          <ul aria-label="Boîte de réception" className={cn("min-h-0 overflow-auto", wide ? "w-[26rem] shrink-0 border-r" : "flex-1")}>
+          <ul aria-label="Boîte de réception" className={cn("min-h-0 overflow-auto", wide ? "w-[22rem] shrink-0 border-r xl:w-[26rem] 3xl:w-[30rem]" : "flex-1")}>
             {!inbox && loading && (
               <li className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
                 <Loader2 className="size-4 animate-spin" /> Lecture de la boîte…
@@ -384,7 +385,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                         {m.attachments && <Paperclip className="size-3.5 shrink-0 text-muted-foreground" aria-label="Pièce jointe" />}
                         {isSecret(m) && <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-label="Confidentiel" />}
                       </span>
-                      <span className="line-clamp-2 text-xs text-muted-foreground">{m.preview}</span>
+                      <span className="line-clamp-2 text-xs text-muted-foreground">{mailPreview(m.preview)}</span>
                     </span>
                   </button>
                 </li>
@@ -402,7 +403,8 @@ export function MailBox({ trame }: { trame: Trame }) {
               </div>
             )}
             {open && (
-              <div className="flex flex-col gap-4 p-4">
+              // Grand écran : le fil garde une largeur de lecture (≈ 90 caractères) au centre du volet.
+              <div className="mx-auto flex w-full max-w-[56rem] flex-col gap-4 p-4 xl:px-8 xl:py-6 3xl:max-w-[64rem]">
                 <div className="flex flex-wrap items-center gap-2">
                   {!wide && (
                     <Button variant="ghost" size="sm" onClick={() => setOpen(null)}>
@@ -460,7 +462,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                       </div>
                     </header>
                     {m.draft && <span className="text-xs font-medium text-muted-foreground">Brouillon</span>}
-                    <div className="whitespace-pre-wrap break-words text-sm leading-relaxed">{m.body || m.preview}</div>
+                    <MailBodyText text={m.body || m.preview} />
                     {m.attachments && (
                       <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
                         <Paperclip className="size-3.5" aria-hidden /> Pièce jointe (à ouvrir dans Outlook)
@@ -720,6 +722,22 @@ function Composer({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+/** Corps d'un mail : images retirées, liens en pastilles courtes, ouverts dans le navigateur. */
+function MailBodyText({ text }: { text: string }) {
+  const body = useMemo(() => mailBody(text), [text]);
+  return (
+    <div className="whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] 3xl:text-base">
+      <MessageText text={body.text} links={body.links} />
+      {body.legal && (
+        <details className="mt-3 text-xs text-muted-foreground">
+          <summary className="cursor-pointer select-none">Mentions légales</summary>
+          <div className="mt-1">{body.legal}</div>
+        </details>
+      )}
     </div>
   );
 }
