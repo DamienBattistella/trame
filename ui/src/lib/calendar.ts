@@ -223,6 +223,16 @@ export interface CalItem<E extends AgendaEvent, M extends ReadMeeting> extends M
   meeting: M | null;
 }
 
+/** L'id Teams de la conversation de réunion d'un bloc (« 19:meeting_… »), "" s'il n'en a pas
+ * (événement sans réunion Teams, réunion de canal : son fil vit dans le canal). */
+export function meetingChatId(item: { event: { chatId?: string } | null; meeting: { threadId: string } | null }): string {
+  const fromEvent = item.event?.chatId ?? "";
+  if (fromEvent.startsWith("19:meeting_")) return fromEvent;
+  const tid = item.meeting?.threadId ?? "";
+  const cid = tid.startsWith("title-") ? tid.slice(6) : tid;
+  return cid.startsWith("19:meeting_") ? cid : "";
+}
+
 /** Absence, événement privé ou sans réunion Teams : masqué sauf si l'utilisateur les affiche. */
 export const isPersonal = (e: AgendaEvent) => e.showAs === "oof" || e.private || !e.online;
 

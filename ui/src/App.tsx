@@ -11,7 +11,7 @@ import { WhatsNew } from "@/components/Changelog";
 import { UpdateLed } from "@/components/UpdateLed";
 import { AppRail } from "@/components/AppRail";
 import { ShortcutsHelp } from "@/components/ShortcutsHelp";
-import { altLetter, isSwitcherKey, openShortcutsHelp, overlayOpen, requestSwitcher, sectionFromKey } from "@/lib/shortcuts";
+import { altLetter, isSwitcherKey, openShortcutsHelp, overlayOpen, requestConversation, requestSwitcher, sectionFromKey } from "@/lib/shortcuts";
 import type { PaletteCommand } from "@/lib/commandPalette";
 import type { PanelTab } from "@/panel/Panel";
 import { toast } from "sonner";
@@ -276,6 +276,10 @@ export default function App() {
                       trame={trame}
                       tab={panelTab}
                       appCommands={appCommands}
+                      onOpenConversation={(threadId) => {
+                        requestConversation(threadId);
+                        setPanelTab("inbox");
+                      }}
                       onRestartSetup={() => {
                         firstRun.current = false;
                         setPanelTab("inbox");

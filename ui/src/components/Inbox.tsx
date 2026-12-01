@@ -21,7 +21,7 @@ import { useMedia } from "@/lib/useMedia";
 import { Trame } from "@/api";
 import { MessageText } from "@/components/MessageText";
 import { QuickSwitcher } from "@/components/QuickSwitcher";
-import { conversationActionFromKey, isNewConversationKey, isSearchKey, isSwitcherKey, isTyping, overlayOpen, takeSwitcherRequest, altLetter, type ConversationAction } from "@/lib/shortcuts";
+import { conversationActionFromKey, isNewConversationKey, isSearchKey, isSwitcherKey, isTyping, overlayOpen, takeSwitcherRequest, pendingConversation, clearConversationRequest, altLetter, type ConversationAction } from "@/lib/shortcuts";
 import type { PaletteCommand } from "@/lib/commandPalette";
 import { DraftItem, MessageHit, WatchEntity } from "@/types";
 import type { BriefTarget } from "@/components/BriefSheet";
@@ -61,7 +61,8 @@ export function Inbox({
   const favIndex = useMemo(() => new Map(favorites.map((t, i) => [t, i])), [favorites]);
   const isFavorite = (threadId: string) => favIndex.has(threadId);
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<string | null>(null);
+  // Une conversation demandée depuis un autre onglet (Calendrier) s'ouvre d'emblée.
+  const [selected, setSelected] = useState<string | null>(pendingConversation);
   // Message trouvé par la recherche : la discussion s'ouvre dessus.
   const [found, setFound] = useState<MessageHit | null>(null);
   const select = (threadId: string, hit: MessageHit | null = null) => {
@@ -185,6 +186,13 @@ export function Inbox({
       })
     );
   };
+
+  // Arrivée depuis le Calendrier : le groupe de la conversation se déplie, le focus va à la réponse.
+  useEffect(() => {
+    const asked = pendingConversation();
+    clearConversationRequest();
+    if (asked) goTo(asked, "composer");
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Alt+↓/↑ : non lue (ou à relire) suivante ; Alt+Maj+↓/↑ : suivante dans la liste. */
   const step = (dir: 1 | -1, anyConversation: boolean) => {

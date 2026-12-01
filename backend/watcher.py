@@ -2763,6 +2763,32 @@ class Watcher:
         self.log("info", f"Ancienne conversation ouverte : {entity.display_name}")
         return entity
 
+    def open_meeting_chat(self, chat_id: str) -> WatchEntity:
+        """Ouvre la conversation d'une réunion du calendrier : elle rejoint la liste, non suivie,
+        et se lit sans être ouverte dans Teams. Déjà dans la liste : rendue telle quelle."""
+        thread_id = f"title-{chat_id}"
+        with self._lock:
+            known = next((w for w in self.state.watchlist if w.thread_id == thread_id), None)
+        if known is not None:
+            return known
+        opener = getattr(self.driver, "open_meeting_chat", None)
+        if opener is None:
+            raise ActionError(501, "Conversation de réunion indisponible avec ce pilote Teams.")
+        try:
+            entity = opener(chat_id)
+        except Exception as e:
+            raise ActionError(503, f"Conversation de réunion indisponible : {e}")
+        if entity is None:
+            raise ActionError(404, "Conversation de réunion introuvable : relis l'agenda, puis réessaie.")
+        with self._lock:
+            if not any(w.thread_id == entity.thread_id for w in self.state.watchlist):
+                self.state.watchlist = [entity, *self.state.watchlist]
+            self._started.add(entity.thread_id)
+        self._persist_watchlist()
+        self._thread_cache.pop(entity.thread_id, None)
+        self.log("info", f"Conversation de réunion ouverte : {entity.display_name}")
+        return entity
+
     def start_conversation(self, name: str) -> WatchEntity:
         """Open (or create) the private chat with `name` in Teams and add it to the list,
         unfollowed. Nothing is typed. Refused unless Teams shows that very name."""

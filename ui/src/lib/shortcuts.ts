@@ -82,6 +82,19 @@ export function takeSwitcherRequest(): boolean {
   return pending;
 }
 
+// Une conversation demandée depuis un autre onglet (Calendrier) : Discussions s'ouvre dessus.
+let conversationPending: string | null = null;
+export function requestConversation(threadId: string) {
+  conversationPending = threadId;
+}
+/** La conversation demandée, sans l'effacer : lue à l'initialisation de l'état (appelée deux fois en mode strict). */
+export function pendingConversation(): string | null {
+  return conversationPending;
+}
+export function clearConversationRequest() {
+  conversationPending = null;
+}
+
 export type ShortcutGroup = { title: string; items: { keys: string[][]; label: string }[] };
 
 /** Tout ce que l'aide affiche : une touche par case, plusieurs combinaisons séparées par « ou ». */

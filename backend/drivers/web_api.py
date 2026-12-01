@@ -168,6 +168,9 @@ class _ChatState:
         # -> (id Teams, nom, sorte, heure du dernier message). Seule une entrée de cette liste
         # peut être ouverte (open_older) : l'id Teams vient du service, jamais de l'interface.
         self.older: dict[str, tuple[str, str, Surface, int]] = {}
+        # Conversations de réunion vues dans l'agenda (id Teams -> sujet) : avec les lignes du
+        # service, les seules qu'open_meeting_chat accepte d'ouvrir.
+        self.calendar: dict[str, str] = {}
         # Dernier message signalé par l'aperçu de la page, par conversation : (texte replié, heure).
         # Le service ne le signale pas une seconde fois quand il relie la conversation ensuite.
         self.previewed: dict[str, tuple[str, float]] = {}
@@ -593,6 +596,11 @@ class WebApiDriver:
         if hit is None:
             return None
         cid, name, surface, ts = hit
+        return self._link(thread_id, cid, name, surface, ts)
+
+    def _link(self, thread_id: str, cid: str, name: str, surface: Surface, ts: int) -> WatchEntity:
+        """Relie au service une conversation que la page ne montre pas, sous son id Teams."""
+        st = self._chat
         st.extra[thread_id] = cid
         st.mapped = {**st.mapped, thread_id: cid}
         st.strong.add(thread_id)
@@ -603,6 +611,22 @@ class WebApiDriver:
             if isinstance(table, dict):
                 table[thread_id] = value
         return WatchEntity(thread_id=thread_id, display_name=name, surface=surface, last_activity=_list_label(ts))
+
+    def open_meeting_chat(self, chat_id: str) -> Optional[WatchEntity]:
+        """Relie la conversation d'une réunion (« 19:meeting_… ») pour l'ouvrir depuis le calendrier,
+        même avant la réunion, quand personne n'y a encore écrit. L'id Teams doit venir du service
+        de chat ou de l'agenda lu, jamais de l'interface seule : None sinon."""
+        st = self._chat
+        if not chat_id.startswith("19:meeting_"):
+            return None
+        if not st.ok:
+            self._refresh_chat()
+        row = st.rows.get(chat_id)
+        if row is None and chat_id not in st.calendar:
+            return None
+        name = str((row or {}).get("topic") or "").strip() or st.calendar.get(chat_id, "").strip() or "Réunion"
+        ts = int(((row or {}).get("last") or {}).get("ts", 0) or 0)
+        return self._link(f"title-{chat_id}", chat_id, name, Surface.group, ts)
 
     def list_all_conversations(self) -> list[WatchEntity]:
         """La lecture complète de la page (défilement de la liste), complétée par le service :
@@ -1236,7 +1260,12 @@ class WebApiDriver:
 
     def calendar_events(self, start: str, end: str) -> list[dict]:
         """Les événements de l'agenda du jour `start` au jour `end` (inclus). Lève si Graph refuse."""
-        return self._inner.calendar_api(start, end)
+        events = self._inner.calendar_api(start, end)
+        for e in events:
+            cid = str(e.get("thread") or "")
+            if cid.startswith("19:meeting_"):
+                self._chat.calendar[cid] = str(e.get("subject") or "")
+        return events
 
     # --- Mails Outlook : lus sur Graph dans la page, en lecture seule ---------------------------
     @property

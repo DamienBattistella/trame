@@ -84,12 +84,15 @@ export function Panel({
   tab,
   appCommands,
   onRestartSetup,
+  onOpenConversation,
 }: {
   trame: Trame;
   tab: PanelTab;
   /** Commandes de l'application pour la palette Ctrl+K des discussions. */
   appCommands?: PaletteCommand[];
   onRestartSetup: () => void;
+  /** Ouvre une conversation de la liste dans Discussions, depuis une autre section. */
+  onOpenConversation: (threadId: string) => void;
 }) {
   const { state } = trame;
   const [briefFor, setBriefFor] = useState<BriefTarget | null>(null);
@@ -169,7 +172,7 @@ export function Panel({
         )}
         {tab === "calendar" && (
           <div className="min-h-0 flex-1 overflow-hidden">
-            <Calendar trame={trame} />
+            <Calendar trame={trame} onOpenConversation={onOpenConversation} />
           </div>
         )}
         {tab === "logs" && (
