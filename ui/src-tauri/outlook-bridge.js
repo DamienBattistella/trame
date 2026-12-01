@@ -242,6 +242,47 @@
       })(),
     };
   };
+  // --- Sonde de la voie B : Outlook web lit-il la boîte avec sa propre session ? --------------
+  // Déclenchée par Trame (jamais toute seule). Pour chaque adresse d'une liste FIXE, en lecture
+  // seule (GET, même origine, session de la page), on ne garde QUE le code de réponse HTTP : le
+  // corps n'est jamais lu (pas de .text()/.json()), aucun en-tête, aucun jeton, aucun contenu.
+  // Sert à savoir quelle API répond, pour écrire ensuite la lecture des mails de la voie B.
+  const PROBES = [
+    { label: "rest/inbox", path: "/api/beta/me/mailFolders/inbox?$select=id" },
+    { label: "rest/messages", path: "/api/beta/me/mailFolders/inbox/messages?$top=1&$select=id" },
+    { label: "rest/me", path: "/api/beta/me?$select=id" },
+  ];
+  let probing = false;
+  window.__trameOutlookProbe = async () => {
+    if (probing || !OUTLOOK_PAGE.test(location.hostname)) return;
+    probing = true;
+    const results = [];
+    for (const pr of PROBES) {
+      let status = 0;
+      try {
+        // Même origine, session de la page ; la réponse n'est pas lue, seul son statut compte.
+        const res = await fetch(location.origin + pr.path, {
+          method: "GET",
+          credentials: "include",
+          headers: { Accept: "application/json" },
+          cache: "no-store",
+        });
+        status = res.status || 0;
+      } catch {
+        status = 0;
+      }
+      results.push({ label: pr.label, status });
+    }
+    probing = false;
+    try {
+      const inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+      if (inv) {
+        const p = inv("outlook_bridge_reply", { payload: { kind: "probe", at: Date.now(), results } });
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      }
+    } catch {}
+    return results;
+  };
   const push = () => {
     try {
       if (!OUTLOOK_PAGE.test(location.hostname)) return;

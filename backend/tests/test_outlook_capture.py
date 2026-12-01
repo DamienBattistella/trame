@@ -96,3 +96,26 @@ def test_native_capture_is_kept_apart_and_cleaned(make_client):
     client.post("/api/outlook-web/capture", json={"kind": "net", "endpoints": rows})
     out = client.get("/api/outlook-web/capture").json()
     assert out["endpoints"][0]["action"] == "FindItem" and out["native"][0]["action"] == "FindConversation"
+
+
+def test_probe_keeps_label_and_status_only():
+    from outlook_capture import clean_probe
+    got = clean_probe([{"label": "rest/inbox", "status": 200, "body": "SECRET"},
+                       {"label": "bad label!", "status": 200},
+                       {"label": "rest/messages", "status": 403},
+                       {"label": "rest/x", "status": "beaucoup"},
+                       "pas un résultat"])
+    assert got == [{"label": "rest/inbox", "status": 200}, {"label": "rest/messages", "status": 403}]
+    assert "SECRET" not in str(got)
+
+
+def test_mcp_asks_for_a_probe_and_reports_only_statuses(make_client):
+    from tests.test_mcp import _enable, _tool
+    client, w, _d = make_client()
+    token = _enable(client)
+    err, out = _tool(client, token, "probe_outlook")
+    assert not err and out["requested"] == "probe"
+    assert client.get("/api/outlook-web/wanted").json()["request"] == {"probe": True}
+    client.post("/api/outlook-web/capture", json={"kind": "probe", "results": [{"label": "rest/inbox", "status": 200, "x": "SECRET"}]})
+    probe = client.get("/api/outlook-web/capture").json()["probe"]
+    assert probe == [{"label": "rest/inbox", "status": 200}] and "SECRET" not in str(probe)

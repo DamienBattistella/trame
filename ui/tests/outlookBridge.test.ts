@@ -47,9 +47,15 @@ const outlookPage = (hostname = "outlook.office.com") => {
     Worker: FakeWorker,
     setTimeout: (f: Function) => timers.push(f),
     setInterval: () => 0,
-    fetch: async (url: string) => {
+    fetch: async (url: string, init: any) => {
       fetchCalls.push(String(url));
-      return { status: 200, headers: { get: () => "application/json" } };
+      (ctx as any).__lastInit = init;
+      return {
+        status: 200,
+        headers: { get: () => "application/json" },
+        text: () => { throw new Error("corps lu"); },
+        json: () => { throw new Error("corps lu"); },
+      };
     },
     __TAURI_INTERNALS__: { invoke: (cmd: string, args: any) => sent.push({ cmd, args }) },
   };
@@ -143,4 +149,20 @@ test("relevé refusé par l'application : pas de rejet non géré dans la page",
   });
   p.flush();
   assert.ok(handled);
+});
+
+test("sonde : lectures GET même origine, session de la page, code de réponse seul, jamais le corps", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  const before = p.fetchCalls.length;
+  const results = await p.ctx.window.__trameOutlookProbe();
+  // Chaque sonde est un GET vers l'origine de la page, avec la session (cookies).
+  const calls = p.fetchCalls.slice(before);
+  assert.ok(calls.length >= 1 && calls.every((u: string) => u.startsWith("https://outlook.cloud.microsoft/")), JSON.stringify(calls));
+  assert.equal((p.ctx as any).__lastInit.method, "GET");
+  assert.equal((p.ctx as any).__lastInit.credentials, "include");
+  // Ce qui remonte : étiquette et statut seulement.
+  const sent = p.sent.find((m: any) => m.args?.payload?.kind === "probe");
+  assert.ok(sent, "le résultat de la sonde doit remonter");
+  for (const r of sent.args.payload.results) assert.deepEqual(Object.keys(r).sort(), ["label", "status"]);
+  assert.ok(results.every((r: any) => typeof r.status === "number"));
 });

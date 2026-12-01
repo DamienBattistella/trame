@@ -685,6 +685,19 @@ class Watcher:
         self._outlook_applied = {"open": bool(open_), "error": " ".join(str(error).split())[:200] if error else None,
                                  "at": datetime.now().isoformat(timespec="seconds")}
 
+    _outlook_probe: Optional[dict] = None
+
+    def request_outlook_probe(self) -> dict:
+        """Demande à l'interface de lancer la sonde de la voie B dans la fenêtre Outlook web
+        (déjà ouverte). Le résultat (codes de réponse seuls) arrive ensuite dans diagnose_outlook."""
+        self._outlook_request = {"probe": True}
+        return {"requested": "probe", "note": "Ouvre d'abord Outlook web ; le résultat suit dans diagnose_outlook (`probe`)."}
+
+    def set_outlook_probe(self, results: Any) -> None:
+        """Garde le dernier résultat de sonde : pour chaque lecture tentée, son étiquette et le
+        code de réponse HTTP seulement (jamais de corps, d'en-tête ni d'identifiant)."""
+        self._outlook_probe = outlookmod.clean_probe(results)
+
     def request_outlook_web(self, open_: bool, visible: bool = False) -> dict:
         """Demande à l'interface d'ouvrir (cachée par défaut) ou de fermer la fenêtre Outlook web ;
         elle la prend au plus 10 s plus tard. Rien n'est lu ici : le relevé arrive ensuite."""
@@ -699,6 +712,9 @@ class Watcher:
     def set_outlook_capture(self, payload: Any) -> None:
         """Garde le dernier relevé de la fenêtre Outlook web, nettoyé : seulement la structure
         (méthode, hôte, chemin masqué, action OWA, statut, type, noms d'en-têtes d'auth)."""
+        if isinstance(payload, dict) and payload.get("kind") == "probe":
+            self.set_outlook_probe(payload.get("results"))
+            return
         if isinstance(payload, dict) and payload.get("kind") == "net":
             # Le relevé natif (appels des workers compris) arrive à part et ne remplace pas l'autre.
             self._outlook_net = outlookmod.clean_net(payload)
@@ -710,7 +726,7 @@ class Watcher:
     def outlook_capture(self) -> dict:
         capture = self._outlook_capture or {"at": None, "page": "", "signed_in": False, "endpoints": [], "sockets": [],
                                             "workers": 0, "service_worker": False}
-        return {**capture, "window": self._outlook_applied, "native": self._outlook_net or []}
+        return {**capture, "window": self._outlook_applied, "native": self._outlook_net or [], "probe": self._outlook_probe}
 
     def mail_ready(self) -> dict:
         """Les mails sont-ils lisibles maintenant ? Une question posée à la page, sans appel à

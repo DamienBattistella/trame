@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { isDesktop, onDesktopEvent, outlookWebClose, outlookWebNet, outlookWebOpen } from "@/desktop";
+import { isDesktop, onDesktopEvent, outlookWebClose, outlookWebNet, outlookWebOpen, outlookWebProbe } from "@/desktop";
 import { ENGINE } from "@/api";
 
 const API = `http://${ENGINE}`;
@@ -35,6 +35,10 @@ export function OutlookWebRelay() {
         if (!res.ok) return;
         const req = (await res.json())?.request;
         if (!req) return;
+        if (req.probe) {
+          await outlookWebProbe();
+          return;
+        }
         const err = req.open ? await outlookWebOpen(req.visible === true) : (await outlookWebClose(), null);
         // Le moteur doit savoir si la fenêtre s'est ouverte : sans ça, diagnose_outlook ne
         // distingue pas « jamais ouverte » de « pas connecté ».

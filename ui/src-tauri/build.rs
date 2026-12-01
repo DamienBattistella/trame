@@ -15,6 +15,7 @@ fn main() {
             "outlook_web_open",
             "outlook_web_close",
             "outlook_web_net",
+            "outlook_web_probe",
             "outlook_bridge_reply",
             "notify",
             "set_tray_badge",
