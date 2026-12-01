@@ -241,12 +241,13 @@ test("voie B : la boîte et le fil lus par l'API REST d'Outlook, PascalCase rame
     Id: "AAMk1", ConversationId: "AAQkCONV0001", Subject: "Devis", IsRead: false, HasAttachments: true, Importance: "High",
     From: { EmailAddress: { Name: "Ana Martin", Address: "ana@dedalus.fr" } },
     ToRecipients: [{ EmailAddress: { Name: "Damien", Address: "damien@dedalus.fr" } }],
-    ReceivedDateTime: "2026-12-01T08:00:00Z", InferenceClassification: "Focused", Sensitivity: "Private", IsDraft: false, ...over,
+    ReceivedDateTime: "2026-12-01T08:00:00Z", InferenceClassification: "Focused",
+    SingleValueExtendedProperties: [{ PropertyId: "Integer 0x36", Value: "2" }], IsDraft: false, ...over,
   });
   p.ctx.fetch = async (url: string, init: any) => {
     (p.ctx as any).__lastInit = init;
     const json = (o: any) => ({ status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
-    if (url.includes("/mailFolders/inbox/messages")) return json({ value: [msg({}), msg({ Id: "AAMk2", Sensitivity: "Normal" })] });
+    if (url.includes("/mailFolders/inbox/messages")) return json({ value: [msg({}), msg({ Id: "AAMk2", SingleValueExtendedProperties: [] })] });
     if (url.includes("/messages?$filter")) return json({ value: [{ ...msg({}), UniqueBody: { Content: "Bonjour,\r\nle devis." } }] });
     if (url.endsWith("/api/beta/me?$select=DisplayName,EmailAddress")) return json({ DisplayName: "Damien B", EmailAddress: "damien@dedalus.fr" });
     return json({ value: [] });
@@ -256,6 +257,7 @@ test("voie B : la boîte et le fil lus par l'API REST d'Outlook, PascalCase rame
   assert.equal(list.messages[0].conversation_id, "AAQkCONV0001");
   assert.equal(JSON.stringify(list.messages[0].from), JSON.stringify({ name: "Ana Martin", address: "ana@dedalus.fr" }));
   assert.equal(list.messages[0].sensitivity, "private");
+  assert.equal(list.messages[1].sensitivity, "normal"); // propriété absente = Normal (défaut MAPI)
   assert.equal(list.messages[0].importance, "high");
   assert.equal(list.messages[0].attachments, true);
   assert.equal(list.messages[0].focused, true);
@@ -278,7 +280,8 @@ test("voie B : l'auto-test ne rend que la structure, aucune valeur de mail", asy
   p.ctx.fetch = async (url: string) => {
     const json = (o: any) => ({ status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
     const m = { Id: "SECRET-ID", ConversationId: "SECRET-CONV", Subject: "SECRET-SUBJECT", IsRead: false,
-      From: { EmailAddress: { Name: "SECRET-NAME", Address: "secret@x.fr" } }, ReceivedDateTime: "2026-12-01T08:00:00Z", Sensitivity: "Confidential" };
+      From: { EmailAddress: { Name: "SECRET-NAME", Address: "secret@x.fr" } }, ReceivedDateTime: "2026-12-01T08:00:00Z",
+      SingleValueExtendedProperties: [{ PropertyId: "Integer 0x36", Value: "3" }] };
     if (url.includes("/mailFolders/inbox/messages")) return json({ value: [m] });
     if (url.includes("/messages?$filter")) return json({ value: [{ ...m, UniqueBody: { Content: "SECRET-BODY" } }] });
     return json({ DisplayName: "SECRET-NAME", EmailAddress: "secret@x.fr" });
@@ -291,4 +294,30 @@ test("voie B : l'auto-test ne rend que la structure, aucune valeur de mail", asy
   assert.equal(out.list.first_fields.sensitivity, "confidential");
   assert.equal(out.thread.any_body, true);
   assert.ok(!/SECRET-ID|SECRET-CONV|SECRET-SUBJECT|SECRET-NAME|SECRET-BODY|secret@x\.fr/.test(JSON.stringify(p.sent)), "une valeur a fuité");
+});
+
+test("voie B : la sensibilité vient de la propriété étendue (absente=normal, illisible=secret)", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:d@ex.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  const base = { Id: "I", ConversationId: "AAQkCONV0001", ReceivedDateTime: "2026-12-01T08:00:00Z", From: { EmailAddress: {} } };
+  const rows = [
+    { ...base, Id: "a", SingleValueExtendedProperties: [{ PropertyId: "Integer 0x36", Value: "0" }] },
+    { ...base, Id: "b", SingleValueExtendedProperties: [{ PropertyId: "Integer 0x36", Value: "3" }] },
+    { ...base, Id: "c" }, // propriété absente
+    { ...base, Id: "d", SingleValueExtendedProperties: [{ PropertyId: "Integer 0x36", Value: "x" }] },
+  ];
+  p.ctx.fetch = async (url: string) => {
+    const json = (o: any) => ({ status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (url.includes("/mailFolders/inbox/messages")) { (globalThis as any).__listUrl = decodeURIComponent(url); return json({ value: rows }); }
+    return json({ DisplayName: "D", EmailAddress: "d@ex.fr" });
+  };
+  const list = await p.ctx.window.__trameOutlookOps.maillist({ top: 10 });
+  assert.equal(JSON.stringify(list.messages.map((m: any) => m.sensitivity)), JSON.stringify(["normal", "confidential", "normal", "unknown"]));
+  // Le $select ne demande pas Sensitivity (400), mais le $expand de la propriété étendue est là.
+  const call = (globalThis as any).__listUrl as string;
+  assert.ok(!call.includes("Sensitivity"), call);
+  assert.ok(call.includes("SingleValueExtendedProperties($filter=PropertyId eq 'Integer 0x36')"), call);
 });
