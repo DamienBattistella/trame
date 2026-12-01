@@ -3134,3 +3134,95 @@ test("chatlist : les mentions du dernier message suivent la ligne (règle « men
   assert.equal(by["19:grp@thread.v2"].last.text, "Damien Battistella tu peux valider ?");
   assert.deepEqual(JSON.parse(JSON.stringify(by["19:autre@thread.v2"].last.mentions)), []);
 });
+
+// --- Recherche native de Teams (op search) : jouée sur un DOM minimal --------------------
+test("search : la recherche de Teams lit ses cartes (une fois chacune) et note le repère de l'onglet Messages", async () => {
+  const p = teamsPage();
+  p.ctx.HTMLInputElement = class {
+    _v = "";
+    set value(v: string) {
+      this._v = v;
+    }
+    get value() {
+      return this._v;
+    }
+  };
+  p.ctx.Event = class {};
+  p.ctx.KeyboardEvent = class {};
+  const events: string[] = [];
+  const input: any = { getClientRects: () => [{}], focus: () => {}, closest: () => null, dispatchEvent: () => events.push("event") };
+  let selected = false;
+  const tab = { click: () => (selected = true), getAttribute: (k: string) => (k === "aria-selected" && selected ? "true" : null) };
+  const card = (text: string) => {
+    const meta = { firstElementChild: { textContent: "Ana Martin" }, lastElementChild: { textContent: "14:02" } };
+    const header = { querySelector: () => ({ getAttribute: () => "Projet X" }) };
+    const rowEl: any = {
+      querySelector: (sel: string) => (sel.includes("message-app-card-header") ? header : sel.includes("serp-message-card-content") ? meta : null),
+      querySelectorAll: () => [{ contains: () => false, textContent: text }],
+    };
+    return { closest: () => rowEl };
+  };
+  // Teams dessine parfois deux fois la même carte.
+  const cards = [card("La PR #214 est prête"), card("La PR #214 est prête"), card("Autre message")];
+  p.ctx.document.querySelector = (sel: string) => (sel === '[data-tid="messages-tab"]' ? tab : null);
+  p.ctx.document.querySelectorAll = (sel: string) =>
+    sel.includes("ms-searchux-input") ? [input] : sel === '[data-tid="search-message-card"]' ? cards : [];
+  const reply = await p.run("search", { query: "PR 214" });
+  assert.equal(reply.ok, true, reply.error);
+  assert.equal(reply.result.ok, true);
+  assert.equal(input._v, "PR 214");
+  assert.ok(events.length >= 1 && selected);
+  assert.deepEqual(JSON.parse(JSON.stringify(reply.result.results)), [
+    { conversation: "Projet X", sender: "Ana Martin", mine: false, at: "14:02", text: "La PR #214 est prête" },
+    { conversation: "Projet X", sender: "Ana Martin", mine: false, at: "14:02", text: "Autre message" },
+  ]);
+  const marks = (await p.run("probe", {})).result.marks;
+  assert.equal(marks.search_tab.ok, true);
+});
+
+test("le relevé des repères « seen » n'est masqué par aucune variable locale du même nom dans une opération qui l'appelle", () => {
+  // Une déclaration `const seen` dans le bloc d'un appel `seen("repère", …)` le rend inutilisable
+  // (zone morte temporelle) : l'opération lève avant d'avoir rien lu.
+  const lines = BRIDGE.split("\n");
+  const indent = (l: string) => l.length - l.trimStart().length;
+  lines.forEach((line, i) => {
+    if (!/^\s*(const|let|var) seen\b/.test(line) || /const seen = \(key, ok\) =>/.test(line)) return;
+    // Le bloc de la déclaration : les lignes voisines au moins aussi indentées.
+    const depth = indent(line);
+    let from = i;
+    while (from > 0 && (lines[from - 1].trim() === "" || indent(lines[from - 1]) >= depth)) from--;
+    let to = i;
+    while (to < lines.length - 1 && (lines[to + 1].trim() === "" || indent(lines[to + 1]) >= depth)) to++;
+    const block = lines.slice(from, to + 1).join("\n");
+    assert.ok(!/\bseen\("[a-z_]+",/.test(block), `ligne ${i + 1} : « seen » local dans un bloc qui note un repère`);
+  });
+});
+
+test("chatlist : masquée dans Teams (unpinnedTime plus récent que le dernier message), réaffichée par un message plus récent", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const at = 1795777000000;
+  const last = (ts: number) => ({ id: String(ts), messagetype: "Text", imdisplayname: "Paul", content: "salut",
+    from: "8:orgid:paul", originalarrivaltime: new Date(ts).toISOString() });
+  const list = {
+    conversations: [
+      conv("19:masquee@thread.v2", { threadProperties: { topic: "Masquée" }, properties: { unpinnedTime: String(at + 1000) }, lastMessage: last(at) }),
+      conv("19:revenue@thread.v2", { threadProperties: { topic: "Revenue" }, properties: { unpinnedTime: at - 1000 }, lastMessage: last(at) }),
+      conv("19:jamais@thread.v2", { threadProperties: { topic: "Jamais" }, properties: { unpinnedTime: null }, lastMessage: last(at) }),
+      conv("19:sans@thread.v2", { threadProperties: { topic: "Sans" }, lastMessage: last(at) }),
+      conv("19:ancien@thread.v2", { threadProperties: { topic: "Ancien drapeau", hidden: "true" }, lastMessage: last(at) }),
+    ],
+    _metadata: { syncState: "https://emea.ng.msg.teams.microsoft.com/v1/users/ME/conversations?syncState=N&view=msnp24Equivalent" },
+  };
+  p.setResponse((url: string) => (url.includes("/authsvc/") ? fakeResponse(AUTHZ_ME) : fakeResponse(JSON.stringify(list))));
+  const r = (await p.run("chatlist", {})).result;
+  assert.equal(r.ok, true);
+  const hidden = Object.fromEntries(r.rows.map((x: any) => [x.id, x.hidden]));
+  assert.deepEqual(hidden, {
+    "19:masquee@thread.v2": true,
+    "19:revenue@thread.v2": false,
+    "19:jamais@thread.v2": false,
+    "19:sans@thread.v2": false,
+    "19:ancien@thread.v2": true,
+  });
+});

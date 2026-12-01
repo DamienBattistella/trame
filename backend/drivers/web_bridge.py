@@ -30,8 +30,9 @@ IMAGE_DATA = re.compile(r"^data:image/(jpeg|png|gif);base64,[A-Za-z0-9+/]+=*$")
 MAX_FILES, MAX_IMAGES, MAX_IMAGE_CHARS = 10, 8, 1_500_000
 
 # Appel API authentifié depuis la page (webfetch) : les seuls hôtes autorisés, ceux que le
-# client Teams interroge déjà. La page applique la même liste ; on la redouble côté moteur
-# pour refuser tout de suite un hôte tiers (défense en profondeur).
+# client Teams interroge déjà. La page applique une liste au moins aussi large (elle y ajoute
+# l'hôte de télémétrie de Teams, pour sa capture) ; celle-ci fait foi pour page_fetch et
+# refuse tout de suite un hôte tiers (défense en profondeur).
 API_HOSTS = re.compile(r"^([a-z0-9-]+\.)*(teams\.microsoft\.com|teams\.cloud\.microsoft|teams\.live\.com|"
                        r"msg\.teams\.microsoft\.com|asyncgw\.teams\.microsoft\.com|presence\.teams\.microsoft\.com|"
                        r"substrate\.office\.com|graph\.microsoft\.com|outlook\.office365\.com)$", re.IGNORECASE)

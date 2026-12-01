@@ -322,6 +322,57 @@ def test_one_to_one_whose_proof_fails_once_keeps_its_link_one_tick_and_is_signal
     assert "name:Ana Martin" not in d._chat.strong or second  # jamais écrit sur une preuve manquée
 
 
+def test_the_one_tick_grace_holds_when_the_service_adds_conversations_in_the_same_tick():
+    # Cas courant : la fenêtre de Teams dessine peu de lignes, le service en ajoute à chaque tour
+    # (la correspondance est alors relue deux fois dans le tour).
+    now = _now_ms()
+    page = FakePage([row(DM, "dm", "Ana Martin", now - 600000, text="Salut"),
+                     row(GROUP, "group", "Projet X", now - 900000, sender="Paul", frm="8:orgid:paul", text="bonjour")])
+    del page.labels["title-" + GROUP]  # la page ne dessine pas le groupe : ajouté depuis le service
+    d = WebApiDriver(page)
+    tick(d)
+    assert d._chat.mapped.get("name:Ana Martin") == DM and d._chat.extra.get("title-" + GROUP) == GROUP
+    page.labels["name:Ana Martin"] = "Chat Ana Martin Away Last message Nouveau message, la suite n'est pas… 10:05"
+    first = tick(d)  # la page voit le message un tour avant le service
+    assert first == []  # pas de signalement par l'aperçu (tronqué, sans id) : le lien tient un tour
+    assert d._chat.mapped.get("name:Ana Martin") == DM
+    assert "name:Ana Martin" not in page.chat_aliases and "name:Ana Martin" not in d._chat.strong
+    page.rows = [row(DM, "dm", "Ana Martin", now, text="Nouveau message, la suite n'est pas coupée"), page.rows[1]]
+    second = tick(d)
+    assert [(m.thread_id, m.text) for m in second] == [("name:Ana Martin", "Nouveau message, la suite n'est pas coupée")]
+
+
+def test_the_grace_lasts_one_tick_only_even_with_conversations_added_from_the_service():
+    now = _now_ms()
+    page = FakePage([row(DM, "dm", "Ana Martin", now - 600000, text="Salut"),
+                     row(GROUP, "group", "Projet X", now - 900000, sender="Paul", frm="8:orgid:paul", text="bonjour")])
+    del page.labels["title-" + GROUP]
+    d = WebApiDriver(page)
+    tick(d)
+    page.labels["name:Ana Martin"] = "Chat Ana Martin Away Last message Une tout autre conversation 10:05"
+    assert tick(d) == [] and d._chat.mapped.get("name:Ana Martin") == DM  # un tour de grâce
+    later = tick(d)  # la preuve manque encore : le lien tombe, la page redevient la source
+    assert "name:Ana Martin" not in d._chat.mapped
+    # Le message retenu pendant la grâce n'est pas perdu : signalé une fois, par la page.
+    assert [m.text for m in later] == ["Une tout autre conversation"]
+    assert tick(d) == []
+
+
+def test_a_message_the_service_returns_during_the_grace_is_not_signalled_again_when_the_link_drops():
+    now = _now_ms()
+    page = FakePage([row(DM, "dm", "Ana Martin", now - 600000, text="Salut")])
+    d = WebApiDriver(page)
+    tick(d)
+    # Le message arrive des deux côtés au même tour, où un homonyme apparaît : plus de preuve
+    # par le nom, le lien tient un tour (le service signale le message) puis tombe.
+    other = "19:cccccccc-0000-0000-0000-000000000003_bbbbbbbb-0000-0000-0000-000000000002@unq.gbl.spaces"
+    page.labels["name:Ana Martin"] = "Chat Ana Martin Away Last message Nouveau 10:05"
+    page.rows = [row(DM, "dm", "Ana Martin", now, text="Nouveau"), row(other, "dm", "Ana Martin", now - 86400000, text="Vieux")]
+    first, second = tick(d), tick(d)
+    assert [(m.text, m.id) for m in first] == [("Nouveau", str(now))] and second == []
+    assert "name:Ana Martin" not in d._chat.mapped and d._chat.held == {}
+
+
 def test_a_conversation_added_from_the_service_does_not_bypass_the_proof_once_the_page_shows_it():
     now = _now_ms()
     page = FakePage([row(DM, "dm", "Ana Martin", now - 600000, text="Salut")])

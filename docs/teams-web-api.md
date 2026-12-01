@@ -46,8 +46,10 @@ l'exécute avec sa session et ne renvoie que le corps parsé.
   - **Allowlist d'hôtes** (page *et* moteur, défense en profondeur) : uniquement les services
     que Teams interroge déjà (`teams.microsoft.com`, `*.msg.teams.microsoft.com`,
     `presence.teams.microsoft.com`, `*.asyncgw.teams.microsoft.com`, `substrate.office.com`,
-    `teams.cloud.microsoft`, `graph.microsoft.com`, `outlook.office365.com`). Tout autre hôte est
-    refusé **avant** l'appel.
+    `teams.cloud.microsoft`, `teams.live.com`, `graph.microsoft.com`, `outlook.office365.com`).
+    Tout autre hôte est refusé **avant** l'appel. La liste de la page contient en plus
+    `teams.events.data.microsoft.com` (télémétrie de Teams, pour la capture réseau seulement) :
+    le moteur le refuse pour `page_fetch`.
   - **https obligatoire.**
   - **Aucun en-tête d'auth transmis** : le moteur retire tout en-tête d'auth des en-têtes
     « métier » avant l'envoi, et la page refuse d'en poser. L'auth reste portée par la page.

@@ -2785,7 +2785,11 @@
         // Canal : l'équipe (son fil, « spaceId ») et, sur le fil de l'équipe, son nom.
         space: /^19:[A-Za-z0-9_.:=-]{1,200}@thread\.tacv2$/.test(String(tp.spaceId || "")) ? String(tp.spaceId) : "",
         team: String(tp.spaceThreadTopic || "").trim(),
-        hidden: String(tp.hidden || props.hidden || "") === "true",
+        // Masquée dans Teams : `unpinnedTime` plus récent que le dernier message (même règle
+        // que le geste « Masquer », plus bas), ou l'ancien drapeau `hidden`.
+        hidden:
+          ((Number(props.unpinnedTime) || 0) > 0 && Number(props.unpinnedTime) >= (Number.isFinite(lastTs) ? lastTs : 0)) ||
+          String(tp.hidden || props.hidden || "") === "true",
         empty: String(props.isemptyconversation || "").toLowerCase() === "true",
         muted: String(props.alerts || "") === "false",
         other: otherOf(String(c.id || ""), me),
@@ -5559,13 +5563,14 @@
           count = n;
         }
         // Teams dessine parfois deux fois la même carte.
-        const seen = new Set();
+        // (Pas « seen » : ce nom est celui du relevé des repères, utilisé plus haut dans ce bloc.)
+        const dedup = new Set();
         const results = searchCards()
           .map(readCard)
           .filter((r) => {
             const key = `${r.conversation}|${r.sender}|${r.at}|${r.text}`;
-            if (!r.text || seen.has(key)) return false;
-            seen.add(key);
+            if (!r.text || dedup.has(key)) return false;
+            dedup.add(key);
             return true;
           })
           .slice(0, limit);
