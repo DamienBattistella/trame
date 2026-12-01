@@ -108,6 +108,32 @@ def test_send_draft_with_files(make_client):
     assert watcher.state.drafts == []
 
 
+def test_send_draft_file_alone_does_not_send_the_proposal(make_client):
+    # A pasted screenshot sent with no text goes alone: the proposed reply, which the user
+    # neither accepted nor typed, is not sent along with it.
+    client, watcher, driver = make_client()
+    watcher._process(IncomingMessage(thread_id=DM, sender="Lucas Bernard", text="Tu as le rapport ?",
+                                     received_at="10:00", surface=Surface.dm))
+    d = watcher.state.drafts[0]
+    assert d.proposal
+    png = {"name": "capture-20261201-101500.png", "type": "image/png", "data": b64(b"\x89PNG" + b"x" * 60)}
+    assert client.post(f"/api/drafts/{d.id}/send", json={"text": "", "attachments": [png]}).json() == {"ok": True}
+    assert driver.sent_files == [(DM, "", [("capture-20261201-101500.png", 64)])]
+    assert driver.typed == []
+    # Any reply, even a file alone, closes the draft.
+    assert watcher.state.drafts == []
+
+
+def test_send_draft_without_text_nor_file_still_sends_the_proposal(make_client):
+    client, watcher, driver = make_client()
+    watcher._process(IncomingMessage(thread_id=DM, sender="Lucas Bernard", text="Tu as le rapport ?",
+                                     received_at="10:00", surface=Surface.dm))
+    d = watcher.state.drafts[0]
+    proposal = d.proposal
+    assert client.post(f"/api/drafts/{d.id}/send", json={"text": "", "attachments": []}).json() == {"ok": True}
+    assert driver.typed == [(DM, proposal, True)] and driver.sent_files == []
+
+
 def test_send_with_files_refused_when_thread_not_confirmed(make_client):
     client, _, driver = make_client(driver=RefusingDriver(interval=9999))
     r = client.post(f"/api/threads/{DM}/send", json={"text": "x", "attachments": [pdf()]})

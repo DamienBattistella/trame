@@ -364,6 +364,8 @@ export interface ThreadMessage {
   edited?: boolean;
   /** Canal : id de la publication à laquelle ce message répond (absent pour une publication). */
   thread_root?: string | null;
+  /** Ajouté par l'interface à l'envoi, en attendant que Teams rende le message. */
+  local?: boolean;
 }
 
 /** Le message cité au-dessus d'une réponse : auteur, heure telle que Teams l'affiche, extrait. */

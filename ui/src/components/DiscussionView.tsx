@@ -1,6 +1,6 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useAnimationControls } from "motion/react";
-import { Ban, BookOpenText, Brain, Check, Copy, ExternalLink, FileText, ListChecks, Loader2, Paperclip, Pencil, PenLine, Reply, RotateCcw, SearchX, Send, Smile, SmilePlus, SpellCheck, Star, Trash2, Undo2, X } from "lucide-react";
+import { Ban, BookOpenText, Brain, Check, Copy, ExternalLink, ListChecks, Loader2, Paperclip, Pencil, PenLine, Reply, RotateCcw, SearchX, Send, Smile, SmilePlus, SpellCheck, Star, Trash2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { StickToBottom, type StickToBottomContext } from "use-stick-to-bottom";
 import { Button } from "@/components/ui/button";
@@ -34,7 +34,10 @@ import { cn } from "@/lib/utils";
 import { threadOrder } from "@/lib/channelThreads";
 import { CANCELLED, DELETED_TEXT, Trame } from "@/api";
 import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionTitle, teamsEmoticonUrl } from "@/types";
-import { acceptOf, addFiles, humanSize, isImageFile, limitsShort, limitsText, pastedFiles } from "@/lib/attachments";
+import { acceptOf, addFiles, isImageFile, limitsShort, limitsText, pastedFiles, rememberSentPreviews, sentMessage, sentPreview } from "@/lib/attachments";
+import { keepSent, lastRead, sentIn, trailingRun, withSent } from "@/lib/sentMessages";
+import { refusePastedFiles } from "@/lib/pasteRefusal";
+import { PendingFiles } from "@/components/PendingFiles";
 import type { BriefTarget } from "@/components/BriefSheet";
 
 const KIND = { dm: "Conversation privée", group: "Groupe", channel: "Canal" } as const;
@@ -181,6 +184,7 @@ function MessageEditor({
         disabled={saving}
         rows={Math.min(8, Math.max(2, value.split("\n").length))}
         onChange={(e) => onChange(e.target.value)}
+        onPaste={(e) => refusePastedFiles(e, "Rien ne se joint à un message déjà envoyé : envoie-le dans un nouveau message.")}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             e.preventDefault();
@@ -608,10 +612,49 @@ export function DiscussionView({
   // Pièces jointes : seulement des fichiers que l'utilisateur choisit ici (bouton ou
   // glisser-déposer), envoyés par son clic sur Envoyer. Le mode Auto n'en joint jamais.
   const [files, setFiles] = useState<PendingFile[]>([]);
+  // Les ajouts se lisent l'un après l'autre, toujours à partir de la liste du moment :
+  // deux captures collées coup sur coup restent toutes les deux.
+  const filesRef = useRef<PendingFile[]>([]);
+  const setPending = (next: PendingFile[]) => {
+    filesRef.current = next;
+    setFiles(next);
+  };
+  const picking = useRef<Promise<void>>(Promise.resolve());
+  const root = useRef<HTMLDivElement>(null);
   const [limits, setLimits] = useState<AttachmentLimits | null>(null);
   const [dragging, setDragging] = useState(false);
   const [focused, setFocused] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
+
+  // Ce que Teams a rendu, suivi de tes envois qu'il n'a pas encore rendus : une relecture
+  // arrivée trop tôt n'efface plus le message (ni l'image) que tu viens d'envoyer.
+  const recheck = useRef<{ timer: number | null; tries: number }>({ timer: null, tries: 0 });
+  const mounted = useRef(true);
+  const withMine = (read: ThreadMessage[]) => {
+    const res = withSent(read, sentIn(c.threadId), Date.now());
+    keepSent(c.threadId, res.waiting);
+    // Teams tarde à rendre l'envoi : deux relectures de plus, puis on attend le prochain message.
+    const r = recheck.current;
+    if (mounted.current && res.waiting.length && r.timer === null && r.tries < 2 && trame.connected) {
+      r.timer = window.setTimeout(async () => {
+        r.timer = null;
+        r.tries += 1;
+        const again = await trame.threadMessages(c.threadId, true, want.current);
+        if (!mounted.current) return;
+        // Relecture refusée (Teams occupé) : le fil reste tel quel, la tentative suivante est gardée.
+        setMessages((m) => (again.ok ? withMine(again.messages) : m ? withMine(m) : m));
+      }, r.tries ? 20000 : 5000);
+    }
+    return res.messages;
+  };
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (recheck.current.timer !== null) window.clearTimeout(recheck.current.timer);
+      recheck.current.timer = null;
+    };
+  }, []);
 
   const load = async (fresh = false) => {
     setError(null);
@@ -621,7 +664,7 @@ export function DiscussionView({
       setError(res.error);
       return false;
     }
-    setMessages(res.messages);
+    setMessages(withMine(res.messages));
     setMeeting(res.meeting);
     if (res.top) setEdge("start");
     return true;
@@ -644,8 +687,8 @@ export function DiscussionView({
     setOlder(false);
     if (!res.ok) return toast.error("Historique indisponible", { description: res.error });
     // Rien de plus ancien revenu : Teams n'en charge pas davantage dans le temps imparti.
-    const gained = res.messages.length > (messages?.length ?? 0);
-    setMessages(res.messages);
+    const gained = res.messages.length > (messages ?? []).filter((m) => !m.local).length;
+    setMessages(withMine(res.messages));
     setMeeting(res.meeting);
     setEdge(res.top ? "start" : !gained || want.current >= MAX ? "limit" : null);
   };
@@ -661,7 +704,7 @@ export function DiscussionView({
   useEffect(() => {
     setMessages(null);
     setMeeting(null);
-    setFiles([]);
+    setPending([]);
     setText("");
     setGhost(draft?.proposal ?? "");
     setGhostHidden(false);
@@ -839,24 +882,88 @@ export function DiscussionView({
 
   const canAttach = Boolean(limits?.canAttach);
   const attachHint = !limits
-    ? "Pièces jointes indisponibles : moteur injoignable"
+    ? "Joindre un fichier, ou Ctrl+V d'une capture"
     : !limits.canAttach
       ? `Pièces jointes indisponibles : ${limits.unsupported ?? "pilote Teams sans pièces jointes"}`
       : `Joindre un fichier, ou Ctrl+V d'une capture. ${limitsText(limits)}`;
 
-  const pick = async (picked: File[]) => {
-    if (!limits?.canAttach || !picked.length || busy === "send") return;
-    const res = await addFiles(files, picked, limits);
-    setFiles(res.files);
-    if (res.refused.length) toast.error("Fichier refusé", { description: `${res.refused.join(" ; ")}. Accepté : ${limitsText(limits)}.` });
+  const busyNow = useRef(busy);
+  busyNow.current = busy;
+  // Les limites n'ont pas répondu à l'ouverture (moteur occupé, Teams pas encore repéré) :
+  // redemandées au moment de joindre, plutôt que de refuser jusqu'au prochain changement de fil.
+  const freshLimits = async () => {
+    if (limits?.canAttach) return limits;
+    const r = await trame.attachmentLimits();
+    const next = r.ok ? r.limits : null;
+    if (mounted.current) setLimits(next);
+    return next;
   };
+  // Joindre des fichiers (trombone, glisser-déposer, Ctrl+V) : jamais de refus sans le dire.
+  const pick = (picked: File[]) => {
+    if (!picked.length) return;
+    if (busyNow.current === "send")
+      return void toast.info("Envoi en cours", { description: "Joins ton fichier dès que ce message est parti." });
+    picking.current = picking.current
+      .then(async () => {
+        const l = await freshLimits();
+        if (!l?.canAttach) {
+          const why = l ? l.unsupported ?? "pilote Teams sans pièces jointes" : "moteur injoignable";
+          return void toast.error("Pièce jointe impossible", { description: `Pièces jointes indisponibles : ${why}.` });
+        }
+        const start = filesRef.current;
+        const res = await addFiles(start, picked, l);
+        const added = res.files.slice(start.length);
+        // Un retrait ou un envoi pendant la lecture reste acquis : seuls les nouveaux s'ajoutent.
+        if (added.length && mounted.current) setPending([...filesRef.current, ...added]);
+        if (!res.refused.length) return;
+        if (res.refused.every((r) => r.endsWith("est déjà joint"))) toast.info("Déjà joint", { description: res.refused.join(" ; ") });
+        else toast.error("Fichier refusé", { description: `${res.refused.join(" ; ")}. Accepté : ${limitsText(l)}.` });
+      })
+      .catch(() => void toast.error("Pièce jointe impossible", { description: "Le fichier n'a pas pu être lu." }));
+  };
+
+  // Ctrl+V d'une capture d'écran ou de fichiers copiés : ils rejoignent les pièces jointes,
+  // comme par le trombone. Un texte collé reste un texte.
+  const pasteFiles = (data: DataTransfer | null): boolean => {
+    const pasted = pastedFiles(data);
+    if (!pasted.length) return false;
+    pick(pasted);
+    return true;
+  };
+  const pasteRef = useRef(pasteFiles);
+  pasteRef.current = pasteFiles;
+  // Le même Ctrl+V quand le curseur n'est pas dans la zone de saisie (clic dans le fil,
+  // visionneuse refermée) : la capture est jointe quand même, et la zone reprend le focus.
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented || !root.current?.isConnected || root.current.offsetParent === null) return;
+      const at = e.target instanceof Element ? e.target : null;
+      if (at?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
+      if (document.querySelector("[role='dialog'], [role='alertdialog']")) return;
+      if (!pasteRef.current(e.clipboardData)) return;
+      e.preventDefault();
+      composer.current?.focus();
+    };
+    document.addEventListener("paste", onPaste);
+    return () => document.removeEventListener("paste", onPaste);
+  }, []);
 
   const send = async (force = false) => {
     const body = text.trim();
     if ((!body && !files.length) || busy !== "idle" || review) return;
-    setBusy("send");
     const target = replyTo;
     const mentions = caps.mentions ? mentionsUsed(body, chosen) : [];
+    // Le moteur refuse ce mélange : le dire avant, sans faire attendre un envoi voué à l'échec.
+    if (files.length && mentions.length) {
+      controls.start(shake);
+      return void toast.error("Pièce jointe et mention dans le même message", {
+        description: "Pas encore pris en charge : envoie le fichier dans un message sans mention. Rien n'est parti, tout est conservé.",
+      });
+    }
+    setBusy("send");
+    // Le dernier message relu avant l'envoi : ce qui arrive après lui est ce message-ci.
+    const after = lastRead(messages);
+    const afterRun = trailingRun(messages, after);
     const res = draft
       ? await trame.sendDraft(draft.id, body, target, mentions, files, force)
       : await trame.sendInThread(c.threadId, body, target, mentions, files, force);
@@ -881,7 +988,7 @@ export function DiscussionView({
       // Quelque chose occupe déjà la zone de saisie dans Teams (reste d'un envoi raté,
       // brouillon tapé dans Teams) : tant qu'il y est, aucun envoi ne passe. On propose
       // de la vider, en le disant.
-      if (/zone de saisie non vide/.test(res.error)) {
+      if (/zone de saisie non vide|pièce jointe attend déjà/.test(res.error)) {
         controls.start(shake);
         return void toast.error(`Envoi impossible à ${c.displayName}`, {
           description: `${res.error} ${kept}`,
@@ -903,12 +1010,18 @@ export function DiscussionView({
       // Teams pas prêt : le message attend dans la file (affichée en bas du fil) et partira seul.
       toast.info("Message en file d'envoi", { description: `${res.queued.reason}. Il partira dès que Teams est prêt.` });
     } else {
-      const shownText = [body, ...files.map((f) => `Pièce jointe : ${f.name}`)].filter(Boolean).join("\n");
-      setMessages((m) => [...(m ?? []), { sender: "Toi", text: shownText, at: "à l'instant", mine: true, replyTo: target }]);
+      // Le message se montre tout de suite tel qu'il est parti, image comprise, et reste
+      // jusqu'à ce que Teams rende le sien (jamais les deux).
+      keepSent(c.threadId, [...sentIn(c.threadId), { message: sentMessage(body, files, target), names: files.map((f) => f.name), after, afterRun, at: Date.now() }]);
+      recheck.current.tries = 0;
+      setMessages((m) => withMine(m ?? []));
     }
+    // Teams rend une image jointe en fichier : son aperçu, lui, est déjà ici.
+    rememberSentPreviews(c.threadId, files);
     setText("");
     setGhost("");
-    setFiles([]);
+    // Seuls les fichiers partis sortent : un fichier joint pendant l'envoi reste pour la suite.
+    setPending(filesRef.current.filter((f) => !files.some((s) => s.id === f.id)));
     setReplyTo(null);
     setChosen([]);
     setCheck(null);
@@ -1075,6 +1188,12 @@ export function DiscussionView({
 
   // Vidéo reçue : lien de téléchargement direct, résolu dans la page Teams pour cette conversation.
   const fileLink = (url: string, quiet = false) => trame.fileLink(url, quiet ? undefined : c.threadId);
+  // L'image envoyée d'ici ne vaut que pour ton dernier message qui porte ce nom : un envoi
+  // plus ancien du même nom garde la sienne.
+  const lastWithFile = new Map<string, ThreadMessage>();
+  for (const m of messages ?? []) if (m.mine) for (const f of m.files ?? []) lastWithFile.set(f.name.trim().toLowerCase(), m);
+  const sentPreviewFor = (m: ThreadMessage) => (name: string) =>
+    lastWithFile.get(name.trim().toLowerCase()) === m ? sentPreview(c.threadId, name) : null;
   const openInTeams = async () => {
     const res = await trame.showInTeams(c.threadId);
     if (!res.ok) toast.error("Ouverture dans Teams impossible", { description: res.error });
@@ -1127,7 +1246,7 @@ export function DiscussionView({
   const showFresher = !!fresher && !!text && fresher.trim() !== text.trim();
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={root} className="flex h-full min-h-0 flex-col">
       <header className="flex items-center gap-3 border-b px-5 py-3">
         {c.surface === "dm" ? (
           <PersonAvatar name={c.displayName} presence={c.presence} className="size-9" people={peopleIndex} />
@@ -1227,7 +1346,7 @@ export function DiscussionView({
               {shown.map((m, i) => {
                 const row = rows[i];
                 // Pas de geste sur un message pas encore relu dans Teams, ni sur ce que tu viens d'envoyer.
-                const live = messages !== null && m.at !== "à l'instant" && !m.deleted;
+                const live = messages !== null && !m.local && m.at !== "à l'instant" && !m.deleted;
                 // Tes propres messages aussi, comme dans Teams.
                 const canReact = live && caps.react;
                 const canReply = live && caps.reply;
@@ -1244,7 +1363,7 @@ export function DiscussionView({
                 const pending = reacting?.index === i ? reacting.reaction : null;
                 const edited = Boolean(m.edited && !m.deleted);
                 // Images collées ou jointes en fichier (capture) : dans les deux cas, pas de bulle.
-                const pictures = (m.images?.length ?? 0) + (m.files ?? []).filter((f) => f.url && isImageFile(f.name)).length;
+                const pictures = (m.images?.length ?? 0) + (m.files ?? []).filter((f) => isImageFile(f.name) && (f.url || (m.mine && sentPreviewFor(m)(f.name)))).length;
                 const imageOnly = !m.deleted && !m.text.trim() && pictures > 0 && pictures === (m.images?.length ?? 0) + (m.files?.length ?? 0) && !m.cards?.length && !m.quote && !m.replyTo;
                 const body = isEditing && editing ? (
                   <MessageEditor
@@ -1366,7 +1485,7 @@ export function DiscussionView({
                             )}
                           >
                             {body}
-                            <MessageAttachments files={m.files} images={m.images} sender={m.sender} onOpenTeams={openInTeams} onFileLink={fileLink} />
+                            <MessageAttachments files={m.files} images={m.images} sender={m.sender} onOpenTeams={openInTeams} onFileLink={fileLink} sentPreview={m.mine ? sentPreviewFor(m) : undefined} />
                           </div>
                           {reactions}
                           {((row.tail && m.at) || edited) && (
@@ -1397,7 +1516,7 @@ export function DiscussionView({
                             )}
                             <div className="flex flex-col gap-1.5 text-sm leading-5 whitespace-pre-wrap">
                               {body}
-                              <MessageAttachments files={m.files} images={m.images} sender={m.sender} onOpenTeams={openInTeams} onFileLink={fileLink} />
+                              <MessageAttachments files={m.files} images={m.images} sender={m.sender} onOpenTeams={openInTeams} onFileLink={fileLink} sentPreview={m.mine ? sentPreviewFor(m) : undefined} />
                             </div>
                             {edited && !row.head && <span className="text-xs text-muted-foreground"><Edited /></span>}
                             {reactions}
@@ -1425,8 +1544,9 @@ export function DiscussionView({
         onDragOver={(e) => {
           if (!Array.from(e.dataTransfer.types).includes("Files")) return;
           e.preventDefault();
-          e.dataTransfer.dropEffect = canAttach ? "copy" : "none";
-          if (canAttach) setDragging(true);
+          // Limites pas encore connues : le dépôt les redemande, il n'est pas refusé d'avance.
+          e.dataTransfer.dropEffect = canAttach || !limits ? "copy" : "none";
+          if (canAttach || !limits) setDragging(true);
         }}
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
@@ -1435,8 +1555,7 @@ export function DiscussionView({
           if (!Array.from(e.dataTransfer.types).includes("Files")) return;
           e.preventDefault();
           setDragging(false);
-          if (!canAttach) return void toast.error("Pièce jointe impossible", { description: attachHint });
-          void pick(Array.from(e.dataTransfer.files));
+          pick(Array.from(e.dataTransfer.files));
         }}
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
@@ -1609,13 +1728,7 @@ export function DiscussionView({
                 setMentioning(null);
               }}
               onPaste={(e) => {
-                // Ctrl+V d'une capture d'écran ou de fichiers copiés : ils rejoignent les
-                // pièces jointes, comme par le trombone. Un texte collé reste un texte.
-                const pasted = pastedFiles(e.clipboardData);
-                if (!pasted.length) return;
-                e.preventDefault();
-                if (!canAttach) return void toast.error("Pièce jointe impossible", { description: attachHint });
-                void pick(pasted);
+                if (pasteFiles(e.clipboardData)) e.preventDefault();
               }}
               onKeyDown={(e) => {
                 if (mentioning && suggestions.length && mentionKey(e)) return;
@@ -1668,26 +1781,7 @@ export function DiscussionView({
               </div>
             )}
             </div>
-            {files.length > 0 && (
-              <ul aria-label="Pièces jointes" className="flex flex-wrap gap-1.5 px-2.5 pb-1">
-                {files.map((f) => (
-                  <li key={f.id} className="flex max-w-64 items-center gap-1.5 rounded-full border bg-muted/50 py-0.5 pr-0.5 pl-2.5 text-xs">
-                    <FileText className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="truncate" title={f.name}>{f.name}</span>
-                    <span className="shrink-0 text-muted-foreground tabular-nums">{humanSize(f.size)}</span>
-                    <button
-                      type="button"
-                      aria-label={`Retirer ${f.name}`}
-                      disabled={busy === "send"}
-                      className="rounded-full p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50"
-                      onClick={() => setFiles((x) => x.filter((y) => y.id !== f.id))}
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
+            <PendingFiles files={files} disabled={busy === "send"} onRemove={(id) => setPending(filesRef.current.filter((f) => f.id !== id))} />
             {/* Outils de rédaction à gauche, en icônes ; décision à droite, Envoyer seul en plein. */}
             <div className="flex items-center gap-0.5 px-1.5 pb-1.5">
               <input
@@ -1697,11 +1791,11 @@ export function DiscussionView({
                 hidden
                 accept={limits ? acceptOf(limits) : undefined}
                 onChange={(e) => {
-                  void pick(Array.from(e.target.files ?? []));
+                  pick(Array.from(e.target.files ?? []));
                   e.target.value = "";
                 }}
               />
-              <IconAction label={attachHint} disabled={!canAttach || busy === "send"} onClick={() => picker.current?.click()}>
+              <IconAction label={attachHint} disabled={(limits !== null && !canAttach) || busy === "send"} onClick={() => picker.current?.click()}>
                 <Paperclip className="size-4" />
               </IconAction>
               <EmojiPopover

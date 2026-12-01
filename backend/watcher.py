@@ -1901,7 +1901,10 @@ class Watcher:
             self._require("reply")
         self._attach_allowed(files)
         with self._claim(draft_id) as d:
-            body = text.strip() if text and text.strip() else d.proposal
+            # Un fichier seul (capture collée, sans texte) part seul : la proposition, que
+            # l'utilisateur n'a ni acceptée ni tapée, ne s'y ajoute pas.
+            typed = text.strip() if text and text.strip() else ""
+            body = typed or ("" if files else d.proposal)
             names = self._mentions_in(body, mentions)
             self._attach_allowed(files, names)
             # Teams pas prêt : le message part plus tard, par la file d'envoi.
@@ -1918,14 +1921,16 @@ class Watcher:
                         queued = self._enqueue(d.thread_id, self._name_of(d.thread_id, d.from_), body, reply_to, names,
                                                files, self._why.reason)
                     else:
-                        with self._lock:
-                            d.proposal = body
+                        if body:
+                            with self._lock:
+                                d.proposal = body
                         self.log("warn", f"Envoi à {d.from_} refusé, réponse conservée.{self._because()}")
                         raise ActionError(409, f"Rien n'a été envoyé, le brouillon est conservé.{self._because()}")
             with self._lock:
                 self.state.drafts = [x for x in self.state.drafts if x is not d]
-        if learn:
-            self._observe_reply(d.from_, d.incoming, self._proposed.pop(d.id, d.proposal), body)
+        original = self._proposed.pop(d.id, d.proposal)
+        if learn and body:
+            self._observe_reply(d.from_, d.incoming, original, body)
         if queued:
             return queued
         self._history.pop(d.thread_id, None)

@@ -21,6 +21,7 @@ export function MessageAttachments({
   sender,
   onOpenTeams,
   onFileLink,
+  sentPreview,
 }: {
   files?: ReceivedFile[];
   images?: ReceivedImage[];
@@ -28,6 +29,8 @@ export function MessageAttachments({
   onOpenTeams: () => void;
   /** Résout le lien de partage d'un fichier en téléchargement direct (vidéos). */
   onFileLink?: LinkFile;
+  /** Tes propres messages : l'image envoyée d'ici sous ce nom, déjà en mémoire. */
+  sentPreview?: (name: string) => string | null;
 }) {
   const [zoom, setZoom] = useState<ReceivedImage | null>(null);
   if (!files.length && !images.length) return null;
@@ -57,8 +60,8 @@ export function MessageAttachments({
       {files.map((f, i) =>
         f.kind === "video" && f.url && onFileLink ? (
           <VideoAttachment key={`${f.name}-${i}`} file={f} sender={sender} onFileLink={onFileLink} />
-        ) : isImageFile(f.name) && f.url && onFileLink ? (
-          <ImageAttachment key={`${f.name}-${i}`} file={f} sender={sender} onFileLink={onFileLink} />
+        ) : isImageFile(f.name) && onFileLink && (f.url || sentPreview?.(f.name)) ? (
+          <ImageAttachment key={`${f.name}-${i}`} file={f} sender={sender} onFileLink={onFileLink} local={sentPreview?.(f.name) ?? null} />
         ) : (
           <AttachmentChip
             key={`${f.name}-${i}`}
@@ -113,14 +116,18 @@ const freshImage = (url: string) => {
  *  Teams, agrandie au clic, avec son nom et son lien comme les autres fichiers. L'aperçu est
  *  résolu quand le message arrive à l'écran, sans jamais ouvrir la conversation dans Teams ;
  *  s'il ne vient pas, il reste la puce au nom du fichier, qui le demande au clic. */
-function ImageAttachment({ file, sender, onFileLink }: { file: ReceivedFile; sender: string; onFileLink: LinkFile }) {
+function ImageAttachment({ file, sender, onFileLink, local = null }: { file: ReceivedFile; sender: string; onFileLink: LinkFile; local?: string | null }) {
   const box = useRef<HTMLDivElement>(null);
-  const [src, setSrc] = useState<string | null>(() => freshImage(file.url)?.url ?? null);
+  // Une image que tu viens d'envoyer d'ici s'affiche tout de suite, sans attendre son lien.
+  const [src, setSrc] = useState<string | null>(() => freshImage(file.url)?.url ?? local ?? null);
+  const shown = useRef(src);
+  shown.current = src;
   const [busy, setBusy] = useState(false);
   const [zoom, setZoom] = useState(false);
   const alt = `Image ${file.name} envoyée par ${sender}`;
 
   const load = async (quiet: boolean): Promise<boolean> => {
+    if (!file.url) return false;
     const res = await onFileLink(file.url, quiet);
     if (!res.ok) return false;
     imageLinks.set(file.url, { link: res.link, at: Date.now() });
@@ -132,22 +139,37 @@ function ImageAttachment({ file, sender, onFileLink }: { file: ReceivedFile; sen
 
   useEffect(() => {
     const el = box.current;
-    if (src || !el) return;
-    if (typeof IntersectionObserver === "undefined") {
-      void loadRef.current(true);
-      return;
+    if (src || !el || !file.url) return;
+    let live = true;
+    let timer: number | null = null;
+    // D'office : une tentative, puis deux autres espacées (le lien d'un fichier à peine
+    // envoyé, ou la session Teams, peuvent ne pas être prêts). Ensuite la puce reste, sans boucle.
+    const attempt = async (left: number[]) => {
+      // Obtenue entre-temps (clic sur la puce) : plus rien à redemander.
+      if (!live || shown.current) return;
+      const ok = await loadRef.current(true);
+      if (ok || !live || !left.length) return;
+      timer = window.setTimeout(() => void attempt(left.slice(1)), left[0]);
+    };
+    const start = () => void attempt([4000, 20000]);
+    let seen: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver === "undefined") start();
+    else {
+      seen = new IntersectionObserver(
+        (entries) => {
+          if (!entries.some((e) => e.isIntersecting)) return;
+          seen?.disconnect();
+          start();
+        },
+        { rootMargin: "200px" }
+      );
+      seen.observe(el);
     }
-    const seen = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((e) => e.isIntersecting)) return;
-        seen.disconnect();
-        void loadRef.current(true);
-      },
-      { rootMargin: "200px" }
-    );
-    seen.observe(el);
-    return () => seen.disconnect();
-    // Une seule tentative d'office par fichier : un échec laisse la puce, sans boucle.
+    return () => {
+      live = false;
+      seen?.disconnect();
+      if (timer !== null) window.clearTimeout(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file.url]);
 
@@ -157,7 +179,7 @@ function ImageAttachment({ file, sender, onFileLink }: { file: ReceivedFile; sen
     setBusy(true);
     const ok = await load(false);
     setBusy(false);
-    if (!ok) await openExternal(file.url);
+    if (!ok && file.url) await openExternal(file.url);
   };
 
   return (
@@ -176,19 +198,24 @@ function ImageAttachment({ file, sender, onFileLink }: { file: ReceivedFile; sen
               className="max-h-64 w-auto max-w-full object-contain"
               onError={() => {
                 imageLinks.delete(file.url);
-                setSrc(null);
+                // Lien signé périmé : l'image envoyée d'ici reste affichable.
+                setSrc(local && src !== local ? local : null);
               }}
             />
           </button>
-          <button
-            type="button"
-            onClick={() => openExternal(file.url)}
-            title="Ouvrir dans le navigateur"
-            className="flex w-fit max-w-full items-center gap-1.5 rounded text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
-          >
-            <span className="min-w-0 truncate">{file.name}</span>
-            <ExternalLink className="size-3 shrink-0" aria-hidden />
-          </button>
+          {file.url ? (
+            <button
+              type="button"
+              onClick={() => openExternal(file.url)}
+              title="Ouvrir dans le navigateur"
+              className="flex w-fit max-w-full items-center gap-1.5 rounded text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+            >
+              <span className="min-w-0 truncate">{file.name}</span>
+              <ExternalLink className="size-3 shrink-0" aria-hidden />
+            </button>
+          ) : (
+            <span className="max-w-full truncate text-xs text-muted-foreground">{file.name}</span>
+          )}
           <ImageViewer open={zoom} onOpenChange={setZoom} src={src} width={0} height={0} alt={alt} />
         </>
       ) : (

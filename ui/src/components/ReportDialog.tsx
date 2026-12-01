@@ -11,6 +11,7 @@ import { GithubLogo } from "@/brands";
 import { openExternal } from "@/desktop";
 import { Markdown } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
+import { refusePastedFiles } from "@/lib/pasteRefusal";
 import type { Trame } from "@/api";
 import type { PublishPlan, PublishedRef, ReflectionRun, ReportSession, ReportTurn } from "@/types";
 
@@ -253,6 +254,7 @@ function AnswerBox({ trame, s, turn, onChange }: { trame: Trame; s: ReportSessio
           value={text}
           rows={2}
           onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => refusePastedFiles(e, "Cette réponse ne porte que du texte : décris ce qu'il montre.")}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
