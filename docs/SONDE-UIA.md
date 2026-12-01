@@ -1,5 +1,9 @@
 # Sonde UIA — phase 0 (le go/no-go)
 
+> **Historique / diagnostic.** Trame pilote aujourd'hui Teams web dans sa propre
+> fenêtre cachée (« Teams intégré », `docs/teams-web-api.md`). Cette sonde ne sert plus
+> qu'à diagnostiquer l'ancien pilote de l'appli Teams (`TRAME_DRIVER=uia`).
+
 Avant d'écrire le driver réel, il faut confirmer sur **ton poste** ce que
 l'arbre d'accessibilité de Teams v2 expose. 10 minutes. Rien n'est modifié.
 

@@ -31,8 +31,8 @@ $teams = $null
 $child = $Walker.GetFirstChild($root)
 while ($child -ne $null) {
   try {
-    $pid = $child.Current.ProcessId
-    $proc = (Get-Process -Id $pid -ErrorAction SilentlyContinue)
+    $procId = $child.Current.ProcessId
+    $proc = (Get-Process -Id $procId -ErrorAction SilentlyContinue)
     if ($proc -and $proc.ProcessName -match "ms-teams|Teams") {
       $teams = $child; break
     }
