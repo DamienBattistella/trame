@@ -413,12 +413,12 @@
     const msg = e && typeof e === "object" ? owaCut(e.message || (e.code && String(e.code)), 200) : "";
     return msg ? ` (${msg})` : "";
   };
-  const owaFailure = (r, what) =>
-    r && r.status === 403
-      ? { ok: false, reason: "forbidden", error: `${what} : Outlook refuse (403)${owaDetail(r)}` }
-      : r && r.status === 401
-        ? { ok: false, reason: "expired", error: `${what} : le jeton d'Outlook a expiré${owaDetail(r)}` }
-        : { ok: false, reason: "error", error: `${what} : ${(r && (owaDetail(r) || (r.status && `HTTP ${r.status}`))) || "réponse illisible"}` };
+  const owaFailure = (r, what) => {
+    const status = (r && r.status) || 0;
+    if (status === 403) return { ok: false, reason: "forbidden", status, error: `${what} : Outlook refuse (403)${owaDetail(r)}` };
+    if (status === 401) return { ok: false, reason: "expired", status, error: `${what} : le jeton d'Outlook a expiré${owaDetail(r)}` };
+    return { ok: false, reason: "error", status, error: `${what} : ${owaDetail(r) || (status && `HTTP ${status}`) || "réponse illisible"}` };
+  };
   // Mon adresse (celle de la boîte) : tirée de l'ancre que Teams/Outlook pose (« SMTP:moi@… »),
   // ou d'un appel /me quand il répond. C'est mon identité, pas un contenu.
   const owaMe = async () => {
@@ -485,12 +485,29 @@
   // mails, sans qu'aucune valeur ne sorte. Déclenché par Trame.
   window.__trameOutlookSelftest = async () => {
     if (!OUTLOOK_PAGE.test(location.hostname)) return;
-    const out = { me: false, list: null, thread: null };
+    const out = { me: false, list: null, thread: null, variants: [] };
+    // Diagnostic : quelles options la collection des messages accepte-t-elle ? Statut seul.
+    try {
+      const base = "Id,ConversationId,Subject,From,ToRecipients,ReceivedDateTime,IsRead,BodyPreview,HasAttachments,Importance,IsDraft";
+      const V = (sel, extra) => `${OWA_REST}/mailFolders/inbox/messages?$select=${sel}&$top=1${extra || ""}`;
+      for (const v of [
+        { label: "base", path: V(base) },
+        { label: "sensitivity", path: V(base + ",Sensitivity") },
+        { label: "replyto", path: V(base + ",ReplyTo") },
+        { label: "cc", path: V(base + ",CcRecipients") },
+        { label: "inference", path: V(base + ",InferenceClassification") },
+        { label: "orderby", path: V(base, "&$orderby=" + encodeURIComponent("ReceivedDateTime desc")) },
+        { label: "uniquebody", path: `${OWA_REST}/messages?$select=${base},UniqueBody&$top=1` },
+      ]) {
+        const r = await signedGet(v.path);
+        out.variants.push({ label: v.label, status: r.status });
+      }
+    } catch {}
     try {
       const me = await owaMe();
       out.me = Boolean(me.address);
       const list = await owaList({ top: 10 });
-      if (!list.ok) out.list = { ok: false, reason: list.reason };
+      if (!list.ok) out.list = { ok: false, reason: list.reason, status: list.status || 0 };
       else {
         const first = list.messages[0];
         out.list = {
