@@ -1692,9 +1692,15 @@ export function useTrame() {
       for (const name of DEMO_TEAMS_PEOPLE.filter((n) => wordsMatch(n, query) && !seen.has(foldName(n)))) {
         people.push({ name, role: null, team: null, manager: null, source: "teams", threadId: dm(name) });
       }
-      return { ok: true, people: people.slice(0, 8), canStart: true, teamsSearch: true, unsupported: null };
+      return { ok: true, people: people.slice(0, 8), canStart: true, teamsSearch: true, unsupported: null, teamsError: null };
     }
-    const res = await request<{ people: any[]; can_start: boolean; teams_search: boolean; unsupported: string | null }>(
+    const res = await request<{
+      people: any[];
+      can_start: boolean;
+      teams_search: boolean;
+      unsupported: string | null;
+      teams_error?: string | null;
+    }>(
       "GET",
       `/api/people/search?q=${encodeURIComponent(query)}`
     );
@@ -1705,6 +1711,7 @@ export function useTrame() {
       canStart: Boolean(res.can_start),
       teamsSearch: Boolean(res.teams_search),
       unsupported: text(res.unsupported),
+      teamsError: text(res.teams_error),
     };
   };
   /** Ouvre (ou crée) la conversation privée dans Teams ; elle rejoint la liste, non suivie. */

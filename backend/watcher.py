@@ -2746,7 +2746,10 @@ class Watcher:
         if self.driver.can_search_people and (query or "").strip() and len(out) < limit:
             with self._ui_lock:
                 try:
-                    names = [] if self._screen_share_guarded() else self.driver.search_people(query, limit)
+                    if self._screen_share_guarded():
+                        names, teams_error = [], "Partage d'écran en cours : Trame ne touche pas à Teams."
+                    else:
+                        names = self.driver.search_people(query, limit)
                 except Exception as e:
                     names, teams_error = [], str(e)
             for n in names:

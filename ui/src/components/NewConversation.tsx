@@ -153,6 +153,14 @@ export function NewConversation({
             {error}
           </p>
         )}
+        {query.trim() && !searching && !error && result?.teamsError && (
+          <p className="mx-5 mb-3 flex gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-sm" role="status">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
+            <span>
+              Recherche dans Teams impossible pour l'instant : {result.teamsError.replace(/\.$/, "")}. Seul ton entourage est proposé.
+            </span>
+          </p>
+        )}
 
         <ul id="new-conversation-results" role="listbox" aria-label="Personnes" className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
           {choices.map((c, i) =>
@@ -211,7 +219,7 @@ export function NewConversation({
               </li>
             )
           )}
-          {query.trim() && !searching && result && choices.length === 0 && (
+          {query.trim() && !searching && result && !result.teamsError && choices.length === 0 && (
             <li className="px-3 py-6 text-center text-sm text-muted-foreground">Personne ne correspond à « {query.trim()} ».</li>
           )}
           {searching && people.length === 0 && (

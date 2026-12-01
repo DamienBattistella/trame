@@ -74,7 +74,7 @@ export function buildOrg(people: Person[]): Org {
   // La relation à soi : la chaîne N+k, ton équipe et tes pairs.
   const chain = people
     .map((p) => ({ key: fold(p.name), n: rank(p.relation) }))
-    .filter((x): x is { key: string; n: number } => x.n !== null)
+    .filter((x): x is { key: string; n: number } => x.n !== null && nodes.has(x.key))
     .sort((a, b) => a.n - b.n);
   const relational = people.some((p) => rank(p.relation) !== null || /^(dans mon équipe|pair)$/i.test(p.relation ?? ""));
   const me = relational ? ME : null;
@@ -84,6 +84,7 @@ export function buildOrg(people: Person[]): Org {
   const ghosts = new Map<string, string>();
   for (const p of people) {
     const key = fold(p.name);
+    if (!nodes.has(key)) continue; // nom vide : pas de fiche à rattacher
     const n = rank(p.relation);
     const rel = fold(p.relation ?? "");
     let parent = find(p.manager);

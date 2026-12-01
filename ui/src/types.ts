@@ -461,6 +461,8 @@ export interface PeopleSearch {
   teamsSearch: boolean;
   /** Pourquoi le pilote ne peut pas démarrer de conversation. */
   unsupported: string | null;
+  /** La recherche dans Teams a échoué : seul l'entourage est proposé. */
+  teamsError: string | null;
 }
 
 export interface PeopleSummary {

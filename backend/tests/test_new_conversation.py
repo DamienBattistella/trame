@@ -54,6 +54,34 @@ def test_search_gives_entourage_then_teams_and_points_at_existing_chats(make_cli
     assert [(p["name"], p["source"]) for p in both] == [("Lucas Bernard", "entourage")]
 
 
+def test_people_search_reports_a_failed_teams_search(make_client):
+    class Failing(MockTeamsDriver):
+        def search_people(self, query, limit=8):
+            raise RuntimeError("délai dépassé")
+
+    client, _w, _d = make_client(driver=Failing(interval=9999))
+    _load(client)
+    res = client.get("/api/people/search", params={"q": "hu"}).json()
+    assert res["ok"] and res["teams_search"]
+    assert res["teams_error"] == "délai dépassé"
+    assert [p["name"] for p in res["people"]] == ["Hugo Lannes", "Hugues Lebrun"]
+
+
+def test_people_search_says_why_teams_was_not_searched_during_screen_share(make_client):
+    class Sharing(MockTeamsDriver):
+        def is_screen_sharing(self):
+            return True
+
+    client, _w, _d = make_client(driver=Sharing(interval=9999))
+    _load(client)
+    res = client.get("/api/people/search", params={"q": "alice"}).json()
+    assert res["ok"] and res["people"] == []
+    assert "Partage d'écran" in res["teams_error"]
+    # A working search reports no error.
+    client2, _w2, _d2 = make_client()
+    assert client2.get("/api/people/search", params={"q": "alice"}).json()["teams_error"] is None
+
+
 def test_start_opens_the_chat_adds_it_unfollowed_and_it_can_be_written_to(make_client, fresh_home):
     client, watcher, driver = make_client()
     _load(client)

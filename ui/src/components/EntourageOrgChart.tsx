@@ -158,7 +158,12 @@ export function EntourageOrgChart({
     return [...groups.entries()].sort((a, b) => b[1].length - a[1].length);
   }, [org]);
 
-  const results = hits ? [...hits].map((k) => org.nodes.get(k)!).sort((a, b) => a.name.localeCompare(b.name, "fr")) : [];
+  const results = hits
+    ? [...hits]
+        .map((k) => org.nodes.get(k))
+        .filter((n): n is OrgNode => Boolean(n))
+        .sort((a, b) => a.name.localeCompare(b.name, "fr"))
+    : [];
 
   return (
     <div className="flex flex-col gap-3">
