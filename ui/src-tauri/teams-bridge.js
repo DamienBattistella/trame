@@ -2934,6 +2934,42 @@
       });
       return ok ? { ok: true } : uncertain(off ? "retrait de la réaction non confirmé par le service de chat" : "réaction non confirmée par le service de chat");
     };
+    // Le 🤖 d'un envoi automatique : sur MON message qui vient de partir (le plus récent des
+    // miens dont le texte commence comme celui envoyé, de moins de 5 minutes), jamais sur un
+    // autre ; puis prouvé à la relecture. Aucun sélecteur d'emoji : celui de la page cliquait
+    // le premier emoji visible (😆) au lieu du robot.
+    const reactmine = async ({ thread, text, reaction }) => {
+      if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(String(reaction || ""))) return notSent("réaction inconnue");
+      const me = await chatsvc.whoami();
+      if (!me) return notSent("identité Teams inconnue");
+      const want = fold(String(text || "")).slice(0, 40);
+      const mine = await proven(async () => {
+        const v = await chatsvc.get({ path: `/v1/users/ME/conversations/${enc(thread)}/messages`, query: { view: "msnp24Equivalent", pageSize: 20 } });
+        if (!v.ok) return null;
+        const when = (m) => Date.parse((m && (m.originalarrivaltime || m.composetime)) || "") || 0;
+        const newest = ((v.json && v.json.messages) || []).filter(Boolean).sort((a, b) => when(b) - when(a));
+        for (const m of newest) {
+          if (!chatMessage.isUser(m) || mriOf(m.from) !== me) continue;
+          if ((m.properties || {}).deletetime) continue;
+          const at = Date.parse(m.originalarrivaltime || m.composetime || "");
+          if (!Number.isFinite(at) || Date.now() - at > 5 * 60 * 1000) return null; // le plus récent des miens est trop ancien
+          if (want && !fold(convertOf(m).text).startsWith(want)) return null; // le plus récent des miens n'est pas celui-là
+          return m;
+        }
+        return null;
+      }, [0, 700, 1500, 3000]);
+      if (!mine) return notSent("message envoyé introuvable sur le service de chat");
+      const mid = String(mine.id);
+      if (convertOf(mine).reactions.includes(reaction)) return { ok: true, already: true };
+      const w = await chatsvc.write("react", thread, mid, { emotions: { key: reaction, value: Date.now() } });
+      if (!w.sent) return notSent(w.error);
+      if (!w.ok && !w.unknown) return { ok: false, attempted: true, error: `réaction refusée (HTTP ${w.status})` };
+      const ok = await proven(async () => {
+        const v = await getMsg(thread, mid);
+        return v.ok && convertOf(v.json).reactions.includes(reaction);
+      });
+      return ok ? { ok: true, id: mid } : uncertain("réaction non confirmée par le service de chat");
+    };
     const remove = async ({ thread, message }) => {
       const t = await target(thread, message);
       if (t.error) return notSent(`${t.error} : rien n'a été supprimé`);
@@ -3204,7 +3240,7 @@
       });
       return ok ? { ok: true } : uncertain(`${want ? "sourdine" : "réactivation"} non confirmée par le service de chat`);
     };
-    const run = { markread, react, delete: remove, send, edit, hide, mute };
+    const run = { markread, react, reactmine, delete: remove, send, edit, hide, mute };
     return async (args) => {
       const kind = String((args && args.kind) || "");
       if (!run[kind]) return notSent("geste inconnu");
@@ -5895,21 +5931,18 @@
       else search.value = "robot";
       search.dispatchEvent(new Event("input", { bubbles: true }));
       search.dispatchEvent(new Event("change", { bubbles: true }));
+      // Seulement un emoji NOMMÉ robot : le premier bouton de la grille était 😆 (vu en direct).
+      const named = (el) => /robot/i.test(`${el.getAttribute("aria-label") || ""} ${el.getAttribute("title") || ""}`);
       const robot = await waitFor(() => {
-        for (const sel of [
-          '[role="gridcell"] button',
-          '[data-tid*="emoji"] button',
-          '[role="option"]',
-          '[role="listbox"] button',
-          'button[aria-label*="robot" i]',
-          'button[title*="robot" i]',
-        ]) {
-          const hit = Array.from(document.querySelectorAll(sel)).find(visible);
-          if (hit) return hit;
+        for (const el of document.querySelectorAll('button, [role="option"], [role="gridcell"]')) {
+          if (visible(el) && named(el)) return el.closest("button") || el;
         }
         return null;
       }, 3000);
-      if (!robot) return { ok: false, error: "emoji robot introuvable" };
+      if (!robot) {
+        escape();
+        return { ok: false, error: "emoji robot introuvable dans le sélecteur de Teams" };
+      }
       robot.click();
       return { ok: true };
     },

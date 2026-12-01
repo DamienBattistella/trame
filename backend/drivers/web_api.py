@@ -939,6 +939,22 @@ class WebApiDriver:
             raise ReactUncertain(res.get("error") or "réaction non confirmée")
         return Focus(ok=bool(res.get("ok")), reason=None if res.get("ok") else res.get("error"))
 
+    # 🤖 dans le catalogue de réactions de Teams (ui/src/data/emoji.json).
+    ROBOT_REACTION = "smilerobot"
+
+    def react_to_last(self, thread_id: str, text: str = "") -> None:
+        """Le 🤖 d'un envoi automatique, posé par le service de chat sur MON message qui vient de
+        partir (retrouvé par son texte), prouvé par relecture : aucun clic dans la page. Le
+        sélecteur d'emoji de la page cliquait le premier emoji visible (😆) au lieu du robot."""
+        res = self._gesture("react", "reactmine", thread_id, text=text, reaction=self.ROBOT_REACTION)
+        if res is None:
+            self._inner.react_to_last(thread_id, text)
+            return
+        if res.get("uncertain"):
+            raise ReactUncertain(res.get("error") or "réaction 🤖 non confirmée")
+        if not res.get("ok"):
+            raise RuntimeError(res.get("error") or "réaction 🤖 refusée")
+
     def delete_focused(self, thread_id: str, target: MessageRef, restore: bool = True) -> Focus:
         res = self._gesture("delete", "delete", thread_id, message=self._inner._ref(target))
         if res is None:

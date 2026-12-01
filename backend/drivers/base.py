@@ -144,8 +144,9 @@ class TeamsDriver(ABC):
         self.last_error = "marquer comme lu n'est pas pris en charge par ce pilote"
         return False
 
-    def react_to_last(self, thread_id: str) -> None:
-        """Best-effort: add a robot reaction to the last message in thread_id."""
+    def react_to_last(self, thread_id: str, text: str = "") -> None:
+        """Best-effort: add the 🤖 reaction to the message Trame just sent in thread_id
+        (`text`, to find it). Raises when it could not."""
 
     # --- Liste vivante : ce que montre la liste de Teams à chaque coup d'œil ---
     on_conversations: Optional[Callable[[list[WatchEntity]], None]] = None
