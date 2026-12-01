@@ -927,6 +927,9 @@ export function demoTeamsActivity(now = Date.now()): { activity: TeamsActivityIt
   return { activity, calls };
 }
 /** Un message enregistré dans Teams. */
+/** Une personne d'une conversation de groupe (panneau « Personnes »). */
+export type GroupMember = { name: string; me: boolean; admin: boolean; presence: Presence | null; photo: string | null; unknown: boolean };
+
 export type SavedMessage = { sender: string; text: string; at: string | null; conversation: string; threadId: string | null };
 /** Un appel de l'historique Teams. */
 export type TeamsCall = { direction: "incoming" | "outgoing"; missed: boolean; at: string | null; durationS: number; with: string; threadId: string | null; callType: string };
@@ -2012,6 +2015,32 @@ export function useTrame() {
   };
   /** Quelqu'un écrit, ton dernier message est vu : ce que montre la liste que le moteur
    *  interroge déjà (rien n'est ouvert dans Teams). Démo : rien à signaler. */
+  /** Membres d'une conversation de groupe, avec présence et photo (lecture seule). */
+  const threadMembers = async (threadId: string, fresh = false): Promise<Result<{ supported: boolean; members: GroupMember[] }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(250);
+      const demo: [string, boolean, boolean, Presence | null][] = [
+        ["Camille Martin", true, true, "dnd"], ["Sofia Marino", false, false, "available"], ["Lucas Bernard", false, false, "in_meeting"],
+        ["Nora Haddad", false, true, "busy"], ["Marc Petit", false, false, "away"], ["Léa Roux", false, false, "available"], ["Ana Lima", false, false, "offline"],
+      ];
+      return { ok: true, supported: true, members: demo.map(([name, me, admin, presence]) => ({ name, me, admin, presence, photo: null, unknown: false })) };
+    }
+    const res = await request<{ supported: boolean; members: any[] }>(
+      "GET",
+      `/api/threads/${encodeURIComponent(threadId)}/members${fresh ? "?fresh=true" : ""}`
+    );
+    if (!res.ok) return res;
+    const members: GroupMember[] = (res.members ?? []).map((m) => ({
+      name: String(m.name ?? ""),
+      me: m.me === true,
+      admin: m.admin === true,
+      presence: (m.presence as Presence) ?? null,
+      photo: typeof m.photo === "string" && /^data:image\/(png|jpeg);base64,/.test(m.photo) ? m.photo : null,
+      unknown: m.name === "Personne inconnue",
+    }));
+    return { ok: true, supported: Boolean(res.supported), members };
+  };
   const threadActivity = async (threadId: string): Promise<Result<ThreadActivity>> => {
     if (!connectedRef.current) return demoRef.current ? { ok: true, typing: false, typingText: null, seen: null } : { ok: false, error: OFFLINE };
     const res = await request<{ typing?: boolean; typing_text?: string | null; seen?: boolean | null }>(
@@ -2984,6 +3013,7 @@ export function useTrame() {
     factoryReset,
     threadMessages,
     threadActivity,
+    threadMembers,
     githubLink,
     searchMessages,
     searchTeams,

@@ -3636,6 +3636,31 @@
     return { ok: true, names: out, empty, failed };
   };
 
+  // --- Membres d'une conversation de groupe (panneau « Personnes ») ---
+  // Même lecture que le nom des groupes (GET /v1/threads/{id}, lecture seule), mais la liste
+  // entière : chaque membre « 8: » (pas les bots « 28: »), son nom (fetchShortProfile), « moi »
+  // et s'il est administrateur. Gardée 5 min en mémoire de la page ; `fresh` la relit.
+  const rosterCache = new Map(); // id -> { at, list: [{ mri, admin }] }
+  const chatRoster = async ({ thread, fresh } = {}) => {
+    const c = String(thread || "");
+    if (!/^19:[A-Za-z0-9_.:=-]{1,200}@thread\.(v2|skype|tacv2)$/.test(c)) return { ok: false, error: "pas une conversation de groupe" };
+    const hit = rosterCache.get(c);
+    let list = !fresh && hit && Date.now() - hit.at < 5 * 60 * 1000 ? hit.list : null;
+    if (!list) {
+      const r = await chatsvc.get({ path: `/v1/threads/${encodeURIComponent(c)}`, query: { view: "msnp24Equivalent" } });
+      if (!r.ok) return { ok: false, status: r.status || 0, error: r.error || `membres refusés par Teams (HTTP ${r.status || "?"})` };
+      const seen = new Set();
+      list = ((r.json && r.json.members) || [])
+        .map((m) => ({ mri: String((m && m.id) || ""), admin: /^admin$/i.test(String((m && m.role) || "")) }))
+        .filter((m) => /^8:[A-Za-z0-9:._-]{3,120}$/.test(m.mri) && !seen.has(m.mri) && seen.add(m.mri))
+        .slice(0, 500);
+      if (list.length) rosterCache.set(c, { at: Date.now(), list });
+    }
+    const me = await chatsvc.whoami();
+    const names = await chatsvc.people(list.map((m) => m.mri));
+    return { ok: true, members: list.map((m) => ({ mri: m.mri, name: String(names[m.mri] || ""), me: m.mri === me, admin: m.admin })) };
+  };
+
   // --- Flux d'activité et appels, par le service de chat ---
   // Teams range son flux « Activité » (mentions, réponses, réactions à tes messages) dans la
   // conversation système 48:notifications et l'historique des appels dans 48:calllogs : deux
@@ -5342,6 +5367,7 @@
     chatsearch: (args) => chatSearch(args || {}),
     chatactivity: (args) => chatActivity(args || {}),
     chatmembers: (args) => chatMembers(args || {}),
+    chatroster: (args) => chatRoster(args || {}),
     chatshape: (args) => chatShape(args || {}),
     chatprefs: () => chatPrefs(),
     chatpin: (args) => chatPin(args || {}),

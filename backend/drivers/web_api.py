@@ -185,14 +185,14 @@ class _ChatState:
 # Actions suivies, dans l'ordre d'affichage. Libellés côté UI (ApiTeamsWebSettings).
 ACTIONS = ("list", "read", "watch", "unread", "presence", "my_status", "search_people",
            "search_messages", "mark_read", "react", "delete", "edit", "set_status", "set_note",
-           "send", "start_chat", "hide", "meetings", "transcript", "activity", "preferences", "pin", "saved", "mute")
+           "send", "start_chat", "hide", "meetings", "transcript", "activity", "preferences", "pin", "saved", "mute", "members")
 
 
 class WebApiDriver:
     # Actions déjà câblées sur le service de chat (les autres restent sur la page).
     API_ACTIONS = frozenset({"read", "watch", "unread", "mark_read", "react", "delete", "edit", "send",
                              "presence", "my_status", "set_status", "set_note", "search_people", "start_chat",
-                             "search_messages", "hide", "meetings", "activity", "preferences", "pin", "saved", "mute"})
+                             "search_messages", "hide", "meetings", "activity", "preferences", "pin", "saved", "mute", "members"})
     # Présence des tête-à-tête : relue sur le service au plus toutes les PRESENCE_EVERY secondes.
     PRESENCE_EVERY = 60.0
     # Note de statut sans échéance : « jamais ». Teams écrit minuit le 31/12/9999 en heure locale
@@ -1165,6 +1165,42 @@ class WebApiDriver:
             m["thread_id"] = tid if tid in reachable else None
             m["conversation"] = self._conversation_name(cid, tid)
         return out
+
+    # --- Membres d'un groupe (panneau « Personnes ») ---------------------------------------
+    # Photos des membres gardées une heure (une conversation rouverte ne les redemande pas).
+    MEMBER_PHOTO_TTL = 3600.0
+
+    @property
+    def can_read_members(self) -> bool:
+        return callable(getattr(self._inner, "chat_roster_api", None))
+
+    def conversation_members(self, thread_id: str, fresh: bool = False) -> dict:
+        """Membres d'une conversation de groupe, avec leur présence et leur photo quand le
+        service les donne : « moi » d'abord, puis par nom. Lève si le service refuse."""
+        try:
+            raw = self._inner.chat_roster_api(thread_id, fresh)
+        except Exception as e:
+            self._route("members", "page", f"service indisponible : {e}")
+            raise
+        self._route("members", "api")
+        mris = [m["mri"] for m in raw]
+        res = self._people("presence", "of", mris=mris[:100]) if mris else None
+        people = (res or {}).get("people") or {}
+        cache = self.__dict__.setdefault("_member_photos", {})  # mri -> (at, photo|None)
+        now = time.time()
+        want = [m for m in mris[:60] if not (m in cache and now - cache[m][0] < self.MEMBER_PHOTO_TTL)]
+        got = self._photos(want, 64) if want else {}
+        if got is not None:
+            for m in want:
+                cache[m] = (now, got.get(m))
+        members = []
+        for m in raw:
+            p = people.get(m["mri"]) if isinstance(people.get(m["mri"]), dict) else {}
+            members.append({"name": m["name"] or "Personne inconnue", "me": m["me"], "admin": m["admin"],
+                            "presence": presencemod.from_service(p.get("availability"), p.get("activity"), bool(p.get("ooo"))),
+                            "photo": (cache.get(m["mri"]) or (0, None))[1]})
+        members.sort(key=lambda x: (not x["me"], x["name"] == "Personne inconnue", _norm(x["name"])))
+        return {"members": members, "total": len(members)}
 
     def teams_activity(self, limit: int = 50, calls: bool = True) -> dict:
         """Mentions, réponses et réactions du flux « Activité » de Teams, et derniers appels,

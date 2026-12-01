@@ -675,6 +675,38 @@ test("chatmembers : un groupe sans sujet nommé par ses membres, comme Teams, pu
   }
 });
 
+test("chatroster : tous les membres d'un groupe (pas les bots), « moi » et propriétaires, en mémoire 5 min", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const g = (i: number) => `8:orgid:00000000-0000-0000-0000-00000000000${i}`;
+  let threadCalls = 0;
+  p.setResponse((url: string, init?: any) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_BODY);
+    if (url.includes("/v1/threads/")) {
+      threadCalls++;
+      assert.ok(!init || !init.method || init.method === "GET", "lecture seule");
+      return fakeResponse(JSON.stringify({ members: [
+        { id: g(1), role: "Admin" }, { id: g(2), role: "User" }, { id: g(2), role: "User" }, { id: "28:bot", role: "User" }, { id: "javascript:x" },
+      ] }));
+    }
+    if (url.includes("fetchShortProfile")) return fakeResponse(JSON.stringify({ value: [1, 2].map((i) => ({ mri: g(i), displayName: `Membre ${i}` })) }));
+    return fakeResponse("{}", { status: 404 });
+  });
+  const r = (await p.run("chatroster", { thread: "19:grp@thread.v2" })).result;
+  assert.equal(r.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(r.members.map((m: any) => [m.mri, m.name, m.admin]))), [[g(1), "Membre 1", true], [g(2), "Membre 2", false]]);
+  assert.equal(threadCalls, 1);
+  await p.run("chatroster", { thread: "19:grp@thread.v2" });
+  assert.equal(threadCalls, 1);
+  await p.run("chatroster", { thread: "19:grp@thread.v2", fresh: true });
+  assert.equal(threadCalls, 2);
+  // Un tête-à-tête ou un id forgé : rien n'est demandé au service.
+  for (const thread of ["19:a_b@unq.gbl.spaces", "javascript:x", "19:x@thread.v2/../y"]) {
+    assert.equal((await p.run("chatroster", { thread })).result.ok, false, thread);
+  }
+  assert.equal(threadCalls, 2);
+});
+
 test("chatactivity : mentions, réactions et appels lus dans 48:notifications et 48:calllogs", async () => {
   const p = teamsPage();
   await withTeamsBearer(p);
