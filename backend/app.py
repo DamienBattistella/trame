@@ -6,7 +6,7 @@ from datetime import datetime
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePath
-from typing import Any, Callable, Literal, Optional
+from typing import Annotated, Any, Callable, Literal, Optional
 
 from fastapi import Body, FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
@@ -341,6 +341,8 @@ class MailGestureBody(BaseModel):
     reply_all: bool = False
     read: bool = True
     subject: Optional[str] = Field(default=None, max_length=300)
+    # Envoi : les adresses (en minuscules) que l'utilisateur a confirmées dans la boîte de dialogue.
+    expect: Optional[list[Annotated[str, Field(max_length=200)]]] = Field(default=None, max_length=60)
 
 
 class TranscriptBody(BaseModel):
@@ -663,6 +665,12 @@ def create_app(
         """Une demande d'ouverture ou de fermeture de la fenêtre Outlook web (MCP), prise une fois."""
         return {"ok": True, "request": watcher.take_outlook_request()}
 
+    @app.post("/api/outlook-web/applied")
+    def outlook_web_applied(body: dict = Body(...)):
+        """L'interface rend compte d'une demande d'ouverture ou de fermeture d'Outlook web."""
+        watcher.set_outlook_applied(body.get("open") is True, body.get("error"))
+        return {"ok": True}
+
     @app.get("/api/outlook-web/capture")
     def outlook_web_capture_read():
         """Le dernier relevé d'Outlook web, pour le diagnostic de la voie B."""
@@ -687,7 +695,7 @@ def create_app(
     def mail_gesture(body: MailGestureBody):
         """Lu / non lu, archive, brouillon de réponse ou envoi dans Outlook, vérifié puis prouvé."""
         return watcher.mail_gesture(body.action, body.message_id, body.conversation_id, body.text or "",
-                                    body.reply_all, body.read, body.subject or "")
+                                    body.reply_all, body.read, body.subject or "", expect=body.expect)
 
     @app.get("/api/meetings/known")
     def meetings_known():

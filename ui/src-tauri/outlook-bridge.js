@@ -7,6 +7,9 @@
 // type de réponse, NOMS des en-têtes d'authentification présents, et le nom de l'action OWA
 // (`action=` ou `x-owa-actionname`, un nom comme « FindItem »). Le résumé part vers Trame toutes
 // les 30 s, pour choisir les API de la voie B (voir docs/outlook-mails.md).
+//
+// Limite : seuls les appels du fil principal sont vus. Ceux d'un Worker ou du Service Worker
+// n'apparaissent pas ; le relevé le dit (`workers`, `service_worker`) sans rien lire d'eux.
 (() => {
   if (window.__trameOutlook) return;
   window.__trameOutlook = true;
@@ -19,6 +22,10 @@
   const MAX = 200;
   const seen = new Map();
   const sockets = new Map();
+  let workers = 0;
+  // Le relevé ne part que d'une page Outlook : sur la page de connexion Microsoft, la commande
+  // n'est pas permise (capabilities/outlook-web.json) et il n'y a rien à relever.
+  const OUTLOOK_PAGE = /^outlook\.(office\.com|office365\.com|cloud\.microsoft)$/i;
 
   const tmpl = (path) =>
     (path || "/")
@@ -175,19 +182,45 @@
     }
     const OWS = window.WebSocket;
     if (typeof OWS === "function" && !OWS.__trameOutlook) {
-      const WS = function (url, protocols) {
-        try {
-          const u = new URL(String(url), location.origin);
-          const key = `${u.host}${tmpl(u.pathname)}`;
-          const prev = sockets.get(key);
-          if (prev) prev.count++;
-          else if (sockets.size < 30) sockets.set(key, { host: u.hostname, path: tmpl(u.pathname), count: 1 });
-        } catch {}
-        return protocols === undefined ? new OWS(url) : new OWS(url, protocols);
+      const record = (url) => {
+        const u = new URL(String(url), location.origin);
+        const key = `${u.host}${tmpl(u.pathname)}`;
+        const prev = sockets.get(key);
+        if (prev) prev.count++;
+        else if (sockets.size < 30) sockets.set(key, { host: u.hostname, path: tmpl(u.pathname), count: 1 });
       };
-      WS.prototype = OWS.prototype;
-      Object.assign(WS, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3, __trameOutlook: true });
-      window.WebSocket = WS;
+      // La marque est posée sur le constructeur natif et lue à travers le proxy.
+      try {
+        Object.defineProperty(OWS, "__trameOutlook", { value: true, enumerable: false, configurable: true });
+      } catch {}
+      // Proxy plutôt qu'une fonction : `class X extends WebSocket` garde son prototype (new.target),
+      // et les arguments passent tels quels au constructeur natif.
+      window.WebSocket = new Proxy(OWS, {
+        construct(target, args, newTarget) {
+          try {
+            record(args[0]);
+          } catch {}
+          return Reflect.construct(target, args, newTarget);
+        },
+      });
+    }
+    // Workers : on compte les créations, sans lire l'URL du script ni rien de ce qu'ils appellent.
+    for (const name of ["Worker", "SharedWorker"]) {
+      try {
+        const O = window[name];
+        if (typeof O === "function" && !O.__trameOutlook) {
+          try {
+            Object.defineProperty(O, "__trameOutlook", { value: true, enumerable: false, configurable: true });
+          } catch {}
+          const P = new Proxy(O, {
+            construct(target, args, newTarget) {
+              workers++;
+              return Reflect.construct(target, args, newTarget === P ? target : newTarget);
+            },
+          });
+          window[name] = P;
+        }
+      } catch {}
     }
   } catch {}
 
@@ -199,12 +232,24 @@
       count: rows.length,
       endpoints: rows.slice(0, 150).map(({ last, ...r }) => r),
       sockets: Array.from(sockets.values()),
+      workers,
+      service_worker: (() => {
+        try {
+          return Boolean(navigator.serviceWorker && navigator.serviceWorker.controller);
+        } catch {
+          return false;
+        }
+      })(),
     };
   };
   const push = () => {
     try {
+      if (!OUTLOOK_PAGE.test(location.hostname)) return;
       const inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
-      if (inv) inv("outlook_bridge_reply", { payload: { kind: "capture", at: Date.now(), summary: summary() } });
+      if (!inv) return;
+      const p = inv("outlook_bridge_reply", { payload: { kind: "capture", at: Date.now(), summary: summary() } });
+      // Un refus de la commande ne doit pas devenir un rejet non géré dans la page.
+      if (p && typeof p.catch === "function") p.catch(() => {});
     } catch {}
   };
   window.__trameOutlookSummary = summary;

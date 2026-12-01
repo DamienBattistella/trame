@@ -57,3 +57,21 @@ def test_mcp_asks_the_ui_to_open_then_close_outlook_web_once(make_client):
     assert client.get("/api/outlook-web/wanted").json()["request"] is None
     _tool(client, token, "close_outlook_web")
     assert client.get("/api/outlook-web/wanted").json()["request"] == {"open": False, "visible": False}
+
+
+def test_capture_says_when_calls_may_be_made_outside_the_main_thread():
+    p = payload()
+    p["summary"].update({"workers": 2, "service_worker": True})
+    got = clean_capture(p)
+    assert got["workers"] == 2 and got["service_worker"] is True
+    p["summary"].update({"workers": "beaucoup", "service_worker": "oui"})
+    got = clean_capture(p)
+    assert got["workers"] == 0 and got["service_worker"] is False
+
+
+def test_the_ui_reports_what_it_did_with_an_open_request(make_client):
+    client, _w, _d = make_client()
+    assert client.get("/api/outlook-web/capture").json()["window"] is None
+    assert client.post("/api/outlook-web/applied", json={"open": True, "error": "fenêtre\n refusée " + "x" * 400}).json() == {"ok": True}
+    window = client.get("/api/outlook-web/capture").json()["window"]
+    assert window["open"] is True and window["error"].startswith("fenêtre refusée") and len(window["error"]) <= 200

@@ -1046,9 +1046,10 @@ const mapMail = (m: any): MailMessage => {
   return {
     id: String(m.id || ""), conversationId: String(m.conversation_id || ""), subject: String(m.subject || ""),
     from: mailPerson(m.from), to: (m.to || []).map(mailPerson), cc: (m.cc || []).map(mailPerson),
+    replyTo: (Array.isArray(m.reply_to) ? m.reply_to : []).map(mailPerson),
     received: at && !Number.isNaN(at.getTime()) ? at : null, read: Boolean(m.read), preview: String(m.preview || ""),
     attachments: Boolean(m.attachments), importance: m.importance === "high" || m.importance === "low" ? m.importance : "normal",
-    focused: m.focused !== false, sensitivity: String(m.sensitivity || ""), draft: Boolean(m.draft), body: String(m.body || ""),
+    focused: m.focused !== false, sensitivity: String(m.sensitivity || "unknown"), draft: Boolean(m.draft), body: String(m.body || ""),
   };
 };
 /** La boîte de démo : quelques mails plausibles, Prioritaire et Autres, sur les dernières heures. */
@@ -1070,11 +1071,13 @@ export type MailGesture = {
   replyAll?: boolean;
   read?: boolean;
   subject?: string;
+  /** Envoi : les adresses (en minuscules) que l'utilisateur a confirmées ; la page n'envoie à personne d'autre. */
+  expect?: string[];
 };
 function demoMail(): MailMessage[] {
   const now = Date.now();
   return DEMO_MAIL.map((d, i) => ({
-    id: `demo-mail-${i}`, conversationId: d.conv, subject: d.subject, from: d.from, to: [{ name: "Damien", address: "damien@exemple.fr" }], cc: [],
+    id: `demo-mail-${i}`, conversationId: d.conv, subject: d.subject, from: d.from, to: [{ name: "Damien", address: "damien@exemple.fr" }], cc: [], replyTo: [],
     received: new Date(now - d.hoursAgo * 3600_000), read: d.read, preview: d.body.replace(/\s+/g, " ").slice(0, 160),
     attachments: Boolean(d.attachments), importance: d.importance ?? "normal", focused: d.focused, sensitivity: "normal", draft: false, body: "",
   }));
@@ -2012,7 +2015,10 @@ export function useTrame() {
     const res = await request<{ ready: boolean; can_send: boolean; available: boolean }>("GET", "/api/mail/ready");
     return res.ok ? { ok: true, ready: res.ready === true, canSend: res.can_send === true, available: res.available !== false } : res;
   };
-  /** Une réponse au dernier mail reçu du fil, rédigée par le cerveau : rien n'est écrit dans Outlook. */
+  /**
+   * Une réponse au dernier mail reçu du fil, rédigée par le cerveau : rien n'est écrit dans Outlook.
+   * `messageId` : le mail auquel le moteur a répondu, cible du brouillon ou de l'envoi qui suit.
+   */
   const mailPropose = async (conversationId: string, replyAll: boolean): Promise<Result<{ text: string; messageId: string }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
@@ -2033,19 +2039,23 @@ export function useTrame() {
     const res = await request<{ web_link?: string; to?: any[]; cc?: any[]; sent?: boolean }>("POST", "/api/mail/gesture", {
       action: g.action, message_id: g.messageId, conversation_id: g.conversationId, text: g.text ?? null,
       reply_all: Boolean(g.replyAll), read: g.read ?? true, subject: g.subject ?? null,
+      ...(g.expect ? { expect: g.expect } : {}),
     });
     return res.ok
       ? { ok: true, webLink: res.web_link || undefined, to: (res.to || []).map(mailPerson), cc: (res.cc || []).map(mailPerson), sent: res.sent }
       : res;
   };
-  /** Les mails d'une conversation Outlook, du plus ancien au plus récent, en texte. */
-  const mailThread = async (conversationId: string): Promise<Result<{ messages: MailMessage[] }>> => {
+  /**
+   * Les mails d'une conversation Outlook, du plus ancien au plus récent, en texte. `truncated` :
+   * le fil dépasse ce que la page lit (200 mails), il en manque donc.
+   */
+  const mailThread = async (conversationId: string): Promise<Result<{ messages: MailMessage[]; truncated: boolean }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
-      return demo(200, { messages: demoMailThread(conversationId) });
+      return demo(200, { messages: demoMailThread(conversationId), truncated: false });
     }
-    const res = await request<{ messages: any[] }>("GET", `/api/mail/thread?id=${encodeURIComponent(conversationId)}`);
-    return res.ok ? { ok: true, messages: res.messages.map(mapMail) } : res;
+    const res = await request<{ messages: any[]; truncated?: boolean }>("GET", `/api/mail/thread?id=${encodeURIComponent(conversationId)}`);
+    return res.ok ? { ok: true, messages: res.messages.map(mapMail), truncated: res.truncated === true } : res;
   };
   /** La liste de la dernière lecture, gardée sur le poste (survit aux mises à jour) : Teams n'est pas relu. */
   const knownMeetings = async (): Promise<Result<{ meetings: Meeting[]; directory: string; readAt: Date | null }>> => {

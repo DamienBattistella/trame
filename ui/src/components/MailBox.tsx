@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   AlertTriangle,
   Archive,
@@ -26,8 +26,8 @@ import { InitialsAvatar, Segment } from "@/components/kit";
 import { isDesktop, openExternal, outlookWebClose, outlookWebOpen } from "@/desktop";
 import { cn } from "@/lib/utils";
 import { useMedia } from "@/lib/useMedia";
-import { setMailWatch, unreadFocused } from "@/lib/mailWatch";
-import { announcesAttachment, isSecret, mailHint, outsiders, replyRecipients, replyTarget, samePerson } from "@/lib/mail";
+import { changeMailInbox, mailWatchState, READ_MS, setMailInbox, staleThreads, subscribeMailWatch } from "@/lib/mailWatch";
+import { announcesAttachment, confirmationHolds, expectedAddresses, gestureFailure, gestureTarget, isSecret, mailHint, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
 
 const FOCUS: readonly { value: MailFocus; label: string }[] = [
   { value: "focused", label: "Prioritaire" },
@@ -35,14 +35,41 @@ const FOCUS: readonly { value: MailFocus; label: string }[] = [
   { value: "all", label: "Tous" },
 ];
 
-/** La boîte lue pendant la session, et les fils ouverts : revenir sur Mails ne relit pas Graph. */
-const memory: { inbox: MailMessage[] | null; me: MailPerson | null; canSend: boolean; threads: Map<string, MailMessage[]>; drafts: Map<string, string> } = {
-  inbox: null,
-  me: null,
-  canSend: false,
+/** Un fil lu, rangé avec sa conversation : il ne s'affiche que sous elle. */
+type Thread = { id: string; messages: MailMessage[]; truncated: boolean };
+
+/**
+ * Les fils ouverts et les réponses en cours pendant la session. La boîte elle-même vit dans
+ * lib/mailWatch (une seule, partagée avec la veille et le rail).
+ */
+const memory: {
+  threads: Map<string, Thread>;
+  drafts: Map<string, string>;
+  /** Envoi ou brouillon non prouvé, par conversation : survit au changement de fil ou de section. */
+  unproven: Map<string, "draft" | "send">;
+  owa: boolean;
+} = {
+  unproven: new Map(),
   threads: new Map(),
   drafts: new Map(),
+  owa: false,
 };
+
+/**
+ * La fenêtre Outlook web existe-t-elle ? Lu sur la liste des fenêtres de Tauri (aucune commande
+ * native) ; null quand on ne peut pas le savoir (navigateur, API absente).
+ */
+async function owaWindowOpen(): Promise<boolean | null> {
+  type Win = { label?: string };
+  type Api = { webviewWindow?: { getAllWebviewWindows?: () => Win[] | Promise<Win[]> }; window?: { getAllWindows?: () => Win[] | Promise<Win[]> } };
+  const t = (window as unknown as { __TAURI__?: Api }).__TAURI__;
+  try {
+    const all = t?.webviewWindow?.getAllWebviewWindows ? await t.webviewWindow.getAllWebviewWindows() : t?.window?.getAllWindows ? await t.window.getAllWindows() : null;
+    return Array.isArray(all) ? all.some((w) => w?.label === "outlook-web") : null;
+  } catch {
+    return null;
+  }
+}
 
 type Failure = { message: string; status?: number; code?: string };
 
@@ -64,18 +91,48 @@ const who = (p: MailPerson) => p.name || p.address || "Inconnu";
  * confirmation), jamais seul. Liste à gauche (Prioritaire, Autres, Tous), fil à droite.
  */
 export function MailBox({ trame }: { trame: Trame }) {
-  const [inbox, setInbox] = useState<MailMessage[] | null>(memory.inbox);
-  const [me, setMe] = useState<MailPerson | null>(memory.me);
+  // La boîte, mon adresse et le droit d'envoyer : ceux de la dernière lecture, la mienne ou celle de la veille.
+  const inbox = useSyncExternalStore(subscribeMailWatch, () => mailWatchState().inbox);
+  const me = useSyncExternalStore(subscribeMailWatch, () => mailWatchState().me);
+  const canSend = useSyncExternalStore(subscribeMailWatch, () => mailWatchState().canSend);
+  const readAt = useSyncExternalStore(subscribeMailWatch, () => mailWatchState().readAt);
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
-  const [thread, setThread] = useState<MailMessage[] | null>(null);
+  const [open, setOpenState] = useState<string | null>(null);
+  // Le fil voulu maintenant : une lecture lente qui aboutit après un changement de fil ne s'affiche pas.
+  const wanted = useRef<string | null>(null);
+  const setOpen = (conversationId: string | null) => {
+    wanted.current = conversationId;
+    setOpenState(conversationId);
+  };
+  const [loaded, setLoaded] = useState<Thread | null>(null);
   const [threadState, setThreadState] = useState<"idle" | "loading" | "error">("idle");
   const [threadError, setThreadError] = useState<string | null>(null);
+  // Un seul geste (lu, archive) à la fois : un second clic ne relance pas la boucle.
+  const [acting, setActing] = useState<null | "read" | "archive">(null);
+  const actingRef = useRef(false);
   const wide = useMedia("(min-width: 64rem)");
   const now = new Date();
   const focus = trame.mailFocus;
-  const [owa, setOwa] = useState(false);
+  const thread = threadFor(open, loaded);
+  const [owa, setOwaState] = useState(memory.owa);
+  const setOwa = (next: boolean) => {
+    memory.owa = next;
+    setOwaState(next);
+  };
+  // L'état du bouton suit la fenêtre réelle : relu à l'arrivée dans Mails et quand Trame reprend
+  // la main (fermer Outlook web par sa croix rend le focus à Trame).
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let gone = false;
+    const sync = () => void owaWindowOpen().then((real) => !gone && real !== null && setOwa(real));
+    sync();
+    window.addEventListener("focus", sync);
+    return () => {
+      gone = true;
+      window.removeEventListener("focus", sync);
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // Outlook intégré (voie B) : pour l'instant un relevé, en lecture seule, de ce qu'Outlook web
   // appelle ; il passe par le diagnostic (MCP diagnose_outlook).
   const toggleOwa = async () => {
@@ -95,30 +152,29 @@ export function MailBox({ trame }: { trame: Trame }) {
     });
   };
 
-  const load = async () => {
+  const load = async (again = true): Promise<void> => {
     setLoading(true);
     setFailure(null);
+    const gen = mailWatchState().gen;
     const res = await trame.mailInbox();
+    // Un geste fait pendant la lecture : elle est périmée (elle ferait revenir un mail archivé), on relit une fois.
+    if (res.ok && !setMailInbox(res.messages, res.me, res.canSend, gen) && again) return load(false);
     setLoading(false);
-    if (!res.ok) {
-      setFailure({ message: res.error, status: res.status, code: res.code });
-      return;
-    }
-    memory.inbox = res.messages;
-    setMailWatch({ unread: unreadFocused(res.messages), ready: true, canSend: res.canSend });
-    memory.me = res.me.address || res.me.name ? res.me : memory.me;
-    memory.canSend = res.canSend;
-    memory.threads.clear();
-    setInbox(res.messages);
-    setMe(memory.me);
+    if (!res.ok) setFailure({ message: res.error, status: res.status, code: res.code });
   };
+  // Revenir sur Mails ne relit pas Graph tant que la dernière lecture (la mienne ou celle de la veille) est récente.
   useEffect(() => {
-    if (!memory.inbox) void load();
+    const s = mailWatchState();
+    if (!s.inbox || Date.now() - s.readAt >= READ_MS) void load();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Une boîte vient d'être lue (par la veille aussi) : l'échec affiché n'a plus cours.
+  useEffect(() => {
+    if (readAt) setFailure(null);
+  }, [readAt]);
 
-  // Pas encore de jeton Graph : on demande à la page toutes les 15 s (sans appel à Graph ni
-  // journal), et la boîte est lue dès que Teams en a posé un.
-  const waiting = failure?.code === "no_graph_token" || failure?.code === "expired";
+  // Boîte pas encore lisible (pas de jeton Graph, fenêtre Teams pas prête) : on demande à la page
+  // toutes les 15 s (sans appel à Graph ni journal), et la boîte est lue dès que c'est possible.
+  const waiting = mailWaiting(failure?.code);
   useEffect(() => {
     if (!waiting) return;
     let stopped = false;
@@ -132,29 +188,47 @@ export function MailBox({ trame }: { trame: Trame }) {
     };
   }, [waiting]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const readThread = async (conversationId: string, fresh = false) => {
+  /**
+   * Lit un fil et rend ses mails (null si la lecture a échoué ou si un autre fil a été choisi
+   * entre-temps). Un fil déjà lu s'affiche tout de suite, puis est relu en fond : un mail arrivé
+   * depuis change la cible de la réponse. `fresh` : relire sans vider l'affichage.
+   */
+  const readThread = async (conversationId: string, fresh = false): Promise<MailMessage[] | null> => {
     const known = fresh ? undefined : memory.threads.get(conversationId);
     if (known) {
-      setThread(known);
+      setLoaded(known);
       setThreadState("idle");
-      return;
+    } else {
+      if (!fresh) setLoaded(null);
+      setThreadState("loading");
     }
-    if (!fresh) setThread(null);
-    setThreadState("loading");
     const res = await trame.mailThread(conversationId);
     if (!res.ok) {
+      // Relecture de fond ratée : on garde le fil déjà affiché plutôt qu'une erreur.
+      if (wanted.current !== conversationId || known) return null;
       setThreadState("error");
       setThreadError(res.error);
-      return;
+      return null;
     }
-    memory.threads.set(conversationId, res.messages);
-    setThread(res.messages);
+    const next: Thread = { id: conversationId, messages: res.messages, truncated: res.truncated };
+    memory.threads.set(conversationId, next);
+    if (wanted.current !== conversationId) return null;
+    setLoaded(next);
     setThreadState("idle");
+    return res.messages;
   };
   const openThread = (conversationId: string) => {
     setOpen(conversationId);
     void readThread(conversationId);
   };
+  // La boîte a changé (ma lecture, celle de la veille) : seuls les fils où elle montre un mail
+  // qu'ils n'ont pas sont oubliés ; le fil ouvert est relu sans toucher à la réponse en cours.
+  useEffect(() => {
+    if (!inbox) return;
+    const stale = staleThreads(inbox, memory.threads);
+    for (const conv of stale) memory.threads.delete(conv);
+    if (wanted.current && stale.includes(wanted.current)) void readThread(wanted.current, true);
+  }, [inbox]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Un fil = une conversation : la ligne montre son dernier mail reçu.
   const rows = useMemo(() => {
@@ -176,32 +250,55 @@ export function MailBox({ trame }: { trame: Trame }) {
 
   // Lu / non lu et archive portent sur les mails de la boîte de ce fil (pas sur mes envoyés).
   const inboxOf = (conv: string) => (inbox ?? []).filter((m) => m.conversationId === conv);
+  // Les cibles d'un geste se prennent dans la boîte du moment, pas dans celle du dernier rendu.
+  const liveOf = (conv: string) => (mailWatchState().inbox ?? []).filter((m) => m.conversationId === conv);
+  // Un mail à la fois, chacun vérifié puis prouvé par la page. Ce qui a réussi est reporté dans la
+  // boîte même si un mail suivant échoue : liste, rail et Outlook restent d'accord.
   const setRead = async (conv: string, read: boolean) => {
-    const targets = inboxOf(conv).filter((m) => m.read !== read);
-    for (const m of targets) {
-      const res = await trame.mailGesture({ action: "read", messageId: m.id, conversationId: conv, read, subject: m.subject });
-      if (!res.ok) {
-        toast.error(read ? "Pas marqué comme lu" : "Pas marqué comme non lu", { description: `${res.error} ${mailHint(res)}` });
-        return;
+    if (actingRef.current) return;
+    actingRef.current = true;
+    setActing("read");
+    const done = new Set<string>();
+    try {
+      for (const m of liveOf(conv).filter((m) => m.read !== read)) {
+        const res = await trame.mailGesture({ action: "read", messageId: m.id, conversationId: conv, read, subject: m.subject });
+        if (!res.ok) {
+          toast.error(read ? "Pas marqué comme lu" : "Pas marqué comme non lu", { description: `${res.error} ${mailHint(res)}` });
+          break;
+        }
+        done.add(m.id);
       }
-      m.read = read;
+    } finally {
+      if (done.size) changeMailInbox((list) => list.map((m) => (done.has(m.id) ? { ...m, read } : m)));
+      actingRef.current = false;
+      setActing(null);
     }
-    memory.inbox = inbox ? [...inbox] : inbox;
-    setInbox(memory.inbox);
-    setMailWatch({ unread: unreadFocused(memory.inbox ?? []) });
   };
   const archive = async (conv: string) => {
-    for (const m of inboxOf(conv)) {
-      const res = await trame.mailGesture({ action: "archive", messageId: m.id, conversationId: conv, subject: m.subject });
-      if (!res.ok) {
-        toast.error("Pas archivé", { description: `${res.error} ${mailHint(res)}` });
-        return;
+    if (actingRef.current) return;
+    actingRef.current = true;
+    setActing("archive");
+    const done = new Set<string>();
+    let failed = false;
+    try {
+      for (const m of liveOf(conv)) {
+        const res = await trame.mailGesture({ action: "archive", messageId: m.id, conversationId: conv, subject: m.subject });
+        if (!res.ok) {
+          const already = done.size ? ` ${done.size} mail${done.size > 1 ? "s" : ""} du fil ${done.size > 1 ? "sont" : "est"} déjà archivé${done.size > 1 ? "s" : ""}.` : "";
+          toast.error("Pas archivé", { description: `${res.error} ${mailHint(res)}${already}` });
+          failed = true;
+          break;
+        }
+        done.add(m.id);
       }
+    } finally {
+      // Seuls les mails vraiment déplacés quittent la liste : celui qui a échoué reste, à réessayer.
+      if (done.size) changeMailInbox((list) => list.filter((m) => !done.has(m.id)));
+      actingRef.current = false;
+      setActing(null);
     }
-    memory.inbox = (inbox ?? []).filter((m) => m.conversationId !== conv);
-    setInbox(memory.inbox);
-    setMailWatch({ unread: unreadFocused(memory.inbox) });
-    setOpen(null);
+    if (failed) return;
+    if (wanted.current === conv) setOpen(null);
     toast.success("Archivé dans Outlook");
   };
 
@@ -225,7 +322,7 @@ export function MailBox({ trame }: { trame: Trame }) {
             <ExternalLink className="size-4" /> {owa ? "Fermer Outlook web" : "Outlook web"}
           </Button>
         )}
-        <Button variant="ghost" size="sm" className={isDesktop() ? "" : "ml-auto"} onClick={() => void load()} disabled={loading} aria-label="Relire la boîte de réception">
+        <Button variant="ghost" size="sm" className={isDesktop() ? "" : "ml-auto"} onClick={() => void load()} disabled={loading || acting !== null} aria-label="Relire la boîte de réception">
           {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
           Relire
         </Button>
@@ -239,7 +336,7 @@ export function MailBox({ trame }: { trame: Trame }) {
             <span className="text-muted-foreground">{mailHint(failure)}</span>
             {waiting && (
               <span className="flex items-center gap-2 text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" aria-hidden /> Trame relira la boîte dès que Teams aura posé un jeton Graph.
+                <Loader2 className="size-3.5 animate-spin" aria-hidden /> {waitingLine(failure.code)}
               </span>
             )}
           </div>
@@ -314,16 +411,16 @@ export function MailBox({ trame }: { trame: Trame }) {
                   {inboxOf(open).length > 0 && (
                     <span className="ml-auto flex gap-1">
                       {unreadOf(open) ? (
-                        <Button variant="ghost" size="sm" onClick={() => void setRead(open, true)}>
-                          <MailCheck className="size-4" /> Marquer comme lu
+                        <Button variant="ghost" size="sm" disabled={acting !== null} onClick={() => void setRead(open, true)}>
+                          {acting === "read" ? <Loader2 className="size-4 animate-spin" /> : <MailCheck className="size-4" />} Marquer comme lu
                         </Button>
                       ) : (
-                        <Button variant="ghost" size="sm" onClick={() => void setRead(open, false)}>
-                          <MailOpen className="size-4" /> Marquer comme non lu
+                        <Button variant="ghost" size="sm" disabled={acting !== null} onClick={() => void setRead(open, false)}>
+                          {acting === "read" ? <Loader2 className="size-4 animate-spin" /> : <MailOpen className="size-4" />} Marquer comme non lu
                         </Button>
                       )}
-                      <Button variant="ghost" size="sm" onClick={() => void archive(open)}>
-                        <Archive className="size-4" /> Archiver
+                      <Button variant="ghost" size="sm" disabled={acting !== null} onClick={() => void archive(open)}>
+                        {acting === "archive" ? <Loader2 className="size-4 animate-spin" /> : <Archive className="size-4" />} Archiver
                       </Button>
                     </span>
                   )}
@@ -338,8 +435,16 @@ export function MailBox({ trame }: { trame: Trame }) {
                     {threadError}
                   </p>
                 )}
-                {thread && thread.length > 0 && <h2 className="text-lg font-semibold">{thread[thread.length - 1].subject || "(sans objet)"}</h2>}
-                {thread?.map((m) => (
+                {thread && thread.messages.length > 0 && (
+                  <h2 className="text-lg font-semibold">{thread.messages[thread.messages.length - 1].subject || "(sans objet)"}</h2>
+                )}
+                {thread?.truncated && (
+                  <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <AlertTriangle className="size-3.5 shrink-0" aria-hidden /> Fil très long : Trame n'en montre que les {thread.messages.length} premiers mails. Le reste
+                    est dans Outlook.
+                  </p>
+                )}
+                {thread?.messages.map((m) => (
                   <article key={m.id} className={cn("flex flex-col gap-3 rounded-xl border bg-card p-4", samePerson(m.from, me) && "border-primary/30")}>
                     <header className="flex gap-3">
                       <InitialsAvatar name={who(m.from)} className="size-9 shrink-0" />
@@ -367,9 +472,11 @@ export function MailBox({ trame }: { trame: Trame }) {
                     key={open}
                     trame={trame}
                     conversationId={open}
-                    thread={thread}
+                    thread={thread.messages}
+                    truncated={thread.truncated}
                     me={me}
-                    canSend={memory.canSend}
+                    canSend={canSend}
+                    onReread={() => readThread(open, true)}
                     onSent={() => {
                       memory.drafts.delete(open);
                       void readThread(open, true);
@@ -393,52 +500,105 @@ function Composer({
   trame,
   conversationId,
   thread,
+  truncated,
   me,
   canSend,
+  onReread,
   onSent,
 }: {
   trame: Trame;
   conversationId: string;
   thread: MailMessage[];
+  /** Le fil dépasse ce que Trame lit : pas de proposition sur un fil incomplet. */
+  truncated: boolean;
   me: MailPerson | null;
   canSend: boolean;
+  /** Relit le fil sans toucher à la réponse en cours ; rend ses mails, null si la lecture a échoué. */
+  onReread: () => Promise<MailMessage[] | null>;
   onSent: () => void;
 }) {
   const [text, setTextState] = useState(() => memory.drafts.get(conversationId) ?? "");
   const [all, setAll] = useState(false);
-  const [busy, setBusy] = useState<"idle" | "propose" | "draft" | "send">("idle");
-  const [confirm, setConfirm] = useState(false);
-  const target = replyTarget(thread, me);
+  const [busy, setBusy] = useState<"idle" | "propose" | "draft" | "send" | "reread">("idle");
+  // Ce que la fenêtre d'envoi montre est figé à son ouverture : le mail visé et ses destinataires.
+  const [confirm, setConfirm] = useState<null | { targetId: string; expect: string[]; recipients: MailPerson[]; outside: MailPerson[] }>(null);
+  // Le mail auquel le moteur a répondu en proposant : le brouillon ou l'envoi doit viser le même.
+  const [proposedId, setProposedId] = useState<string | null>(null);
+  // Un envoi ou un brouillon que rien n'a prouvé : il est peut-être parti, on ne le rejoue pas à l'aveugle.
+  const [unproven, setUnprovenState] = useState<null | "draft" | "send">(() => memory.unproven.get(conversationId) ?? null);
+  const setUnproven = (v: null | "draft" | "send") => {
+    setUnprovenState(v);
+    if (v) memory.unproven.set(conversationId, v);
+    else memory.unproven.delete(conversationId);
+  };
+  const target = gestureTarget(thread, me, proposedId);
   const setText = (t: string) => {
     setTextState(t);
     memory.drafts.set(conversationId, t);
+    if (!t.trim()) setProposedId(null);
   };
   if (!target) return null;
   const blocked = thread.some(isSecret);
   const recipients = replyRecipients(target, all, me);
+  const expect = expectedAddresses(recipients);
   const outside = outsiders(recipients, me);
   const several = target.to.length + target.cc.length > 1;
+  // Envoi non prouvé : ni envoi ni brouillon tant que le fil n'a pas été relu, le texte reste.
+  const disarmed = unproven === "send";
 
   const propose = async () => {
     setBusy("propose");
     const res = await trame.mailPropose(conversationId, all);
-    setBusy("idle");
     if (!res.ok) {
+      setBusy("idle");
       toast.error("Pas de proposition", { description: res.error });
       return;
     }
+    if (res.messageId && res.messageId !== target.id) {
+      // Le fil a bougé depuis sa lecture : on le relit pour que la cible et les destinataires
+      // soient ceux du mail auquel le moteur a répondu.
+      const fresh = await onReread();
+      if (!fresh?.some((m) => m.id === res.messageId && !m.draft)) {
+        setBusy("idle");
+        toast.error("Pas de proposition", { description: "Le fil a changé pendant la rédaction et Trame n'a pas pu le relire. Relis la boîte, puis redemande." });
+        return;
+      }
+      toast.info("Le fil a reçu un nouveau mail", { description: "La réponse proposée répond au dernier mail : vérifie les destinataires." });
+    }
+    setBusy("idle");
     setText(res.text);
+    setProposedId(res.messageId || null);
+  };
+  const reread = async () => {
+    setBusy("reread");
+    const fresh = await onReread();
+    setBusy("idle");
+    if (fresh) setUnproven(null);
+    else toast.error("Fil non relu", { description: "Réessaie dans un instant, ou vérifie dans Outlook." });
   };
   const gesture = async (action: "draft" | "send") => {
-    setBusy(action);
-    const res = await trame.mailGesture({ action, messageId: target.id, conversationId, text, replyAll: all, subject: target.subject });
-    setBusy("idle");
-    setConfirm(false);
-    if (!res.ok) {
-      const title = res.code === "uncertain" ? (action === "send" ? "Envoi non confirmé" : "Brouillon non confirmé") : action === "send" ? "Pas envoyé" : "Brouillon non déposé";
-      toast.error(title, { description: `${res.error}${res.code && res.code !== "uncertain" ? ` ${mailHint(res)}` : ""}`, duration: 12000 });
+    if (action === "send" && !(confirm && confirmationHolds(confirm, target.id, expect))) {
+      setConfirm(null);
+      toast.error("Pas envoyé", { description: "Le fil a changé pendant la confirmation : vérifie les destinataires, puis confirme à nouveau." });
       return;
     }
+    setBusy(action);
+    const res = await trame.mailGesture({
+      action, messageId: target.id, conversationId, text, replyAll: all, subject: target.subject,
+      ...(action === "send" ? { expect } : {}),
+    });
+    setBusy("idle");
+    setConfirm(null);
+    if (!res.ok) {
+      const f = gestureFailure(action, res);
+      toast.error(f.title, { description: f.description, duration: 12000 });
+      if (f.disarm) setUnproven(action);
+      // Le fil relu montre ce qui existe vraiment : le mail parti, ou le brouillon resté dans Outlook.
+      void onReread();
+      return;
+    }
+    setUnproven(null);
+    setProposedId(null);
     if (action === "draft") {
       const link = res.webLink;
       toast.success("Brouillon déposé dans Outlook", {
@@ -446,7 +606,9 @@ function Composer({
         action: link ? { label: "Ouvrir", onClick: () => void openExternal(link) } : undefined,
       });
     } else {
-      toast.success("Réponse envoyée", { description: recipients.map(who).join(", ") });
+      // Les destinataires prouvés par Outlook, pas ceux que l'interface avait calculés.
+      const real = [...(res.to ?? []), ...(res.cc ?? [])];
+      toast.success("Réponse envoyée", { description: (real.length ? real : recipients).map(who).join(", ") });
     }
     setText("");
     onSent();
@@ -455,13 +617,13 @@ function Composer({
   return (
     <div className="flex flex-col gap-3 rounded-xl border bg-card p-4">
       <div className="flex flex-wrap items-center gap-3 text-sm">
-        <span className="font-medium">Répondre à {who(target.from)}</span>
+        <span className="font-medium">Répondre à {who(recipients[0] ?? target.from)}</span>
         {several && (
           <label className="flex items-center gap-2 text-muted-foreground">
             <Switch checked={all} onCheckedChange={setAll} aria-label="Répondre à tous" /> Répondre à tous
           </label>
         )}
-        <Button variant="outline" size="sm" className="ml-auto" disabled={blocked || busy !== "idle"} onClick={() => void propose()}>
+        <Button variant="outline" size="sm" className="ml-auto" disabled={blocked || truncated || busy !== "idle"} onClick={() => void propose()}>
           {busy === "propose" ? <Loader2 className="size-4 animate-spin" /> : <PenLine className="size-4" />}
           Proposer une réponse
         </Button>
@@ -470,6 +632,9 @@ function Composer({
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
           <Lock className="size-3.5" aria-hidden /> Mail confidentiel ou privé : rien n'est envoyé au cerveau. Tu peux écrire toi-même.
         </p>
+      )}
+      {truncated && !blocked && (
+        <p className="text-xs text-muted-foreground">Fil trop long pour être lu en entier : pas de proposition sur un fil incomplet. Tu peux écrire toi-même.</p>
       )}
       <Textarea
         value={text}
@@ -481,26 +646,43 @@ function Composer({
       />
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-muted-foreground">À : {recipients.map(who).join(", ")}</span>
-        <Button size="sm" className="ml-auto" disabled={!text.trim() || busy !== "idle"} onClick={() => void gesture("draft")}>
+        <Button size="sm" className="ml-auto" disabled={!text.trim() || busy !== "idle" || disarmed} onClick={() => void gesture("draft")}>
           {busy === "draft" ? <Loader2 className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
           Déposer dans Brouillons
         </Button>
         <Button
           size="sm"
           variant="outline"
-          disabled={!canSend || !text.trim() || busy !== "idle"}
-          onClick={() => setConfirm(true)}
+          disabled={!canSend || !text.trim() || busy !== "idle" || disarmed || expect.length === 0}
+          onClick={() => setConfirm({ targetId: target.id, expect, recipients, outside })}
           title={canSend ? undefined : "Le jeton de Teams n'a pas le droit d'envoyer un mail : dépose un brouillon et envoie-le depuis Outlook."}
         >
           <Send className="size-4" /> Envoyer…
         </Button>
       </div>
+      {unproven === "send" && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs">
+          <AlertTriangle className="size-3.5 shrink-0 text-destructive" aria-hidden />
+          <span className="min-w-0 flex-1">
+            Envoi non confirmé : la réponse est peut-être partie. Vérifie Éléments envoyés dans Outlook avant de renvoyer ; ton texte est gardé.
+          </span>
+          <Button size="sm" variant="outline" disabled={busy !== "idle"} onClick={() => void reread()}>
+            {busy === "reread" ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
+            J'ai vérifié, relire le fil
+          </Button>
+        </div>
+      )}
+      {unproven === "draft" && (
+        <p role="alert" className="text-xs text-muted-foreground">
+          Brouillon non confirmé : il existe peut-être déjà dans Outlook, vérifie avant d'en déposer un autre.
+        </p>
+      )}
       {!canSend && (
         <p className="text-xs text-muted-foreground">
           Envoi depuis Trame indisponible : le jeton de Teams ne porte pas le droit d'envoyer (Mail.Send). Dépose un brouillon, puis envoie-le depuis Outlook.
         </p>
       )}
-      <Dialog open={confirm} onOpenChange={(o) => busy === "idle" && setConfirm(o)}>
+      <Dialog open={confirm !== null} onOpenChange={(o) => busy === "idle" && !o && setConfirm(null)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Envoyer cette réponse ?</DialogTitle>
@@ -509,12 +691,12 @@ function Composer({
           <div className="flex flex-col gap-2 text-sm">
             <span>
               <span className="text-muted-foreground">À : </span>
-              {recipients.map((p) => `${who(p)}${p.address ? ` <${p.address}>` : ""}`).join(", ")}
+              {(confirm?.recipients ?? []).map((p) => `${who(p)}${p.address ? ` <${p.address}>` : ""}`).join(", ")}
             </span>
-            {outside.length > 0 && (
+            {(confirm?.outside.length ?? 0) > 0 && (
               <span className="flex items-start gap-2 text-destructive">
                 <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
-                Hors de ton domaine : {outside.map(who).join(", ")}
+                Hors de ton domaine : {(confirm?.outside ?? []).map(who).join(", ")}
               </span>
             )}
             {announcesAttachment(text) && (
@@ -526,7 +708,7 @@ function Composer({
             <p className="line-clamp-6 whitespace-pre-wrap rounded-lg bg-muted p-3">{text}</p>
           </div>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setConfirm(false)} disabled={busy !== "idle"}>
+            <Button variant="ghost" onClick={() => setConfirm(null)} disabled={busy !== "idle"}>
               Annuler
             </Button>
             <Button onClick={() => void gesture("send")} disabled={busy !== "idle"}>
