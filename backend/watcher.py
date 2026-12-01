@@ -1647,9 +1647,9 @@ class Watcher:
                 self._touch(thread_id)
             if focus.ok and send and react:
                 try:
-                    self.driver.react_to_last(thread_id)
+                    self.driver.react_to_last(thread_id, text)
                 except Exception as e:
-                    self.log("debug", f"Réaction non ajoutée : {e}")
+                    self.log("warn", f"Réaction 🤖 non ajoutée au message envoyé : {e}")
         self._warn_if_not_restored(focus)
         return focus.ok
 

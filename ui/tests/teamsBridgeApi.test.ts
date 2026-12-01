@@ -3373,3 +3373,42 @@ test("saisie dans Teams : à position égale, le nom le plus long est la mention
     { text: " ?" },
   ]);
 });
+test("chatgesture reactmine : le 🤖 va sur MON message qui vient de partir, jamais sur un autre", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const now = Date.now();
+  const mineId = String(now - 2000);
+  const theirsId = String(now - 1000);
+  const messages: any = {
+    [mineId]: msgRaw(mineId, { from: MY_MRI, imdisplayname: "Damien B", content: "<p>Au moins lui, il répond vite :D</p>", originalarrivaltime: new Date(now - 2000).toISOString() }),
+    [theirsId]: msgRaw(theirsId, { content: "<p>Il me taunt en plus</p>", originalarrivaltime: new Date(now - 1000).toISOString() }),
+  };
+  const writes = chatServer(p, messages);
+  const r = (await p.run("chatgesture", { kind: "reactmine", thread: GROUP_ID, text: "Au moins lui, il répond vite :D", reaction: "smilerobot" })).result;
+  assert.equal(r.ok, true);
+  assert.equal(r.id, mineId);
+  assert.equal(writes.length, 1);
+  assert.ok(writes[0].url.endsWith(`/messages/${mineId}/properties?name=emotions`));
+  assert.equal(writes[0].body.emotions.key, "smilerobot");
+  // Déjà posée : rien n'est réécrit.
+  const again = (await p.run("chatgesture", { kind: "reactmine", thread: GROUP_ID, text: "Au moins lui, il répond vite :D", reaction: "smilerobot" })).result;
+  assert.equal(again.already, true);
+  assert.equal(writes.length, 1);
+});
+
+test("chatgesture reactmine : mon dernier message n'est pas celui envoyé, ou trop ancien → rien n'est posé", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const now = Date.now();
+  const otherId = String(now - 1000);
+  const oldId = "1795777000001";
+  const messages: any = {
+    [oldId]: msgRaw(oldId, { from: MY_MRI, content: "<p>Vieux message</p>" }),
+    [otherId]: msgRaw(otherId, { from: MY_MRI, content: "<p>Autre chose</p>", originalarrivaltime: new Date(now - 1000).toISOString() }),
+  };
+  const writes = chatServer(p, messages);
+  const r = (await p.run("chatgesture", { kind: "reactmine", thread: GROUP_ID, text: "Vieux message", reaction: "smilerobot" })).result;
+  assert.equal(r.ok, false);
+  assert.equal(r.attempted, false);
+  assert.equal(writes.length, 0);
+});

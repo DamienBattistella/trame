@@ -223,3 +223,30 @@ def test_hide_in_teams_goes_to_the_chat_service_and_reports_failures():
     refused = WebApiDriver(FakePage({"ok": False, "attempted": True, "error": "masquage refusé (HTTP 403)"}))
     with pytest.raises(RuntimeError, match="403"):
         refused.hide_chat(TID, True)
+
+
+# --- Le 🤖 d'un envoi automatique ---------------------------------------------------------
+
+class RobotPage(FakePage):
+    def react_to_last(self, thread_id, text=""):
+        self.page.append(("reactlast", thread_id, text))
+
+
+def test_auto_send_robot_goes_through_the_chat_service_on_the_sent_message():
+    page = RobotPage({"ok": True, "id": "1795777000009"})
+    WebApiDriver(page).react_to_last(TID, "Au moins lui, il répond vite :D")
+    assert page.calls == [("reactmine", TID, {"text": "Au moins lui, il répond vite :D", "reaction": "smilerobot"})]
+    assert page.page == []
+
+
+def test_auto_send_robot_falls_back_to_the_page_only_when_nothing_was_tried():
+    page = RobotPage({"ok": False, "attempted": False, "error": "message envoyé introuvable sur le service de chat"})
+    WebApiDriver(page).react_to_last(TID, "Merci !")
+    assert page.page == [("reactlast", TID, "Merci !")]
+
+
+def test_auto_send_robot_uncertain_is_never_retried_on_the_page():
+    page = RobotPage({"ok": False, "attempted": True, "uncertain": True, "error": "réaction non confirmée"})
+    with pytest.raises(ReactUncertain):
+        WebApiDriver(page).react_to_last(TID, "Merci !")
+    assert page.page == []

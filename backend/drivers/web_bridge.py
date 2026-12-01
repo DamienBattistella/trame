@@ -1076,10 +1076,15 @@ class WebBridgeDriver(TeamsDriver):
     def _ref(target: MessageRef) -> dict:
         return {"id": target.id or "", "sender": target.sender, "text": target.text}
 
-    def react_to_last(self, thread_id: str) -> None:
+    def react_to_last(self, thread_id: str, text: str = "") -> None:
+        # Repli par la page (le service de chat n'a rien tenté) : le sélecteur d'emoji de Teams,
+        # où la page ne clique qu'un bouton nommé « robot ».
         with self.focused(thread_id, restore=True) as focus:
-            if focus.ok:
-                self._rpc("reactlast", name=self._name(thread_id), timeout=10)
+            if not focus.ok:
+                raise BridgeUnavailable(focus.reason or "conversation non confirmée dans Teams")
+            res = self._rpc("reactlast", name=self._name(thread_id), timeout=10)
+        if not (res and res.get("ok")):
+            raise BridgeUnavailable(f"Teams intégré : {(res or {}).get('error') or 'réaction 🤖 refusée'}")
 
     def _type_into_active(self, thread_id: str, text: str, send: bool) -> bool:
         return self._type(thread_id, text, send)
