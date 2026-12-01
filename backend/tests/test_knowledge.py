@@ -56,6 +56,7 @@ def _fresh_caches(monkeypatch):
     monkeypatch.setattr(kn, "_catalog_cache", {})
     monkeypatch.setattr(kn, "_tree_cache", {})
     monkeypatch.setattr(kn, "_file_cache", {})
+    monkeypatch.setattr(kn, "_date_cache", {})
 
 
 def brain(plan: dict, files=None, prompts=None):
@@ -326,3 +327,25 @@ def test_gather_finds_code_by_path_and_its_imports_when_code_search_is_empty(mon
     # Un fichier lu pour suivre ses imports n'est pas relu ensuite.
     reads = [c for c in stub.calls if c[0] == "api" and "/contents/" in c[1]]
     assert len(reads) == len({c[1] for c in reads})
+
+
+def test_excerpts_are_dated_and_the_newest_wins(monkeypatch):
+    class Dated(RepoGh):
+        def __call__(self, args, timeout=20):
+            if args[0] == "api" and "/commits?path=" in args[1]:
+                self.calls.append(list(args))
+                return json.dumps([{"commit": {"committer": {"date": "2026-12-01T10:59:35Z"}}}])
+            return super().__call__(args, timeout)
+    stub = Dated(tree={"acme/serveur": ["docs/guides/reset.fr.md"]},
+                 files={"docs/guides/reset.fr.md": DOC})
+    monkeypatch.setattr(gh, "_gh", stub)
+    answers = iter(['{"repos": ["acme/serveur"], "queries": ["reset"]}', '{"files": [1]}'])
+    out = kn.gather(lambda p, t: next(answers), "comment réinitialiser ?", "", [], True)
+    assert out.split("\n")[0] == "=== acme/serveur — docs/guides/reset.fr.md (modifié le 2026-12-01) ==="
+    assert kn.sources_of(out) == [{"repo": "acme/serveur", "path": "docs/guides/reset.fr.md"}]
+    assert "le plus récent fait foi" in kn.with_knowledge("", out)
+
+
+def test_select_prompt_keeps_recent_reports_for_rules_in_force():
+    prompt = kn.build_select_prompt("quelles sont les consignes ?", [kn.Source("acme/a", "docs/reports/2026-11-30/notes.md")])
+    assert "règle, une consigne ou une décision en vigueur" in prompt
