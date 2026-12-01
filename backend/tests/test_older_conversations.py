@@ -212,3 +212,46 @@ def test_the_rest_of_the_list_is_read_in_the_background():
     d._more_loader.join(5)
     assert len(d._chat.rows) == len(_rows()) and d._chat.back is None
     assert asked[1:] == [{"startTime": "1", "pageSize": "100"}, {"startTime": "2", "pageSize": "100"}]
+
+
+# --- Conversation d'une réunion, ouverte depuis le calendrier ---------------------------------
+
+class CalendarPage(FakePage):
+    def calendar_api(self, start, end):
+        return [{"id": "E1", "subject": "Tests H9 - H10", "thread": "19:meeting_future@thread.v2"},
+                {"id": "E2", "subject": "Canal", "thread": "19:chan@thread.tacv2", "root": "17"}]
+
+
+def test_a_meeting_chat_opens_from_the_service_or_the_agenda_only():
+    d = WebApiDriver(CalendarPage([SHOWN], _rows()))
+    d.list_conversations()
+    # Connue du service : sous son sujet, même hors de la liste.
+    e = d.open_meeting_chat("19:meeting_abc@thread.v2")
+    assert (e.thread_id, e.display_name, e.surface) == ("title-19:meeting_abc@thread.v2", "Revue de sprint", Surface.group)
+    assert d._chat.mapped[e.thread_id] == "19:meeting_abc@thread.v2" and e.thread_id in d._chat.strong
+    # Réunion à venir, personne n'y a écrit : inconnue du service tant que l'agenda n'est pas lu.
+    assert d.open_meeting_chat("19:meeting_future@thread.v2") is None
+    d.calendar_events("2026-12-01", "2026-12-07")
+    f = d.open_meeting_chat("19:meeting_future@thread.v2")
+    assert (f.thread_id, f.display_name) == ("title-19:meeting_future@thread.v2", "Tests H9 - H10")
+    # Gardée à la relecture suivante de la liste.
+    d._map([SHOWN])
+    assert d._chat.mapped[f.thread_id] == "19:meeting_future@thread.v2"
+    # Jamais un id inventé, ni autre chose qu'une conversation de réunion.
+    assert d.open_meeting_chat("19:meeting_invented@thread.v2") is None
+    assert d.open_meeting_chat("19:recent@thread.v2") is None
+    assert d.open_meeting_chat("19:chan@thread.tacv2") is None
+
+
+def test_watcher_opens_a_meeting_chat_once(make_client):
+    client, watcher, _driver_ = make_client()
+    d = WebApiDriver(CalendarPage([SHOWN], _rows()))
+    d.list_conversations()
+    d.calendar_events("2026-12-01", "2026-12-07")
+    watcher.driver = d
+    r = client.post("/api/conversations/meeting/open", json={"chat_id": "19:meeting_future@thread.v2"}).json()
+    assert r["ok"] and r["conversation"]["thread_id"] == "title-19:meeting_future@thread.v2"
+    assert r["conversation"]["display_name"] == "Tests H9 - H10"
+    again = client.post("/api/conversations/meeting/open", json={"chat_id": "19:meeting_future@thread.v2"}).json()
+    assert again["ok"] and sum(w.thread_id == "title-19:meeting_future@thread.v2" for w in watcher.state.watchlist) == 1
+    assert client.post("/api/conversations/meeting/open", json={"chat_id": "19:meeting_nope@thread.v2"}).status_code == 404

@@ -16,6 +16,7 @@ import {
   dedupeMeetings,
   joinCalendar,
   isPersonal,
+  meetingChatId,
 } from "../src/lib/calendar.ts";
 
 const m = (title: string, date: string | null, start: string | null = null, end: string | null = null, when = "") =>
@@ -161,4 +162,13 @@ test("absences, événements privés et sans réunion Teams : masqués sauf dema
 test("un événement sur la journée reste sans horaire (bandeau en tête du jour)", () => {
   const items = joinCalendar([event({ id: "ad", allDay: true, start: null, end: null, private: true, online: false, threadId: "" })], [], true);
   assert.equal(untimed(items).length, 1);
+});
+
+test("la conversation d'une réunion : celle de l'agenda, sinon celle de la réunion lue, jamais un canal", () => {
+  const chat = "19:meeting_abc@thread.v2";
+  assert.equal(meetingChatId({ event: { chatId: chat }, meeting: null }), chat);
+  assert.equal(meetingChatId({ event: null, meeting: { threadId: `title-${chat}` } }), chat);
+  assert.equal(meetingChatId({ event: null, meeting: { threadId: chat } }), chat);
+  assert.equal(meetingChatId({ event: { chatId: "" }, meeting: null }), "");
+  assert.equal(meetingChatId({ event: { chatId: "19:c@thread.tacv2;messageid=17" }, meeting: { threadId: "chan:19:c@thread.tacv2;messageid=17" } }), "");
 });

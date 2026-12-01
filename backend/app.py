@@ -289,6 +289,10 @@ class OpenOlderBody(BaseModel):
     thread_id: str = Field(min_length=1, max_length=300)
 
 
+class OpenMeetingChatBody(BaseModel):
+    chat_id: str = Field(min_length=1, max_length=300)
+
+
 class SearchBody(BaseModel):
     q: str = Field(max_length=200)
     limit: int = Field(default=25, ge=1, le=50)
@@ -535,6 +539,12 @@ def create_app(
     def open_older_conversation(body: OpenOlderBody):
         """Ajoute à la liste, non suivie, une conversation trouvée dans les anciennes."""
         entity = watcher.open_older(body.thread_id)
+        return {"ok": True, "conversation": json.loads(entity.model_dump_json())}
+
+    @app.post("/api/conversations/meeting/open")
+    def open_meeting_conversation(body: OpenMeetingChatBody):
+        """Ajoute à la liste, non suivie, la conversation d'une réunion du calendrier."""
+        entity = watcher.open_meeting_chat(body.chat_id)
         return {"ok": True, "conversation": json.loads(entity.model_dump_json())}
 
     @app.post("/api/conversations/start")

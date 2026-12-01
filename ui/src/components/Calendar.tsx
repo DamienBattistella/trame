@@ -43,6 +43,7 @@ import {
   isoDay,
   isoWeek,
   joinCalendar,
+  meetingChatId,
   layoutDay,
   monthGrid,
   monthLabel,
@@ -122,7 +123,9 @@ const hhmm = (minutes: number) => `${pad(Math.floor(minutes / 60))}:${pad(minute
  * lien pour rejoindre). L'agenda est lu sur Graph dans la page Teams de Trame, sans rien y ouvrir ;
  * sans agenda (pilote sans Graph), restent les réunions lues, comme avant.
  */
-export function Calendar({ trame }: { trame: Trame }) {
+export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenConversation: (threadId: string) => void }) {
+  // Conversation de réunion en cours d'ouverture (id Teams), pour le bouton de sa fiche.
+  const [openingChat, setOpeningChat] = useState<string | null>(null);
   const [meetings, setMeetings] = useState<Meeting[] | null>(memory.meetings);
   const [fetches, setFetches] = useState<Record<string, Fetch>>(memory.fetches);
   const [loading, setLoading] = useState(false);
@@ -272,10 +275,33 @@ export function Calendar({ trame }: { trame: Trame }) {
     } else toast.error("Compte-rendu impossible", { description: res.error });
   };
 
+  const openChat = async (chatId: string, title: string) => {
+    if (openingChat) return;
+    setOpeningChat(chatId);
+    const res = await trame.openMeetingChat(chatId, title);
+    setOpeningChat(null);
+    if (!res.ok) {
+      toast.error("Conversation non ouverte", { description: res.error });
+      return;
+    }
+    setSelectedId(null);
+    onOpenConversation(res.conversation.threadId);
+  };
+
   const detail = (it: Item) => {
     const e = it.event;
+    const chatId = meetingChatId(it);
+    const chat = chatId ? (
+      <Chip
+        onClick={() => void openChat(chatId, it.title)}
+        disabled={openingChat !== null}
+        icon={openingChat === chatId ? <Loader2 className="size-3.5 animate-spin" /> : <MessagesSquare className="size-3.5" />}
+      >
+        Ouvrir la conversation
+      </Chip>
+    ) : null;
     const join = e?.online && e.joinUrl && !e.ended ? <JoinMeeting meeting={{ url: e.joinUrl, live: e.started }} /> : null;
-    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} onClose={() => setSelectedId(null)} />;
+    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} onClose={() => setSelectedId(null)} />;
     const raw = it.meeting;
     // Le titre et le créneau de l'agenda quand il y en a un ; l'organisateur de l'agenda à défaut.
     const m: Meeting = { ...raw, title: it.title, date: it.date, start: it.start ?? raw.start, end: it.end ?? raw.end, organizer: raw.organizer || e?.organizer || "" };
@@ -289,6 +315,7 @@ export function Calendar({ trame }: { trame: Trame }) {
         repeats={counts.get(fold(raw.title)) ?? 1}
         recurring={Boolean(e?.recurring)}
         join={join}
+        chat={chat}
         reporting={starting === raw.meetingId}
         onClose={() => setSelectedId(null)}
         onFetch={() => void fetchOne(raw)}
@@ -638,6 +665,7 @@ function MeetingCard({
   repeats,
   recurring,
   join,
+  chat,
   reporting,
   onClose,
   onFetch,
@@ -654,6 +682,7 @@ function MeetingCard({
   repeats: number;
   recurring: boolean;
   join: React.ReactNode;
+  chat: React.ReactNode;
   reporting: boolean;
   onClose: () => void;
   onFetch: () => void;
@@ -781,6 +810,7 @@ function MeetingCard({
                 </Chip>
               )
             )}
+            {chat}
           </div>
         </TabsContent>
 
@@ -798,7 +828,7 @@ function MeetingCard({
 }
 
 /** Le volet d'un événement de l'agenda sans réunion lue : à venir, jamais lancé, ou perso. */
-function EventCard({ item, event: e, now, tone, join, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; onClose: () => void }) {
+function EventCard({ item, event: e, now, tone, join, chat, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; onClose: () => void }) {
   const day = parseDay(item.date);
   const duration = e.allDay ? "" : durationLabel(durationMinutes(e.start, e.end));
   const relative = e.allDay ? null : relativeLabel(item, now);
@@ -855,6 +885,7 @@ function EventCard({ item, event: e, now, tone, join, onClose }: { item: Item; e
         {status}
         {e.recurring && " Réunion récurrente."}
       </p>
+      {chat && <div className="flex flex-wrap items-center gap-2">{chat}</div>}
     </div>
   );
 }

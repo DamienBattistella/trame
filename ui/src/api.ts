@@ -1765,6 +1765,25 @@ export function useTrame() {
     setState((s) => (s.watchlist.some((w) => w.threadId === conversation.threadId) ? s : { ...s, watchlist: [conversation, ...s.watchlist] }));
     return { ok: true, conversation };
   };
+  /** Ajoute à la liste, non suivie, la conversation d'une réunion du calendrier (« 19:meeting_… »). */
+  const openMeetingChat = async (chatId: string, title: string): Promise<Result<{ conversation: WatchEntity }>> => {
+    const threadId = `title-${chatId}`;
+    const known = stateRef.current.watchlist.find((w) => w.threadId === threadId);
+    if (known) return { ok: true, conversation: known };
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(400);
+      const conversation: WatchEntity = { threadId, displayName: title, surface: "group", watch: false, mode: "draft", namedPeople: [], rank: 0 };
+      demoStarted.add(threadId);
+      setState((s) => ({ ...s, watchlist: [conversation, ...s.watchlist] }));
+      return { ok: true, conversation };
+    }
+    const res = await request<{ conversation: any }>("POST", "/api/conversations/meeting/open", { chat_id: chatId });
+    if (!res.ok) return res;
+    const conversation = mapWatch(res.conversation);
+    setState((s) => (s.watchlist.some((w) => w.threadId === conversation.threadId) ? s : { ...s, watchlist: [conversation, ...s.watchlist] }));
+    return { ok: true, conversation };
+  };
   const uploadPeople = async (filename: string, content: string): Promise<Result<{ people: PeopleSummary }>> => {
     if (!/\.json$/i.test(filename)) return { ok: false, error: "Le fichier doit être un .json exporté d'Orbite." };
     if (new Blob([content]).size > 512 * 1024) return { ok: false, error: "Le fichier dépasse 512 Ko." };
@@ -2946,6 +2965,7 @@ export function useTrame() {
     startConversation,
     olderConversations,
     openOlder,
+    openMeetingChat,
     teamsActivity,
     savedMessages,
     uploadPeople,
