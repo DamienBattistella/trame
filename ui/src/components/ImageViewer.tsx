@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { Maximize, Minus, Plus, X } from "lucide-react";
+import { Copy, Maximize, Minus, Plus, X } from "lucide-react";
+import { toast } from "sonner";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuShortcut, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { copyImage } from "@/lib/copyImage";
 import { cn } from "@/lib/utils";
 
 /** Zoom maximal, en multiple de la taille réelle de l'image. */
@@ -14,7 +17,8 @@ type View = { scale: number; x: number; y: number };
 
 /** Visionneuse plein écran d'une image reçue : ajustée à la fenêtre à l'ouverture (agrandie
  *  au besoin), zoom à la molette, au double-clic, aux boutons ou au clavier (+, −, 0, 1),
- *  déplacement en la faisant glisser. Échap ou un clic à côté la ferme. */
+ *  déplacement en la faisant glisser. Copie dans le presse-papiers au bouton, au clic droit
+ *  ou par Ctrl+C. Échap ou un clic à côté la ferme. */
 export function ImageViewer({
   src,
   alt,
@@ -106,8 +110,16 @@ export function ImageViewer({
     return () => el.removeEventListener("wheel", onWheel);
   });
 
+  const copy = async () => {
+    if (!src) return;
+    if (await copyImage(src)) toast.success("Image copiée");
+    else toast.error("Copie impossible", { description: "L'image n'a pas pu être mise dans le presse-papiers." });
+  };
+
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "+" || e.key === "=") zoomTo(current.scale * STEP);
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "c") void copy();
+    else if (e.ctrlKey || e.metaKey || e.altKey) return;
+    else if (e.key === "+" || e.key === "=") zoomTo(current.scale * STEP);
     else if (e.key === "-" || e.key === "_") zoomTo(current.scale / STEP);
     else if (e.key === "0") setView(null);
     else if (e.key === "1") zoomTo(1);
@@ -129,58 +141,69 @@ export function ImageViewer({
           data-testid="image-viewer"
         >
           <DialogPrimitive.Title className="sr-only">{alt}</DialogPrimitive.Title>
-          <div
-            ref={stageRef}
-            className={cn("relative min-h-0 flex-1 touch-none overflow-hidden select-none", canPan ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in")}
-            onPointerDown={(e) => {
-              if (e.button !== 0) return;
-              drag.current = { x: e.clientX, y: e.clientY, vx: current.x, vy: current.y, moved: false };
-              e.currentTarget.setPointerCapture(e.pointerId);
-            }}
-            onPointerMove={(e) => {
-              const d = drag.current;
-              if (!d) return;
-              const dx = e.clientX - d.x;
-              const dy = e.clientY - d.y;
-              if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
-              if (d.moved && canPan) setView(clamp({ scale: current.scale, x: d.vx + dx, y: d.vy + dy }));
-            }}
-            onPointerUp={(e) => {
-              const d = drag.current;
-              drag.current = null;
-              // Un clic simple à côté de l'image ferme la visionneuse ; sur l'image, rien.
-              if (!d || d.moved) return;
-              const p = point(e);
-              const outX = Math.abs(p.x - box.w / 2 - current.x) > (natural.w * current.scale) / 2;
-              const outY = Math.abs(p.y - box.h / 2 - current.y) > (natural.h * current.scale) / 2;
-              if (outX || outY) onOpenChange(false);
-            }}
-            onDoubleClick={(e) => {
-              const fitted = Math.abs(current.scale - fit) < 0.01;
-              if (fitted) zoomTo(Math.max(fit * 2, 1), point(e));
-              else setView(null);
-            }}
-          >
-            {src && (
-              <img
-                src={src}
-                alt={alt}
-                draggable={false}
-                onLoad={(e) => {
-                  const img = e.currentTarget;
-                  if (img.naturalWidth && (img.naturalWidth !== natural.w || img.naturalHeight !== natural.h))
-                    setNatural({ w: img.naturalWidth, h: img.naturalHeight });
+          <ContextMenu>
+            <ContextMenuTrigger asChild>
+              <div
+                ref={stageRef}
+                className={cn("relative min-h-0 flex-1 touch-none overflow-hidden select-none", canPan ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in")}
+                onPointerDown={(e) => {
+                  if (e.button !== 0) return;
+                  drag.current = { x: e.clientX, y: e.clientY, vx: current.x, vy: current.y, moved: false };
+                  e.currentTarget.setPointerCapture(e.pointerId);
                 }}
-                className="pointer-events-none absolute top-1/2 left-1/2 max-w-none rounded-sm shadow-2xl"
-                style={{
-                  width: natural.w || undefined,
-                  height: natural.h || undefined,
-                  transform: `translate(-50%, -50%) translate(${current.x}px, ${current.y}px) scale(${current.scale})`,
-                  visibility: ready ? "visible" : "hidden",
+                onPointerMove={(e) => {
+                  const d = drag.current;
+                  if (!d) return;
+                  const dx = e.clientX - d.x;
+                  const dy = e.clientY - d.y;
+                  if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
+                  if (d.moved && canPan) setView(clamp({ scale: current.scale, x: d.vx + dx, y: d.vy + dy }));
                 }}
-              />
-            )}
-          </div>
+                onPointerUp={(e) => {
+                  const d = drag.current;
+                  drag.current = null;
+                  // Un clic simple à côté de l'image ferme la visionneuse ; sur l'image, rien.
+                  if (!d || d.moved) return;
+                  const p = point(e);
+                  const outX = Math.abs(p.x - box.w / 2 - current.x) > (natural.w * current.scale) / 2;
+                  const outY = Math.abs(p.y - box.h / 2 - current.y) > (natural.h * current.scale) / 2;
+                  if (outX || outY) onOpenChange(false);
+                }}
+                onDoubleClick={(e) => {
+                  const fitted = Math.abs(current.scale - fit) < 0.01;
+                  if (fitted) zoomTo(Math.max(fit * 2, 1), point(e));
+                  else setView(null);
+                }}
+              >
+                {src && (
+                  <img
+                    src={src}
+                    alt={alt}
+                    draggable={false}
+                    onLoad={(e) => {
+                      const img = e.currentTarget;
+                      if (img.naturalWidth && (img.naturalWidth !== natural.w || img.naturalHeight !== natural.h))
+                        setNatural({ w: img.naturalWidth, h: img.naturalHeight });
+                    }}
+                    className="pointer-events-none absolute top-1/2 left-1/2 max-w-none rounded-sm shadow-2xl"
+                    style={{
+                      width: natural.w || undefined,
+                      height: natural.h || undefined,
+                      transform: `translate(-50%, -50%) translate(${current.x}px, ${current.y}px) scale(${current.scale})`,
+                      visibility: ready ? "visible" : "hidden",
+                    }}
+                  />
+                )}
+              </div>
+            </ContextMenuTrigger>
+            <ContextMenuContent className="w-60">
+              <ContextMenuItem disabled={!src} onSelect={() => void copy()}>
+                <Copy />
+                Copier l'image
+                <ContextMenuShortcut>Ctrl+C</ContextMenuShortcut>
+              </ContextMenuItem>
+            </ContextMenuContent>
+          </ContextMenu>
           <div className="pointer-events-none absolute inset-x-0 top-0 flex justify-end p-3">
             <div className="pointer-events-auto flex items-center gap-0.5 rounded-full bg-black/60 p-1 shadow-lg ring-1 ring-white/10 backdrop-blur">
               <ToolButton label="Dézoomer (−)" onClick={() => zoomTo(current.scale / STEP)} disabled={current.scale <= minZoom + 0.001}>
@@ -199,6 +222,10 @@ export function ImageViewer({
               </ToolButton>
               <ToolButton label="Ajuster à la fenêtre (0)" onClick={() => setView(null)}>
                 <Maximize className="size-4" />
+              </ToolButton>
+              <span className="mx-1 h-5 w-px bg-white/20" aria-hidden />
+              <ToolButton label="Copier l'image (Ctrl+C)" onClick={() => void copy()} disabled={!src}>
+                <Copy className="size-4" />
               </ToolButton>
               <span className="mx-1 h-5 w-px bg-white/20" aria-hidden />
               <DialogPrimitive.Close asChild>
