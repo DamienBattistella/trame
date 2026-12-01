@@ -99,6 +99,15 @@ export async function outlookWebProbe(): Promise<void> {
   }
 }
 
+/** Lit la forme de l'API d'Outlook (noms de champs seulement) dans la fenêtre Outlook web. */
+export async function outlookWebShape(): Promise<void> {
+  try {
+    await tauri()?.core?.invoke("outlook_web_shape");
+  } catch {
+    /* fenêtre absente */
+  }
+}
+
 export async function outlookWebClose(): Promise<void> {
   try {
     await tauri()?.core?.invoke("outlook_web_close");
