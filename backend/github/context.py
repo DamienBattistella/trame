@@ -52,7 +52,7 @@ def fetch(text: str, repos: list[str], enabled: bool) -> str:
         if any(n == num for _, n in seen):
             continue
         for repo in repos[:MAX_LOOKUP_REPOS]:
-            line = describe("pr", repo, num)
+            line = describe("pr", repo, num) or describe("issue", repo, num)
             if line:
                 refs.append(line)
                 break

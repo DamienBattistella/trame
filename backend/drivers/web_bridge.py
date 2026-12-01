@@ -30,8 +30,9 @@ IMAGE_DATA = re.compile(r"^data:image/(jpeg|png|gif);base64,[A-Za-z0-9+/]+=*$")
 MAX_FILES, MAX_IMAGES, MAX_IMAGE_CHARS = 10, 8, 1_500_000
 
 # Appel API authentifié depuis la page (webfetch) : les seuls hôtes autorisés, ceux que le
-# client Teams interroge déjà. La page applique la même liste ; on la redouble côté moteur
-# pour refuser tout de suite un hôte tiers (défense en profondeur).
+# client Teams interroge déjà. La page applique une liste au moins aussi large (elle y ajoute
+# l'hôte de télémétrie de Teams, pour sa capture) ; celle-ci fait foi pour page_fetch et
+# refuse tout de suite un hôte tiers (défense en profondeur).
 API_HOSTS = re.compile(r"^([a-z0-9-]+\.)*(teams\.microsoft\.com|teams\.cloud\.microsoft|teams\.live\.com|"
                        r"msg\.teams\.microsoft\.com|asyncgw\.teams\.microsoft\.com|presence\.teams\.microsoft\.com|"
                        r"substrate\.office\.com|graph\.microsoft\.com|outlook\.office365\.com)$", re.IGNORECASE)
@@ -998,6 +999,10 @@ class WebBridgeDriver(TeamsDriver):
         res = self._rpc("meetingshapes", chats=chats, per=per, timeout=30)
         return res if isinstance(res, dict) else {"ok": False, "error": "réponse illisible de la page"}
 
+    # Réponses du relais ou de la page qui prouvent que l'opération n'a pas commencé.
+    _GESTURE_NOT_RUN = ("n'est pas prête", "n'est pas affiché", "commande expirée",
+                        "geste précédent encore en cours", "opération inconnue")
+
     def chat_gesture(self, kind: str, thread_id: str, timeout: float = 25.0, **args: Any) -> dict:
         """Un geste sur le service de chat (markread, react, delete, send), fait DANS la page :
         vérifié avant (bon message, le sien pour supprimer) puis prouvé par relecture.
@@ -1011,6 +1016,10 @@ class WebBridgeDriver(TeamsDriver):
         try:
             res = self._rpc("chatgesture", kind=kind, thread=chat, timeout=timeout, **args)
         except Exception as e:
+            # Refus rendu avant que le geste ne commence (Teams pas affiché, commande expirée…) :
+            # rien n'est parti, la page prend le relais et son échec net peut être relancé.
+            if isinstance(e, BridgeUnavailable) and any(s in str(e) for s in self._GESTURE_NOT_RUN):
+                return {"ok": False, "attempted": False, "error": str(e)}
             # Sans réponse de la page, on ne sait pas si le geste est parti.
             return {"ok": False, "attempted": True, "uncertain": True, "error": str(e)}
         return res if isinstance(res, dict) else {"ok": False, "attempted": True, "uncertain": True,

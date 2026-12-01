@@ -6,6 +6,7 @@ dernier contrôle de la page Teams, file d'envoi) et l'espace disque du dossier 
 from __future__ import annotations
 
 import shutil
+from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -51,19 +52,30 @@ def teams(selftest_ok: bool, relay: Optional[bool], driver: str) -> HealthItem:
     if not selftest_ok:
         return HealthItem(key="teams", label="Connexion à Teams", status="warn",
                           detail="Teams n'est pas encore vérifié : l'envoi automatique reste en brouillon.")
-    return HealthItem(key="teams", label="Connexion à Teams", status="ok", detail=f"Connecté ({driver}).")
+    return HealthItem(key="teams", label="Connexion à Teams", status="ok", detail="Connecté.")
 
 
-def page(check) -> HealthItem:
+def _checked(at, now: Optional[datetime] = None) -> str:
+    """« de 10:02 », ou « du 29/11 à 10:02 » un autre jour ; tel quel s'il est illisible."""
+    try:
+        when = datetime.fromisoformat(at)
+    except (TypeError, ValueError):
+        return f"de {at}"
+    if when.date() == (now or datetime.now()).date():
+        return f"de {when:%H:%M}"
+    return f"du {when:%d/%m} à {when:%H:%M}"
+
+
+def page(check, now: Optional[datetime] = None) -> HealthItem:
     if check is None:
         return HealthItem(key="page", label="Page Teams", status="unknown",
                           detail="Pas encore contrôlée : le contrôle tourne quand Teams se connecte.")
     if check.ok:
         return HealthItem(key="page", label="Page Teams", status="ok",
-                          detail=f"Repères présents ({check.verified} vérifiés, contrôle de {check.at}).")
+                          detail=f"Repères présents ({check.verified} vérifiés, contrôle {_checked(check.at, now)}).")
     missing = ", ".join(m.label for m in check.missing[:3]) + ("…" if len(check.missing) > 3 else "")
     return HealthItem(key="page", label="Page Teams", status="error",
-                      detail=f"Teams a changé : {missing or check.summary}. Contrôle de {check.at}.")
+                      detail=f"Teams a changé : {missing or check.summary}. Contrôle {_checked(check.at, now)}.")
 
 
 def outbox(items) -> HealthItem:

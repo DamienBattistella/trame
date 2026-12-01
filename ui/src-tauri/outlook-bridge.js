@@ -104,9 +104,11 @@
               ? "{address}"
               : /^\d{4,}$/.test(seg)
                 ? "{n}"
-                : /^[A-Za-z0-9_%.=+-]{20,}$/.test(seg)
+                : seg.length >= 20
                   ? "{id}"
-                  : seg,
+                  : /^[A-Za-z0-9_.-]+$/.test(seg)
+                    ? seg
+                    : "{x}",
       )
       .join("/");
   const names = (headers) => {

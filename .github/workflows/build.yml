@@ -32,7 +32,13 @@ concurrency:
 jobs:
   version:
     name: Next version
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    # Seul un push sur main de ce dépôt publie : une PR (même d'un fork dont la branche
+    # s'appelle main) passe aussi par CI, elle ne doit jamais être signée ni publiée.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     outputs:
       release: ${{ steps.next.outputs.release }}

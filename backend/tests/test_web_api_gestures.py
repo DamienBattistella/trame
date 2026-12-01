@@ -7,7 +7,7 @@ import pytest
 
 from drivers.base import DeleteUncertain, Focus, ReactUncertain, SendUncertain
 from drivers.web_api import WebApiDriver
-from drivers.web_bridge import WebBridgeDriver
+from drivers.web_bridge import BridgeUnavailable, WebBridgeDriver
 from models import MessageRef
 
 TID = "title-19:grp@thread.v2"
@@ -180,6 +180,21 @@ def test_bridge_gesture_resolves_the_teams_id_and_reports_no_answer_as_uncertain
     def boom(op, **kw):
         raise RuntimeError("Teams intégré : pas de réponse de la page")
     d._rpc = boom
+    res = d.chat_gesture("send", TID, text="x")
+    assert res["uncertain"] and res["attempted"]
+    # Refus rendu avant que le geste ne commence : rien n'est parti, la page prend le relais.
+    for said in ("Teams n'est pas affiché dans la fenêtre de Trame (connexion requise ?)", "commande expirée",
+                 "geste précédent encore en cours dans Teams", "la fenêtre Teams de Trame n'est pas prête."):
+        def refused(op, said=said, **kw):
+            raise BridgeUnavailable(f"Teams intégré : {said}")
+        d._rpc = refused
+        res = d.chat_gesture("send", TID, text="x")
+        assert res["attempted"] is False and "uncertain" not in res and said in res["error"]
+    # Une erreur imprévue rendue par la page reste « incertain » : on ne renvoie pas à l'aveugle.
+
+    def unknown(op, **kw):
+        raise BridgeUnavailable("Teams intégré : boom")
+    d._rpc = unknown
     res = d.chat_gesture("send", TID, text="x")
     assert res["uncertain"] and res["attempted"]
 

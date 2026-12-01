@@ -135,6 +135,7 @@ class Watcher:
         self.state = AppState(
             onboarded=bool(self.cfg.get("onboarded", False)),
             brain=self.cfg.get("brain", {}).get("provider", "claude"),
+            paused=(self.cfg.get("safety") or {}).get("global_pause") is True,
             watchlist=[WatchEntity(**w) for w in self.cfg.get("watchlist", [])],
             favorites=_unique(str(t) for t in self.cfg.get("favorites", []) if t),
             archived=_archived(self.cfg.get("archived")),
@@ -172,7 +173,8 @@ class Watcher:
         # Comptes-rendus de réunion (un skill appliqué à un .vtt, en plusieurs tours).
         self.reports = reportsmod.Reports(self.reflections, lambda: self.brain, self.log)
         # Ouverture de pull requests GitHub pour publier un compte-rendu (écriture, coupée
-        # par défaut). Jamais appelée par le cerveau ni un script : seulement sur un clic.
+        # par défaut). Jamais appelée par le cerveau ni un script : sur un clic, ou par le
+        # compte-rendu automatique quand l'utilisateur l'a activé.
         self.github_writer = ghpublish.GithubWriter()
         # État « déjà publié ? » d'une réunion, mis en cache court (évite d'interroger gh à
         # chaque rendu de la liste des réunions).
@@ -199,6 +201,7 @@ class Watcher:
         self._outbox_wake = threading.Event()
         # Réponses envoyées seules (horodatage, conversation, nom, texte) : plafond et « aujourd'hui ».
         self._auto_sent: list[tuple[float, str, str, str]] = []
+        self.last_catchup_unread = 0  # non-lus vus au dernier rattrapage (brouillon ou non)
         # Dernier échec du cerveau (heure et raison), pour la page Santé.
         self._brain_error: Optional[str] = None
         self._started_at = time.time()
@@ -469,9 +472,19 @@ class Watcher:
         try:
             mine = self.driver.my_status().get("presence")
         except Exception:
-            mine = None
+            # Lecture ratée : on garde le dernier statut connu. Une lecture ratée ne met
+            # jamais fin à « En présentation » (rien n'est tapé tant que Teams n'a pas dit autre chose).
+            return
+        self._set_my_presence(mine)
+
+    def _set_my_presence(self, mine: Optional[str]) -> None:
+        """Le statut que Teams vient de montrer, avec le passage en présentation et sa fin.
+        Un statut illisible (None) pendant une présentation la laisse en cours : Trame reste
+        retenu jusqu'à ce que Teams affiche un statut reconnu. À appeler hors des verrous."""
         with self._lock:
             was = self.state.my_presence
+            if mine is None and was == "presenting":
+                return
             self.state.my_presence = mine
             # Kept current for the UI: notifications hide message text while presenting.
             # Only from the status just read: the driver is not asked again here.
@@ -496,8 +509,7 @@ class Watcher:
                 got = self.driver.my_status(with_message=True)
             except Exception as e:
                 raise ActionError(502, f"Statut Teams illisible : {e}")
-        with self._lock:
-            self.state.my_presence = got.get("presence")
+        self._set_my_presence(got.get("presence"))
         out = {"presence": got.get("presence"), "message": got.get("message") or ""}
         if got.get("message_expiry"):  # connue seulement par le service de présence
             out["message_expiry"] = got["message_expiry"]
@@ -533,8 +545,7 @@ class Watcher:
             except Exception as e:
                 self.log("warn", f"Statut « {wanted} » non appliqué : {e}")
                 raise ActionError(502, f"Statut non changé : {e}")
-        with self._lock:
-            self.state.my_presence = shown
+        self._set_my_presence(shown)
         if choice != "reset" and shown != choice:
             seen = presencemod.LABELS.get(shown or "", "aucun statut lisible")
             self.log("warn", f"Statut « {wanted} » demandé, Teams affiche « {seen} »")
@@ -921,6 +932,13 @@ class Watcher:
                                        "avant de recommencer.", "uncertain")
             what = {"read": "Mail non marqué", "archive": "Mail non archivé", "draft": "Brouillon non déposé",
                     "send": "Mail non envoyé"}.get(action, "Geste refusé")
+            # La page dit « incertain » : le mail est peut-être parti, le brouillon peut-être déposé.
+            # Jamais « non envoyé » ni « non déposé » dans ce cas (sauf brouillon resté : /send n'a pas abouti).
+            if getattr(e, "reason", None) == "uncertain":
+                if action == "send" and not getattr(e, "draft_left", False):
+                    what = "Envoi non confirmé"
+                elif action == "draft":
+                    what = "Brouillon non confirmé"
             err = self._mail_failed(e, what)
             # Un brouillon resté en place : /send n'a pas abouti, rien à chercher dans Éléments envoyés.
             if action == "send" and getattr(e, "reason", None) == "uncertain" and not getattr(e, "draft_left", False):
@@ -1052,10 +1070,13 @@ class Watcher:
         key = transcriptsmod.meeting_id(thread_id, str(mid))
         if organizer:
             self._meeting_owners[key] = organizer
-            known, read_at = transcriptsmod.load_meetings(home)
-            if any(m["meeting_id"] == key and m.get("organizer") != organizer for m in known):
-                transcriptsmod.store_meetings(home, [{**m, "organizer": organizer} if m["meeting_id"] == key else m
-                                                     for m in known], read_at or "")
+        # La transcription existe bel et bien : la réunion est marquée « avec transcription »
+        # (réunion de canal dont le fil ne la signalait pas), sinon son .vtt n'est plus montré.
+        known, read_at = transcriptsmod.load_meetings(home)
+        if any(m["meeting_id"] == key and (not m.get("transcript") or (organizer and m.get("organizer") != organizer))
+               for m in known):
+            transcriptsmod.store_meetings(home, [{**m, "transcript": True, "organizer": organizer or m.get("organizer") or ""}
+                                                 if m["meeting_id"] == key else m for m in known], read_at or "")
         vtt = transcriptsmod.build_vtt(cues, title=title, day=day, when=when, organizer=organizer)
         transcriptsmod.parse_vtt(vtt)
         complete = bool(res.get("complete", True)) and not res.get("gaps")
@@ -1280,6 +1301,7 @@ class Watcher:
                                              self._people_context(msg, summary, entity), images)
                 reflection.step(f"Réponse reçue ({len(proposal)} caractères)")
                 reflection.result(proposal)
+            self._brain_error = None  # le cerveau répond à nouveau : la page Santé l'oublie
         except Exception as e:
             self._brain_error = f"{datetime.now():%H:%M} · {str(e)[:160]}"
             self.log("warn", f"Rédaction impossible: {e}")
@@ -1372,6 +1394,18 @@ class Watcher:
                                               conversation=conv, text=txt)
                                      for ts, tid, conv, txt in self._auto_sent
                                      if datetime.fromtimestamp(ts).date() == today]
+
+    def refresh_auto_today(self) -> None:
+        """« Aujourd'hui » : passé minuit, les réponses parties seules la veille en sortent."""
+        if not self.state.auto_today:
+            return
+        today = datetime.now().date()
+        with self._lock:
+            kept = [(ts, tid, conv, txt) for ts, tid, conv, txt in self._auto_sent
+                    if datetime.fromtimestamp(ts).date() == today]
+            if len(kept) != len(self.state.auto_today):
+                self.state.auto_today = [AutoSent(at=datetime.fromtimestamp(ts).strftime("%H:%M"), thread_id=tid,
+                                                  conversation=conv, text=txt) for ts, tid, conv, txt in kept]
 
     # --- undo an automatic reply ---
     UNDO_WINDOW = 30.0
@@ -1490,6 +1524,10 @@ class Watcher:
         sender = (msg.sender or "").strip().casefold()
         if sender in ("you", "vous", "moi") or (sender and any(sender == n.strip().casefold() for n in self_names if n.strip())):
             return True
+        # Écrit par quelqu'un d'autre, d'après son identifiant : le même texte que ton dernier
+        # envoi (« Bonjour », « Merci ! ») reste un message reçu, pas l'écho du tien.
+        if msg.from_me is False:
+            return False
         now = time.monotonic()
         with self._lock:
             recent = [(t, x) for t, x in self._sent_recent.get(msg.thread_id, []) if now - t < self.SELF_ECHO_TTL]
@@ -1559,6 +1597,7 @@ class Watcher:
                 return False
             if self._screen_share_guarded():
                 self.state.screen_sharing = True
+                self._why.reason = "Partage d'écran en cours"
                 self.log("warn", "Partage d'écran en cours : aucune saisie dans Teams.")
                 return False
             try:
@@ -1903,16 +1942,19 @@ class Watcher:
         self._outbox_drop(item_id)
         self.log("info", f"Message pour {item.conversation} retiré de la file d'envoi")
 
-    def retry_queued(self, item_id: str) -> None:
+    def retry_queued(self, item_id: str, force: bool = False) -> None:
         """Try again now, at the user's request: also for a refused or uncertain message,
-        which Trame never resends by itself."""
+        which Trame never resends by itself. force: the user has checked Teams and resends
+        anyway what may already be there."""
         item = self._outbox_item(item_id)
         if item.status == "sending":
             raise ActionError(409, "Ce message est en cours d'envoi.")
         if self._outbox_payload.get(item_id, {}).get("lost_files"):
             raise ActionError(409, "Pièce jointe perdue au redémarrage : renvoie ce message toi-même, puis "
                                    "retire-le de la file.")
-        if item.status == "uncertain":
+        if item.status == "uncertain" and force:
+            self._unconfirmed.pop(item.thread_id, None)
+        elif item.status == "uncertain":
             # Peut-être parti : relire le fil avant de renvoyer (aussi après un redémarrage, où la
             # trace de l'envoi incertain n'est plus en mémoire). Déjà là : on le dit, sans renvoyer.
             files = self._outbox_payload.get(item_id, {}).get("files", ())
@@ -2523,7 +2565,12 @@ class Watcher:
         if not theirs:
             raise ActionError(409, "Aucun message à qui répondre dans cette conversation.")
         last = theirs[-1]
-        summary = "\n".join(f"{m.sender}: {m.text}{reactions_note(m.reaction_counts)}" for m in msgs[:-1])
+        idx = max(i for i, m in enumerate(msgs) if m is last)
+        lines = [f"{m.sender}: {m.text}{reactions_note(m.reaction_counts)}" for m in msgs[:idx]]
+        if msgs[idx + 1:]:
+            lines.append("(Messages arrivés après ce message, pour contexte seulement :)")
+            lines += [f"{m.sender}: {m.text}{reactions_note(m.reaction_counts)}" for m in msgs[idx + 1:]]
+        summary = "\n".join(lines)
         people = self._people_context(last, summary, entity)
         reflection.step(_gathered(len(msgs), people) + _images_seen(images))
         self._brain_call(f"réponse au dernier message de {last.sender}")
@@ -2699,7 +2746,10 @@ class Watcher:
         if self.driver.can_search_people and (query or "").strip() and len(out) < limit:
             with self._ui_lock:
                 try:
-                    names = [] if self._screen_share_guarded() else self.driver.search_people(query, limit)
+                    if self._screen_share_guarded():
+                        names, teams_error = [], "Partage d'écran en cours : Trame ne touche pas à Teams."
+                    else:
+                        names = self.driver.search_people(query, limit)
                 except Exception as e:
                     names, teams_error = [], str(e)
             for n in names:
@@ -2871,11 +2921,21 @@ class Watcher:
         # Without the repo search: ~30 s and 3 code searches a message would stall a batch
         # and exhaust GitHub's 10 code searches a minute.
         queued = sum(1 for m in unread if self._process(m, force_draft=True, research=False) == "draft")
+        self.last_catchup_unread = len(unread)
         self.log("info", f"Rattrapage : {queued} brouillon(s) sur {len(unread)} non-lu(s)")
         return queued
 
     def set_paused(self, paused: bool) -> None:
-        self.state.paused = paused
+        """La pause est enregistrée : un redémarrage du moteur ne la lève pas à ta place."""
+        with self._lock:
+            self.state.paused = bool(paused)
+            cfg = dict(self.cfg)
+            cfg["safety"] = {**(cfg.get("safety") or {}), "global_pause": bool(paused)}
+            self.cfg = cfg
+            try:
+                cfgmod.save(cfg)
+            except Exception as e:
+                self.log("warn", f"Sauvegarde de la pause impossible: {e}")
 
     def _entity(self, thread_id: str) -> WatchEntity:
         entity = next((w for w in self.state.watchlist if w.thread_id == thread_id), None)
@@ -3078,7 +3138,8 @@ class Watcher:
         hidden = self._hide_in_teams(entity.thread_id, True) if hide else False
         with self._lock:
             self.state.archived = {**self.state.archived, entity.thread_id: Archived(
-                at=datetime.now().isoformat(timespec="seconds"), auto=auto, label=entity.last_activity, hidden=hidden)}
+                at=datetime.now().isoformat(timespec="seconds"), auto=auto, label=entity.last_activity, hidden=hidden,
+                unread=bool(entity.unread))}
         self._persist_archived()
         how = "sans activité depuis longtemps" if auto else "à la main"
         self.log("info", f"Conversation archivée ({how}) : {entity.display_name}" + (" · masquée dans Teams" if hidden else ""))
@@ -3096,14 +3157,29 @@ class Watcher:
         self.log("info", f"Conversation désarchivée{f' ({why})' if why else ''} : {name}")
 
     def _wake_from_list(self, entities: list[WatchEntity]) -> None:
-        """Une conversation archivée dont la liste Teams montre une activité nouvelle (non lue,
-        ou une autre heure qu'à l'archivage) revient d'elle-même."""
+        """Une conversation archivée dont la liste Teams montre une activité nouvelle (un non-lu
+        apparu depuis l'archivage, ou une activité plus récente qu'à l'archivage) revient
+        d'elle-même. Le libellé qui vieillit seul (« 14:32 » puis « Hier ») ne la réveille pas."""
+        today = date.today()
         for e in entities:
             info = self.state.archived.get(e.thread_id)
             if info is None:
                 continue
-            if e.unread or (e.last_activity and info.label and e.last_activity != info.label):
+            try:
+                archived_on: Optional[date] = datetime.fromisoformat(info.at).date()
+            except (TypeError, ValueError):
+                archived_on = None
+            newer = bool(e.last_activity and info.label) and archiving.newer_in_list(
+                info.label, archived_on, e.last_activity, today)
+            if (e.unread and not info.unread) or newer:
                 self._unarchive(e.thread_id, "nouveau message")
+            elif info.unread and not e.unread:
+                # Lue depuis l'archivage : le prochain non-lu sera bien un nouveau message.
+                with self._lock:
+                    if e.thread_id in self.state.archived:
+                        self.state.archived = {**self.state.archived,
+                                               e.thread_id: info.model_copy(update={"unread": False})}
+                self._persist_archived()
 
     def auto_archive(self, now: Optional[datetime] = None) -> list[str]:
         """Archive les conversations sans activité depuis le nombre de jours choisi.
@@ -3345,6 +3421,7 @@ class Watcher:
 
     # --- fact check of a message about to be sent ---
     FACT_CHECK_MESSAGES = 30
+    CHECK_MAX_CHARS = 4000
 
     def _people_cards(self, names: Iterable[str], text: str) -> list[str]:
         """Cards of the people speaking, then of those named in full in the message."""
@@ -3428,6 +3505,8 @@ class Watcher:
         body = (text or "").strip()
         if not body:
             raise ActionError(422, "Le message à vérifier est vide.")
+        if len(body) > self.CHECK_MAX_CHARS:
+            raise ActionError(422, f"Message trop long pour la vérification ({self.CHECK_MAX_CHARS} caractères au plus).")
         with self._reflect("check", thread_id):
             check = self._fact_check(entity, body, target)
             bad = sum(c.verdict == "contredit" for c in check.claims)
@@ -3515,9 +3594,14 @@ class Watcher:
     def _draft_reply(self, summary: str, incoming: str, gh_ctx: str, people: str, images: list[str]) -> str:
         """`brain.draft`, with the thread's images when there are some (a brain without
         vision never gets them: `_brain_view` only picks images for one that has it)."""
-        if images:
-            return self.brain.draft(self.soul, summary, incoming, gh_ctx, people, images=images)
-        return self.brain.draft(self.soul, summary, incoming, gh_ctx, people)
+        if images and getattr(self.brain, "supports_images", False):
+            reply = self.brain.draft(self.soul, summary, incoming, gh_ctx, people, images=images)
+        else:
+            reply = self.brain.draft(self.soul, summary, incoming, gh_ctx, people)
+        # An empty answer is never a reply: no empty draft card, no empty automatic send.
+        if not str(reply or "").strip():
+            raise RuntimeError("le cerveau a rendu une réponse vide")
+        return reply
 
     @staticmethod
     def _as_text(m: IncomingMessage, numbers: Optional[list[Optional[int]]] = None) -> IncomingMessage:
@@ -3614,6 +3698,10 @@ class Watcher:
             self.cfg = new_cfg
             if new_brain is not None:
                 self.brain = new_brain
+                # The cached thread summaries number images the new brain may not see.
+                self._history.clear()
+                self._history_images.clear()
+                self._brain_error = None
                 self.log("info", f"Cerveau : {'Claude' if merged.brain == 'claude' else 'Copilot'}")
             self.state.brain = merged.brain
             self.state.onboarded = merged.onboarded
@@ -3739,6 +3827,11 @@ class Watcher:
         if found is None:
             raise ActionError(404, f"Skill « {skill} » introuvable : installe-le dans un dossier de skills "
                                    "(Réglages › Skills), puis recharge la liste.")
+        if thread_id and mid:
+            # Un compte-rendu automatique attend ton clic : c'est lui qui s'ouvre, pas un nouveau.
+            pending = self.reports.pending_for(transcriptsmod.meeting_id(thread_id, mid))
+            if pending is not None:
+                return pending
         folder = transcriptsmod.chosen_dir(cfgmod._home())
         vtt: Optional[Path] = None
         candidate = Path(path) if path else None
@@ -3752,8 +3845,8 @@ class Watcher:
                 when = date.fromisoformat(day) if day else None
             except ValueError:
                 when = None
-            candidate = folder / transcriptsmod.file_name(title, when)
-            if title and candidate.is_file():
+            candidate = transcriptsmod.saved_file(folder, title, when) if title else None
+            if candidate is not None:
                 vtt = candidate
             elif thread_id and mid:
                 saved = self.save_transcript(thread_id, mid)
@@ -3894,7 +3987,8 @@ class Watcher:
             self._md_paths[repo.lower()] = cached
         return ghpublish.convention_path(path, cached[1])
 
-    def github_publish(self, report_id: str, repo: str, path: Optional[str], draft: Optional[bool], gh_status=None) -> dict:
+    def github_publish(self, report_id: str, repo: str, path: Optional[str], draft: Optional[bool], gh_status=None,
+                       reviewed_by_user: bool = True) -> dict:
         s = self._report(report_id)
         w, _raw = self._write_cfg()
         blocked = self._publish_blocked(w, gh_status, bool(s.report))
@@ -3908,8 +4002,12 @@ class Watcher:
                                    "autorisés (Réglages › GitHub).")
         target = (path or "").strip() or ghpublish.report_path(w.path_template, self._date_of(s), s.title)
         use_draft = w.draft if draft is None else bool(draft)
+        # Compte-rendu automatique publié sans personne dans la boucle : ne pas dire qu'il a été relu.
+        # Dit par qui publie (l'auto-rapporteur passe False), pas par `autonomous`, qu'un clic sur
+        # « Compte-rendu » bascule pendant que l'auto-rapporteur publie encore.
+        reviewed = "relu par l'utilisateur" if reviewed_by_user else "sans relecture humaine"
         body = (f"Compte-rendu de la réunion « {s.title} », préparé par Trame avec le skill "
-                f"`{s.skill.name}` et relu par l'utilisateur.\n\n"
+                f"`{s.skill.name}`, {reviewed}.\n\n"
                 f"- Transcription : `{s.vtt_path.name}` ({s.cues} prises de parole)\n"
                 f"- Brouillon : à relire et compléter avant fusion.\n")
         try:
@@ -4044,6 +4142,7 @@ class Watcher:
             self.cfg = cfg
             if new_brain is not None:
                 self.brain = new_brain
+                self._brain_error = None
             self.soul = cfgmod.load_soul()
             # Les versions survivent : le persona d'avant reste restaurable après coup.
             self.soul_signals.clear()
@@ -4077,6 +4176,8 @@ class Watcher:
         self.log("info", "Trame réinitialisé : configuration à refaire")
 
     def set_soul(self, content: str, source: personamod.Source = "manuel", note: str = "") -> None:
+        # A file saved by a Windows editor: written in text mode, its CRLF would double.
+        content = content.replace("\r\n", "\n").replace("\r", "\n")
         with self._lock:
             try:
                 cfgmod.save_soul(content)
@@ -4164,7 +4265,7 @@ class Watcher:
         backup_on, backup_dir, backup_chosen = self._backup_cfg()
         state = personamod.load_state()
         signals = self.soul_signals.all()
-        waiting = personamod.pending(signals, str(state.get("last_at", "")))
+        waiting = personamod.pending(signals, str(state.get("last_at") or ""))
         last_backup = self._backup_info
         return {
             "content": self.soul,
@@ -4226,7 +4327,7 @@ class Watcher:
 
     def forget_soul_signals(self) -> None:
         self.soul_signals.clear()
-        personamod.save_state({**personamod.load_state(), "last_at": None})
+        personamod.save_state({**personamod.load_state(), "last_at": ""})
         self.log("info", "Persona : exemples observés oubliés")
 
     def _observe_reply(self, conversation: str, incoming: str, proposal: str, final: str) -> None:
@@ -4267,7 +4368,7 @@ class Watcher:
         enabled, every = self._learning_cfg()
         if not enabled or self._learning:
             return False
-        waiting = personamod.pending(self.soul_signals.all(), str(personamod.load_state().get("last_at", "")))
+        waiting = personamod.pending(self.soul_signals.all(), str(personamod.load_state().get("last_at") or ""))
         if not personamod.due(waiting, every):
             return False
         threading.Thread(target=self._learn_quietly, daemon=True).start()
@@ -4300,7 +4401,7 @@ class Watcher:
             self._learning = True
         try:
             state = personamod.load_state()
-            waiting = personamod.pending(self.soul_signals.all(), str(state.get("last_at", "")))
+            waiting = personamod.pending(self.soul_signals.all(), str(state.get("last_at") or ""))
             if not personamod.informative(waiting):
                 raise ActionError(409, "Rien de nouveau à apprendre : corrige, écarte ou écris quelques réponses d'abord.")
             batch = waiting[-self.LEARN_SIGNALS:]
@@ -4442,7 +4543,9 @@ class Watcher:
                     w.watch or w.thread_id in self._started or w.thread_id in self.state.favorites
                     or w.thread_id in self.state.archived):
                 out.append(w)
-        self._wake_from_list(out)
+        # Seules les entrées vues dans cette lecture disent l'état réel : une entrée reprise de
+        # la sauvegarde n'a pas de non-lu (non enregistré) et ne doit rien effacer.
+        self._wake_from_list([e for e in out if e.thread_id in found])
         return out
 
     def health(self) -> dict:

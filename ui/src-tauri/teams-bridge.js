@@ -1725,6 +1725,7 @@
     }
     dropAttachments(box);
   };
+  // >>> compose-state
   // Ce qui occupe la zone de saisie, sans son texte : du texte tapé, des pièces jointes
   // (leurs noms), des éléments sans texte (image collée…).
   const composeState = (box) => {
@@ -1751,6 +1752,10 @@
       .join(" et ");
     return { ok: false, busy: true, error: `zone de saisie non vide : ${what || "contenu non identifié"} attend dans Teams` };
   };
+  // Avant tout envoi : du texte OU une pièce jointe en attente (hors de l'éditeur, donc
+  // invisible dans son texte) bloque, sinon elle partirait avec le message suivant.
+  const occupied = (box) => Boolean(box.innerText.trim() || composeState(box).files.length);
+  // <<< compose-state
   const NEW_CHAT = LM.new_chat;
   const TO_FIELD = LM.people_picker;
   // Recherche de Teams : champ du haut, page de résultats, bouton Conversation de la barre
@@ -2780,7 +2785,11 @@
         // Canal : l'équipe (son fil, « spaceId ») et, sur le fil de l'équipe, son nom.
         space: /^19:[A-Za-z0-9_.:=-]{1,200}@thread\.tacv2$/.test(String(tp.spaceId || "")) ? String(tp.spaceId) : "",
         team: String(tp.spaceThreadTopic || "").trim(),
-        hidden: String(tp.hidden || props.hidden || "") === "true",
+        // Masquée dans Teams : `unpinnedTime` plus récent que le dernier message (même règle
+        // que le geste « Masquer », plus bas), ou l'ancien drapeau `hidden`.
+        hidden:
+          ((Number(props.unpinnedTime) || 0) > 0 && Number(props.unpinnedTime) >= (Number.isFinite(lastTs) ? lastTs : 0)) ||
+          String(tp.hidden || props.hidden || "") === "true",
         empty: String(props.isemptyconversation || "").toLowerCase() === "true",
         muted: String(props.alerts || "") === "false",
         other: otherOf(String(c.id || ""), me),
@@ -2796,6 +2805,8 @@
               files: conv ? conv.files.length : 0,
               images: conv ? conv.images.length : 0,
               at: conv ? conv.at : "",
+              // Personnes mentionnées (@nom) : la règle « mention » d'un groupe ou d'un canal en dépend.
+              mentions: conv ? conv.mentions : [],
             }
           : null,
       };
@@ -3015,7 +3026,7 @@
           let best = null;
           for (const p of people) {
             const i = rest.toLowerCase().indexOf("@" + p.name.toLowerCase());
-            if (i >= 0 && (!best || i < best.i)) best = { i, p };
+            if (i >= 0 && (!best || i < best.i || (i === best.i && p.name.length > best.p.name.length))) best = { i, p };
           }
           if (!best) {
             html += linkify(esc(rest));
@@ -3829,6 +3840,7 @@
       if (!apiCapture.signable(url)) return list;
       try {
         const r = await ops.webfetch({ url, method: "GET", sign: true, json: true, cookies: false, headers: { Prefer: 'outlook.timezone="UTC"' } });
+        if (r && r.status === 401) apiCapture.reject(url); // jeton refusé : plus d'appel avec lui
         if (r && r.ok && r.json && Array.isArray(r.json.value)) {
           list = r.json.value
             .map((e) => ({
@@ -4063,6 +4075,7 @@
       } catch (e) {
         r = { ok: false, error: String((e && e.message) || e) };
       }
+      if (r && r.status === 401) apiCapture.reject(url); // jeton refusé : plus d'appel avec lui
       if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) {
         if (page === 0) return { ok: false, error: (r && (r.error || (r.status && `HTTP ${r.status}`))) || "agenda refusé par Graph" };
         break;
@@ -4113,7 +4126,11 @@
   const mailSensitivity = (m) => {
     const props = Array.isArray(m.singleValueExtendedProperties) ? m.singleValueExtendedProperties : [];
     const p = props.find((x) => x && /^integer\s+0x0*36$/i.test(String(x.id || "").trim()));
-    return (p && SENSITIVITY[Number(p.value)]) || "normal";
+    // Propriété absente : normal (Graph l'omet sur la plupart des mails). Présente mais hors 0..3
+    // ou illisible : « unknown », que le moteur traite en secret.
+    if (!p) return "normal";
+    const raw = typeof p.value === "number" ? String(p.value) : String(p.value ?? "").trim();
+    return (/^\d+$/.test(raw) && SENSITIVITY[Number(raw)]) || "unknown";
   };
   // Le jeton Graph de Teams permet-il d'envoyer (Mail.Send) ? Sinon, la réponse reste un brouillon.
   // Lu sur le jeton qui signera l'envoi (/messages/{brouillon}/send n'a pas de jeton propre à son
@@ -4318,7 +4335,7 @@
       // Une seule relecture : encore un brouillon, il n'est pas parti ; sinon on ne sait pas.
       const still = await mailGet(`${draft}?$select=id,isDraft`);
       if (still && still.ok && still.json && still.json.isDraft === true) return { ...mailFailure(sent, "mail non envoyé"), ...left };
-      return { ok: false, reason: "uncertain", error: "envoi non confirmé : vérifie Éléments envoyés avant de renvoyer", ...recipients };
+      return { ok: false, reason: "uncertain", error: "pas de réponse nette de Graph et le brouillon n'en est plus un : vérifie Éléments envoyés avant de renvoyer", ...recipients };
     }
     return { ok: false, reason: "uncertain", error: "envoyé, mais pas encore vu dans Éléments envoyés : vérifie avant de renvoyer", ...recipients };
   };
@@ -4377,12 +4394,22 @@
     if (join.protocol !== "https:" || !/^teams\.microsoft\.com$/i.test(join.hostname) || !join.pathname.startsWith("/l/meetup-join/"))
       return { ok: false, reason: "not_found", error: "ce n'est pas un lien de réunion Teams" };
     const G = "https://graph.microsoft.com/v1.0";
-    if (!apiCapture.credsFor(`${G}/me/onlineMeetings`))
-      return { ok: false, reason: "error", error: "Teams n'a pas encore appelé Graph dans cette session : réessaie dans un instant" };
+    // `signable`, pas seulement « un jeton connu » : un jeton expiré ou déjà refusé partirait
+    // quand même, et son 401 passerait pour un droit absent.
+    if (!apiCapture.signable(`${G}/me/onlineMeetings`))
+      return { ok: false, reason: "error", error: apiCapture.credsFor(`${G}/me/onlineMeetings`)
+        ? "le jeton Graph de Teams a expiré : réessaie dans un instant"
+        : "Teams n'a pas encore appelé Graph dans cette session : réessaie dans un instant" };
     const get = (url, json = true) => ops.webfetch({ url, method: "GET", sign: true, json, cookies: false });
     const refused = (r, what) => {
       const st = (r && r.status) || 0;
-      if (st === 401 || st === 403) return { ok: false, reason: "denied", error: `Graph refuse la lecture ${what} (HTTP ${st})` };
+      // 401 : le jeton lui-même est refusé (expiré, révoqué), pas un droit absent. Il est écarté
+      // (plus aucun appel Graph avec lui) et l'essai reste à refaire dès que Teams en pose un autre.
+      if (st === 401) {
+        apiCapture.reject(`${G}/me/onlineMeetings`);
+        return { ok: false, reason: "error", error: "le jeton Graph de Teams a expiré : réessaie dans un instant" };
+      }
+      if (st === 403) return { ok: false, reason: "denied", error: `Graph refuse la lecture ${what} (HTTP ${st})` };
       if (st === 404) return { ok: false, reason: "not_found", error: `${what} introuvable sur Graph` };
       return { ok: false, reason: "error", error: (r && r.error) || `Graph ${st || "injoignable"}` };
     };
@@ -4666,7 +4693,9 @@
       return false;
     }
   };
+  // >>> split-mentions
   // « Salut @Ana Lopez, tu vois avec @Marc ? » -> morceaux de texte et mentions, dans l'ordre.
+  // Deux noms au même endroit (« Marc » et « Marc Dupont ») : le plus long l'emporte.
   const splitMentions = (text, names) => {
     const out = [];
     let rest = text;
@@ -4674,7 +4703,7 @@
       let best = null;
       for (const n of names) {
         const i = rest.toLowerCase().indexOf("@" + n.toLowerCase());
-        if (i >= 0 && (!best || i < best.i)) best = { i, n };
+        if (i >= 0 && (!best || i < best.i || (i === best.i && n.length > best.n.length))) best = { i, n };
       }
       if (!best) {
         out.push({ text: rest });
@@ -4686,6 +4715,7 @@
     }
     return out;
   };
+  // <<< split-mentions
   const closePopup = () =>
     document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
   // Une mention : null si elle est en place, sinon la raison.
@@ -4729,7 +4759,7 @@
     if (!isOpen(name)) return { ok: false, error: "autre conversation ouverte" };
     let box = editor();
     if (!box) return { ok: false, error: "zone de saisie introuvable" };
-    if (box.innerText.trim()) return notEmpty(box);
+    if (occupied(box)) return notEmpty(box);
     const fail = (error) => {
       clear(box);
       return { ok: false, error };
@@ -4827,8 +4857,14 @@
       return { el, sender, text: bodyOf(el), id: msgId(el) };
     });
   };
+  // >>> find-message
   const sameText = (a, b) => norm(a).slice(0, 80) === norm(b).slice(0, 80);
+  // Un id de message de Teams (nombre) : deux ids de cette forme qui diffèrent désignent deux
+  // messages différents.
+  const SERVER_ID = /^\d{10,20}$/;
   // Le message choisi par l'utilisateur, vérifié par son auteur et son texte : jamais un autre.
+  // Sans l'id demandé à l'écran, un jumeau (même auteur, même texte, autre id) n'est pas pris :
+  // l'appelant remonte le fil jusqu'au bon message.
   const findMessage = ({ id, sender, text }) => {
     const all = thread().filter((m) => m.text);
     const ok = (m) => sameText(m.text, text) && (!sender || !m.sender || norm(m.sender) === norm(sender));
@@ -4836,9 +4872,11 @@
       const m = all.find((x) => x.id === id);
       if (m) return ok(m) ? m : null;
     }
-    for (let i = all.length - 1; i >= 0; i--) if (ok(all[i])) return all[i];
+    const other = (m) => Boolean(id) && SERVER_ID.test(id) && SERVER_ID.test(m.id || "") && m.id !== id;
+    for (let i = all.length - 1; i >= 0; i--) if (ok(all[i]) && !other(all[i])) return all[i];
     return null;
   };
+  // <<< find-message
   const press = (el) => {
     for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
       const Ctor = type.startsWith("pointer") ? PointerEvent : MouseEvent;
@@ -5541,13 +5579,14 @@
           count = n;
         }
         // Teams dessine parfois deux fois la même carte.
-        const seen = new Set();
+        // (Pas « seen » : ce nom est celui du relevé des repères, utilisé plus haut dans ce bloc.)
+        const dedup = new Set();
         const results = searchCards()
           .map(readCard)
           .filter((r) => {
             const key = `${r.conversation}|${r.sender}|${r.at}|${r.text}`;
-            if (!r.text || seen.has(key)) return false;
-            seen.add(key);
+            if (!r.text || dedup.has(key)) return false;
+            dedup.add(key);
             return true;
           })
           .slice(0, limit);
@@ -5706,12 +5745,9 @@
       if (!isOpen(name)) return { ok: false, error: "autre conversation ouverte" };
       let box = editor();
       if (!box) return { ok: false, error: "zone de saisie introuvable" };
-      if (box.innerText.trim()) return notEmpty(box);
+      if (occupied(box)) return notEmpty(box);
       const withFiles = Array.isArray(files) && files.length > 0;
       if (withFiles && !send) return { ok: false, error: "pièce jointe sans envoi refusée" };
-      if (withFiles && removeButtons(composeRoot(box)).length) {
-        return { ok: false, error: "une pièce jointe attend déjà dans la zone de saisie de Teams" };
-      }
       const fail = async (error) => {
         if (quote) unquote(box);
         clear(box);
@@ -5877,20 +5913,20 @@
       robot.click();
       return { ok: true };
     },
-    // Supprime un de TES messages : retrouvé par son id, son auteur, son texte et son heure,
+    // Supprime un de TES messages : retrouvé par son id, son auteur et son texte,
     // « Modifier » présent dans sa barre (message à toi), puis « … » → « Supprimer » et la
     // confirmation de Teams si elle s'affiche. Fait seulement quand Teams le montre supprimé.
     delete: async ({ name, message }) => {
       if (!isOpen(name)) return { ok: false, error: "autre conversation ouverte" };
       const found = await lookup(message);
       if (!found || !found.id) return { ok: false, error: "message introuvable ou différent de celui choisi : rien n'a été supprimé" };
-      if (isDeleted(found.el)) return { ok: false, error: "message déjà supprimé" };
-      const at = flat(found.el.querySelector("time")?.innerText || "");
-      if (message.at && at && norm(at) !== norm(message.at)) {
+      // Ceinture avant un geste irréversible : l'id demandé, s'il est connu, est celui trouvé.
+      if (SERVER_ID.test(message.id || "") && found.id !== message.id) {
         unhover();
         toBottom();
-        return { ok: false, error: "heure du message différente de celle choisie : rien n'a été supprimé" };
+        return { ok: false, error: "message introuvable ou différent de celui choisi : rien n'a été supprimé" };
       }
+      if (isDeleted(found.el)) return { ok: false, error: "message déjà supprimé" };
       const fail = (error) => {
         escape();
         unhover();
@@ -5930,6 +5966,12 @@
       if (!isOpen(name)) return { ok: false, error: "autre conversation ouverte" };
       const found = await lookup(message);
       if (!found || !found.id) return { ok: false, error: "message introuvable ou différent de celui choisi : rien n'a été modifié" };
+      // Ceinture avant un geste irréversible : l'id demandé, s'il est connu, est celui trouvé.
+      if (SERVER_ID.test(message.id || "") && found.id !== message.id) {
+        unhover();
+        toBottom();
+        return { ok: false, error: "message introuvable ou différent de celui choisi : rien n'a été modifié" };
+      }
       if (isDeleted(found.el)) return { ok: false, error: "message supprimé : rien n'a été modifié" };
       const fail = (error) => {
         escape();

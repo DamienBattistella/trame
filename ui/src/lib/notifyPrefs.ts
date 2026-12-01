@@ -91,23 +91,74 @@ export function reportToasts(fresh: ReportNoticeLike[], prefs: NotifyPrefs, now:
   return fresh.map((n) => ({ title: n.title, body: hideText ? "Le détail est dans Réglages › GitHub." : n.body }));
 }
 
-const KEY = "trame.notifications.prefs";
+/** Les mêmes réglages, tels qu'ils sont enregistrés dans config.json (section ui). */
+export interface NotifyUi {
+  notifications: boolean;
+  notifyScope: NotifyScope;
+  notifyQuiet: boolean;
+  notifyQuietFrom: string;
+  notifyQuietTo: string;
+}
 
-export function loadPrefs(): NotifyPrefs {
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+/** Une heure « HH:MM » valide, sinon `fallback` (champ vidé, valeur écrite à la main). */
+export const hhmm = (v: unknown, fallback: string): string => (typeof v === "string" && HHMM.test(v) ? v : fallback);
+const SCOPE_VALUES: unknown[] = ["all", "direct", "mentions"];
+export const toScope = (v: unknown): NotifyScope => (SCOPE_VALUES.includes(v) ? (v as NotifyScope) : "all");
+
+export const prefsOfUi = (ui: NotifyUi): NotifyPrefs => ({
+  scope: ui.notifyScope,
+  quiet: { on: ui.notifyQuiet, from: ui.notifyQuietFrom, to: ui.notifyQuietTo },
+});
+
+// Avant, ces réglages ne vivaient que dans le localStorage de la fenêtre. Ils sont repris
+// une fois dans config.json, puis les deux clés sont retirées.
+const LEGACY_ON = "trame.notifications";
+const LEGACY_PREFS = "trame.notifications.prefs";
+
+/**
+ * Ce que l'ancien stockage contient encore, prêt à être enregistré dans config.json.
+ * `null` : rien à reprendre. Seul ce qui avait été choisi est repris : une valeur absente
+ * ou illisible n'écrase rien par un défaut.
+ */
+export function legacyNotifyPatch(storage: Pick<Storage, "getItem">): Partial<NotifyUi> | null {
+  const on = storage.getItem(LEGACY_ON);
+  const rawPrefs = storage.getItem(LEGACY_PREFS);
+  if (on === null && rawPrefs === null) return null;
+  const patch: Partial<NotifyUi> = {};
+  if (on !== null) patch.notifications = on !== "off";
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) || "null");
-    if (!raw) return DEFAULT_PREFS;
-    const scope: NotifyScope = ["all", "direct", "mentions"].includes(raw.scope) ? raw.scope : "all";
-    return { scope, quiet: { ...DEFAULT_PREFS.quiet, ...(raw.quiet ?? {}), on: Boolean(raw.quiet?.on) } };
+    const raw = JSON.parse(rawPrefs || "null");
+    if (raw && typeof raw === "object") {
+      if (SCOPE_VALUES.includes(raw.scope)) patch.notifyScope = raw.scope;
+      const quiet = raw.quiet;
+      if (quiet && typeof quiet === "object") {
+        if (typeof quiet.on === "boolean") patch.notifyQuiet = quiet.on;
+        if (hhmm(quiet.from, "") !== "") patch.notifyQuietFrom = quiet.from;
+        if (hhmm(quiet.to, "") !== "") patch.notifyQuietTo = quiet.to;
+      }
+    }
   } catch {
-    return DEFAULT_PREFS;
+    /* valeur illisible : rien à reprendre de ce côté */
+  }
+  return patch;
+}
+
+/** L'ancien stockage de cette fenêtre ; `null` aussi quand le stockage est indisponible. */
+export function legacyNotify(): Partial<NotifyUi> | null {
+  try {
+    return legacyNotifyPatch(localStorage);
+  } catch {
+    return null;
   }
 }
 
-export function savePrefs(prefs: NotifyPrefs): void {
+/** À n'appeler qu'une fois les valeurs enregistrées dans config.json. */
+export function clearLegacyNotify(): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(prefs));
+    localStorage.removeItem(LEGACY_ON);
+    localStorage.removeItem(LEGACY_PREFS);
   } catch {
-    /* stockage indisponible : le réglage vaut pour la session */
+    /* stockage indisponible : rien à retirer */
   }
 }

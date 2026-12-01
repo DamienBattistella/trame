@@ -2,7 +2,7 @@
 // annoncée, mail secret, cible d'une proposition, issue d'un brouillon ou d'un envoi.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, mailHint, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds } from "../src/lib/mail.ts";
+import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailHint, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds } from "../src/lib/mail.ts";
 import type { MailMessage } from "../src/types.ts";
 
 const me = { name: "Damien", address: "damien@dedalus.fr" };
@@ -91,6 +91,27 @@ test("échec d'un brouillon ou d'un envoi : non confirmé désarme, destinataire
   assert.match(refused.description, /^Refusé\. .*Outlook web/);
   assert.equal(refused.disarm, false);
   assert.deepEqual(gestureFailure("draft", { error: "Réponse vide.", status: 422 }), { title: "Brouillon non déposé", description: "Réponse vide.", disarm: false });
+});
+
+test("réponse du moteur perdue sur un brouillon ou un envoi : incertain, jamais « pas envoyé »", () => {
+  const lost = lostAnswer("send", { ok: false, error: "Le moteur Trame est injoignable." });
+  assert.equal(lost.ok, false);
+  assert.equal((lost as any).code, "uncertain");
+  assert.deepEqual(
+    { ...gestureFailure("send", lost as any), description: "" },
+    { title: "Envoi non confirmé", description: "", disarm: true },
+  );
+  assert.match((lost as any).error, /Éléments envoyés et Brouillons/);
+  assert.equal(gestureFailure("draft", lostAnswer("draft", { ok: false, error: "x" }) as any).disarm, true);
+  const refused = { ok: false as const, error: "Réponse vide.", status: 422 };
+  assert.equal(lostAnswer("send", refused), refused);
+  const coded = { ok: false as const, error: "x", code: "not_ready" };
+  assert.equal(lostAnswer("send", coded), coded);
+  const read = { ok: false as const, error: "Le moteur Trame est injoignable." };
+  assert.equal(lostAnswer("read", read), read);
+  assert.equal(lostAnswer("archive", read), read);
+  const fine = { ok: true as const };
+  assert.equal(lostAnswer("send", fine), fine);
 });
 
 test("on attend sans rien faire un jeton Graph ou la fenêtre Teams, pas une erreur quelconque", () => {

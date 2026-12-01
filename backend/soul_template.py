@@ -43,7 +43,7 @@ def build(convs: list[WatchEntity], self_name: Optional[str]) -> str:
         "", "## Ce que Trame doit refuser",
         "- Jamais d'engagement de date, de budget ou de priorité à ma place.",
         "- Rien sur les RH, les salaires ou le confidentiel : laisser en brouillon.",
-        "- Ne pas inventer d'information technique : dire que je vérifie.",
+        "- Ne pas inventer d'information technique : dire ce que je sais et ce qui manque.",
         "", "## Exemples de messages écrits par moi",
     ]
     if samples:

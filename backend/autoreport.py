@@ -248,7 +248,7 @@ class AutoReporter:
                           "(Réunions › Compte-rendu)")
             return self.record(m, "confirm", f"dépôt deviné, à confirmer : {plan['repo']}",
                                reportId=s.id, repo=plan["repo"])
-        out = w.github_publish(s.id, plan["repo"], plan.get("path"), True, status)
+        out = w.github_publish(s.id, plan["repo"], plan.get("path"), True, status, reviewed_by_user=False)
         pub = out["published"]
         w.log("info", f"Compte-rendu automatique de « {title} » : pull request brouillon ouverte sur {pub['repo']}")
         return self.record(m, "published", f"PR brouillon sur {pub['repo']}", reportId=s.id,

@@ -12,7 +12,7 @@ from fastapi import Body, FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import attachments as attachmod
@@ -167,6 +167,14 @@ class TextBody(BaseModel):
     # Noms écrits « @Nom » dans le texte, à transformer en vraies mentions Teams.
     mentions: list[str] = Field(default_factory=list, max_length=10)
 
+    @field_validator("reply_to")
+    @classmethod
+    def _quotable(cls, ref: Optional[MessageRef]) -> Optional[MessageRef]:
+        # Une citation a besoin d'un extrait : pas de réponse citée à une image ou un fichier seul.
+        if ref is not None and not ref.text.strip():
+            raise ValueError("impossible de citer un message sans texte")
+        return ref
+
 
 class SkillToggleBody(BaseModel):
     enabled: bool
@@ -235,6 +243,11 @@ class SendBody(TextBody):
     force: bool = False
 
 
+class OutboxRetryBody(BaseModel):
+    # Renvoyer même si le message, resté « peut-être parti », semble déjà dans le fil.
+    force: bool = False
+
+
 def _files(body: Optional[SendBody]) -> list[attachmod.Attachment]:
     try:
         return attachmod.parse(body.attachments if body else [])
@@ -270,7 +283,8 @@ class SuggestBody(BaseModel):
 
 
 class CheckBody(BaseModel):
-    text: str = Field(max_length=4000)
+    # La limite utile (Watcher.CHECK_MAX_CHARS) est dite en français par le moteur.
+    text: str = Field(max_length=100_000)
     # La réponse cite ce message : la vérification le prend comme contexte.
     message: Optional[MessageRef] = None
 
@@ -397,6 +411,38 @@ def _error(status: int, message: str, code: Optional[str] = None) -> JSONRespons
     return JSONResponse(status_code=status, content={"ok": False, "error": message, **({"code": code} if code else {})})
 
 
+class EngineErrors:
+    """An unexpected exception in a route is answered here, inside CORSMiddleware, as the
+    usual `{ok: false, error}`. Left to Starlette, the 500 is produced outside CORS: the
+    installed app cannot read it and announces an unreachable engine."""
+
+    def __init__(self, app, log: Callable[[str, str], None]):
+        self.app = app
+        self.log = log
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        started = False
+
+        async def wrapped(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, wrapped)
+        except Exception as e:
+            if started:
+                raise
+            try:
+                self.log("warn", f"Erreur interne du moteur ({scope.get('path', '')}) : {type(e).__name__}: {e}")
+            except Exception:
+                pass
+            await _error(500, f"Erreur interne du moteur : {type(e).__name__}")(scope, receive, send)
+
+
 def create_app(
     driver: Optional[TeamsDriver] = None,
     brain: Optional[Brain] = None,
@@ -423,6 +469,8 @@ def create_app(
     # Loopback-only server. Allow the dev origin (Vite) and the packaged Tauri origin
     # (tauri://localhost, http(s)://tauri.localhost) — otherwise POST actions are
     # blocked by CORS in the installed app.
+    # Added first, so it runs inside CORS: its 500 carries the CORS headers too.
+    app.add_middleware(EngineErrors, log=watcher.log)
     app.add_middleware(
         CORSMiddleware,
         allow_origin_regex=ALLOWED_ORIGIN.pattern,
@@ -456,6 +504,7 @@ def create_app(
         return _error(exc.status_code, message)
 
     def state_payload() -> str:
+        watcher.refresh_auto_today()
         return watcher.state.model_dump_json(by_alias=True)
 
     @app.get("/api/state")
@@ -589,7 +638,8 @@ def create_app(
 
     @app.post("/api/catchup")
     def catchup():
-        return {"ok": True, "queued": watcher.catchup()}
+        queued = watcher.catchup()
+        return {"ok": True, "queued": queued, "unread": watcher.last_catchup_unread}
 
     @app.get("/api/settings")
     def get_settings():
@@ -872,8 +922,8 @@ def create_app(
         return {"ok": True}
 
     @app.post("/api/outbox/{item_id}/retry")
-    def outbox_retry(item_id: str):
-        watcher.retry_queued(item_id)
+    def outbox_retry(item_id: str, body: Optional[OutboxRetryBody] = None):
+        watcher.retry_queued(item_id, force=bool(body and body.force))
         return {"ok": True}
 
     @app.post("/api/threads/{thread_id:path}/clear-compose")
@@ -941,8 +991,10 @@ def create_app(
 
     @app.post("/api/github/publish")
     def github_publish(body: PublishBody):
-        """Open a draft pull request adding the report's .md to the chosen repo. Reached only
-        from the explicit button, after the user confirmed the repo, branch, path and preview."""
+        """Open a pull request (a draft unless unticked or refused by the repo) adding the
+        report's .md to the chosen repo. This route is the explicit button, after the user
+        confirmed the repo, branch, path and preview; the automatic report calls the same
+        watcher method without a click when the user enabled it."""
         return {"ok": True, **watcher.github_publish(body.report_id, body.repo, body.path, body.draft, gh_auth.status())}
 
     @app.post("/api/github/report-state")

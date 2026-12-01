@@ -21,14 +21,17 @@ const kindOf = (type) => (type === "feat" || type === "perf" ? type : "fix");
 const SEP = "\u001e";
 const FIELD = "\u001f";
 
-function entries(range) {
+// keepSkipped : release forcée (« Run workflow ») sur des commits docs/chore seuls, ils
+// font alors le détail de la version plutôt que de la laisser vide.
+function entries(range, keepSkipped = false) {
   const raw = git("log", "--no-merges", `--format=%s${FIELD}%b${SEP}`, ...(range ? [range] : []));
   const items = { feat: [], fix: [], perf: [] };
   for (const chunk of raw.split(SEP)) {
     const [subject = "", body = ""] = chunk.trim().split(FIELD);
     if (!subject || subject.startsWith("Merge ")) continue;
     const m = subject.match(/^(\w+)(\([^)]*\))?(!)?:\s*(.+)$/);
-    if (m && SKIPPED.has(m[1])) continue;
+    // Exactement ce que next-version.sh ne publie pas : « type: » ou « type(portée): », sans « ! ».
+    if (!keepSkipped && m && SKIPPED.has(m[1]) && !m[3] && /^\w+(\([^)]*\))?: /.test(subject)) continue;
     const text = m ? m[4] : subject;
     const title = text.charAt(0).toUpperCase() + text.slice(1);
     const details = [];
@@ -50,7 +53,10 @@ for (const tag of tags) {
   prev = tag;
 }
 if (next && !tags.includes(`v${next}`)) {
-  releases.push({ version: next, date: new Date().toISOString().slice(0, 10), ...entries(prev ? `${prev}..HEAD` : "HEAD") });
+  const range = prev ? `${prev}..HEAD` : "HEAD";
+  let items = entries(range);
+  if (items.feat.length + items.fix.length + items.perf.length === 0) items = entries(range, true);
+  releases.push({ version: next, date: new Date().toISOString().slice(0, 10), ...items });
 }
 const kept = releases.reverse().filter((r) => r.feat.length + r.fix.length + r.perf.length > 0);
 writeFileSync(out, JSON.stringify(kept, null, 2) + "\n");

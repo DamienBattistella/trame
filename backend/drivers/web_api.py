@@ -10,8 +10,8 @@ Web Worker. La page ouvre sa propre session sur ce service (`chatsvc` dans teams
 appelle aussi le service de présence et le middletier avec le jeton que Teams y pose. Chaque
 action câblée essaie d'abord l'API, prouve son effet en relisant, et retombe sur la page (DOM)
 quand rien n'est parti ; `routes()` dit, action par action, la voie suivie (« api » / « page »)
-et si elle a servi depuis le démarrage. Restent sur la page : les réunions et les
-transcriptions. La santé de la signature et de la session chatsvc (auto-tests du pont) est
+et si elle a servi depuis le démarrage. Restent sur la page : les transcriptions. La santé de
+la signature et de la session chatsvc (auto-tests du pont) est
 exposée pour l'écran Réglages.
 
 Enveloppe transparente : tout ce qui n'est pas défini ici est délégué au pilote de la page.
@@ -28,6 +28,7 @@ import presence as presencemod
 import transcripts as transcriptsmod
 from drivers import rail_label
 from drivers.base import DeleteUncertain, EditUncertain, Focus, ReactUncertain, SendUncertain, TeamsDriver
+from drivers.web_bridge import _mentions
 from models import IncomingMessage, MessageRef, Surface, WatchEntity
 
 # Attributs propres au wrapper (les autres sont lus/écrits sur le pilote de la page).
@@ -177,6 +178,9 @@ class _ChatState:
         # Conversations reliées au tour précédent dont la preuve vient d'échouer une fois : gardées un
         # tour (la page voit souvent un message une seconde avant le service).
         self.grace: set[str] = set()
+        # Aperçu retenu pendant le tour de grâce : signalé au tour suivant si le lien tombe sans
+        # que le service ait rendu ce message (jamais un message perdu).
+        self.held: dict[str, IncomingMessage] = {}
 
 # Actions suivies, dans l'ordre d'affichage. Libellés côté UI (ApiTeamsWebSettings).
 ACTIONS = ("list", "read", "watch", "unread", "presence", "my_status", "search_people",
@@ -362,7 +366,8 @@ class WebApiDriver:
             self._chat.strong.add(entity.thread_id)
         return cid
 
-    def _map(self, entities: list[WatchEntity], previews: Optional[dict[str, tuple]] = None) -> dict[str, str]:
+    def _map(self, entities: list[WatchEntity], previews: Optional[dict[str, tuple]] = None,
+             graced: Optional[frozenset] = None) -> dict[str, str]:
         """Conversations de la page reliées à leur id Teams. Un tête-à-tête n'est relié que par un
         nom porté par UNE seule conversation (deux homonymes : rien) et dont le dernier message est
         celui que la page affiche : sinon la page reste la source."""
@@ -375,6 +380,9 @@ class WebApiDriver:
         mapped = {}
         st = self._chat
         before = dict(st.mapped)
+        # `graced` : les grâces déjà accordées AVANT ce tour. watch_tick relit la correspondance
+        # deux fois dans le même tour (ajouts du service) : la grâce du tour ne s'y annule pas.
+        held = st.grace if graced is None else graced
         st.refused = 0
         st.strong = set()
         shown = {e.thread_id for e in entities}
@@ -382,7 +390,7 @@ class WebApiDriver:
             cid = self._chat_for(e, dm_names, previews.get(e.thread_id))
             if cid:
                 mapped[e.thread_id] = cid
-            elif e.thread_id in before and e.thread_id not in st.grace and before[e.thread_id] in st.rows:
+            elif e.thread_id in before and e.thread_id not in held and before[e.thread_id] in st.rows:
                 # Une seule preuve manquée : gardé un tour pour la détection des messages (pas de
                 # second signalement par l'aperçu), jamais pour lire par alias ni pour écrire.
                 mapped[e.thread_id] = before[e.thread_id]
@@ -662,7 +670,8 @@ class WebApiDriver:
         api = self._refresh_chat()
         previews = {it["thread_id"]: (getattr(it.get("parsed"), "preview", None), getattr(it.get("parsed"), "last_time", None))
                     for it in items}
-        mapped = self._map(entities, previews) if api else {}
+        graced = frozenset(self._chat.grace)
+        mapped = self._map(entities, previews, graced) if api else {}
         st = self._chat
         if api:
             for e in entities:
@@ -673,7 +682,7 @@ class WebApiDriver:
         if api:
             extra = self._service_entities(entities, len(entities))
             if extra:
-                self._map(entities, previews)  # les conversations ajoutées rejoignent la correspondance
+                self._map(entities, previews, graced)  # les conversations ajoutées rejoignent la correspondance
                 mapped = self._chat.mapped
                 entities = entities + extra
                 self._route("list", "api", f"{len(extra)} conversation(s) ajoutée(s) depuis le service de chat")
@@ -691,10 +700,19 @@ class WebApiDriver:
         convs = {e.thread_id: e for e in entities}
         # Aperçus de la page : toujours suivis (pour un repli sans rafale), retenus seulement
         # pour les conversations que le service de chat ne relie pas.
-        for msg in inner._previews.diff(((it["thread_id"], it.get("label") or "") for it in items), convs):
+        fresh = inner._previews.diff(((it["thread_id"], it.get("label") or "") for it in items), convs)
+        # Retenu au tour précédent (grâce) et le lien est tombé : la page redevient la source.
+        for tid, msg in list(st.held.items()):
+            del st.held[tid]
+            if tid not in mapped:
+                st.previewed[tid] = (_norm(msg.text), time.time())
+                on_message(msg)
+        for msg in fresh:
             if msg.thread_id not in mapped:
                 st.previewed[msg.thread_id] = (_norm(msg.text), time.time())
                 on_message(msg)
+            elif msg.thread_id in st.grace:
+                st.held[msg.thread_id] = msg
         if not api:
             return
         now = time.time()
@@ -719,6 +737,9 @@ class WebApiDriver:
                 continue
             # Déjà signalé par l'aperçu de la page (service indisponible ou relié un tour plus tard) :
             # le même message, son début tronqué. Jamais deux fois.
+            # Le service rend ce message pendant la grâce : lui seul le signale, quel que soit le
+            # texte de l'aperçu (une image ou un fichier n'y est pas écrit comme « (image) »).
+            st.held.pop(tid, None)
             seen = st.previewed.pop(tid, None)
             if seen and now - seen[1] < 600 and seen[0] and _norm(text).startswith(seen[0][:40]):
                 continue
@@ -728,9 +749,13 @@ class WebApiDriver:
             # autres sont relus (sans ouvrir la conversation) et signalés dans l'ordre, avant lui.
             for earlier in self._between(tid, prev, lid):
                 on_message(earlier.model_copy(update={"surface": surface}))
+            # Mentions : celles du dernier message, données par le service (sans elles, la règle
+            # « mention » d'un groupe ou d'un canal ne se déclenche jamais). `from_me=False`
+            # seulement quand ton identifiant est connu : l'auteur est alors prouvé.
             on_message(IncomingMessage(thread_id=tid, sender=str(last.get("sender") or ""), text=text,
                                        received_at=str(last.get("at") or ""), id=lid,
-                                       surface=surface))
+                                       surface=surface, mentions=_mentions(last.get("mentions")),
+                                       from_me=False if st.me else None))
         if st.primed_at is None:
             st.primed_at = now
         self._route("watch", "api")
@@ -760,7 +785,9 @@ class WebApiDriver:
             except ValueError:
                 continue
             if low < mid < high and m.from_me is not True and (m.text or m.files or m.images):
-                out.append(m)
+                # Identifiant inconnu : le service ne sait pas dire qui a écrit (« pas de toi »
+                # par défaut). L'auteur reste alors à vérifier par le nom et l'écho.
+                out.append(m if self._chat.me else m.model_copy(update={"from_me": None}))
         return sorted(out, key=lambda m: int(m.id or 0))
 
     def watch(self, on_message: Callable[[IncomingMessage], None], should_stop: Callable[[], bool]) -> None:
@@ -787,7 +814,9 @@ class WebApiDriver:
             text = _shown_text(last) or "(pièce jointe)"
             out.append(IncomingMessage(thread_id=tid, sender=str(last.get("sender") or ""), text=text,
                                        received_at=str(last.get("at") or ""), id=str(last.get("id")),
-                                       surface=kinds.get(tid, Surface.dm)))
+                                       surface=kinds.get(tid, Surface.dm),
+                                       mentions=_mentions(last.get("mentions")),
+                                       from_me=False if st.me and last.get("from") != st.me else None))
         return out
 
     def chat_map(self) -> dict:

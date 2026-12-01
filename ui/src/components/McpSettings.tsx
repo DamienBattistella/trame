@@ -23,6 +23,10 @@ const GROUPS: { title: string; send?: boolean; tools: [string, string][] }[] = [
       ["lookup_person", "fiche de l'entourage : rôle, équipe, ton"],
       ["get_persona", "ton SOUL.md"],
       ["get_my_status", "ton statut Teams et ton message de statut"],
+      ["list_saved_messages · list_activity", "messages enregistrés, activité Teams et derniers appels"],
+      ["list_meetings · get_meeting_transcript", "réunions transcrites ; peut enregistrer le .vtt sur ce poste"],
+      ["list_mails · read_mail", "boîte de réception Outlook et fil d'un mail"],
+      ["ask_repos", "réponse tirée des dépôts GitHub de l'équipe"],
     ],
   },
   {
@@ -35,6 +39,7 @@ const GROUPS: { title: string; send?: boolean; tools: [string, string][] }[] = [
       ["follow_conversation", "suivre une discussion, mode Brouillon"],
       ["catch_up · set_paused", "rattrapage des non-lus, pause"],
       ["set_my_status", "change ton statut Teams ou ton message de statut"],
+      ["suggest_mail_reply · draft_mail_reply", "réponse à un mail ; brouillon déposé dans Outlook, rien n'est envoyé"],
     ],
   },
   {
@@ -45,6 +50,7 @@ const GROUPS: { title: string; send?: boolean; tools: [string, string][] }[] = [
       ["diagnose_teams", "structure de la page Teams, sans texte de message"],
       ["list_skills", "skills chargés, actifs ou non, sans leur texte"],
       ["get_meeting_report", "dernier compte-rendu de réunion produit"],
+      ["open_outlook_web · close_outlook_web · diagnose_outlook · probe_outlook", "fenêtre Outlook web, forme de ses appels et sonde de lecture"],
     ],
   },
   {
@@ -215,9 +221,9 @@ export function McpSettings({
         <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
         <span>
           {value.lan
-            ? "Accessible depuis ce poste et ton réseau local, avec le jeton. Sur le réseau, la liaison n'est pas chiffrée : le jeton et le texte des messages y circulent en clair, à réserver à un réseau de confiance. Windows peut te demander d'autoriser Trame sur les réseaux privés. "
+            ? "Accessible depuis ce poste et ton réseau local, avec le jeton. Sur le réseau, la liaison n'est pas chiffrée : le jeton et le texte des messages et des mails y circulent en clair, à réserver à un réseau de confiance. Windows peut te demander d'autoriser Trame sur les réseaux privés. "
             : "Accessible seulement depuis ce poste, avec le jeton. "}
-          Le texte des messages est présenté aux assistants comme une
+          Le texte des messages et des mails est présenté aux assistants comme une
           donnée, jamais comme une instruction. Un envoi n'est confirmé que si le message apparaît dans Teams, et si ton
           assistant sait poser une question, Trame te demande de confirmer chaque envoi. En plus des outils : des
           ressources <code className="font-mono">trame://</code> (état, persona, discussions, réponses à relire), six

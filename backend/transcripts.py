@@ -297,11 +297,39 @@ def file_name(title: str, day: Optional[date]) -> str:
     return f"{day.isoformat()} {clean}.vtt" if day else f"{clean}.vtt"
 
 
+def _meeting_note(path: Path) -> tuple[str, ...]:
+    """Les lignes « Réunion: » et « Organisateur: » de la note d'en-tête écrite par build_vtt :
+    ce qui distingue deux réunions de même titre le même jour."""
+    keep: list[str] = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for i, line in enumerate(f):
+            line = line.strip()
+            if line.startswith("Réunion:") or line.startswith("Organisateur:"):
+                keep.append(line)
+            elif keep and not line or i > 12:
+                break
+    return tuple(keep)
+
+
 def saved_file(directory: Path, title: str, day: Optional[date]) -> Optional[Path]:
-    """Le .vtt déjà enregistré pour cette réunion dans ce dossier (même nom que save), sinon None."""
-    path = directory / file_name(title, day)
+    """Le .vtt déjà enregistré pour cette réunion dans ce dossier (même nom que save), sinon None.
+    Une transcription récupérée à nouveau est enregistrée « … (2).vtt », « … (3).vtt » (save
+    n'écrase jamais) : c'est la plus récente de cette suite qui compte. Mais save numérote aussi
+    une AUTRE réunion de même titre le même jour : seul un fichier dont l'en-tête (Réunion,
+    Organisateur) est celui du premier est pris pour une nouvelle récupération."""
+    name = file_name(title, day)
+    path = directory / name
     try:
-        return path if path.is_file() else None
+        if not path.is_file():
+            return None
+        first = _meeting_note(path)
+        for n in range(2, 51):
+            nxt = directory / f"{name[:-4]} ({n}).vtt"
+            if not nxt.is_file():
+                break
+            if _meeting_note(nxt) == first:
+                path = nxt
+        return path
     except OSError:
         return None
 

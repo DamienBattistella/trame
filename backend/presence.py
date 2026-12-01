@@ -114,7 +114,7 @@ def parse_until(value: str, now: datetime) -> datetime:
         raise ValueError("Teams ne propose que des heures rondes ou des demi-heures.")
     if at <= now:
         raise ValueError("Cette heure de fin est déjà passée.")
-    if at > now + timedelta(days=UNTIL_MAX_DAYS):
+    if at.date() > (now + timedelta(days=UNTIL_MAX_DAYS)).date():  # au jour près, comme le sélecteur
         raise ValueError(f"Au plus {UNTIL_MAX_DAYS} jours à l'avance.")
     return at
 

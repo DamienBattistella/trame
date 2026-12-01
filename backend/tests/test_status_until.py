@@ -21,6 +21,8 @@ def _soon(days: int = 1, hour: int = 14, minute: int = 30) -> datetime:
 def test_parse_until_accepts_a_half_hour_in_the_future():
     assert presencemod.parse_until("2026-11-26T18:30", NOW) == datetime(2026, 11, 26, 18, 30)
     assert presencemod.parse_until(" 2026-12-26T09:00 ", NOW) == datetime(2026, 12, 26, 9, 0)
+    # Le dernier jour proposé par le sélecteur est accepté en entier, pas seulement jusqu'à l'heure qu'il est.
+    assert presencemod.parse_until("2026-12-26T23:30", NOW) == datetime(2026, 12, 26, 23, 30)
 
 
 @pytest.mark.parametrize("value, why", [

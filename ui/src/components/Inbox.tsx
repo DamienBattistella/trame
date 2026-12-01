@@ -603,6 +603,12 @@ export function Inbox({
     setCatching(false);
     if (!res.ok) return toast.error("Rattrapage impossible", { description: `${res.error} Aucun message n'a été perdu.` });
     const n = res.queued ?? 0;
+    const unread = res.unread ?? 0;
+    // Des non-lus, mais aucune réponse préparée (rédaction impossible, groupe sans mention…) :
+    // ne pas dire « aucun message non lu ».
+    if (n === 0 && unread > 0) {
+      return void toast.warning(`Aucune réponse préparée pour ${unread} non-lu${unread > 1 ? "s" : ""}`, { description: "Messages de groupe sans mention ou les tiens : Trame n'y répond pas. Une rédaction impossible est notée dans le Journal." });
+    }
     toast[n > 0 ? "success" : "info"](n > 0 ? `${n} réponse${n > 1 ? "s" : ""} à relire` : "Aucun message non lu");
   };
 

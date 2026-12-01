@@ -8,9 +8,15 @@ Ce document est la référence de conception. Il fige les décisions prises en
 interview (voir §12). Il n'y a pas de commentaires dans le code : les
 explications vivent ici, dans les commits et dans les PR.
 
+> Les sections 1 à 13 décrivent la conception de départ, par UI Automation. Le pilote
+> normal est devenu « Teams intégré » (Teams web dans une fenêtre cachée de Trame,
+> section du même nom) ; les sections datées qui suivent priment sur elles.
+
 ---
 
 ## 1. Principe directeur
+
+> **Historique.** Cette section décrit le pilotage de l'appli Teams par UI Automation, le mode de départ. Depuis le 2026-11-26, le pilote normal est « Teams intégré » (voir la section du même nom) ; UIA reste pour le diagnostic (`TRAME_DRIVER=uia`). Le principe tient toujours (aucune application ni jeton propre à Trame), mais les mails Outlook se lisent sur Graph dans la page Teams, avec le jeton que Teams y a posé (`docs/outlook-mails.md`).
 
 On ne touche **jamais** à l'authentification Microsoft. L'utilisateur ouvre
 Teams et se connecte normalement via le portail Entra de son entreprise.
@@ -136,6 +142,8 @@ Deux dimensions **indépendantes** par entité de la watchlist :
 
 ## 9. Réalité UIA et maintenance
 
+> **Historique.** Cette section décrit le pilotage de l'appli Teams par UI Automation, le mode de départ. Depuis le 2026-11-26, le pilote normal est « Teams intégré » (voir la section du même nom) ; UIA reste pour le diagnostic (`TRAME_DRIVER=uia`).
+
 Vérifié (recherche technique, 2026-11-25) :
 - **Robuste** : saisir/envoyer dans la zone de composition ; lire le texte brut
   et l'expéditeur d'un message.
@@ -155,19 +163,18 @@ Vérifié (recherche technique, 2026-11-25) :
 Objectif : le plus court chemin vers « ça marche ». Défauts intelligents,
 réglages fins repliés sous « Avancé ».
 
-1. **Bienvenue** — détecte si Teams tourne.
-2. **Connexion cerveau** — « Se connecter à Claude » (OAuth Ultra) / option Copilot.
-3. **Test en direct (sonde UIA guidée)** — « Envoie-toi un message, clique
-   *Tester* » → l'appli confirme qu'elle lit le fil et repère la zone de
-   composition. Vert = go, rouge = diagnostic. (Remplace la sonde manuelle dans
-   Accessibility Insights.)
-4. **Watchlist** — la liste réelle des conversations s'affiche, l'utilisateur
-   coche qui surveiller.
-5. **Mode par entité** — `draft` (défaut) / `auto`.
-6. **Persona** — zone de **glisser-déposer** du `SOUL.md` (ou « plus tard », un
+1. **Bienvenue** — détecte si Teams répond.
+2. **Qui rédige ?** — « Se connecter à Claude » (OAuth Ultra) / option Copilot.
+3. **Connexion à Teams** — Trame ouvre sa propre fenêtre Teams, cachée, et ne
+   l'affiche que si Teams demande de se connecter (une fois). Vérifie : fenêtre
+   ouverte, compte connecté, conversations trouvées.
+4. **Watchlist + mode par conversation** — la liste réelle des conversations
+   s'affiche, l'utilisateur coche qui surveiller ; le robot de chaque ligne passe
+   la conversation de `draft` (défaut) à `auto`.
+5. **Persona** — zone de **glisser-déposer** du `SOUL.md` (ou « plus tard », un
    défaut est actif), édition et sélection entre plusieurs personas.
-7. **GitHub (optionnel)** — connecter `gh`, tous les repos par défaut.
-8. **Récapitulatif + Activer.**
+6. **GitHub (optionnel)** — connecter `gh`, tous les repos par défaut.
+7. **Récapitulatif + Activer.**
 
 ## 11. Modèle de configuration
 
@@ -178,6 +185,8 @@ réglages fins repliés sous « Avancé ».
 (placeholder par défaut).
 
 ## 12. Registre des décisions (interview)
+
+> **Historique.** Cette section décrit le pilotage de l'appli Teams par UI Automation, le mode de départ. Depuis le 2026-11-26, le pilote normal est « Teams intégré » (voir la section du même nom) ; UIA reste pour le diagnostic (`TRAME_DRIVER=uia`).
 
 | # | Décision |
 |---|---|
@@ -254,9 +263,9 @@ Trame tourne aussi bien en panneau étroit à côté de Teams qu'en fenêtre ple
 - **Journal** : recherche, niveaux et période sur une seule ligne dès 1024 px ; la liste remplit la hauteur restante de la fenêtre (mise en page flex, son propre défilement). À partir de 1280 px, le niveau s'écrit aussi en clair dans une colonne (Info, Alerte, Envoi, Brouillon). Une ligne longue passe à la ligne, alignée en haut sur l'heure. Pas de panneau de détail : une ligne ne porte que l'heure, le niveau et le texte, déjà affichés en entier.
 - **Rien de tronqué qui tiendrait** : le compteur de la barre de Réunions passe à la ligne plutôt que d'être coupé par des points de suspension.
 
-## Teams intégré (expérimental, 2026-11-26)
+## Teams intégré (pilote normal, 2026-11-26)
 
-Option dans Réglages › Avancé, désactivée par défaut. Le pilotage de l'appli Teams par l'accessibilité (UIA) reste le mode normal.
+Pilote par défaut sur Windows, toujours actif (aucune option pour le couper). Le pilotage de l'appli Teams par l'accessibilité (UIA) reste pour le diagnostic (`TRAME_DRIVER=uia`).
 
 - **Pourquoi** : l'arbre d'accessibilité de Teams v2 n'expose ni sélection ni identifiant stable, et lire une conversation oblige à basculer la vue de l'utilisateur. Une copie de Teams web, pilotée par son DOM, lit et écrit sans jamais toucher sa fenêtre.
 - **Pas un navigateur sans interface** : l'accès conditionnel classe généralement ces navigateurs comme plateforme non prise en charge, et Microsoft les détecte. On utilise une vraie fenêtre WebView2 de Trame, connectée une fois de façon interactive, puis masquée.
@@ -278,12 +287,12 @@ Inspirée de l'écran de conversation de T3 Code, transposée à une conversatio
 
 Un rail vertical persistant, à gauche, sur tous les écrans du panneau : la convention des applications de bureau que Trame côtoie (Teams, Slack, Linear). Il remplace les onglets en pilule de l'en-tête et le groupe d'état en haut à droite.
 
-- **En haut, les sections** : Discussions, Réunions, Calendrier, Journal. Icône et libellé court dessous dès 1024 px (rail de 72 px), icône seule en dessous (56 px), libellé en infobulle. Section active : fond `secondary` qui glisse d'une section à l'autre, icône en `--link` au trait plus épais, `aria-current="page"`. Pas de rôle d'onglet : c'est une navigation d'application (`nav` « Navigation principale »), pas un jeu d'onglets dans une page. Le nombre de réponses à relire est une pastille pleine au coin de l'icône Discussions, redit dans le nom accessible.
+- **En haut, les sections** : Discussions, Mails, Réunions, Calendrier, Journal. Icône et libellé court dessous dès 1024 px (rail de 72 px), icône seule en dessous (56 px), libellé en infobulle. Section active : fond `secondary` qui glisse d'une section à l'autre, icône en `--link` au trait plus épais, `aria-current="page"`. Pas de rôle d'onglet : c'est une navigation d'application (`nav` « Navigation principale »), pas un jeu d'onglets dans une page. Le nombre de réponses à relire est une pastille pleine au coin de l'icône Discussions, redit dans le nom accessible.
 - **En bas, ce qui règle l'application**, comme la zone de profil de Teams ou Slack, de haut en bas : mise à jour (seulement si une version attend), thème, pause, Réglages, puis, sous un filet, ton statut Teams. Boutons-icônes de 40 px, infobulle à droite avec le raccourci en touches ; Réglages porte `aria-current` quand il est ouvert.
 - **Pause** : un interrupteur (`role="switch"`, « Trame actif ») : lecture verte quand Trame lit Teams, pause orange sur fond orange pâle sinon, et dès 1024 px son état écrit dessous (« Actif », « En pause ») pour ne pas passer pour un bouton de lecture. Le bandeau du panneau redit la pause.
 - **Statut Teams** : un rond de profil avec la pastille de présence au coin ; le menu (statut, durée, message) s'ouvre à droite du rail, aligné en bas.
 - **En-tête** : la marque (logo centré au-dessus du rail), un problème de connexion s'il y en a un, les boutons de la fenêtre. Rien d'autre. Pendant le wizard, sans rail, mise à jour et thème y restent.
-- **Raccourcis** : Ctrl+1 à Ctrl+4 pour Discussions, Réunions, Calendrier, Journal (Journal passe de Ctrl+3 à Ctrl+4 le 2026-11-27) ; Ctrl+, pour Réglages (convention des applications de bureau). Lus par le code de la touche pour marcher en AZERTY, partout sauf quand une fenêtre ou un menu est ouvert ; listés dans l'aide (Ctrl+/).
+- **Raccourcis** : Ctrl+1 à Ctrl+5 pour Discussions, Mails, Réunions, Calendrier, Journal (Mails prend Ctrl+2 à son arrivée ; Journal est en Ctrl+5) ; Ctrl+, pour Réglages (convention des applications de bureau). Lus par le code de la touche pour marcher en AZERTY, partout sauf quand une fenêtre ou un menu est ouvert ; listés dans l'aide (Ctrl+/).
 - **Repères d'une ligne de discussion**, dans un ordre fixe, à droite de l'aperçu : d'abord le mode Auto, puis au plus un état. Une couleur par sens : neutre pour un réglage (la pastille « Auto » avec son chronomètre, en toutes lettres pour ne rien avoir à décoder), orange pour ce qui attend de toi (crayon : réponse à relire ; cloche : relance proposée), bleu pour le non-lu (point). « Auto » reste sur chaque conversation en Auto, même nombreuses : c'est un fait de sécurité propre à la ligne (Trame peut y envoyer seul), et son absence dit aussi quelque chose ; il est donc discret, jamais orange. Une seule infobulle par ligne (composant Tooltip, à droite) donne le sens et l'action de chaque repère ; elle s'ouvre au survol des repères et quand la ligne prend le focus au clavier, et le même texte est la description accessible de la ligne (`aria-describedby`).
 - **Réglages** gardent leur propre colonne de rubriques (160 px sous 1024 px, 192 px au-delà) à droite du rail.
 
@@ -304,14 +313,14 @@ Ranger hors de la vue une conversation qui ne sert plus, sans rien perdre, comme
 - **Ce que veut dire archivée** : la conversation quitte les sections de Discussions pour « Archivées », repliée en bas de la liste, avec « Désarchiver ». Rien n'est supprimé, ni dans Trame (suivi, mode, favori gardés) ni dans Teams. Elle revient d'elle-même au prochain message reçu, ou quand la liste Teams montre une activité nouvelle (non lu, autre heure qu'à l'archivage).
 - **À la main** : clic droit, touche Menu, Maj+F10 ou bouton « … » au survol, puis « Archiver » ; ou glisser-déposer sur « Archivées ». Un toast « Chiara Rossi archivée · Annuler », avec la règle du retour en clair.
 - **Automatique** : Réglages › Conversations, « Archiver les conversations sans activité depuis » Jamais, 7, 14, 30 ou 90 jours. **Jamais par défaut** : une conversation qui disparaît seule surprendrait, et Teams lui-même ne masque rien tout seul ; c'est un choix à faire en connaissance de cause. Jamais un favori, une réponse à relire, une relance en cours ni une conversation en mode Auto (le mode Auto n'est jamais coupé en silence), et jamais sur un âge inconnu : l'âge vient de l'heure de la liste Teams (« 09:31 », « Hier », « mar. », « 25/11 ») et des messages que Trame a vus passer.
-- **Masquer aussi dans Teams** : option désactivée par défaut, possible seulement avec Microsoft Graph connecté (`hideForUser`, `unhideForUser` en désarchivant). Par la page Teams, l'option reste grisée et le dit : l'archivage reste dans Trame.
+- **Masquer aussi dans Teams** : option désactivée par défaut, par le service de chat de Teams (API Teams web) ; la conversation revient dans Teams en désarchivant ou au prochain message. Sans ce service, l'option reste grisée et le dit : l'archivage reste dans Trame.
 - **Menu de la ligne** : Ajouter aux favoris (ou Retirer, Monter, Descendre), Suivre ou Ne plus suivre (Déplacer vers Suivies ou Autres pour un favori), Marquer comme lu s'il y a du non-lu, puis Archiver ou Désarchiver, séparé.
 - **Moteur** : état persistant dans `config.json` (`archived`), vidé par la réinitialisation ; `POST /api/archive/{id}`, `GET /api/archive` ; `list_conversations` du MCP dit `archived` (lecture seule).
 
 ## Persona vivant (2026-11-27)
 
 - **Réglages › Persona** : le `SOUL.md` tel que Trame le lit, section par section (consignes, exemples), avec sa qualité ; **Éditer** (enregistrer garde la version précédente, exemple de réponse à la demande) ; **Historique** (chaque version datée et étiquetée Départ / Édité / Appris / Restauré, différences avec l'actuelle resserrées autour des changements, **Restaurer** en un clic : la version remplacée reste dans l'historique). 50 versions au plus, dans `soul_history/` du dossier de Trame.
-- **Apprendre des conversations** (activé par défaut, désactivable) : Trame note ce que tu fais de ses réponses, depuis l'interface seulement (jamais les envois par MCP, les relances ni le mode Auto) : brouillon ou proposition **corrigé** avant envoi, **validé tel quel**, **écarté**, ou message **écrit** de ta main. Tous les 5, 8 ou 15 échanges qui disent quelque chose (corrigé, écarté, écrit), ou à la demande, le cerveau réécrit la seule section `## Appris des conversations` : 12 règles d'écriture générales au plus, appuyées sur au moins deux échanges, jamais un fait, un nom ou un engagement.
+- **Apprendre des conversations** (activé par défaut, désactivable) : Trame note ce que tu fais de ses réponses, depuis l'interface seulement (jamais les envois par MCP, les relances ni le mode Auto) : brouillon ou proposition **corrigé** avant envoi, **validé tel quel**, **écarté**, ou message **écrit** de ta main. Tous les 8 échanges qui disent quelque chose (corrigé, écarté, écrit), ou à la demande (le rythme vient de `persona.learning.every` dans `config.json`, borné de 3 à 50, sans réglage dans l'interface), le cerveau réécrit la seule section `## Appris des conversations` : 12 règles d'écriture générales au plus, appuyées sur au moins deux échanges, jamais un fait, un nom ou un engagement.
 - **Garde-fous** : les autres sections, écrites par la personne, ne sont jamais réécrites et priment ; une règle qui toucherait l'envoi automatique ou la relecture est écartée à la lecture ; chaque leçon est une version restaurable. Les échanges observés (200 au plus, 600 caractères par texte) restent sur le poste (`soul_signals.jsonl`) et s'oublient d'un clic ; la réinitialisation efface versions et échanges.
 
 ## Calendrier (2026-11-27)

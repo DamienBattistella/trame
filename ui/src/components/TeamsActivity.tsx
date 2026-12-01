@@ -40,6 +40,7 @@ import {
   relativeTime,
   rowMatches,
   rowUnread,
+  sourceWarnings,
   topPeople,
   whereOf,
 } from "@/lib/teamsActivity";
@@ -111,6 +112,7 @@ export function TeamsActivity({
   const [calls, setCalls] = useState<TeamsCall[]>([]);
   const [saved, setSaved] = useState<SavedMessage[]>([]);
   const [supported, setSupported] = useState(true);
+  const [sourceErrors, setSourceErrors] = useState<{ activity: string | null; calls: string | null }>({ activity: null, calls: null });
   const [loading, setLoading] = useState(false);
   const [opening, setOpening] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -121,6 +123,7 @@ export function TeamsActivity({
     let alive = true;
     setLoading(true);
     setError(null);
+    setSourceErrors({ activity: null, calls: null });
     void trame.teamsActivity().then((res) => {
       if (!alive) return;
       setLoading(false);
@@ -131,6 +134,7 @@ export function TeamsActivity({
       setSupported(res.supported);
       setActivity(res.activity);
       setCalls(res.calls);
+      setSourceErrors(res.errors);
     });
     void trame.savedMessages().then((res) => {
       if (alive && res.ok) setSaved(res.saved);
@@ -152,6 +156,10 @@ export function TeamsActivity({
     [activity, calls, saved],
   );
   const missed = calls.filter((c) => c.missed).length;
+  // Une source illisible ne se lit pas comme « rien à voir » dans les onglets qu'elle alimente.
+  const sourceMissing =
+    (Boolean(sourceErrors.activity) && filter !== "calls" && filter !== "saved") ||
+    (Boolean(sourceErrors.calls) && (filter === "calls" || filter === "all"));
   const unreadCount = useMemo(() => activity.filter((a) => a.unread).length, [activity]);
   // Appels et messages enregistrés n'ont pas d'état de lecture : « Non lus » ne s'y applique pas.
   const hasReadState = filter !== "calls" && filter !== "saved";
@@ -304,6 +312,12 @@ export function TeamsActivity({
             <span>Le pilote Teams actuel ne sait pas lire l'activité de Teams.</span>
           </p>
         )}
+        {sourceWarnings(sourceErrors).map((text) => (
+          <p key={text} className="mx-5 mb-3 flex gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-sm" role="status">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
+            <span>{text}</span>
+          </p>
+        ))}
         {error && (
           <p className="mx-5 mb-3 rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm" role="alert">
             {error}
@@ -315,7 +329,7 @@ export function TeamsActivity({
               <Loader2 className="size-4 animate-spin" /> Lecture de l'activité de Teams…
             </div>
           )}
-          {!loading && supported && !error && rows.length === 0 && (
+          {!loading && supported && !error && !sourceMissing && rows.length === 0 && (
             <div role="listitem" className="px-3 py-6 text-center text-sm text-muted-foreground">
               {query ? `Rien pour « ${query} ».` : unreadOnly ? "Tout est lu." : "Rien de récent ici."}
             </div>

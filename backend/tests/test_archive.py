@@ -1,11 +1,12 @@
 from __future__ import annotations
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 import archiving
 import config as cfgmod
 from models import IncomingMessage, Surface
+from drivers.mock import MockTeamsDriver
 from test_mcp import _call, _enable
 
 SOFIA, LUCAS, INTEROP, PROD, CHIARA, MEETING = (
@@ -101,6 +102,110 @@ def test_new_activity_in_the_teams_list_brings_it_back(make_client, fresh_home):
             c.unread = True
     watcher.refresh_conversations()
     assert watcher.state.archived == {}
+
+
+def test_newer_in_list_compares_days_not_texts():
+    on = date(2026, 12, 1)
+    # Le même message, dont le libellé vieillit : rien de nouveau.
+    assert not archiving.newer_in_list("14:32", on, "Hier", date(2026, 12, 2))
+    assert not archiving.newer_in_list("14:32", on, "01/12", date(2026, 12, 5))
+    assert not archiving.newer_in_list("Hier", on, "30/11", date(2026, 12, 4))
+    assert not archiving.newer_in_list("25/11", on, "25/11/26", date(2027, 1, 2))
+    assert not archiving.newer_in_list("14:32", on, "14:32", on)
+    # Une activité plus récente : un autre jour, ou une autre heure le même jour.
+    assert archiving.newer_in_list("14:32", on, "16:05", on)
+    assert archiving.newer_in_list("25/11", on, "09:12", on)
+    assert archiving.newer_in_list("25/11", date(2026, 11, 25), "09:12", date(2026, 11, 25))
+    assert archiving.newer_in_list("14:32", on, "Hier", date(2026, 12, 3))
+    assert archiving.newer_in_list("25/11", on, "02/12", date(2026, 12, 5))
+    # Libellé ou date d'archivage illisible : comparaison des textes, comme avant.
+    assert archiving.newer_in_list("bientôt", on, "09:12", on)
+    assert not archiving.newer_in_list("bientôt", on, " bientôt ", on)
+    assert archiving.newer_in_list("14:32", None, "Hier", on)
+
+
+def _show(driver, thread_id: str, label: str | None = None, unread: bool | None = None) -> None:
+    for c in driver._convs:
+        if c.thread_id == thread_id:
+            if label is not None:
+                c.last_activity = label
+            if unread is not None:
+                c.unread = unread
+
+
+def test_a_label_that_only_ages_does_not_bring_it_back(make_client, fresh_home):
+    client, watcher, driver = make_client()
+    _show(driver, CHIARA, "09:31")
+    watcher.refresh_conversations()
+    client.post(f"/api/archive/{CHIARA}", json={"archived": True})
+    assert watcher.state.archived[CHIARA].label == "09:31"
+    # Le lendemain puis plus tard, Teams écrit le même message « Hier », puis en date.
+    for aged in ("Hier", (date.today() - timedelta(days=2)).strftime("%d/%m")):
+        _show(driver, CHIARA, aged)
+        watcher.refresh_conversations()
+        assert CHIARA in watcher.state.archived
+    assert not any("désarchivée" in log.text for log in watcher.state.logs)
+    # Une autre heure aujourd'hui : là, il y a bien du nouveau.
+    _show(driver, CHIARA, "09:32")
+    watcher.refresh_conversations()
+    assert CHIARA not in watcher.state.archived
+
+
+def test_archived_while_unread_stays_archived_until_something_new(make_client, fresh_home):
+    client, watcher, driver = make_client()
+    _show(driver, CHIARA, "20/11", unread=True)
+    _show(driver, PROD, "20/11", unread=True)
+    watcher.refresh_conversations()
+    client.post(f"/api/archive/{CHIARA}", json={"archived": True})
+    client.post(f"/api/archive/{PROD}", json={"archived": True})
+    assert watcher.state.archived[CHIARA].unread and _saved(fresh_home)[CHIARA]["unread"] is True
+    watcher.refresh_conversations()
+    assert set(watcher.state.archived) == {CHIARA, PROD}
+    # Chiara : un message plus récent. #prod-incidents : lue dans Teams, puis de nouveau non lue.
+    _show(driver, CHIARA, "09:12")
+    _show(driver, PROD, unread=False)
+    watcher.refresh_conversations()
+    assert set(watcher.state.archived) == {PROD}
+    assert watcher.state.archived[PROD].unread is False and _saved(fresh_home)[PROD]["unread"] is False
+    _show(driver, PROD, unread=True)
+    watcher.refresh_conversations()
+    assert watcher.state.archived == {}
+
+
+def test_archives_saved_before_keep_loading(make_client, fresh_home):
+    d = date.today() - timedelta(days=3)
+    cfg = cfgmod.load()
+    cfg["archived"] = {CHIARA: {"at": d.isoformat() + "T10:00:00", "auto": True, "label": d.strftime("%d/%m"),
+                                "hidden": False},
+                       PROD: "pas une date"}
+    cfgmod.save(cfg)
+    _client, watcher, driver = make_client()
+    assert set(watcher.state.archived) == {CHIARA, PROD} and watcher.state.archived[CHIARA].unread is False
+    _show(driver, CHIARA, d.strftime("%d/%m"))
+    watcher.refresh_conversations()
+    assert set(watcher.state.archived) == {CHIARA, PROD}
+
+
+def test_an_unread_archive_missing_from_the_first_read_after_a_restart_stays_archived(make_client, fresh_home):
+    label = (date.today() - timedelta(days=3)).strftime("%d/%m")
+    client, watcher, driver = make_client()
+    _show(driver, CHIARA, label, unread=True)
+    watcher.refresh_conversations()
+    client.post(f"/api/archive/{CHIARA}", json={"archived": True})
+    assert watcher.state.archived[CHIARA].unread is True
+    # Au redémarrage, la première lecture (courte) ne montre pas la conversation, encore non lue.
+    driver2 = MockTeamsDriver(interval=9999)
+    chiara = next(c for c in driver2._convs if c.thread_id == CHIARA)
+    chiara.last_activity, chiara.unread = label, True
+    driver2._convs = [c for c in driver2._convs if c is not chiara]
+    _c2, watcher2, _d2 = make_client(driver2)
+    watcher2.refresh_conversations()
+    assert watcher2.state.archived[CHIARA].unread is True and _saved(fresh_home)[CHIARA]["unread"] is True
+    # La lecture complète la montre, toujours non lue depuis l'archivage : rien de nouveau.
+    driver2._convs.append(chiara)
+    watcher2.refresh_conversations()
+    assert CHIARA in watcher2.state.archived and watcher2.state.archived[CHIARA].unread is True
+    assert not any("désarchivée" in log.text for log in watcher2.state.logs)
 
 
 # --- automatique ---

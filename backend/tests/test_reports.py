@@ -202,3 +202,50 @@ def test_mcp_latest_report_and_mock_brain_flow(make_client, fresh_home, transcri
                       json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                             "params": {"name": "get_meeting_report", "arguments": {}}})
     assert "Brouillons d'issues" in res.json()["result"]["content"][0]["text"]
+
+
+def test_turn_without_report_nor_question_is_an_error(make_client, fresh_home, transcripts_dir):
+    # Le cerveau ne demande que des fichiers de référence : erreur claire, pas « Terminé » à vide.
+    brain = Scripted(["[[skill:meeting-report/reference/modele.md]]"] * 10)
+    client, _w, _d = setup(make_client, fresh_home, transcripts_dir, brain)
+    rid = client.post("/api/reports", json=START).json()["report"]["id"]
+    r = wait_for(client, rid)
+    assert r["status"] == "error" and "fichiers de référence" in r["error"], r
+    assert len(brain.prompts) == reports.MAX_REF_LOADS + 1
+    # Réponse vide : erreur aussi.
+    brain2 = Scripted([""])
+    client2, _w2, _d2 = setup(make_client, fresh_home, transcripts_dir, brain2)
+    rid2 = client2.post("/api/reports", json=START).json()["report"]["id"]
+    r2 = wait_for(client2, rid2)
+    assert r2["status"] == "error" and "ni compte-rendu ni question" in r2["error"], r2
+
+
+def test_report_click_reopens_the_pending_automatic_report(make_client, fresh_home, transcripts_dir):
+    brain = Scripted(["<compte-rendu>\n# CR auto\n</compte-rendu>", "<compte-rendu>\n# CR neuf\n</compte-rendu>"])
+    client, watcher, _ = setup(make_client, fresh_home, transcripts_dir, brain)
+    skill = watcher.skills.find("meeting-report")
+    vtt = transcripts_dir / "2026-11-24 Point interop HL7.vtt"
+    mid = t.meeting_id(START["thread_id"], START["mid"])
+    auto = watcher.reports.start(skill, vtt, "Point interop HL7", mid, autonomous=True)
+    assert wait_for(client, auto["id"])["status"] == "done"
+    # Le clic « Compte-rendu » rouvre le compte-rendu automatique : pas de nouvel appel au cerveau.
+    r = client.post("/api/reports", json=START).json()
+    assert r["ok"] and r["report"]["id"] == auto["id"] and r["report"]["report"] == "# CR auto"
+    assert len(brain.prompts) == 1
+    # Rouvert, il a un lecteur : plus en mode automatique, et un second clic le rouvre encore.
+    assert watcher.reports.get(auto["id"]).autonomous is False
+    assert client.post("/api/reports", json=START).json()["report"]["id"] == auto["id"]
+    # Publié, il ne bloque plus un nouveau compte-rendu.
+    watcher.reports.get(auto["id"]).published = {"url": "https://example.invalid/pr/1"}
+    r = client.post("/api/reports", json=START).json()
+    assert r["report"]["id"] != auto["id"]
+    assert wait_for(client, r["report"]["id"])["report"] == "# CR neuf"
+
+
+def test_report_click_on_a_manual_report_still_starts_a_new_one(make_client, fresh_home, transcripts_dir):
+    brain = Scripted(["<compte-rendu>\n# CR 1\n</compte-rendu>", "<compte-rendu>\n# CR 2\n</compte-rendu>"])
+    client, _w, _d = setup(make_client, fresh_home, transcripts_dir, brain)
+    first = client.post("/api/reports", json=START).json()["report"]["id"]
+    assert wait_for(client, first)["status"] == "done"
+    second = client.post("/api/reports", json=START).json()["report"]["id"]
+    assert second != first and wait_for(client, second)["report"] == "# CR 2"

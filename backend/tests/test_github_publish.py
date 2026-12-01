@@ -257,6 +257,22 @@ def test_publish_opens_pr_marks_session_and_remembers_repo(monkeypatch):
     assert saved[pub.title_key("Point interop HL7")] == "acme/portail"
 
 
+def test_pr_body_says_whether_a_human_read_the_report(monkeypatch):
+    w = _watcher(monkeypatch, WRITE_ON)
+    # cr1 : automatique, mais un clic sur « Compte-rendu » a déjà basculé `autonomous` pendant que
+    # l'auto-rapporteur publiait. C'est qui publie qui compte.
+    sessions = {"cr1": _session(autonomous=False), "cr2": _session(id="cr2", autonomous=False)}
+    monkeypatch.setattr(w.reports, "get", lambda rid: sessions[rid])
+    monkeypatch.setattr(w.reports, "snapshot", lambda rid: {"id": rid})
+    gh = FakeGh()
+    w.github_writer = pub.GithubWriter(run=gh.run)
+    w.github_publish("cr1", "acme/portail", "docs/c/auto.md", True, STATUS_OK, reviewed_by_user=False)
+    w.github_publish("cr2", "acme/portail", "docs/c/main.md", True, STATUS_OK)
+    auto, manual = gh.created_prs[0]["body"], gh.created_prs[1]["body"]
+    assert "sans relecture humaine" in auto and "relu par l'utilisateur" not in auto
+    assert "relu par l'utilisateur" in manual
+
+
 def test_plan_blocked_when_write_off_and_guesses_repo_when_on(monkeypatch):
     off = _watcher(monkeypatch, WRITE_OFF)
     monkeypatch.setattr(off.reports, "get", lambda _id: _session())

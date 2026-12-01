@@ -1,7 +1,7 @@
 // node --test tests/ : volet « Activité Teams » — actions précises, lieux, réactions regroupées.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { callKind, dayLabel, describeAction, groupReactions, peopleLabel, placeLabel, relativeTime, rowMatches, rowUnread, topPeople, whereOf } from "../src/lib/teamsActivity.ts";
+import { callKind, dayLabel, describeAction, groupReactions, peopleLabel, placeLabel, relativeTime, rowMatches, rowUnread, sourceWarnings, topPeople, whereOf } from "../src/lib/teamsActivity.ts";
 import type { TeamsActivityItem } from "../src/api.ts";
 
 const item = (o: Partial<TeamsActivityItem>): TeamsActivityItem => ({
@@ -91,4 +91,12 @@ test("appels, recherche et personnes les plus actives", () => {
   assert.deepEqual(topPeople([item({ from: "Ana" }), item({ from: "Marc" }), item({ from: "Ana" }), item({ from: "Bot", place: "app" })], 2), [
     { name: "Ana", count: 2 }, { name: "Marc", count: 1 },
   ]);
+});
+
+test("une source illisible est dite, l'autre reste affichée", () => {
+  assert.deepEqual(sourceWarnings({ activity: null, calls: null }), []);
+  assert.deepEqual(sourceWarnings(undefined), []);
+  assert.deepEqual(sourceWarnings({ activity: "HTTP 429", calls: null }), ["Flux d'activité illisible : HTTP 429."]);
+  assert.deepEqual(sourceWarnings({ activity: null, calls: "accès refusé. " }), ["Appels illisibles : accès refusé."]);
+  assert.equal(sourceWarnings({ activity: "HTTP 403", calls: "HTTP 500" }).length, 2);
 });

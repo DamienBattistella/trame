@@ -97,6 +97,17 @@ test("relevé : méthode, hôte, chemin masqué, action OWA, noms d'en-têtes ; 
   assert.equal(p.fetchCalls.length, 2, "le relevé ne doit faire aucun appel lui-même");
 });
 
+test("relevé : un segment hors du moule ($batch, Users('…')) est masqué, pas jeté par le moteur", async () => {
+  const p = outlookPage();
+  await p.ctx.window.fetch("https://outlook.office.com/v1.0/$batch", { method: "POST" });
+  await p.ctx.window.fetch("https://outlook.office.com/api/v2.0/Users('abcdefghijklmnopqrstu')/messages");
+  await p.ctx.window.fetch("https://outlook.office.com/api/v2.0/me/messages/short/$value");
+  const paths = p.ctx.__trameOutlookSummary().endpoints.map((e: any) => e.path).sort();
+  assert.equal(JSON.stringify(paths), JSON.stringify(["/api/v2.0/me/messages/short/{x}", "/api/v2.0/{id}/messages", "/v1.0/{x}"]));
+  // Le moule du moteur (backend/outlook_capture.py, PATH) : tout chemin relevé doit y entrer.
+  for (const path of paths) assert.match(path, /^\/[A-Za-z0-9_{}./%+=-]{0,300}$/);
+});
+
 test("WebSocket : une sous-classe garde son prototype, et la socket est toujours relevée", () => {
   const p = outlookPage();
   class X extends p.ctx.WebSocket {

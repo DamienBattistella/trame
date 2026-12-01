@@ -2408,8 +2408,76 @@ test("calendarevents : Graph refuse (jeton révoqué) → l'agenda du middletier
   assert.equal(r.ok, true);
   assert.equal(r.events.length, 3);
   mt = 403;
+  // Le jeton refusé est écarté (test suivant) : Teams en pose un autre, que Graph refuse aussi.
+  await p.ctx.window.fetch("https://graph.microsoft.com/v1.0/me/events", { headers: { authorization: "Bearer GRAPH-SECRET-2" } });
+  await new Promise((r) => setImmediate(r));
   const both = (await p.run("calendarevents", { start: "2026-11-23", end: "2026-11-29" })).result;
   assert.equal(JSON.stringify(both), JSON.stringify({ ok: false, error: "HTTP 401" }));
+});
+
+test("calendarevents : un 401 de Graph écarte le jeton, la lecture suivante ne rappelle pas Graph", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  await p.ctx.window.fetch("https://graph.microsoft.com/v1.0/me/events", { headers: { authorization: "Bearer GRAPH-SECRET" } });
+  await new Promise((r) => setImmediate(r));
+  const graphAuth: string[] = [];
+  let graph = 401;
+  p.setResponse((url: string, init: any) => {
+    if (url.startsWith("https://graph.microsoft.com/v1.0/me/calendarView")) {
+      graphAuth.push((init && init.headers && init.headers.Authorization) || "");
+      return graph === 200 ? fakeResponse(JSON.stringify({ value: [] })) : fakeResponse("{}", { status: graph });
+    }
+    if (url.includes("/beta/me/calendarEvents")) return fakeResponse(JSON.stringify({ value: MT_AGENDA("19:meeting_abc@thread.v2") }));
+    return fakeResponse("{}", { status: 404 });
+  });
+  const first = (await p.run("calendarevents", { start: "2026-11-23", end: "2026-11-29" })).result;
+  assert.equal(first.ok, true);
+  assert.equal(graphAuth.length, 1);
+  // Même jeton, toujours loin de son échéance : Graph n'est plus appelé, le middletier sert.
+  const second = (await p.run("calendarevents", { start: "2026-11-23", end: "2026-11-29" })).result;
+  assert.equal(second.ok, true);
+  assert.equal(second.events.length, 3);
+  assert.equal(graphAuth.length, 1);
+  // Un autre jeton posé par Teams sert aussitôt.
+  await p.ctx.window.fetch("https://graph.microsoft.com/v1.0/me/events", { headers: { authorization: "Bearer GRAPH-NEUF" } });
+  await new Promise((r) => setImmediate(r));
+  graph = 200;
+  const third = (await p.run("calendarevents", { start: "2026-11-23", end: "2026-11-29" })).result;
+  assert.equal(third.ok, true);
+  assert.equal(graphAuth[1], "Bearer GRAPH-NEUF");
+});
+
+test("chatmeetings : un 401 de Graph sur l'agenda du jour écarte le jeton (plus d'appel Graph ensuite)", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  await p.ctx.window.fetch("https://graph.microsoft.com/v1.0/me/events", { headers: { authorization: "Bearer GRAPH-SECRET" } });
+  await new Promise((r) => setImmediate(r));
+  const MEET = "19:meeting_refus401@thread.v2";
+  const start = new Date("2026-11-24T11:01:05").getTime();
+  const end = new Date("2026-11-24T12:11:22").getTime();
+  const msgs = [
+    { id: String(start), messagetype: "Event/Call", content: "<partlist></partlist>" },
+    { id: String(end), messagetype: "Event/Call", content: "<ended/>" },
+  ];
+  let graphCalls = 0;
+  p.setResponse((url: string) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_TWO);
+    if (url.startsWith("https://graph.microsoft.com/")) {
+      graphCalls++;
+      return fakeResponse("{}", { status: 401 });
+    }
+    if (url.includes("/beta/me/calendarEvents")) return fakeResponse(JSON.stringify({ value: [] }));
+    if (url.includes(`/conversations/${encodeURIComponent(MEET)}/messages`)) return fakeResponse(JSON.stringify({ messages: msgs }));
+    return fakeResponse("{}", { status: 404 });
+  });
+  const r = (await p.run("chatmeetings", { threads: [MEET], topics: { [MEET]: "Point hebdo" } })).result;
+  // Le créneau de l'appel reste, la lecture n'échoue pas.
+  assert.equal(r.chats[0].recaps[0].when, "mardi 24 novembre 2026 11:01 - 12:11");
+  assert.equal(graphCalls, 1);
+  // L'agenda, lu ensuite avec le même jeton : Graph n'est pas rappelé.
+  const cal = (await p.run("calendarevents", { start: "2026-11-23", end: "2026-11-29" })).result;
+  assert.equal(cal.ok, true);
+  assert.equal(graphCalls, 1);
 });
 
 test("chatmeetings : réunion de canal, lue dans le fil de sa publication (« canal;messageid=… »)", async () => {
@@ -2507,6 +2575,44 @@ test("graphtranscript : la réunion par son lien, la transcription de CETTE occu
   const n = urls.length;
   assert.equal((await p.run("graphtranscript", { joinUrl: "https://evil.test/l/meetup-join/x", at })).result.ok, false);
   assert.equal(urls.length, n);
+});
+
+test("graphtranscript : jeton Graph refusé (401) → « error » à réessayer, jeton écarté, un nouveau jeton sert aussitôt", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const JOIN = "https://teams.microsoft.com/l/meetup-join/19%3acanal42%40thread.tacv2/1795000000000?context=%7b%22Tid%22%3a%22t%22%7d";
+  await p.ctx.window.fetch("https://graph.microsoft.com/v1.0/me/events", { headers: { authorization: "Bearer GRAPH-SECRET" } });
+  await new Promise((r) => setImmediate(r));
+  const auth: string[] = [];
+  p.setResponse((url: string, init: any) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_TWO);
+    if (url.startsWith("https://graph.microsoft.com/") && !url.endsWith("/me/events")) {
+      const a = (init && init.headers && init.headers.Authorization) || "";
+      auth.push(a);
+      if (a !== "Bearer GRAPH-NEUF") return fakeResponse("{}", { status: 401 });
+      if (url.includes("/me/onlineMeetings?")) return fakeResponse(JSON.stringify({ value: [{ id: "MSo1N2Y5" }] }));
+      if (url.endsWith("/transcripts")) return fakeResponse(JSON.stringify({ value: [{ id: "this", createdDateTime: "2026-11-26T10:01:00Z", endDateTime: "2026-11-26T10:58:30Z" }] }));
+      if (url.includes("/transcripts/this/content")) return fakeResponse("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n<v Ana Martin>Bonjour</v>\n", { contentType: "text/vtt" });
+    }
+    return fakeResponse("{}", { status: 404 });
+  });
+  const at = new Date("2026-11-26T10:58:00Z").getTime();
+  // Un 401 n'est pas un droit absent : pas « denied » (qui retire le bouton pour réessayer).
+  const first = (await p.run("graphtranscript", { joinUrl: JOIN, at })).result;
+  assert.equal(first.ok, false);
+  assert.equal(first.reason, "error");
+  assert.match(first.error, /réessaie/);
+  assert.equal(auth.length, 1);
+  // Même jeton : plus aucun appel Graph.
+  const again = (await p.run("graphtranscript", { joinUrl: JOIN, at })).result;
+  assert.equal(again.reason, "error");
+  assert.equal(auth.length, 1);
+  // Teams pose un autre jeton : la lecture passe.
+  await p.ctx.window.fetch("https://graph.microsoft.com/v1.0/me/events", { headers: { authorization: "Bearer GRAPH-NEUF" } });
+  await new Promise((r) => setImmediate(r));
+  const ok = (await p.run("graphtranscript", { joinUrl: JOIN, at })).result;
+  assert.equal(ok.ok, true, ok.error);
+  assert.ok(auth.length > 1 && auth.slice(1).every((a) => a === "Bearer GRAPH-NEUF"), JSON.stringify(auth));
 });
 
 
@@ -2937,6 +3043,10 @@ test("maillist : jamais `sensitivity` dans $select (Graph rend 400), la sensibil
           graphMail({ singleValueExtendedProperties: [{ id: "Integer 0x36", value: "3" }] }),
           graphMail({ id: "m2", singleValueExtendedProperties: [{ id: "Integer 0x0036", value: "2" }] }),
           graphMail({ id: "m3" }),
+          graphMail({ id: "m4", singleValueExtendedProperties: [{ id: "Integer 0x36", value: "7" }] }),
+          graphMail({ id: "m5", singleValueExtendedProperties: [{ id: "Integer 0x36", value: "abc" }] }),
+          graphMail({ id: "m6", singleValueExtendedProperties: [{ id: "Integer 0x36", value: null }] }),
+          graphMail({ id: "m7", singleValueExtendedProperties: [{ id: "Integer 0x36", value: 1 }] }),
         ] }))
       : fakeResponse(JSON.stringify({ displayName: "Damien", mail: "damien@ex.fr" })),
   );
@@ -2946,7 +3056,7 @@ test("maillist : jamais `sensitivity` dans $select (Graph rend 400), la sensibil
   const select = /\$select=([^&]*)/.exec(url)![1].split(",");
   assert.ok(!select.includes("sensitivity"), url);
   assert.match(url, /\$expand=singleValueExtendedProperties\(\$filter=id eq 'Integer 0x0036'\)/);
-  assert.equal(JSON.stringify(r.messages.map((m: any) => m.sensitivity)), JSON.stringify(["confidential", "private", "normal"]));
+  assert.equal(JSON.stringify(r.messages.map((m: any) => m.sensitivity)), JSON.stringify(["confidential", "private", "normal", "unknown", "unknown", "unknown", "personal"]));
   assert.equal(r.can_send, false);
 });
 
@@ -3103,4 +3213,163 @@ test("mailready : un sondage passif, qui ne repousse pas le rechargement au repo
   await busy.p.run("maillist");
   busy.tick();
   assert.equal(busy.reloads(), 0);
+});
+
+test("chatlist : les mentions du dernier message suivent la ligne (règle « mention » des groupes et canaux)", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const last = (id: string, content: string, extra: any = {}) => ({
+    id, messagetype: "RichText/Html", imdisplayname: "Paul Durand", from: "https://emea.ng.msg.teams.microsoft.com/v1/users/ME/contacts/8:orgid:paul",
+    originalarrivaltime: new Date(Number(id)).toISOString(), content, ...extra,
+  });
+  const list = {
+    conversations: [
+      conv("19:grp@thread.v2", {
+        threadProperties: { topic: "Projet X" },
+        lastMessage: last("1795777000500",
+          '<p><span itemscope itemtype="http://schema.skype.com/Mention" itemid="0">Damien</span> <span itemscope itemtype="http://schema.skype.com/Mention" itemid="1">Battistella</span> tu peux valider ?</p>',
+          { properties: { mentions: JSON.stringify([
+            { "@type": "http://schema.skype.com/Mention", itemid: 0, mri: "8:orgid:damien", mentionType: "person", displayName: "Damien" },
+            { "@type": "http://schema.skype.com/Mention", itemid: 1, mri: "8:orgid:damien", mentionType: "person", displayName: "Battistella" },
+          ]) } }),
+      }),
+      conv("19:autre@thread.v2", { threadProperties: { topic: "Projet Y" }, lastMessage: last("1795777000600", "<p>Sans mention</p>") }),
+    ],
+  };
+  p.setResponse((url: string) => (url.includes("/authsvc/") ? fakeResponse(AUTHZ_ME) : fakeResponse(JSON.stringify(list))));
+  const r = (await p.run("chatlist", {})).result;
+  assert.equal(r.ok, true);
+  const by = Object.fromEntries(r.rows.map((x: any) => [x.id, x]));
+  assert.deepEqual(JSON.parse(JSON.stringify(by["19:grp@thread.v2"].last.mentions)), ["Damien Battistella"]);
+  assert.equal(by["19:grp@thread.v2"].last.text, "Damien Battistella tu peux valider ?");
+  assert.deepEqual(JSON.parse(JSON.stringify(by["19:autre@thread.v2"].last.mentions)), []);
+});
+
+// --- Recherche native de Teams (op search) : jouée sur un DOM minimal --------------------
+test("search : la recherche de Teams lit ses cartes (une fois chacune) et note le repère de l'onglet Messages", async () => {
+  const p = teamsPage();
+  p.ctx.HTMLInputElement = class {
+    _v = "";
+    set value(v: string) {
+      this._v = v;
+    }
+    get value() {
+      return this._v;
+    }
+  };
+  p.ctx.Event = class {};
+  p.ctx.KeyboardEvent = class {};
+  const events: string[] = [];
+  const input: any = { getClientRects: () => [{}], focus: () => {}, closest: () => null, dispatchEvent: () => events.push("event") };
+  let selected = false;
+  const tab = { click: () => (selected = true), getAttribute: (k: string) => (k === "aria-selected" && selected ? "true" : null) };
+  const card = (text: string) => {
+    const meta = { firstElementChild: { textContent: "Ana Martin" }, lastElementChild: { textContent: "14:02" } };
+    const header = { querySelector: () => ({ getAttribute: () => "Projet X" }) };
+    const rowEl: any = {
+      querySelector: (sel: string) => (sel.includes("message-app-card-header") ? header : sel.includes("serp-message-card-content") ? meta : null),
+      querySelectorAll: () => [{ contains: () => false, textContent: text }],
+    };
+    return { closest: () => rowEl };
+  };
+  // Teams dessine parfois deux fois la même carte.
+  const cards = [card("La PR #214 est prête"), card("La PR #214 est prête"), card("Autre message")];
+  p.ctx.document.querySelector = (sel: string) => (sel === '[data-tid="messages-tab"]' ? tab : null);
+  p.ctx.document.querySelectorAll = (sel: string) =>
+    sel.includes("ms-searchux-input") ? [input] : sel === '[data-tid="search-message-card"]' ? cards : [];
+  const reply = await p.run("search", { query: "PR 214" });
+  assert.equal(reply.ok, true, reply.error);
+  assert.equal(reply.result.ok, true);
+  assert.equal(input._v, "PR 214");
+  assert.ok(events.length >= 1 && selected);
+  assert.deepEqual(JSON.parse(JSON.stringify(reply.result.results)), [
+    { conversation: "Projet X", sender: "Ana Martin", mine: false, at: "14:02", text: "La PR #214 est prête" },
+    { conversation: "Projet X", sender: "Ana Martin", mine: false, at: "14:02", text: "Autre message" },
+  ]);
+  const marks = (await p.run("probe", {})).result.marks;
+  assert.equal(marks.search_tab.ok, true);
+});
+
+test("le relevé des repères « seen » n'est masqué par aucune variable locale du même nom dans une opération qui l'appelle", () => {
+  // Une déclaration `const seen` dans le bloc d'un appel `seen("repère", …)` le rend inutilisable
+  // (zone morte temporelle) : l'opération lève avant d'avoir rien lu.
+  const lines = BRIDGE.split("\n");
+  const indent = (l: string) => l.length - l.trimStart().length;
+  lines.forEach((line, i) => {
+    if (!/^\s*(const|let|var) seen\b/.test(line) || /const seen = \(key, ok\) =>/.test(line)) return;
+    // Le bloc de la déclaration : les lignes voisines au moins aussi indentées.
+    const depth = indent(line);
+    let from = i;
+    while (from > 0 && (lines[from - 1].trim() === "" || indent(lines[from - 1]) >= depth)) from--;
+    let to = i;
+    while (to < lines.length - 1 && (lines[to + 1].trim() === "" || indent(lines[to + 1]) >= depth)) to++;
+    const block = lines.slice(from, to + 1).join("\n");
+    assert.ok(!/\bseen\("[a-z_]+",/.test(block), `ligne ${i + 1} : « seen » local dans un bloc qui note un repère`);
+  });
+});
+
+test("chatlist : masquée dans Teams (unpinnedTime plus récent que le dernier message), réaffichée par un message plus récent", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const at = 1795777000000;
+  const last = (ts: number) => ({ id: String(ts), messagetype: "Text", imdisplayname: "Paul", content: "salut",
+    from: "8:orgid:paul", originalarrivaltime: new Date(ts).toISOString() });
+  const list = {
+    conversations: [
+      conv("19:masquee@thread.v2", { threadProperties: { topic: "Masquée" }, properties: { unpinnedTime: String(at + 1000) }, lastMessage: last(at) }),
+      conv("19:revenue@thread.v2", { threadProperties: { topic: "Revenue" }, properties: { unpinnedTime: at - 1000 }, lastMessage: last(at) }),
+      conv("19:jamais@thread.v2", { threadProperties: { topic: "Jamais" }, properties: { unpinnedTime: null }, lastMessage: last(at) }),
+      conv("19:sans@thread.v2", { threadProperties: { topic: "Sans" }, lastMessage: last(at) }),
+      conv("19:ancien@thread.v2", { threadProperties: { topic: "Ancien drapeau", hidden: "true" }, lastMessage: last(at) }),
+    ],
+    _metadata: { syncState: "https://emea.ng.msg.teams.microsoft.com/v1/users/ME/conversations?syncState=N&view=msnp24Equivalent" },
+  };
+  p.setResponse((url: string) => (url.includes("/authsvc/") ? fakeResponse(AUTHZ_ME) : fakeResponse(JSON.stringify(list))));
+  const r = (await p.run("chatlist", {})).result;
+  assert.equal(r.ok, true);
+  const hidden = Object.fromEntries(r.rows.map((x: any) => [x.id, x.hidden]));
+  assert.deepEqual(hidden, {
+    "19:masquee@thread.v2": true,
+    "19:revenue@thread.v2": false,
+    "19:jamais@thread.v2": false,
+    "19:sans@thread.v2": false,
+    "19:ancien@thread.v2": true,
+  });
+});
+
+test("chatgesture send : un nom qui en commence un autre (« Lou », « Louis Martin ») mentionne la bonne personne", async () => {
+  const p = teamsPage();
+  p.ctx.crypto = globalThis.crypto;
+  await withTeamsBearer(p);
+  const messages: any = {
+    "1795777000001": msgRaw("1795777000001", { imdisplayname: "Lou", from: "https://x/v1/users/ME/contacts/8:orgid:lou" }),
+    "1795777000002": msgRaw("1795777000002", { imdisplayname: "Louis Martin", from: "https://x/v1/users/ME/contacts/8:orgid:louis" }),
+  };
+  const writes = chatServer(p, messages);
+  const r = (await p.run("chatgesture", { kind: "send", thread: GROUP_ID, text: "@Louis Martin tu valides ? cc @Lou", mentions: ["Lou", "Louis Martin"] })).result;
+  assert.equal(r.ok, true, r.error);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(
+    JSON.parse(writes[0].body.properties.mentions).map((m: any) => [m.displayName, m.mri]),
+    [["Louis", "8:orgid:louis"], ["Martin", "8:orgid:louis"], ["Lou", "8:orgid:lou"]],
+  );
+  assert.match(writes[0].body.content, /Martin<\/span> tu valides \? cc <span[^>]*>Lou<\/span><\/p>$/);
+});
+
+test("saisie dans Teams : à position égale, le nom le plus long est la mention (« Lou » / « Louis Martin »)", () => {
+  // splitMentions est interne au pont : sa source est jouée telle quelle.
+  const start = BRIDGE.indexOf("const splitMentions = (text, names) => {");
+  const end = BRIDGE.indexOf("\n  };", start);
+  assert.ok(start > 0 && end > start);
+  const splitMentions = vm.runInNewContext(`(() => { ${BRIDGE.slice(start, end + 5)} return splitMentions; })()`);
+  const parts = (text: string, names: string[]) => JSON.parse(JSON.stringify(splitMentions(text, names)));
+  assert.deepEqual(parts("@Louis Martin tu valides ?", ["Lou", "Louis Martin"]), [{ mention: "Louis Martin" }, { text: " tu valides ?" }]);
+  assert.deepEqual(parts("@Lou et @Louis Martin", ["Lou", "Louis Martin"]), [{ mention: "Lou" }, { text: " et " }, { mention: "Louis Martin" }]);
+  assert.deepEqual(parts("Salut @Ana Lopez, tu vois avec @Marc ?", ["Marc", "Ana Lopez"]), [
+    { text: "Salut " },
+    { mention: "Ana Lopez" },
+    { text: ", tu vois avec " },
+    { mention: "Marc" },
+    { text: " ?" },
+  ]);
 });

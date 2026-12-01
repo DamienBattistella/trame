@@ -399,6 +399,36 @@ def test_saved_file(tmp_path):
     assert t.saved_file(tmp_path / "absent", "Point interop", day) is None
 
 
+def test_saved_file_is_the_newest_refetch(tmp_path):
+    # « Récupérer à nouveau » écrit « … (2).vtt » : c'est lui qui compte après un rechargement.
+    day = date(2026, 11, 24)
+    name = t.file_name("Point hebdo", day)
+    t.save(tmp_path, name, "WEBVTT\n\nincomplet\n")
+    second = t.save(tmp_path, name, "WEBVTT\n\ncomplet\n")
+    assert second.name == "2026-11-24 Point hebdo (2).vtt"
+    assert t.saved_file(tmp_path, "Point hebdo", day) == second
+    # Un trou dans la suite n'est pas suivi : « (3) » sans « (2) » ne compte pas.
+    (tmp_path / "2026-11-24 Autre (3).vtt").write_text("WEBVTT\n", encoding="utf-8")
+    (tmp_path / "2026-11-24 Autre.vtt").write_text("WEBVTT\n", encoding="utf-8")
+    assert t.saved_file(tmp_path, "Autre", day) == tmp_path / "2026-11-24 Autre.vtt"
+
+
+def test_saved_file_does_not_take_another_meeting_with_the_same_title(tmp_path):
+    # Deux appels dans la même conversation le même jour : même titre, même nom de fichier.
+    day = date(2026, 11, 24)
+    name = t.file_name("Point hebdo", day)
+    cues = [t.Cue(0, 2, "Ana", "Bonjour")]
+    first = t.build_vtt(cues, "Point hebdo", day, when="24/11/2026 10h00 - 10h30", organizer="Ana Martin")
+    other = t.build_vtt(cues, "Point hebdo", day, when="24/11/2026 14h00 - 15h00", organizer="Ana Martin")
+    base = t.save(tmp_path, name, first)
+    t.save(tmp_path, name, other)  # « (2) » : l'autre réunion, pas une nouvelle récupération
+    assert t.saved_file(tmp_path, "Point hebdo", day) == base
+    # La première réunion récupérée à nouveau : « (3) », le même en-tête, c'est lui qui compte.
+    again = t.save(tmp_path, name, first.replace("Bonjour", "Bonjour à tous"))
+    assert again.name == "2026-11-24 Point hebdo (3).vtt"
+    assert t.saved_file(tmp_path, "Point hebdo", day) == again
+
+
 def test_api_meetings_sorted_most_recent_first(make_client):
     client, _w, _d = make_client()
     meetings = client.get("/api/meetings").json()["meetings"]

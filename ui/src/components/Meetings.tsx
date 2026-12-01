@@ -145,7 +145,7 @@ export function Meetings({ trame }: { trame: Trame }) {
     setFetch(m.meetingId, next);
     if (res.ok) {
       setDirectory(res.directory);
-      setMeetings((ms) => ms?.map((x) => (x.meetingId === m.meetingId ? { ...x, organizer: res.organizer || x.organizer, saved: { path: res.path, name: res.name } } : x)) ?? ms);
+      setMeetings((ms) => ms?.map((x) => (x.meetingId === m.meetingId ? { ...x, transcript: true, organizer: res.organizer || x.organizer, saved: { path: res.path, name: res.name } } : x)) ?? ms);
       if (!quiet)
         toast.success("Transcription enregistrée", {
           description: res.name,
@@ -862,7 +862,7 @@ function ListProblem({ error, onRetry }: { error: ListError; onRetry: () => void
       <EmptyCard
         icon={<Unplug className="size-5" />}
         title="Réunions indisponibles avec ce mode Teams"
-        text={`${error.message} Les transcriptions se lisent avec Teams intégré (Réglages › Avancé).`}
+        text={`${error.message} Les transcriptions se lisent avec « Teams intégré », le pilote normal de Trame.`}
       />
     );
   return (

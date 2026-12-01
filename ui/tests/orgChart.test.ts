@@ -71,3 +71,14 @@ test("résultats de recherche comptés sous chaque responsable", () => {
   assert.equal(below.get("dom bas"), 1);
   assert.equal(below.get("eva bas"), undefined);
 });
+
+test("un nom vide ne casse pas l'organigramme", () => {
+  const org = buildOrg([
+    p(" ", { relation: "dans mon équipe" }),
+    p("   ", { manager: "Eli Morel" }),
+    p("Eli Morel", { relation: "N+1" }),
+    p("Fanny Blanc", { relation: "dans mon équipe" }),
+  ]);
+  assert.equal(org.nodes.has(""), false);
+  assert.deepEqual(names(org, pathTo(org, "fanny blanc")), ["Eli Morel", "Toi", "Fanny Blanc"]);
+});
