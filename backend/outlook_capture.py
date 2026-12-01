@@ -84,7 +84,10 @@ def clean_selftest(result: Any) -> dict:
     variants = []
     for v in (r.get("variants") if isinstance(r.get("variants"), list) else [])[:12]:
         if isinstance(v, dict) and PROBE_LABEL.fullmatch(str(v.get("label") or "")) and type(v.get("status")) is int:
-            variants.append({"label": v["label"], "status": v["status"]})
+            row = {"label": v["label"], "status": v["status"]}
+            if isinstance(v.get("item_keys"), list):
+                row["item_keys"] = _names(v["item_keys"])
+            variants.append(row)
     out_section = section(r.get("list"))
     if isinstance(out_section, dict) and r.get("list") and isinstance(r.get("list"), dict) and "status" in r["list"] and out_section.get("ok") is False:
         st = r["list"].get("status")

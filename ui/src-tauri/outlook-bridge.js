@@ -490,17 +490,18 @@
     try {
       const base = "Id,ConversationId,Subject,From,ToRecipients,ReceivedDateTime,IsRead,BodyPreview,HasAttachments,Importance,IsDraft";
       const V = (sel, extra) => `${OWA_REST}/mailFolders/inbox/messages?$select=${sel}&$top=1${extra || ""}`;
+      const ext = (f) => `&$expand=${encodeURIComponent(`SingleValueExtendedProperties($filter=${f})`)}`;
       for (const v of [
-        { label: "base", path: V(base) },
-        { label: "sensitivity", path: V(base + ",Sensitivity") },
-        { label: "replyto", path: V(base + ",ReplyTo") },
-        { label: "cc", path: V(base + ",CcRecipients") },
-        { label: "inference", path: V(base + ",InferenceClassification") },
-        { label: "orderby", path: V(base, "&$orderby=" + encodeURIComponent("ReceivedDateTime desc")) },
-        { label: "uniquebody", path: `${OWA_REST}/messages?$select=${base},UniqueBody&$top=1` },
+        { label: "noselect", path: `${OWA_REST}/mailFolders/inbox/messages?$top=1`, shape: true },
+        { label: "ext_id_0036", path: V(base) + ext("Id eq 'Integer 0x0036'") },
+        { label: "ext_pid_0036", path: V(base) + ext("PropertyId eq 'Integer 0x36'") },
+        { label: "ext_msip", path: V(base) + ext("Id eq 'String {00020386-0000-0000-C000-000000000046} Name msip_labels'") },
+        { label: "classification", path: V(base + ",Classification") },
       ]) {
-        const r = await signedGet(v.path);
-        out.variants.push({ label: v.label, status: r.status });
+        const r = await signedGet(v.path, { shape: Boolean(v.shape) });
+        const row = { label: v.label, status: r.status };
+        if (v.shape && r.item_keys) row.item_keys = r.item_keys;
+        out.variants.push(row);
       }
     } catch {}
     try {
