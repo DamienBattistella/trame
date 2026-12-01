@@ -696,12 +696,18 @@ class Watcher:
     def set_outlook_capture(self, payload: Any) -> None:
         """Garde le dernier relevé de la fenêtre Outlook web, nettoyé : seulement la structure
         (méthode, hôte, chemin masqué, action OWA, statut, type, noms d'en-têtes d'auth)."""
+        if isinstance(payload, dict) and payload.get("kind") == "net":
+            # Le relevé natif (appels des workers compris) arrive à part et ne remplace pas l'autre.
+            self._outlook_net = outlookmod.clean_net(payload)
+            return
         self._outlook_capture = outlookmod.clean_capture(payload)
+
+    _outlook_net: Optional[list] = None
 
     def outlook_capture(self) -> dict:
         capture = self._outlook_capture or {"at": None, "page": "", "signed_in": False, "endpoints": [], "sockets": [],
                                             "workers": 0, "service_worker": False}
-        return {**capture, "window": self._outlook_applied}
+        return {**capture, "window": self._outlook_applied, "native": self._outlook_net or []}
 
     def mail_ready(self) -> dict:
         """Les mails sont-ils lisibles maintenant ? Une question posée à la page, sans appel à

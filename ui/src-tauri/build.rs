@@ -14,6 +14,7 @@ fn main() {
             "teams_type_trusted",
             "outlook_web_open",
             "outlook_web_close",
+            "outlook_web_net",
             "outlook_bridge_reply",
             "notify",
             "set_tray_badge",

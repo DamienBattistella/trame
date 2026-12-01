@@ -36,6 +36,7 @@
     "allow-teams-web-open",
     "allow-outlook-web-open",
     "allow-outlook-web-close",
+    "allow-outlook-web-net",
     "allow-teams-web-hide",
     "allow-teams-web-visible",
     "allow-teams-web-close",
