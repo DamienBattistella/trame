@@ -70,10 +70,13 @@
     if (!o || typeof o !== "object") return [];
     return Object.keys(o).filter((k) => KEYNAME.test(k)).slice(0, 60).sort();
   };
-  const signedGet = async (path, { readBody = false, shape = false } = {}) => {
+  const signedGet = async (path, { readBody = false, shape = false, headers: extra = null } = {}) => {
     const url = location.origin + path;
     const c = credsFor(url);
     const headers = { Accept: "application/json" };
+    // En-têtes métier venant de l'op (jamais d'auth : la signature reste celle d'Outlook).
+    if (extra && typeof extra === "object")
+      for (const k in extra) if (!/^(authorization|x-anchormailbox|accept)$/i.test(k)) headers[k] = String(extra[k]);
     if (c && c.authorization) headers.Authorization = c.authorization;
     if (c && c.anchor) headers["X-AnchorMailbox"] = c.anchor;
     let res;
@@ -95,8 +98,8 @@
         const first = Array.isArray(body.value) ? body.value[0] : null;
         if (first) {
           out.item_keys = keyNames(first);
-          const from = first.from || first.sender || null;
-          if (from && typeof from === "object") out.from_keys = keyNames(from.emailAddress || from);
+          const from = first.From || first.from || first.Sender || first.sender || null;
+          if (from && typeof from === "object") out.from_keys = keyNames(from.EmailAddress || from.emailAddress || from);
         }
         out.count = Array.isArray(body.value) ? body.value.length : undefined;
       }
@@ -383,8 +386,8 @@
     if (!props) return "normal";
     const hit = props.find((x) => x && /^integer\s+0x0*36$/i.test(String((x.PropertyId || x.Id) || "").trim()));
     if (!hit || hit.Value == null || hit.Value === "") return "normal";
-    const n = Number(hit.Value);
-    return Number.isInteger(n) && OWA_SENS[n] ? OWA_SENS[n] : "unknown";
+    const raw = String(hit.Value).trim();
+    return /^\d+$/.test(raw) && OWA_SENS[Number(raw)] ? OWA_SENS[Number(raw)] : "unknown";
   };
   const owaText = (v) =>
     String(v == null ? "" : v)
@@ -463,7 +466,7 @@
     const all = [];
     let truncated = false;
     for (let page = 0; page < 4; page++) {
-      const r = await signedGet(path, { readBody: true });
+      const r = await signedGet(path, { readBody: true, headers: { Prefer: 'outlook.body-content-type="text"' } });
       if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, "fil de mails illisible");
       for (const m of r.json.value)
         if (m && typeof m === "object" && String(m.ConversationId || "") === id)
@@ -505,7 +508,7 @@
           ok: true,
           count: list.messages.length,
           first_fields: first ? { id: Boolean(first.id), subject: Boolean(first.subject), from_address: Boolean(first.from.address),
-            received: Boolean(first.received), sensitivity: first.sensitivity } : null,
+            received: Boolean(first.received), sensitivity: first.sensitivity !== "unknown" } : null,
           unknown_sensitivity: list.messages.filter((x) => x.sensitivity === "unknown").length,
         };
         if (first && first.conversation_id) {

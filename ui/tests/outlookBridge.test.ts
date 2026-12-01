@@ -248,7 +248,11 @@ test("voie B : la boîte et le fil lus par l'API REST d'Outlook, PascalCase rame
     (p.ctx as any).__lastInit = init;
     const json = (o: any) => ({ status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
     if (url.includes("/mailFolders/inbox/messages")) return json({ value: [msg({}), msg({ Id: "AAMk2", SingleValueExtendedProperties: [] })] });
-    if (url.includes("/messages?$filter")) return json({ value: [{ ...msg({}), UniqueBody: { Content: "Bonjour,\r\nle devis." } }] });
+    if (url.includes("/messages?$filter")) {
+      (p.ctx as any).__threadPrefer = (init && init.headers && init.headers.Prefer) || "";
+      const txt = init && init.headers && /text/.test(String(init.headers.Prefer || ""));
+      return json({ value: [{ ...msg({}), UniqueBody: { Content: txt ? "Bonjour,\r\nle devis." : "<html><body><div>Bonjour,<br>le devis.</div></body></html>" } }] });
+    }
     if (url.endsWith("/api/beta/me?$select=DisplayName,EmailAddress")) return json({ DisplayName: "Damien B", EmailAddress: "damien@dedalus.fr" });
     return json({ value: [] });
   };
@@ -264,7 +268,8 @@ test("voie B : la boîte et le fil lus par l'API REST d'Outlook, PascalCase rame
   assert.equal(list.me.address, "damien@dedalus.fr");
   assert.equal(list.can_send, false);
   const th = await p.ctx.window.__trameOutlookOps.mailthread({ conversationId: "AAQkCONV0001" });
-  assert.equal(th.messages[0].body, "Bonjour,\nle devis.");
+  assert.equal(th.messages[0].body, "Bonjour,\nle devis."); // corps en texte, pas en HTML
+  assert.match(String((p.ctx as any).__threadPrefer || ""), /outlook\.body-content-type="text"/);
   assert.equal(th.truncated, false);
   // Jeton jamais rendu ; chaque lecture signée avec le jeton d'Outlook.
   assert.equal((p.ctx as any).__lastInit.headers.Authorization, "Bearer OWA-T");
@@ -291,7 +296,7 @@ test("voie B : l'auto-test ne rend que la structure, aucune valeur de mail", asy
   assert.equal(out.list.ok, true);
   assert.equal(out.list.count, 1);
   assert.equal(out.list.first_fields.subject, true);
-  assert.equal(out.list.first_fields.sensitivity, "confidential");
+  assert.equal(out.list.first_fields.sensitivity, true); // reconnue (un booleen, jamais l etiquette)
   assert.equal(out.thread.any_body, true);
   assert.ok(!/SECRET-ID|SECRET-CONV|SECRET-SUBJECT|SECRET-NAME|SECRET-BODY|secret@x\.fr/.test(JSON.stringify(p.sent)), "une valeur a fuité");
 });
