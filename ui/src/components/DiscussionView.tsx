@@ -1112,13 +1112,6 @@ export function DiscussionView({
     if ((!body && !files.length) || busy !== "idle" || review) return;
     const target = replyTo;
     const mentions = caps.mentions ? mentionsUsed(body, chosen) : [];
-    // Le moteur refuse ce mélange : le dire avant, sans faire attendre un envoi voué à l'échec.
-    if (files.length && mentions.length) {
-      controls.start(shake);
-      return void toast.error("Pièce jointe et mention dans le même message", {
-        description: "Pas encore pris en charge : envoie le fichier dans un message sans mention. Rien n'est parti, tout est conservé.",
-      });
-    }
     setBusy("send");
     // Le dernier message relu avant l'envoi : ce qui arrive après lui est ce message-ci.
     const after = lastRead(messages);
