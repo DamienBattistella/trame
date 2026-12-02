@@ -257,3 +257,17 @@ def test_settings_screen_lists_every_tool():
     groups = screen.read_text(encoding="utf-8").split("const GROUPS", 1)[1].split("\n];", 1)[0]
     shown = {n for entry in re.findall(r'\["([a-z_ ·]+)",', groups) for n in entry.split(" · ")}
     assert shown == {t["name"] for t in mcp_server.TOOLS}
+
+
+def test_set_mail_source_switches_the_reading_path(make_client):
+    client, w, _d = make_client()
+    token = _enable(client)
+    assert w._mail_source() == "teams"
+    err, out = _tool(client, token, "set_mail_source", source="outlook")
+    assert not err and out["mail_source"] == "outlook"
+    assert w._mail_source() == "outlook"
+    assert client.get("/api/settings").json()["settings"]["ui"]["mail_source"] == "outlook"
+    err, _o = _tool(client, token, "set_mail_source", source="n'importe quoi")
+    assert err
+    _tool(client, token, "set_mail_source", source="teams")
+    assert w._mail_source() == "teams"
