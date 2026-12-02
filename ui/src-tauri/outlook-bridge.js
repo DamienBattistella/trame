@@ -512,6 +512,16 @@
       if (page === 3) truncated = true;
     }
     all.sort((a, b) => (a.received < b.received ? -1 : a.received > b.received ? 1 : 0));
+    // Les pièces jointes des 20 mails les plus récents qui en ont, quatre lectures à la fois. Une
+    // liste qu'Outlook refuse laisse le mail sans `files` (l'interface renvoie alors à Outlook).
+    const withFiles = all.filter((m) => m.attachments && owaMid.test(m.id)).slice(-20);
+    for (let i = 0; i < withFiles.length; i += 4)
+      await Promise.all(
+        withFiles.slice(i, i + 4).map(async (m) => {
+          const list = await owaAttachmentList(m.id);
+          if (list) m.files = list;
+        })
+      );
     return { ok: true, messages: all, me: await owaMe(), truncated };
   };
   // --- Gestes sur un mail (voie B) --------------------------------------------------------------
@@ -718,6 +728,69 @@
   };
   const owaReady = () => ({ ok: true, ready: Boolean(credsFor(location.origin + OWA_REST)), can_send: owaCanSend() });
 
+  // --- Pièces jointes reçues (voie B) ---------------------------------------------------------
+  // Lues : la liste (nom, type, taille ; jamais le contenu) des mails d'un fil qui en ont, et le
+  // contenu d'UNE pièce jointe quand l'utilisateur l'ouvre. Mêmes règles que la voie A : les images
+  // insérées dans le texte (IsInline) ne sont pas listées ; un mail joint ou un lien vers un
+  // fichier partagé s'ouvre dans Outlook ; 10 Mo au plus, taille lue avant le contenu.
+  const OWA_ATTACHMENT_ID = /^[A-Za-z0-9+/=_-]{8,600}$/;
+  const OWA_ATTACHMENT_MAX = 10 * 1024 * 1024;
+  const owaAttachmentKind = (a) => {
+    const t = String((a && a["@odata.type"]) || "").toLowerCase();
+    if (!t || /fileattachment$/.test(t)) return "file"; // type absent : le contenu tranche à l'ouverture
+    if (/itemattachment$/.test(t)) return "item";
+    if (/referenceattachment$/.test(t)) return "reference";
+    return "other";
+  };
+  const owaAttachmentItem = (a) => {
+    const size = Number(a.Size);
+    return {
+      id: String(a.Id),
+      name: owaCut(a.Name, 255) || "(sans nom)",
+      type: owaCut(a.ContentType, 120),
+      size: Number.isFinite(size) && size > 0 ? Math.floor(size) : 0,
+      kind: owaAttachmentKind(a),
+    };
+  };
+  const owaAttachmentsUrl = (mid) => `${OWA_REST}/messages/${encodeURIComponent(mid)}/attachments`;
+  // La liste des pièces jointes d'un mail ; null si Outlook ne l'a pas donnée (le fil reste lisible).
+  const owaAttachmentList = async (mid) => {
+    if (!owaMid.test(String(mid || ""))) return null;
+    const r = await signedGet(`${owaAttachmentsUrl(mid)}?$select=Id,Name,ContentType,Size,IsInline&$top=50`, { readBody: true });
+    if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return null;
+    return r.json.value
+      .filter((a) => a && typeof a === "object" && a.IsInline !== true && OWA_ATTACHMENT_ID.test(String(a.Id || "")))
+      .slice(0, 50)
+      .map(owaAttachmentItem);
+  };
+  // Le contenu d'une pièce jointe, à la demande de l'utilisateur : le mail est vérifié (même
+  // conversation), la taille lue avant le contenu (rien de plus de 10 Mo n'est téléchargé).
+  const owaAttachment = async ({ id = "", conversationId = "", attachmentId = "" } = {}) => {
+    const mid = String(id || "");
+    const conv = String(conversationId || "");
+    const aid = String(attachmentId || "");
+    if (!owaMid.test(mid) || !owaConv.test(conv) || !OWA_ATTACHMENT_ID.test(aid)) return { ok: false, reason: "error", error: "pièce jointe illisible" };
+    const target = `${OWA_REST}/messages/${encodeURIComponent(mid)}`;
+    if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
+    const seen = await signedGet(`${target}?$select=Id,ConversationId`, { readBody: true });
+    if (!seen || seen.status !== 200 || !seen.json) return owaFailure(seen, "mail introuvable");
+    if (String(seen.json.ConversationId || "") !== conv) return { ok: false, reason: "error", error: "ce mail n'est plus dans cette conversation" };
+    const url = `${owaAttachmentsUrl(mid)}/${encodeURIComponent(aid)}`;
+    const meta = await signedGet(`${url}?$select=Id,Name,ContentType,Size,IsInline`, { readBody: true });
+    if (!meta || meta.status !== 200 || !meta.json) return owaFailure(meta, "pièce jointe introuvable");
+    const item = owaAttachmentItem({ ...meta.json, Id: aid });
+    const elsewhere = { item: "un mail joint", reference: "un lien vers un fichier partagé", other: "d'un type inconnu" }[item.kind];
+    if (elsewhere) return { ok: false, reason: "error", error: `« ${item.name} » est ${elsewhere} : ouvre-le dans Outlook` };
+    if (item.size > OWA_ATTACHMENT_MAX * 1.1) return { ok: false, reason: "error", error: `« ${item.name} » est trop lourd pour Trame : ouvre-le dans Outlook` };
+    const r = await signedGet(url, { readBody: true });
+    if (!r || r.status !== 200 || !r.json) return owaFailure(r, `« ${item.name} » non lu`);
+    const data = String(r.json.ContentBytes || "");
+    if (!data) return { ok: false, reason: "error", error: `« ${item.name} » ne se télécharge pas ici : ouvre-le dans Outlook` };
+    if (!B64.test(data) || data.length % 4 !== 0) return { ok: false, reason: "error", error: `« ${item.name} » : contenu illisible` };
+    if (b64Size(data) > OWA_ATTACHMENT_MAX) return { ok: false, reason: "error", error: `« ${item.name} » est trop lourd pour Trame : ouvre-le dans Outlook` };
+    return { ok: true, name: item.name, type: item.type, size: b64Size(data), data };
+  };
+
   // Auto-test de la lecture voie B : lit la boîte et un fil, et n'en rend que la STRUCTURE
   // (statuts, nombres, présence de champs en booléens) pour confirmer le mapping sur de vrais
   // mails, sans qu'aucune valeur ne sorte. Déclenché par Trame.
@@ -758,8 +831,8 @@
     } catch {}
     return out;
   };
-  // Les ops de la voie B, pour le moteur : lecture, et les gestes (lu / non lu, archiver, brouillon, envoi).
-  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture };
+  // Les ops de la voie B, pour le moteur : lecture, pièces jointes reçues, et les gestes (lu / non lu, archiver, brouillon, envoi).
+  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, mailattachment: owaAttachment };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {

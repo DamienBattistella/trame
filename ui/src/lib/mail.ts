@@ -206,3 +206,17 @@ export function unwrapSafeLink(url: string): string {
  *  d'aperçu (« … [https://img.ex »). */
 export const mailPreview = (preview: string): string =>
   mailBody(preview.replace(/\[(?:https?:\/\/|cid:)[^\]\s]*$/i, "")).text.replace(/\s+/g, " ").trim();
+
+/** Minuscules, sans accents : « Réunion » se trouve en tapant « reunion ». */
+const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+/**
+ * Le mail répond-il à la recherche ? Chaque mot tapé doit se trouver dans l'objet, l'expéditeur
+ * (nom ou adresse) ou l'aperçu. Une recherche vide garde tout. Rien n'est demandé à Outlook :
+ * on filtre la boîte déjà lue.
+ */
+export function mailMatches(m: MailMessage, query: string): boolean {
+  const words = fold(query).split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = fold(`${m.subject} ${m.from.name} ${m.from.address} ${m.preview}`);
+  return words.every((w) => hay.includes(w));
+}

@@ -384,3 +384,60 @@ test("voie B : archiver et marquer lu, cible vérifiée puis résultat prouvé",
   assert.ok(!calls.some((c) => c.method !== "GET"));
   assert.ok(!/OWA-T/.test(JSON.stringify([arch, rd, wrong])));
 });
+
+test("voie B : pièces jointes reçues, listées dans le fil puis ouvertes à la demande (mail vérifié, 10 Mo)", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:d@ex.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  const calls: string[] = [];
+  let big = false;
+  p.ctx.fetch = async (url: string) => {
+    const u = decodeURIComponent(url);
+    calls.push(u);
+    const json = (o: any) => ({ status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (u.includes("/messages?$filter"))
+      return json({ value: [{ Id: "AAMk00001", ConversationId: "AAQkCONV0001", HasAttachments: true, ReceivedDateTime: "2026-12-01T08:00:00Z",
+        From: { EmailAddress: { Name: "Ana", Address: "ana@x.fr" } }, UniqueBody: { Content: "Ci-joint" } }] });
+    if (u.endsWith("/attachments?$select=Id,Name,ContentType,Size,IsInline&$top=50"))
+      return json({ value: [
+        { "@odata.type": "#Microsoft.OutlookServices.FileAttachment", Id: "AAMkATT00001", Name: "Devis.pdf", ContentType: "application/pdf", Size: 14, IsInline: false },
+        { "@odata.type": "#Microsoft.OutlookServices.FileAttachment", Id: "AAMkATT00002", Name: "logo.png", ContentType: "image/png", Size: 9, IsInline: true },
+        { "@odata.type": "#Microsoft.OutlookServices.ItemAttachment", Id: "AAMkATT00003", Name: "Re: devis", Size: 900 },
+      ] });
+    if (u.endsWith("/messages/AAMk00001?$select=Id,ConversationId")) return json({ Id: "AAMk00001", ConversationId: "AAQkCONV0001" });
+    if (u.endsWith("/attachments/AAMkATT00001?$select=Id,Name,ContentType,Size,IsInline"))
+      return json({ "@odata.type": "#Microsoft.OutlookServices.FileAttachment", Name: "Devis.pdf", ContentType: "application/pdf", Size: big ? 40_000_000 : 14 });
+    if (u.endsWith("/attachments/AAMkATT00003?$select=Id,Name,ContentType,Size,IsInline"))
+      return json({ "@odata.type": "#Microsoft.OutlookServices.ItemAttachment", Name: "Re: devis", Size: 900 });
+    if (u.endsWith("/attachments/AAMkATT00001")) return json({ ContentBytes: "JVBERi0xLjQgZGV2aXM=" });
+    return json({ DisplayName: "D", EmailAddress: "d@x.fr" });
+  };
+  const ops = p.ctx.window.__trameOutlookOps;
+  const th = await ops.mailthread({ conversationId: "AAQkCONV0001" });
+  assert.equal(JSON.stringify(th.messages[0].files), JSON.stringify([
+    { id: "AAMkATT00001", name: "Devis.pdf", type: "application/pdf", size: 14, kind: "file" },
+    { id: "AAMkATT00003", name: "Re: devis", type: "", size: 900, kind: "item" },
+  ])); // l'image insérée dans le texte n'est pas listée ; aucun contenu lu à la lecture du fil
+  assert.ok(!calls.some((c) => /\/attachments\/AAMkATT/.test(c)));
+  const got = await ops.mailattachment({ id: "AAMk00001", conversationId: "AAQkCONV0001", attachmentId: "AAMkATT00001" });
+  assert.equal(got.ok, true);
+  assert.equal(got.name, "Devis.pdf");
+  assert.equal(got.size, 14);
+  assert.equal(got.data, "JVBERi0xLjQgZGV2aXM=");
+  // Un mail joint s'ouvre dans Outlook ; un fichier trop lourd n'est jamais téléchargé.
+  const item = await ops.mailattachment({ id: "AAMk00001", conversationId: "AAQkCONV0001", attachmentId: "AAMkATT00003" });
+  assert.equal(item.ok, false);
+  assert.match(item.error, /mail joint/);
+  big = true;
+  calls.length = 0;
+  const heavy = await ops.mailattachment({ id: "AAMk00001", conversationId: "AAQkCONV0001", attachmentId: "AAMkATT00001" });
+  assert.equal(heavy.ok, false);
+  assert.ok(!calls.some((c) => c.endsWith("/attachments/AAMkATT00001")));
+  // Autre conversation : rien n'est lu.
+  calls.length = 0;
+  const wrong = await ops.mailattachment({ id: "AAMk00001", conversationId: "AAQkOTHER001", attachmentId: "AAMkATT00001" });
+  assert.equal(wrong.ok, false);
+  assert.ok(!calls.some((c) => /\/attachments/.test(c)));
+});

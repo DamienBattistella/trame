@@ -2,7 +2,7 @@
 // annoncée, mail secret, cible d'une proposition, issue d'un brouillon ou d'un envoi.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailPreview, unwrapSafeLink, mailHint, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds } from "../src/lib/mail.ts";
+import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailMatches, mailPreview, unwrapSafeLink, mailHint, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds } from "../src/lib/mail.ts";
 import type { MailMessage } from "../src/types.ts";
 
 const me = { name: "Damien", address: "damien@dedalus.fr" };
@@ -194,4 +194,15 @@ test("corps de mail : signature Dedalus réelle (images cid, lien [texte](adress
 
 test("aperçu de la liste : sans images, sur une ligne, image coupée en fin retirée", () => {
   assert.equal(mailPreview("Au sommaire.\r\n\r\n[https://img.ex/a.png]\r\n\r\nLire<https://a.ex/b> [https://img.lettre-"), "Au sommaire. Lire a.ex");
+});
+
+test("recherche dans la boîte : objet, expéditeur ou aperçu, chaque mot, sans casse ni accents", () => {
+  const m = mail({ subject: "Réunion budget", preview: "Voici l'ordre du jour", from: { name: "Ana Martin", address: "ana@dedalus.fr" } });
+  assert.equal(mailMatches(m, ""), true);
+  assert.equal(mailMatches(m, "   "), true);
+  assert.equal(mailMatches(m, "reunion"), true);
+  assert.equal(mailMatches(m, "MARTIN budget"), true);
+  assert.equal(mailMatches(m, "ana@dedalus"), true);
+  assert.equal(mailMatches(m, "ordre jour"), true);
+  assert.equal(mailMatches(m, "budget facture"), false);
 });

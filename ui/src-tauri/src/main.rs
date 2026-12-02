@@ -628,7 +628,7 @@ fn outlook_web_selftest(app: AppHandle) -> Result<(), String> {
 }
 
 /// Fait exécuter une op mail (voie B) dans la fenêtre Outlook web : on n'injecte pas de script,
-/// on appelle le répartiteur fixe du pont avec la commande du moteur (lecture, gestes, brouillon et envoi).
+/// on appelle le répartiteur fixe du pont avec la commande du moteur (lecture, pièces jointes, gestes, brouillon et envoi).
 #[tauri::command]
 fn outlook_web_run(app: AppHandle, cmd: String) -> Result<(), String> {
     let w = app.get_webview_window(OUTLOOK_WEB).ok_or("Outlook web n'est pas ouvert")?;
