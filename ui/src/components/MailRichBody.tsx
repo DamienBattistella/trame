@@ -1,5 +1,8 @@
 import { createElement, Fragment, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
 import { openExternal } from "@/desktop";
+import { isTeamsRule } from "@/lib/mailMeeting";
+import { cn } from "@/lib/utils";
 
 const ELEMENTS = new Set([
   "a", "abbr", "b", "blockquote", "br", "caption", "code", "col", "colgroup", "dd", "div", "dl", "dt",
@@ -93,15 +96,61 @@ function renderMailNode(node: Node, key: number, depth: number): ReactNode {
   return <div key={key} className="mail-table-scroll" tabIndex={0} role="region" aria-label="Tableau du message">{element}</div>;
 }
 
+/**
+ * Détache le pied d'invitation Teams (ligne de soulignés, « Réunion Microsoft Teams », numéros,
+ * code) du corps : il est rendu à part, replié. Rien n'est détaché si ce pied n'est pas trouvé.
+ */
+function detachTeamsFooter(content: DocumentFragment): DocumentFragment | null {
+  const walker = content.ownerDocument.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  for (let n = walker.nextNode(); n && texts.length < 5000; n = walker.nextNode()) texts.push(n as Text);
+  for (let i = 0; i < texts.length; i++) {
+    const own = texts[i].nodeValue || "";
+    if (!/_{20,}/.test(own)) continue;
+    let following = "";
+    for (let j = i + 1; j < texts.length && following.length < 400; j++) following += `${texts[j].nodeValue || ""}\n`;
+    if (!isTeamsRule(own, following)) continue;
+    const range = content.ownerDocument.createRange();
+    range.setStartBefore(texts[i]);
+    range.setEnd(content, content.childNodes.length);
+    return range.extractContents();
+  }
+  return null;
+}
+
+const hasContent = (nodes: ReactNode[]) => nodes.some((node) => (typeof node === "string" ? node.trim() : node != null));
+
 /** Une balise template garde le document inerte pendant l'analyse. React reçoit uniquement
- * les éléments et attributs reconstruits ci-dessus. */
-export function MailRichBody({ html, fallback }: { html: string; fallback: ReactNode }) {
-  const body = useMemo(() => {
+ * les éléments et attributs reconstruits ci-dessus. `meeting` : le pied d'invitation Teams est
+ * replié sous un bouton (la carte de la réunion porte déjà « Rejoindre »). */
+export function MailRichBody({ html, fallback, meeting = false }: { html: string; fallback: ReactNode; meeting?: boolean }) {
+  const [details, setDetails] = useState(false);
+  const { body, footer } = useMemo(() => {
     const template = document.createElement("template");
     template.innerHTML = html;
-    return Array.from(template.content.childNodes, (node, index) => renderMailNode(node, index, 0));
-  }, [html]);
-  return body.some((node) => typeof node === "string" ? node.trim() : node != null)
-    ? <div className="mail-rich-body min-w-0 text-sm leading-relaxed 3xl:text-base">{body}</div>
-    : fallback;
+    const cut = meeting ? detachTeamsFooter(template.content) : null;
+    const render = (root: ParentNode) => Array.from(root.childNodes, (node, index) => renderMailNode(node, index, 0));
+    return { body: render(template.content), footer: cut ? render(cut) : [] };
+  }, [html, meeting]);
+  if (!hasContent(body) && !hasContent(footer)) return fallback;
+  return (
+    <div className="mail-rich-body min-w-0 text-sm leading-relaxed 3xl:text-base">
+      {body}
+      {hasContent(footer) && <TeamsDetails open={details} onToggle={() => setDetails((v) => !v)}>{footer}</TeamsDetails>}
+    </div>
+  );
+}
+
+/** Les détails de connexion d'une réunion Teams (numéro, code, téléphone), repliés par défaut. */
+export function TeamsDetails({ open, onToggle, children }: { open: boolean; onToggle: () => void; children: ReactNode }) {
+  return (
+    <div className="mt-3 border-t pt-2 text-xs">
+      <button type="button" onClick={onToggle} aria-expanded={open}
+        className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none">
+        <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} aria-hidden />
+        Détails de connexion Teams (numéro, code, téléphone)
+      </button>
+      {open && <div className="mt-2 text-sm">{children}</div>}
+    </div>
+  );
 }

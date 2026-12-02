@@ -22,8 +22,8 @@ class OutlookMailBridge(MailOps):
     RPC_TIMEOUT = 30.0
     # Toutes les ops mail sont « quiet » : un échec ne dit rien de repères à recontrôler.
     _QUIET_OPS = frozenset({"maillist", "mailthread", "mailready", "mailme", "mailgesture", "mailattachment", "mailphotos"})
-    # Gestes faits en voie B, ouvrir une pièce jointe reçue et transférer compris.
-    GESTURES = ("read", "archive", "delete", "flag", "draft", "send", "forward", "attachment")
+    # Gestes faits en voie B, ouvrir une pièce jointe reçue, transférer et répondre à une invitation compris.
+    GESTURES = ("read", "archive", "delete", "flag", "draft", "send", "forward", "attachment", "respond")
     # L'API REST d'Outlook prend un fichier joint en un seul POST : 3 Mo au plus par fichier.
     MAIL_FILE_MAX = 3 * 1024 * 1024
 
@@ -110,13 +110,11 @@ class OutlookMailBridge(MailOps):
             raise ValueError(f"geste non disponible par Outlook web : {action}")
         return self.mail_gesture_api(action, message_id, conversation_id, text, reply_all, read,
                                      expect=more.get("expect"), files=more.get("files"),
-                                     forward_to=more.get("forward_to"), flagged=more.get("flagged", True))
+                                     forward_to=more.get("forward_to"), flagged=more.get("flagged", True),
+                                     response=more.get("response", ""), send_response=more.get("send_response", True))
 
     def mail_photos(self, addresses: list) -> dict:
         return self.mail_photos_api(addresses)
-
-    def mail_attachment(self, message_id: str, conversation_id: str, attachment_id: str) -> dict:
-        return self.mail_attachment_api(message_id, conversation_id, attachment_id)
 
     def mail_attachment(self, message_id: str, conversation_id: str, attachment_id: str) -> dict:
         return self.mail_attachment_api(message_id, conversation_id, attachment_id)

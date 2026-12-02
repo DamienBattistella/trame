@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import {
   AlertTriangle,
   Archive,
+  Check,
+  CircleHelp,
   ArrowLeft,
   Download,
   ExternalLink,
@@ -24,11 +26,15 @@ import {
   Search,
   Send,
   Trash2,
+  Video,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { Trame } from "@/api";
-import type { MailAttachment, MailFocus, MailMessage, MailPerson, PendingFile } from "@/types";
+import type { MailAttachment, MailFocus, MailMessage, MailPerson, MeetingAnswer, PendingFile } from "@/types";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { MeetingCard, MeetingStrip, type Answer } from "@/components/MailMeeting";
+import { ANSWERS, answerable, inviteOf, RECEIVED_LABEL, splitTeamsFooter, teamsJoinIn } from "@/lib/mailMeeting";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -45,7 +51,7 @@ import { changeMailInbox, mailWatchState, READ_MS, setMailInbox, staleThreads, s
 import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailMatches, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
-import { MailRichBody } from "@/components/MailRichBody";
+import { MailRichBody, TeamsDetails } from "@/components/MailRichBody";
 
 const SOURCES: readonly { value: "teams" | "outlook"; label: string }[] = [
   { value: "teams", label: "Teams" },
@@ -396,6 +402,47 @@ export function MailBox({ trame }: { trame: Trame }) {
     toast.success(words.done, action === "delete" ? { description: "Il se récupère depuis Outlook." } : undefined);
   };
 
+  // Répondre à une invitation (accepter, provisoire, refuser) : une seule réponse à la fois, jamais
+  // rejouée. Réussie, ma réponse est reportée sur le mail dans la boîte et dans le fil lu.
+  const [answering, setAnswering] = useState<{ conv: string; answer: MeetingAnswer } | null>(null);
+  const respond = async (conv: string, m: MailMessage, a: Answer) => {
+    if (actingRef.current) return;
+    actingRef.current = true;
+    setAnswering({ conv, answer: a.answer });
+    const said = ANSWERS.find((x) => x.answer === a.answer)!;
+    try {
+      const res = await trame.mailGesture({ action: "respond", messageId: m.id, conversationId: conv, response: a.answer, sendResponse: a.send,
+        text: a.comment || undefined, subject: m.subject });
+      if (!res.ok) {
+        toast.error(res.code === "uncertain" ? "Réponse non confirmée" : "Pas de réponse à l'invitation", { description: `${res.error} ${mailHint(res)}` });
+        return;
+      }
+      const showAs = a.answer === "accept" ? "busy" : a.answer === "tentative" ? "tentative" : "free";
+      const patch = (x: MailMessage): MailMessage => (x.id === m.id && x.meeting ? { ...x, meeting: { ...x.meeting, response: said.response, showAs } } : x);
+      changeMailInbox((list) => list.map(patch));
+      const known = memory.threads.get(conv);
+      if (known) {
+        const next = { ...known, messages: known.messages.map(patch) };
+        memory.threads.set(conv, next);
+        if (wanted.current === conv) setLoaded(next);
+      }
+      const organizer = m.meeting?.organizer ?? m.from;
+      toast.success(said.done, {
+        description: a.send ? `${who(organizer)} est prévenu${a.comment ? ", avec ton mot" : ""}.` : "Sans prévenir l'organisateur.",
+      });
+    } finally {
+      actingRef.current = false;
+      setAnswering(null);
+    }
+  };
+  // L'invitation d'un fil dans la boîte (la plus récente), pour la ligne et le menu contextuel.
+  const inviteInInbox = (conv: string) => inboxOf(conv).find((x) => x.meeting?.kind === "request" || x.meeting?.kind === "cancelled") ?? null;
+  // Répondre, répondre à tous ou transférer depuis la liste : le fil s'ouvre, la zone de réponse aussi.
+  const composeFrom = (conv: string, next: ComposeMode) => {
+    openThread(conv);
+    compose(next);
+  };
+
   const showList = wide || !open;
   const showThread = wide || Boolean(open);
   const myPhoto = trame.state.myPhoto;
@@ -410,6 +457,8 @@ export function MailBox({ trame }: { trame: Trame }) {
   const replyable = thread ? gestureTarget(thread.messages, me, null) : null;
   const several = replyable ? replyable.to.length + replyable.cc.length > 1 : false;
   const lastLink = thread ? [...thread.messages].reverse().find((m) => m.webLink)?.webLink ?? "" : "";
+  // L'invitation du fil ouvert : sa carte se montre sur ce mail-là seulement.
+  const threadInvite = thread ? inviteOf(thread.messages) : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -508,8 +557,13 @@ export function MailBox({ trame }: { trame: Trame }) {
             {rows.map((m) => {
               const conv = m.conversationId || m.id;
               const isUnread = unreadOf(conv);
+              const invite = inviteInInbox(conv);
+              const busy = acting !== null || answering !== null;
+              const several = m.to.length + m.cc.length > 1;
               return (
-                <li key={m.id}>
+                <ContextMenu key={m.id}>
+                <ContextMenuTrigger asChild>
+                <li className={cn("border-b transition-colors hover:bg-accent has-[button:focus-visible]:bg-accent", open === conv && "bg-accent")}>
                   <button
                     type="button"
                     onClick={() => openThread(conv)}
@@ -525,10 +579,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                     }}
                     data-conv={conv}
                     aria-current={open === conv ? "true" : undefined}
-                    className={cn(
-                      "flex w-full gap-3 border-b px-4 py-3 text-left outline-none transition-colors hover:bg-accent focus-visible:bg-accent",
-                      open === conv && "bg-accent"
-                    )}
+                    className="flex w-full gap-3 px-4 pt-3 pb-3 text-left outline-none"
                   >
                     <MailAvatar person={m.from} me={me} myPhoto={myPhoto} className="mt-0.5 size-8 shrink-0" />
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -547,7 +598,77 @@ export function MailBox({ trame }: { trame: Trame }) {
                       <span className="line-clamp-2 text-xs text-muted-foreground">{mailPreview(m.preview)}</span>
                     </span>
                   </button>
+                  {invite?.meeting && (
+                    // Un clic sur le bandeau ouvre le fil, comme la ligne ; le bouton RSVP garde le sien.
+                    <div className="-mt-1.5 cursor-pointer pr-4 pb-3 pl-15" onClick={() => openThread(conv)}>
+                      <MeetingStrip meeting={invite.meeting} now={now} busy={busy}
+                        onAnswer={(a) => void respond(conv, invite, a)} />
+                    </div>
+                  )}
                 </li>
+                </ContextMenuTrigger>
+                <ContextMenuContent className="min-w-56" aria-label={`Actions sur « ${m.subject || "(sans objet)"} »`}>
+                  {invite?.meeting && answerable(invite.meeting) && !(invite.meeting.end && invite.meeting.end < now) && (
+                    <>
+                      {ANSWERS.map((a) => (
+                        <ContextMenuItem key={a.answer} disabled={busy || invite.meeting!.response === a.response}
+                          onSelect={() => void respond(conv, invite, { answer: a.answer, send: true, comment: "" })}>
+                          {a.answer === "accept" ? <Check className="text-success" /> : a.answer === "tentative" ? <CircleHelp className="text-warning" /> : <X className="text-destructive" />}
+                          {a.label}
+                        </ContextMenuItem>
+                      ))}
+                      <ContextMenuSeparator />
+                    </>
+                  )}
+                  {invite?.meeting?.joinUrl && !invite.meeting.cancelled && (
+                    <>
+                      <ContextMenuItem onSelect={() => void openExternal(invite.meeting!.joinUrl)}>
+                        <Video /> Rejoindre la réunion Teams
+                      </ContextMenuItem>
+                      <ContextMenuSeparator />
+                    </>
+                  )}
+                  <ContextMenuItem onSelect={() => composeFrom(conv, "reply")}>
+                    <Reply /> Répondre
+                  </ContextMenuItem>
+                  {several && (
+                    <ContextMenuItem onSelect={() => composeFrom(conv, "all")}>
+                      <ReplyAll /> Répondre à tous
+                    </ContextMenuItem>
+                  )}
+                  {voieB && (
+                    <ContextMenuItem onSelect={() => composeFrom(conv, "forward")}>
+                      <Forward /> Transférer
+                    </ContextMenuItem>
+                  )}
+                  <ContextMenuSeparator />
+                  {voieB && (
+                    <ContextMenuItem disabled={busy} onSelect={() => void move(conv, "delete")}>
+                      <Trash2 /> Supprimer
+                    </ContextMenuItem>
+                  )}
+                  <ContextMenuItem disabled={busy} onSelect={() => void move(conv, "archive")}>
+                    <Archive /> Archiver
+                  </ContextMenuItem>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem disabled={busy} onSelect={() => void setRead(conv, isUnread)}>
+                    {isUnread ? <MailCheck /> : <MailOpen />} {isUnread ? "Marquer comme lu" : "Marquer comme non lu"}
+                  </ContextMenuItem>
+                  {voieB && (
+                    <ContextMenuItem disabled={busy} onSelect={() => void setFlag(conv, !flaggedOf(conv))}>
+                      {flaggedOf(conv) ? <FlagOff /> : <Flag />} {flaggedOf(conv) ? "Retirer l'indicateur" : "Assurer un suivi"}
+                    </ContextMenuItem>
+                  )}
+                  {m.webLink && (
+                    <>
+                      <ContextMenuSeparator />
+                      <ContextMenuItem onSelect={() => void openExternal(m.webLink)}>
+                        <ExternalLink /> Ouvrir dans Outlook
+                      </ContextMenuItem>
+                    </>
+                  )}
+                </ContextMenuContent>
+                </ContextMenu>
               );
             })}
           </ul>
@@ -658,9 +779,20 @@ export function MailBox({ trame }: { trame: Trame }) {
                       </div>
                     </header>
                     {m.draft && <span className="text-xs font-medium text-muted-foreground">Brouillon</span>}
+                    {m.meeting && m.id === threadInvite?.id && (
+                      <MeetingCard message={m} now={now} busy={answering?.conv === open ? answering.answer : null}
+                        meeting={{ ...m.meeting, joinUrl: m.meeting.joinUrl || teamsJoinIn((m.bodyHtml || m.body).replace(/&amp;/g, "&")) }}
+                        onAnswer={(a) => void respond(open, m, a)} />
+                    )}
+                    {m.meeting && RECEIVED_LABEL[m.meeting.kind] && (
+                      <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                        {m.meeting.kind === "declined" ? <X className="size-4 shrink-0 text-destructive" aria-hidden /> : <Check className="size-4 shrink-0 text-success" aria-hidden />}
+                        {who(m.from)} {RECEIVED_LABEL[m.meeting.kind]} l'invitation
+                      </p>
+                    )}
                     {m.bodyHtml
-                      ? <MailRichBody html={m.bodyHtml} fallback={<MailBodyText text={m.body || m.preview} />} />
-                      : <MailBodyText text={m.body || m.preview} />}
+                      ? <MailRichBody html={m.bodyHtml} meeting={Boolean(m.meeting)} fallback={<MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />} />
+                      : <MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />}
                     {m.files && m.files.length > 0 ? (
                       <MailFiles trame={trame} message={m} conversationId={open} />
                     ) : (
@@ -1189,11 +1321,20 @@ function Composer({
 }
 
 /** Corps d'un mail : images retirées, liens en pastilles courtes, ouverts dans le navigateur. */
-function MailBodyText({ text }: { text: string }) {
-  const body = useMemo(() => mailBody(text), [text]);
+function MailBodyText({ text, meeting = false }: { text: string; meeting?: boolean }) {
+  // Une invitation : le pied Teams (numéros, code) replié, la carte porte déjà « Rejoindre ».
+  const parts = useMemo(() => (meeting ? splitTeamsFooter(text) : { main: text, footer: "" }), [text, meeting]);
+  const body = useMemo(() => mailBody(parts.main), [parts.main]);
+  const footer = useMemo(() => (parts.footer ? mailBody(parts.footer) : null), [parts.footer]);
+  const [details, setDetails] = useState(false);
   return (
     <div className="max-w-[90ch] whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] 3xl:text-base">
       <MessageText text={body.text} links={body.links} />
+      {footer && (
+        <TeamsDetails open={details} onToggle={() => setDetails((v) => !v)}>
+          <MessageText text={footer.text} links={footer.links} />
+        </TeamsDetails>
+      )}
       {body.legal && (
         <details className="mt-3 text-xs text-muted-foreground">
           <summary className="cursor-pointer select-none">Mentions légales</summary>

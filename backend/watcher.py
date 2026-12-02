@@ -866,7 +866,7 @@ class Watcher:
     # Ce que la voie B (Outlook web) ne sait pas encore faire, dit pour ce geste-là.
     _VOIE_B_MISSING: dict[str, str] = {}
     # Ce que seule la voie B sait faire (la voie A, abandonnée, n'en a pas reçu l'équivalent).
-    OUTLOOK_ONLY_GESTURES = ("delete", "flag", "forward")
+    OUTLOOK_ONLY_GESTURES = ("delete", "flag", "forward", "respond")
 
     def _mail_target(self, message_id: str, conversation_id: str, action: str) -> Any:
         """Vérifie le mail visé et rend le pilote qui fera le geste (celui de la source choisie)."""
@@ -970,8 +970,12 @@ class Watcher:
     def mail_gesture(self, action: str, message_id: str, conversation_id: str, text: str = "",
                      reply_all: bool = False, read: bool = True, subject: str = "",
                      expect: Optional[list] = None, files: Optional[list] = None,
-                     forward_to: Optional[list] = None, flagged: bool = True) -> dict:
+                     forward_to: Optional[list] = None, flagged: bool = True,
+                     response: str = "", send_response: bool = True) -> dict:
         """Lu / non lu, archive, brouillon de réponse ou envoi dans Outlook, vérifié puis prouvé.
+        response : pour « respond », accepter, provisoire ou refuser une invitation (send_response :
+        prévenir l'organisateur ; text : un mot facultatif). Jamais rejoué : une réponse perdue
+        répond 409 « uncertain », l'organisateur a peut-être déjà été prévenu.
         Jamais rejoué : un envoi qui ne se prouve pas répond 409 « uncertain ». expect : pour un
         envoi, les adresses confirmées par l'utilisateur, que la page compare au brouillon.
         files : pièces jointes validées (attachments.parse) pour un brouillon ou un envoi.
@@ -989,6 +993,10 @@ class Watcher:
                 raise ActionError(422, "Destinataires confirmés différents de ceux du transfert : rien n'est envoyé.")
         if action in ("draft", "send") and not str(text or "").strip():
             raise ActionError(422, "Réponse vide.")
+        if action == "respond" and response not in ("accept", "tentative", "decline"):
+            raise ActionError(422, "Réponse à l'invitation manquante : accepter, provisoire ou refuser.")
+        if action != "respond" and response:
+            raise ActionError(422, "Une réponse d'invitation se donne avec le geste « respond ».")
         if files and action not in ("draft", "send"):
             raise ActionError(422, "Pièces jointes seulement pour un brouillon ou un envoi.")
         # Une fenêtre qui joint moins lourd (Outlook web : 3 Mo par fichier) : refus avant tout geste.
@@ -1005,6 +1013,9 @@ class Watcher:
             more["forward_to"] = to
         if action == "flag":
             more["flagged"] = bool(flagged)
+        if action == "respond":
+            more["response"] = response
+            more["send_response"] = bool(send_response)
         if action == "send":
             wanted = sorted({str(a or "").strip().lower() for a in (expect or [])} - {""})
             if not wanted or len(wanted) > self.MAIL_EXPECT_MAX or any(len(a) > 200 for a in wanted):
@@ -1019,6 +1030,10 @@ class Watcher:
         except Exception as e:
             # La commande est partie vers la page et sa réponse s'est perdue (délai, pont coupé) :
             # le mail ou le brouillon existe peut-être. Dire « pas envoyé » inviterait au doublon.
+            if action == "respond" and getattr(e, "dispatched", False):
+                self.log("warn", f"Réponse à l'invitation {label} non confirmée : vérifie l'agenda avant de répondre à nouveau")
+                raise ActionError(409, f"Réponse non confirmée : {via} n'a pas répondu à temps. Vérifie l'agenda "
+                                       "avant de répondre à nouveau.", "uncertain")
             if action in ("draft", "send") and getattr(e, "dispatched", False):
                 if action == "send":
                     self.log("warn", f"Envoi de la réponse à {label} non prouvé : vérifie Éléments envoyés avant de renvoyer")
@@ -1029,7 +1044,7 @@ class Watcher:
                                        "avant de recommencer.", "uncertain")
             what = {"read": "Mail non marqué", "archive": "Mail non archivé", "delete": "Mail non supprimé",
                     "flag": "Indicateur non changé", "draft": "Brouillon non déposé",
-                    "send": "Mail non envoyé"}.get(action, "Geste refusé")
+                    "send": "Mail non envoyé", "respond": "Invitation sans réponse"}.get(action, "Geste refusé")
             # La page dit « incertain » : le mail est peut-être parti, le brouillon peut-être déposé.
             # Jamais « non envoyé » ni « non déposé » dans ce cas (sauf brouillon resté : /send n'a pas abouti).
             if getattr(e, "reason", None) == "uncertain":
@@ -1037,6 +1052,8 @@ class Watcher:
                     what = "Envoi non confirmé"
                 elif action == "draft":
                     what = "Brouillon non confirmé"
+                elif action == "respond":
+                    what = "Réponse non confirmée"
             err = self._mail_failed(e, what)
             # Un brouillon resté en place : /send n'a pas abouti, rien à chercher dans Éléments envoyés.
             if action == "send" and getattr(e, "reason", None) == "uncertain" and not getattr(e, "draft_left", False):
@@ -1054,6 +1071,9 @@ class Watcher:
             self.log("info", f"Mail archivé : {label}")
         elif action == "delete":
             self.log("info", f"Mail mis dans Éléments supprimés : {label}")
+        elif action == "respond":
+            said = {"accept": "acceptée", "tentative": "acceptée provisoirement", "decline": "refusée"}[response]
+            self.log("info", f"Invitation {said}{'' if send_response else ' (sans prévenir l organisateur)'} : {label}")
         return out
 
     MAIL_ATTACHMENT_ID = re.compile(r"[A-Za-z0-9+/=_-]{8,600}")

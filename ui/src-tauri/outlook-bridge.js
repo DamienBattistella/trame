@@ -439,6 +439,9 @@
     draft: m.IsDraft === true,
     flagged: String((m.Flag && m.Flag.FlagStatus) || "").toLowerCase() === "flagged",
     web_link: OWA_WEB_LINK.test(String(m.WebLink || "")) ? String(m.WebLink).slice(0, 2000) : "",
+    // Une invitation (ou son annulation, ou une réponse reçue) : son genre seulement ici ;
+    // l'heure, le lieu et ma réponse viennent de l'événement lié (owaMeetingOf).
+    ...(owaMeetingKind(m) ? { meeting: { kind: owaMeetingKind(m) } } : {}),
   });
   const owaConv = /^[A-Za-z0-9+/=_.-]{8,400}$/;
   const OWA_NO_TOKEN = {
@@ -477,25 +480,37 @@
   // La boîte de réception (au plus 100), du plus récent au plus ancien, signée avec le jeton d'Outlook.
   const owaList = async ({ top = 50 } = {}) => {
     const n = Math.max(1, Math.min(100, Math.floor(Number(top)) || 50));
-    const path = `${OWA_REST}/mailFolders/inbox/messages?$select=${OWA_FIELDS}${OWA_EXPAND}&$orderby=${encodeURIComponent("ReceivedDateTime desc")}&$top=${n}`;
-    if (!credsFor(location.origin + path)) return OWA_NO_TOKEN;
-    const r = await signedGet(path, { readBody: true });
+    const pathFor = (fields) => `${OWA_REST}/mailFolders/inbox/messages?$select=${fields}${OWA_EXPAND}&$orderby=${encodeURIComponent("ReceivedDateTime desc")}&$top=${n}`;
+    if (!credsFor(location.origin + pathFor(OWA_FIELDS))) return OWA_NO_TOKEN;
+    let r = await signedGet(pathFor(owaListFields()), { readBody: true });
+    // Le champ propre aux invitations refusé (400) : relu sans lui, et plus jamais demandé.
+    if (r && r.status === 400 && !owaNoDerived) {
+      owaNoDerived = true;
+      r = await signedGet(pathFor(OWA_FIELDS), { readBody: true });
+    }
     if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, "boîte de réception illisible");
-    return { ok: true, messages: r.json.value.filter((m) => m && typeof m === "object").map(owaItem), me: await owaMe(), can_send: owaCanSend() };
+    const messages = r.json.value.filter((m) => m && typeof m === "object").map(owaItem);
+    await owaMeetings(messages, { agenda: false });
+    return { ok: true, messages, me: await owaMe(), can_send: owaCanSend() };
   };
   // Un fil : chacun de ses corps uniques, en texte ou en HTML pour le volet de lecture.
   const owaThread = async ({ conversationId = "", rich = false } = {}) => {
     const id = String(conversationId || "");
     if (!owaConv.test(id)) return { ok: false, reason: "error", error: "conversation de mail illisible" };
     const filter = encodeURIComponent(`ConversationId eq '${id}'`);
-    let path = `${OWA_REST}/messages?$filter=${filter}&$select=${OWA_FIELDS},UniqueBody${OWA_EXPAND}&$top=50`;
+    let path = `${OWA_REST}/messages?$filter=${filter}&$select=${owaListFields()},UniqueBody${OWA_EXPAND}&$top=50`;
     if (!credsFor(location.origin + path)) return OWA_NO_TOKEN;
     const all = [];
     let truncated = false;
     let remainingHtml = 2_000_000;
     const readPage = (type) => signedGet(path, { readBody: true, headers: { Prefer: `outlook.body-content-type="${type}"` } });
     for (let page = 0; page < 4; page++) {
-      const r = await readPage(rich ? "html" : "text");
+      let r = await readPage(rich ? "html" : "text");
+      if (page === 0 && r && r.status === 400 && !owaNoDerived) {
+        owaNoDerived = true;
+        path = path.replace(`,${OWA_DERIVED}`, "");
+        r = await readPage(rich ? "html" : "text");
+      }
       if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, "fil de mails illisible");
       const fallback = new Map();
       for (const m of r.json.value) {
@@ -546,6 +561,8 @@
           if (list) m.files = list;
         })
       );
+    // Les invitations du fil : l'événement lié, les conflits et l'agenda du jour autour.
+    await owaMeetings(all, { agenda: true });
     return { ok: true, messages: all, me: await owaMe(), truncated };
   };
   // --- Gestes sur un mail (voie B) --------------------------------------------------------------
@@ -565,6 +582,8 @@
   //             seules adresses de `to` (relues sur le brouillon : un écart n'envoie rien) ;
   //   delete  : déplacer dans Éléments supprimés (récupérable, comme dans Outlook) ;
   //   flag    : poser (flagged=true) ou retirer l'indicateur de suivi, relu après.
+  //   respond : répondre à une invitation (response = accept, tentative, decline ; sendResponse :
+  //             prévenir l'organisateur ; text : un mot facultatif), relu sur l'événement.
   const owaMid = /^[A-Za-z0-9+/=_-]{8,400}$/;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const owaOk = (r) => Boolean(r && r.status >= 200 && r.status < 300);
@@ -634,11 +653,11 @@
     });
   };
   const OWA_ADDRESS = /^[^@\s<>"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$/;
-  const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, forward = false, to = null, flagged = true } = {}) => {
+  const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, forward = false, to = null, flagged = true, response = "", sendResponse = true } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     if (!owaMid.test(mid) || !owaConv.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
-    if (!["read", "archive", "delete", "flag", "draft", "send"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
+    if (!["read", "archive", "delete", "flag", "draft", "send", "respond"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
     const reply = action === "draft" || action === "send";
     if (reply && !String(text || "").trim()) return { ok: false, reason: "error", error: forward ? "message de transfert vide" : "réponse vide" };
     // Un transfert vise les adresses saisies, et seulement elles : illisibles, rien n'est fait.
@@ -668,6 +687,7 @@
         return { ok: false, reason: "uncertain", error: "Outlook ne montre pas encore le changement" };
       return { ok: true, read: want };
     }
+    if (action === "respond") return owaRespond(mid, { response: String(response || ""), send: sendResponse !== false, comment: text });
     if (action === "flag") {
       const want = flagged !== false;
       const r = await signedWrite(target, "PATCH", { Flag: { FlagStatus: want ? "Flagged" : "NotFlagged" } });
@@ -780,6 +800,180 @@
     return { ok: false, reason: "uncertain", error: "envoyé, mais pas encore vu dans Éléments envoyés : vérifie avant de renvoyer", ...recipients };
   };
   const owaReady = () => ({ ok: true, ready: Boolean(credsFor(location.origin + OWA_REST)), can_send: owaCanSend() });
+
+  // --- Invitations de réunion (voie B) ---------------------------------------------------------
+  // Une invitation est un EventMessage : le mail porte son genre (MeetingMessageType), l'événement
+  // lié (navigation Event) porte l'heure, le lieu, l'organisateur et MA réponse. Les heures sont
+  // demandées en UTC (Prefer outlook.timezone) : rien n'est deviné d'un fuseau Windows.
+  const OWA_DERIVED = "Microsoft.OutlookServices.EventMessage/MeetingMessageType";
+  // Le champ propre aux invitations, demandé dans la liste : si Outlook le refuse (400), on s'en
+  // passe (le type @odata.type et l'objet suffisent alors à reconnaître une invitation).
+  let owaNoDerived = false;
+  const owaListFields = () => (owaNoDerived ? OWA_FIELDS : `${OWA_FIELDS},${OWA_DERIVED}`);
+  const OWA_EVENT_FIELDS = "Id,Start,End,IsAllDay,Location,Organizer,ResponseStatus,ResponseRequested,IsCancelled,ShowAs,Type,OnlineMeetingUrl,WebLink";
+  const OWA_UTC = { Prefer: 'outlook.timezone="UTC"' };
+  const OWA_KINDS = {
+    meetingrequest: "request",
+    meetingcancelled: "cancelled",
+    meetingaccepted: "accepted",
+    meetingtenativelyaccepted: "tentative", // sic : l'orthographe de l'API
+    meetingtentativelyaccepted: "tentative",
+    meetingdeclined: "declined",
+  };
+  // Les préfixes qu'Exchange met à l'objet des réponses et des annulations (fr, en).
+  const OWA_SUBJECT_KINDS = [
+    [/^(annul[ée]e?|canceled|cancelled)\s*:/i, "cancelled"],
+    [/^(accept[ée]e?|accepted)\s*:/i, "accepted"],
+    [/^(provisoire|tentative)\s*:/i, "tentative"],
+    [/^(refus[ée]e?|declined)\s*:/i, "declined"],
+  ];
+  const owaMeetingKind = (m) => {
+    const type = String((m && m["@odata.type"]) || "").toLowerCase();
+    const raw = String((m && m.MeetingMessageType) || "").toLowerCase();
+    if (raw === "none") return "";
+    if (OWA_KINDS[raw]) return OWA_KINDS[raw];
+    if (!/eventmessage/.test(type)) return "";
+    const subject = String((m && m.Subject) || "").trim();
+    for (const [re, kind] of OWA_SUBJECT_KINDS) if (re.test(subject)) return kind;
+    return /response$/.test(type) ? "other" : "request";
+  };
+  // Une date de l'API ({DateTime, TimeZone}) : seulement si elle est en UTC, sinon vide.
+  const owaUtc = (d) => {
+    if (!d || typeof d !== "object") return "";
+    if (!/^(utc|etc\/utc|etc\/gmt|coordinated universal time)$/i.test(String(d.TimeZone || "").trim())) return "";
+    const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})/.exec(String(d.DateTime || ""));
+    return m ? `${m[1]}Z` : "";
+  };
+  const OWA_RESPONSES = { none: "none", notresponded: "none", organizer: "organizer", accepted: "accepted", tentativelyaccepted: "tentative", declined: "declined" };
+  const OWA_SHOW_AS = ["free", "tentative", "busy", "oof", "workingelsewhere"];
+  const owaShowAs = (v) => {
+    const s = String(v || "").toLowerCase();
+    return OWA_SHOW_AS.includes(s) ? s : "busy";
+  };
+  const OWA_JOIN = /^https:\/\/(teams\.microsoft\.com|teams\.live\.com|teams\.cloud\.microsoft)\//i;
+  const owaEventInfo = (e) => ({
+    start: owaUtc(e.Start),
+    end: owaUtc(e.End),
+    all_day: e.IsAllDay === true,
+    location: owaCut(e.Location && e.Location.DisplayName, 200),
+    organizer: owaWho(e.Organizer),
+    response: OWA_RESPONSES[String((e.ResponseStatus && e.ResponseStatus.Response) || "").toLowerCase()] || "none",
+    response_requested: e.ResponseRequested !== false,
+    cancelled: e.IsCancelled === true,
+    show_as: owaShowAs(e.ShowAs),
+    recurring: /^(occurrence|exception|seriesmaster)$/i.test(String(e.Type || "")),
+    join_url: OWA_JOIN.test(String(e.OnlineMeetingUrl || "")) ? String(e.OnlineMeetingUrl).slice(0, 2000) : "",
+    event_web_link: OWA_WEB_LINK.test(String(e.WebLink || "")) ? String(e.WebLink).slice(0, 2000) : "",
+  });
+  // L'événement lié à une invitation, par trois chemins (le premier qui répond) : l'API d'Outlook
+  // n'accepte pas partout la même syntaxe pour un champ d'un type dérivé. Gardé 10 min par mail.
+  const owaEvents = new Map(); // id du mail -> { at, event }
+  const owaEventOf = async (mid, fresh = false) => {
+    const known = owaEvents.get(mid);
+    if (!fresh && known && Date.now() - known.at < 600_000) return known.event;
+    const enc = encodeURIComponent(mid);
+    const cast = "Microsoft.OutlookServices.EventMessage";
+    const tries = [
+      [`${OWA_REST}/messages/${enc}?$select=Id&$expand=${encodeURIComponent(`${cast}/Event($select=${OWA_EVENT_FIELDS})`)}`, (j) => j && j.Event],
+      [`${OWA_REST}/messages/${enc}?$expand=${encodeURIComponent(`${cast}/Event`)}`, (j) => j && j.Event],
+      [`${OWA_REST}/messages/${enc}/${cast}/Event?$select=${OWA_EVENT_FIELDS}`, (j) => j],
+    ];
+    let event = null;
+    for (const [path, pick] of tries) {
+      const r = await signedGet(path, { readBody: true, headers: OWA_UTC });
+      if (r && r.status === 200 && r.json) {
+        const e = pick(r.json);
+        if (e && typeof e === "object" && owaMid.test(String(e.Id || ""))) event = e;
+        break; // une réponse nette (avec ou sans événement) : inutile d'essayer les autres
+      }
+      if (r && (r.status === 401 || r.status === 403 || r.status === 404 || r.status === 0)) break;
+    }
+    owaEvents.set(mid, { at: Date.now(), event });
+    return event;
+  };
+  // Mes événements entre deux instants (UTC), pour les conflits et l'agenda autour.
+  const owaCalendar = async (from, to) => {
+    const q = `startDateTime=${encodeURIComponent(from)}&endDateTime=${encodeURIComponent(to)}`;
+    const r = await signedGet(`${OWA_REST}/calendarview?${q}&$select=Id,Subject,Start,End,ShowAs,IsCancelled,IsAllDay&$orderby=${encodeURIComponent("Start/DateTime")}&$top=50`,
+      { readBody: true, headers: OWA_UTC });
+    if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return null;
+    return r.json.value.filter((e) => e && typeof e === "object");
+  };
+  // Complète les invitations d'une liste de mails (au plus 15, quatre à la fois) : l'événement
+  // lié, le nombre de conflits et, pour le volet de lecture (agenda), les événements du jour
+  // autour du créneau. Une lecture ratée laisse l'invitation avec son seul genre.
+  const owaMeetings = async (messages, { agenda = false } = {}) => {
+    const now = Date.now();
+    const todo = messages.filter((m) => m.meeting && owaMid.test(m.id) && (m.meeting.kind === "request" || m.meeting.kind === "cancelled")).slice(0, 15);
+    for (let i = 0; i < todo.length; i += 4)
+      await Promise.all(
+        todo.slice(i, i + 4).map(async (m) => {
+          let event = null;
+          try {
+            event = await owaEventOf(m.id);
+          } catch {}
+          if (!event) return;
+          const info = owaEventInfo(event);
+          m.meeting = { kind: m.meeting.kind, ...info, conflicts: null };
+          const start = Date.parse(info.start);
+          const end = Date.parse(info.end);
+          // Les conflits n'ont de sens que pour une réunion à venir et non annulée.
+          if (!Number.isFinite(start) || !Number.isFinite(end) || end <= now || m.meeting.kind === "cancelled" || info.cancelled) return;
+          const from = agenda ? Math.max(start - 3 * 3600_000, new Date(start).setHours(0, 0, 0, 0)) : start;
+          const to = agenda ? Math.min(end + 3 * 3600_000, new Date(end - 1).setHours(23, 59, 59, 999)) : end;
+          let around = null;
+          try {
+            around = await owaCalendar(new Date(from).toISOString(), new Date(Math.max(to, end)).toISOString());
+          } catch {}
+          if (!around) return;
+          const self = String(event.Id);
+          const busy = (e) => !e.IsCancelled && owaShowAs(e.ShowAs) !== "free";
+          const overlaps = (e) => {
+            const s = Date.parse(owaUtc(e.Start));
+            const f = Date.parse(owaUtc(e.End));
+            return Number.isFinite(s) && Number.isFinite(f) && s < end && f > start;
+          };
+          m.meeting.conflicts = around.filter((e) => String(e.Id) !== self && busy(e) && !e.IsAllDay && overlaps(e)).length;
+          if (agenda)
+            m.meeting.agenda = around
+              .filter((e) => !e.IsAllDay && owaUtc(e.Start) && owaUtc(e.End))
+              .slice(0, 12)
+              .map((e) => ({
+                subject: owaCut(e.Subject, 120),
+                start: owaUtc(e.Start),
+                end: owaUtc(e.End),
+                show_as: owaShowAs(e.ShowAs),
+                cancelled: e.IsCancelled === true,
+                self: String(e.Id) === self,
+              }));
+        })
+      );
+  };
+  // Répondre à une invitation : accepter, provisoire ou refuser, avec ou sans réponse envoyée à
+  // l'organisateur, et un mot facultatif. Prouvé en relisant ma réponse sur l'événement (un refus
+  // retire l'événement de l'agenda : un 404 le prouve aussi). Jamais rejoué.
+  const OWA_RSVP = { accept: ["accept", "accepted"], tentative: ["tentativelyaccept", "tentative"], decline: ["decline", "declined"] };
+  const owaRespond = async (mid, { response = "", send = true, comment = "" } = {}) => {
+    const rsvp = OWA_RSVP[response];
+    if (!rsvp) return { ok: false, reason: "error", error: "réponse à l'invitation inconnue" };
+    const event = await owaEventOf(mid, true);
+    if (!event) return { ok: false, reason: "error", error: "Outlook ne relie ce mail à aucun événement de l'agenda : réponds depuis Outlook" };
+    const info = owaEventInfo(event);
+    if (info.response === "organizer") return { ok: false, reason: "error", error: "tu organises cette réunion : rien à accepter" };
+    if (info.cancelled) return { ok: false, reason: "error", error: "cette réunion est annulée" };
+    const target = `${OWA_REST}/events/${encodeURIComponent(String(event.Id))}`;
+    const r = await signedWrite(`${target}/${rsvp[0]}`, "POST", { Comment: owaCut(comment, 2000), SendResponse: send !== false });
+    if (!owaOk(r)) return owaFailure(r, "réponse à l'invitation refusée");
+    owaEvents.delete(mid);
+    for (let i = 0; i < 3; i++) {
+      const back = await signedGet(`${target}?$select=Id,ResponseStatus`, { readBody: true });
+      if (back && back.status === 404 && response === "decline") return { ok: true, response: rsvp[1] };
+      const now = OWA_RESPONSES[String((back && back.json && back.json.ResponseStatus && back.json.ResponseStatus.Response) || "").toLowerCase()];
+      if (back && back.status === 200 && now === rsvp[1]) return { ok: true, response: rsvp[1] };
+      await sleep(1000);
+    }
+    return { ok: false, reason: "uncertain", error: "Outlook ne montre pas encore la réponse : vérifie l'agenda avant de répondre à nouveau" };
+  };
 
   // --- Pièces jointes reçues (voie B) ---------------------------------------------------------
   // Lues : la liste (nom, type, taille ; jamais le contenu) des mails d'un fil qui en ont, et le

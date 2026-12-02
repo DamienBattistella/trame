@@ -266,6 +266,8 @@ jeton qu'Outlook pose lui-même ; ce jeton ne quitte jamais la page.
 | `mailgesture` `delete` | `mailFolders/deleteditems` puis `…/move` (jamais de `DELETE` : récupérable dans Outlook) | nouvel `Id` rendu |
 | `mailgesture` `flag` | `PATCH` `Flag.FlagStatus` (`Flagged` / `NotFlagged`) | relu (`$select=Flag`), sinon `uncertain` |
 | `mailgesture` `draft` / `send` + `forward` | `createforward`, puis `PATCH` du `Body` et des `ToRecipients` (les seules adresses saisies) | comme une réponse ; en plus, les destinataires du brouillon doivent être exactement ceux saisis, sinon rien ne part |
+| invitations (`maillist`, `mailthread`) | `@odata.type` `EventMessage` et `EventMessage/MeetingMessageType` dans le `$select` (relu sans lui sur un 400) ; puis l'événement lié : `messages/{id}?$expand=Microsoft.OutlookServices.EventMessage/Event(...)`, à défaut deux autres syntaxes ; `calendarview` sur le créneau (conflits) et, pour le fil, sur le jour autour (agenda) ; heures demandées en UTC (`Prefer: outlook.timezone="UTC"`) | 15 invitations au plus par lecture, gardées 10 min dans la page ; une lecture ratée laisse le seul genre (invitation, annulation, réponse reçue) |
+| `mailgesture` `respond` | l'événement relu, puis `POST events/{id}/accept` / `tentativelyaccept` / `decline` (`Comment`, `SendResponse`) | ma réponse relue sur l'événement (un refus qui retire l'événement : 404 accepté), sinon `uncertain` ; jamais rejoué ; refusé si j'organise ou si la réunion est annulée |
 | `mailphotos` | `Users('{adresse}')/photos('64x64')/$value` signé (ma photo : `me/photos('64x64')/$value`), sinon `/owa/service.svc/userphoto` (session de la page) | JPEG ou PNG de 200 Ko au plus, en data URL ; 404 = pas de photo |
 | `mailgesture` `draft` | `createreply` / `createreplyall`, `PATCH` du `Body` (texte en tête, échappé, citation gardée), puis `POST …/attachments` (`#Microsoft.OutlookServices.FileAttachment`) | brouillon relu (`IsDraft`, début du texte, fichiers par nom) |
 | `mailgesture` `send` | le même brouillon, puis `POST …/send` (sans corps) | comme la voie A (§4) : destinataires comparés à ceux confirmés, relevé de `sentitems` avant, un nouveau mail du fil après, une seule tentative |
@@ -279,7 +281,15 @@ jeton qu'Outlook pose lui-même ; ce jeton ne quitte jamais la page.
 - **Pièces jointes reçues** : listées et ouvertes comme en voie A (§3), par l'API REST d'Outlook.
 - **Délai dépassé** : « non confirmé : Outlook web n'a pas répondu à temps » (409 `uncertain`),
   jamais « non envoyé ».
-- **Supprimer, indicateur, transférer** : voie B seulement. Avec la source Teams, le moteur les
+- **Invitations** : la liste montre sous le mail le créneau, les conflits (ou ma réponse) et un
+  bouton RSVP ; le fil montre une carte comme Outlook (créneau, mon agenda du jour autour,
+  lieu, organisateur, conflits nommés, « Rejoindre la réunion Teams », Accepter / Provisoire /
+  Refuser, « Prévenir l'organisateur » et un mot facultatif). Le pied Teams du corps (numéros,
+  code) est replié. Une réponse perdue (délai) est « non confirmée » (409 `uncertain`).
+- **Clic droit sur un mail de la liste** : Accepter / Provisoire / Refuser (invitation), Rejoindre
+  la réunion Teams, Répondre, Répondre à tous, Transférer, Supprimer, Archiver, Marquer comme lu /
+  non lu, Assurer un suivi (indicateur), Ouvrir dans Outlook.
+- **Supprimer, indicateur, transférer, répondre à une invitation** : voie B seulement. Avec la source Teams, le moteur les
   refuse avant tout appel (501 `voie_b_only`).
 - **Photos** (`POST /api/mail/photos`, 40 adresses au plus) : gardées en mémoire par le moteur
   (une journée ; « pas de photo » six heures ; une lecture ratée est redemandée après dix

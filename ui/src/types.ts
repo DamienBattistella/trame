@@ -735,6 +735,49 @@ export interface MailMessage {
    * quand Graph les a données. Absent avec `attachments` vrai : à ouvrir dans Outlook.
    */
   files?: MailAttachment[];
+  /** Une invitation de réunion (ou son annulation, ou une réponse reçue) : absent pour un mail ordinaire. */
+  meeting?: MailMeeting;
+}
+
+/** Ma réponse à une invitation. `organizer` : c'est moi qui l'organise. */
+export type MeetingResponse = "none" | "organizer" | "accepted" | "tentative" | "declined";
+/** Ce que je peux répondre à une invitation. */
+export type MeetingAnswer = "accept" | "tentative" | "decline";
+
+/** Une réunion vue dans un mail (voie B, Outlook web), d'après l'événement lié de l'agenda. */
+export interface MailMeeting {
+  /** request : invitation (ou mise à jour) ; cancelled : annulation ; accepted, tentative, declined : réponse reçue. */
+  kind: "request" | "cancelled" | "accepted" | "tentative" | "declined" | "other";
+  /** Le reste n'est là que si Outlook a rendu l'événement lié. */
+  start: Date | null;
+  end: Date | null;
+  allDay: boolean;
+  location: string;
+  organizer: MailPerson | null;
+  response: MeetingResponse;
+  responseRequested: boolean;
+  cancelled: boolean;
+  /** free, tentative, busy, oof, workingelsewhere : comment le créneau apparaît dans mon agenda. */
+  showAs: string;
+  recurring: boolean;
+  /** Le lien Teams pour rejoindre (vide sinon). */
+  joinUrl: string;
+  /** L'événement dans le calendrier d'Outlook web (vide sinon). */
+  eventWebLink: string;
+  /** Mes autres événements occupés sur ce créneau ; null : inconnu (passé, annulé, non lu). */
+  conflicts: number | null;
+  /** Volet de lecture : mes événements du jour autour du créneau (l'invitation marquée `self`). */
+  agenda?: MeetingAgendaItem[];
+}
+
+/** Un événement de mon agenda autour d'une invitation. */
+export interface MeetingAgendaItem {
+  subject: string;
+  start: Date;
+  end: Date;
+  showAs: string;
+  cancelled: boolean;
+  self: boolean;
 }
 
 /** Une pièce jointe d'un mail. `kind` : file (téléchargeable), item (mail joint), reference (lien OneDrive), other. */

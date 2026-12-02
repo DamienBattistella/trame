@@ -350,3 +350,72 @@ def test_engine_reads_mail_photos_through_outlook_and_caches_them(make_client):
     r = client.post("/api/mail/photos", json={"addresses": ["ana@ex.fr", "bob@ex.fr"]})
     assert r.json()["photos"] == {"ana@ex.fr": jpeg, "bob@ex.fr": None}
     assert b.next_command(0.1) is None
+
+
+def test_outlook_meeting_invite_is_cleaned_and_kept_on_the_mail():
+    """Une invitation : genre, créneau UTC, lieu, organisateur, ma réponse, conflits et agenda
+    gardés ; un lien Teams étranger, une heure hors format ou un genre inconnu sont jetés."""
+    b = OutlookMailBridge()
+    _ready(b)
+    invite = {"kind": "request", "start": "2026-12-11T10:00:00Z", "end": "2026-12-11T11:00:00Z", "location": " Réunion  Teams ",
+              "organizer": {"name": "Edouard", "address": "edouard@ex.fr"}, "response": "none", "conflicts": 2,
+              "join_url": "https://teams.microsoft.com/l/meetup-join/19%3ameeting", "show_as": "tentative",
+              "agenda": [{"subject": "Partage", "start": "2026-12-11T10:00:00Z", "end": "2026-12-11T11:00:00Z", "self": True},
+                         {"subject": "Bad", "start": "demain", "end": "2026-12-11T11:00:00Z"}]}
+    msgs = [
+        {"id": "AAMk1", "conversation_id": "CONV-abc-123", "subject": "Partage", "meeting": invite},
+        {"id": "AAMk2", "conversation_id": "CONV-abc-124", "subject": "Piège",
+         "meeting": {**invite, "join_url": "https://evil.example/teams", "start": "11/12/2026", "conflicts": True, "response": "boss"}},
+        {"id": "AAMk3", "conversation_id": "CONV-abc-125", "subject": "Inconnu", "meeting": {"kind": "party"}},
+        {"id": "AAMk4", "conversation_id": "CONV-abc-126", "subject": "Annulé : x", "meeting": {"kind": "cancelled"}},
+    ]
+    t = threading.Thread(target=lambda: _serve(b, lambda c: {"ok": True, "messages": msgs, "me": {"name": "", "address": "moi@ex.fr"}}))
+    t.start()
+    out = b.mail_list(50)
+    t.join()
+    m = out[0]["meeting"]
+    assert m["kind"] == "request" and m["start"] == "2026-12-11T10:00:00Z" and m["location"] == "Réunion Teams"
+    assert m["organizer"] == {"name": "Edouard", "address": "edouard@ex.fr"} and m["conflicts"] == 2 and m["show_as"] == "tentative"
+    assert m["join_url"].startswith("https://teams.microsoft.com/") and [e["subject"] for e in m["agenda"]] == ["Partage"]
+    bad = out[1]["meeting"]
+    assert bad["join_url"] == "" and bad["start"] == "" and bad["conflicts"] is None and bad["response"] == "none"
+    assert "meeting" not in out[2]
+    assert out[3]["meeting"] == {"kind": "cancelled"}
+
+
+def test_engine_responds_to_an_invite_through_outlook_only(make_client):
+    """Répondre à une invitation : voie B seulement, réponse et « prévenir l'organisateur » transmis
+    avec le mot ; sans réponse valable, rien ne part ; une réponse perdue est « non confirmée »."""
+    from tests.test_mail import full_driver, raw, CONV, MID
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    body = {"action": "respond", "message_id": MID, "conversation_id": CONV, "response": "accept"}
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
+    r = client.post("/api/mail/gesture", json=body)
+    assert r.status_code == 501 and r.json()["code"] == "voie_b_only", r.text
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    r = client.post("/api/mail/gesture", json={**body, "response": None})
+    assert r.status_code == 422, r.text
+    r = client.post("/api/mail/gesture", json={**body, "action": "read"})
+    assert r.status_code == 422, r.text
+    assert b.next_command(0.1) is None
+    r, cmd = _gesture_via_outlook(client, b, {**body, "response": "tentative", "send_response": False, "text": "Je confirme lundi"},
+                                  {"ok": True, "response": "tentative"})
+    assert r.status_code == 200 and r.json()["response"] == "tentative", r.text
+    assert cmd["args"]["action"] == "respond" and cmd["args"]["response"] == "tentative"
+    assert cmd["args"]["sendResponse"] is False and cmd["args"]["text"] == "Je confirme lundi"
+    # Outlook ne montre pas la réponse : « non confirmée », jamais rejouée.
+    r, _cmd = _gesture_via_outlook(client, b, body, {"ok": False, "reason": "uncertain", "error": "Outlook ne montre pas encore la réponse"})
+    assert r.status_code == 409 and r.json()["code"] == "uncertain" and "non confirmée" in r.json()["error"], r.text
+    # La page ne répond pas : l'organisateur a peut-être été prévenu.
+    orig = b._mail_call
+    b._mail_call = lambda op, timeout=30, **a: orig(op, timeout=0.3, **a)
+    t = threading.Thread(target=lambda: b.next_command(5.0))
+    t.start()
+    r = client.post("/api/mail/gesture", json=body)
+    t.join()
+    assert r.status_code == 409 and r.json()["code"] == "uncertain" and "agenda" in r.json()["error"], r.text
+    b._mail_call = orig
+    assert driver.gestures == []

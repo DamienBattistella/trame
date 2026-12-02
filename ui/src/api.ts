@@ -61,6 +61,8 @@ import {
   type MailFocus,
   type MailSource,
   type MailMessage,
+  type MailMeeting,
+  type MeetingAnswer,
   type MailPerson,
   type EntourageView,
   type CalendarEvent,
@@ -1107,6 +1109,32 @@ const mapMailAttachment = (a: any): MailAttachment => ({
   size: Number.isFinite(Number(a?.size)) ? Math.max(0, Number(a.size)) : 0,
   kind: (MAIL_ATTACHMENT_KINDS as readonly string[]).includes(a?.kind) ? a.kind : "other",
 });
+const MEETING_KINDS = ["request", "cancelled", "accepted", "tentative", "declined", "other"] as const;
+const MEETING_RESPONSES = ["none", "organizer", "accepted", "tentative", "declined"] as const;
+const isoDate = (v: unknown): Date | null => {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(v)) return null;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d;
+};
+export const mapMailMeeting = (v: any): MailMeeting | undefined => {
+  if (!v || typeof v !== "object" || !(MEETING_KINDS as readonly string[]).includes(v.kind)) return undefined;
+  const organizer = v.organizer && (v.organizer.name || v.organizer.address) ? mailPerson(v.organizer) : null;
+  return {
+    kind: v.kind, start: isoDate(v.start), end: isoDate(v.end), allDay: v.all_day === true, location: String(v.location || ""),
+    organizer, response: (MEETING_RESPONSES as readonly string[]).includes(v.response) ? v.response : "none",
+    responseRequested: v.response_requested !== false, cancelled: v.cancelled === true || v.kind === "cancelled", showAs: String(v.show_as || "busy"),
+    recurring: v.recurring === true,
+    joinUrl: typeof v.join_url === "string" && /^https:\/\/(teams\.microsoft\.com|teams\.live\.com|teams\.cloud\.microsoft)\//.test(v.join_url) ? v.join_url : "",
+    eventWebLink: typeof v.event_web_link === "string" && /^https:\/\/outlook\.(office365\.com|office\.com|cloud\.microsoft)\//.test(v.event_web_link) ? v.event_web_link : "",
+    conflicts: Number.isInteger(v.conflicts) && v.conflicts >= 0 ? v.conflicts : null,
+    ...(Array.isArray(v.agenda)
+      ? { agenda: v.agenda.flatMap((e: any) => {
+          const start = isoDate(e?.start), end = isoDate(e?.end);
+          return start && end ? [{ subject: String(e.subject || ""), start, end, showAs: String(e.show_as || "busy"), cancelled: e.cancelled === true, self: e.self === true }] : [];
+        }) }
+      : {}),
+  };
+};
 const mapMail = (m: any): MailMessage => {
   const at = m.received ? new Date(String(m.received)) : null;
   return {
@@ -1120,10 +1148,14 @@ const mapMail = (m: any): MailMessage => {
     webLink: typeof m.web_link === "string" && /^https:\/\/outlook\.(office365\.com|office\.com|cloud\.microsoft)\//.test(m.web_link) ? m.web_link : "",
     ...(typeof m.body_html === "string" && m.body_html ? { bodyHtml: m.body_html } : {}),
     ...(Array.isArray(m.files) ? { files: m.files.map(mapMailAttachment).filter((a: MailAttachment) => a.id) } : {}),
+    ...((meeting) => (meeting ? { meeting } : {}))(mapMailMeeting(m.meeting)),
   };
 };
 /** La boîte de démo : quelques mails plausibles, Prioritaire et Autres, sur les dernières heures. */
-const DEMO_MAIL: { conv: string; from: MailPerson; subject: string; body: string; hoursAgo: number; read: boolean; focused: boolean; attachments?: boolean; importance?: "high" }[] = [
+const DEMO_MAIL: { conv: string; from: MailPerson; subject: string; body: string; hoursAgo: number; read: boolean; focused: boolean; attachments?: boolean; importance?: "high"; invite?: boolean }[] = [
+  { conv: "demo-conv-invite", from: { name: "Edouard Caumont", address: "edouard.caumont@exemple.fr" }, subject: "Partage de bonnes pratiques IA", invite: true,
+    body: "Hello,\n\nComme le WS IA est annulé, nous aimerions échanger autour de nos process et méthodes IA.\n\nMerci d'avance,\n\n________________________________________________________________________________\nRéunion Microsoft Teams\nRejoindre : https://teams.microsoft.com/l/meetup-join/demo\nNuméro de réunion : 332 825 498 706 046 7\nCode secret : m8yR3LR9\n________________________________________________________________________________",
+    hoursAgo: 0.5, read: false, focused: true },
   { conv: "demo-conv-devis", from: { name: "Sofia Marino", address: "sofia.marino@exemple.fr" }, subject: "Devis migration Hexaflux : validation avant vendredi",
     body: "Bonjour Damien,\n\nTu trouveras le devis révisé en pièce jointe. Peux-tu me confirmer le périmètre du lot 2 avant vendredi ?\n\nMerci,\nSofia", hoursAgo: 1, read: false, focused: true, attachments: true, importance: "high" },
   { conv: "demo-conv-copil", from: { name: "Marc Dupont", address: "marc.dupont@exemple.fr" }, subject: "Compte rendu COPIL du 27/11",
@@ -1135,7 +1167,7 @@ const DEMO_MAIL: { conv: string; from: MailPerson; subject: string; body: string
 const DEMO_ME: MailPerson = { name: "Damien", address: "damien@exemple.fr" };
 /** Un geste sur un mail, côté interface. */
 export type MailGesture = {
-  action: "read" | "archive" | "delete" | "flag" | "draft" | "send";
+  action: "read" | "archive" | "delete" | "flag" | "draft" | "send" | "respond";
   messageId: string;
   conversationId: string;
   text?: string;
@@ -1150,6 +1182,9 @@ export type MailGesture = {
   forwardTo?: string[];
   /** Indicateur de suivi : le poser (vrai) ou le retirer. */
   flagged?: boolean;
+  /** Invitation : la réponse, et prévenir (ou non) l'organisateur ; `text` porte le mot facultatif. */
+  response?: MeetingAnswer;
+  sendResponse?: boolean;
 };
 /** Les pièces jointes de démo, sur le mail du devis. */
 const DEMO_MAIL_FILES: MailAttachment[] = [
@@ -1187,18 +1222,42 @@ function demoMailAttachment(attachmentId: string): { name: string; type: string;
   const text = "%PDF-1.4\n% Devis de démonstration Trame\n";
   return { name: meta.name, type: meta.type, size: text.length, data: btoa(text) };
 }
+/** Ma réponse à l'invitation de démo, gardée le temps de la session. */
+let demoInviteResponse: MailMeeting["response"] = "none";
+/** L'invitation de démo : dans neuf jours, de 11 h à 12 h, avec une réunion qui chevauche. */
+function demoInvite(agenda: boolean): MailMeeting {
+  const day = new Date();
+  day.setDate(day.getDate() + 9);
+  const at = (h: number, m = 0) => new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m);
+  return {
+    kind: "request", start: at(11), end: at(12), allDay: false, location: "Réunion Microsoft Teams",
+    organizer: { name: "Edouard Caumont", address: "edouard.caumont@exemple.fr" }, response: demoInviteResponse, responseRequested: true,
+    cancelled: false, showAs: demoInviteResponse === "accepted" ? "busy" : "tentative", recurring: false,
+    joinUrl: "https://teams.microsoft.com/l/meetup-join/demo", eventWebLink: "", conflicts: 1,
+    ...(agenda
+      ? { agenda: [
+          { subject: "Point équipe", start: at(9, 30), end: at(10), showAs: "busy", cancelled: false, self: false },
+          { subject: "Partage de bonnes pratiques IA", start: at(11), end: at(12), showAs: "tentative", cancelled: false, self: true },
+          { subject: "Suivi : migration hebdo", start: at(11), end: at(11, 30), showAs: "busy", cancelled: false, self: false },
+          { subject: "HFX - échange de connaissance", start: at(14), end: at(15), showAs: "busy", cancelled: false, self: false },
+        ] }
+      : {}),
+  };
+}
 function demoMail(): MailMessage[] {
   const now = Date.now();
   return DEMO_MAIL.map((d, i) => ({
     id: `demo-mail-${i}`, conversationId: d.conv, subject: d.subject, from: d.from, to: [{ name: "Damien", address: "damien@exemple.fr" }], cc: [], replyTo: [],
     received: new Date(now - d.hoursAgo * 3600_000), read: d.read, preview: d.body.replace(/\s+/g, " ").slice(0, 160),
     attachments: Boolean(d.attachments), importance: d.importance ?? "normal", focused: d.focused, sensitivity: "normal", draft: false, flagged: false, webLink: "", body: "",
+    ...(d.invite ? { meeting: demoInvite(false) } : {}),
   }));
 }
 function demoMailThread(conversationId: string): MailMessage[] {
   return demoMail()
     .filter((m) => m.conversationId === conversationId)
-    .map((m) => ({ ...m, body: DEMO_MAIL.find((d) => d.conv === conversationId)?.body ?? "", ...(m.attachments ? { files: DEMO_MAIL_FILES } : {}) }));
+    .map((m) => ({ ...m, body: DEMO_MAIL.find((d) => d.conv === conversationId)?.body ?? "", ...(m.attachments ? { files: DEMO_MAIL_FILES } : {}),
+      ...(m.meeting ? { meeting: demoInvite(true) } : {}) }));
 }
 const mapMeeting = (m: any): Meeting => ({
   meetingId: m.meeting_id || `${m.thread_id}#${m.mid}`, threadId: m.thread_id, mid: String(m.mid), title: m.title || m.chat || "Réunion",
@@ -2250,24 +2309,29 @@ export function useTrame() {
     return res.ok ? { ok: true, text: res.text, messageId: String(res.message_id || "") } : res;
   };
   /** Un geste sur un mail dans Outlook (lu / non lu, archive, brouillon de réponse, envoi), vérifié puis prouvé. */
-  const mailGesture = async (g: MailGesture): Promise<Result<{ webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[]; flagged?: boolean }>> => {
+  const mailGesture = async (g: MailGesture): Promise<Result<{ webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       await wait(700);
       if (g.action === "draft" || g.action === "send") return { ok: false, error: "Démo : le brouillon et l'envoi se font quand Trame est relié à Teams." };
+      if (g.action === "respond") {
+        demoInviteResponse = g.response === "accept" ? "accepted" : g.response === "tentative" ? "tentative" : "declined";
+        return { ok: true, response: demoInviteResponse };
+      }
       return { ok: true };
     }
-    const res = await request<{ web_link?: string; to?: any[]; cc?: any[]; sent?: boolean; files?: string[]; flagged?: boolean }>("POST", "/api/mail/gesture", {
+    const res = await request<{ web_link?: string; to?: any[]; cc?: any[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string }>("POST", "/api/mail/gesture", {
       action: g.action, message_id: g.messageId, conversation_id: g.conversationId, text: g.text ?? null,
       reply_all: Boolean(g.replyAll), read: g.read ?? true, subject: g.subject ?? null,
       ...(g.expect ? { expect: g.expect } : {}),
       ...(g.files?.length ? { attachments: g.files.map((f) => ({ name: f.name, type: f.type || null, data: f.data })) } : {}),
       ...(g.forwardTo ? { forward_to: g.forwardTo } : {}),
       ...(g.action === "flag" ? { flagged: g.flagged !== false } : {}),
+      ...(g.action === "respond" ? { response: g.response, send_response: g.sendResponse !== false } : {}),
     });
     return res.ok
       ? { ok: true, webLink: res.web_link || undefined, to: (res.to || []).map(mailPerson), cc: (res.cc || []).map(mailPerson), sent: res.sent,
-          files: Array.isArray(res.files) ? res.files.map(String) : [], flagged: res.flagged === true }
+          files: Array.isArray(res.files) ? res.files.map(String) : [], flagged: res.flagged === true, response: typeof res.response === "string" ? res.response : undefined }
       : lostAnswer(g.action, res);
   };
   /**
