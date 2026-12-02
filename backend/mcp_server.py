@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 import journal as journalmod
+import settings as settingsmod
 import presence as presencemod
 import telemetry
 import transcripts as transcriptsmod
@@ -97,6 +98,10 @@ TOOLS: list[dict] = [
           "messages, balises, noms de propriétés, ids des cartes de récapitulatif affichées), jamais leur contenu.",
           {"meetings": {"type": "boolean", "default": False}}),
     _tool("get_settings", "Réglages", "Réglages de Trame (cerveau, sécurité, résumé, GitHub, télémétrie). Sans le jeton MCP."),
+    _tool("set_mail_source", "Source des mails",
+          "Choisit par où Trame lit les mails : « teams » (voie A, jeton posé par Teams) ou « outlook » (voie B, "
+          "fenêtre Outlook web de Trame). Même effet que l'interrupteur dans Mails ; enregistré dans les réglages.",
+          {"source": {"type": "string", "enum": ["teams", "outlook"]}}, ["source"], annotations=LOCAL),
     # --- lecture ---
     _tool("list_conversations", "Discussions",
           "Discussions Teams connues de Trame : nom, type, favorite, archivée, mode, non-lu, dernière activité, réponse à relire. "
@@ -517,6 +522,14 @@ def make_router(watcher: Watcher) -> APIRouter:
                 out["meeting_shapes"] = {"ok": False, "error": str(e)}
         return out
 
+    def tool_set_mail_source(args: dict) -> Any:
+        source = str(args.get("source") or "")
+        if source not in ("teams", "outlook"):
+            raise ValueError("source doit être « teams » ou « outlook »")
+        patch = settingsmod.SettingsPatch.model_validate({"ui": {"mail_source": source}})
+        ui = watcher.update_settings(patch).ui
+        return {"mail_source": ui.mail_source, "note": "teams = voie A (jeton de Teams) ; outlook = voie B (Outlook web)."}
+
     def tool_settings(_args: dict) -> Any:
         out = watcher.get_settings().model_dump()
         out.get("mcp", {}).pop("token", None)
@@ -771,7 +784,7 @@ def make_router(watcher: Watcher) -> APIRouter:
 
     handlers: dict[str, Callable[[dict], Any]] = {
         "get_status": tool_status, "get_logs": tool_logs, "get_telemetry": tool_telemetry,
-        "diagnose_teams": tool_diagnose, "get_settings": tool_settings, "list_skills": tool_skills, "get_meeting_report": tool_meeting_report, "ask_repos": tool_ask_repos,
+        "diagnose_teams": tool_diagnose, "get_settings": tool_settings, "set_mail_source": tool_set_mail_source, "list_skills": tool_skills, "get_meeting_report": tool_meeting_report, "ask_repos": tool_ask_repos,
         "list_conversations": tool_list_conversations, "read_conversation": tool_read,
         "summarize_conversation": tool_summary, "list_drafts": tool_drafts, "lookup_person": tool_person,
         "get_persona": tool_persona, "get_my_status": tool_my_status, "set_my_status": tool_set_my_status,

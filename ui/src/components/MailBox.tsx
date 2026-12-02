@@ -181,6 +181,15 @@ export function MailBox({ trame }: { trame: Trame }) {
     const s = mailWatchState();
     if (!s.inbox || Date.now() - s.readAt >= READ_MS) void load();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Changer de source (Teams / Outlook web) relit la boîte par la nouvelle voie et efface
+  // lerreur de lancienne : sans ça, le message « pas de jeton » resterait affiché à tort.
+  const sourceSeen = useRef(trame.mailSource);
+  useEffect(() => {
+    if (sourceSeen.current === trame.mailSource) return;
+    sourceSeen.current = trame.mailSource;
+    setFailure(null);
+    void load();
+  }, [trame.mailSource]); // eslint-disable-line react-hooks/exhaustive-deps
   // Une boîte vient d'être lue (par la veille aussi) : l'échec affiché n'a plus cours.
   useEffect(() => {
     if (readAt) setFailure(null);
