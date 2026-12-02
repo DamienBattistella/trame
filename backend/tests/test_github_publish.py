@@ -336,6 +336,43 @@ def test_convention_path_follows_the_repos_reports_folder():
     assert moved == "meetings/2026-11-26-hebdo.md" and "meetings/" in why
 
 
+ALLIAGE_LIKE = [
+    "README.md", "docs/reports/README.md", "docs/reports/HTML-SHELL.md",
+    "docs/reports/core/2026-11-23-mise-en-service.md", "docs/reports/core/2026-11-25-suivi-hexagone-10.md",
+    "docs/reports/core/roadmap.md", "docs/reports/core/2026-11-30-point-developpeur-deck/storyline.md",
+    "docs/reports/gap/2026-11-12-workshop-sejours.md", "docs/reports/gap/2026-11-19-preadmission.md",
+    "docs/reports/ui-ux/2026-10-02-revue.md",
+    # One report Trame once put in its default folder: not the repo's convention.
+    "docs/comptes-rendus/2026-12-02-tests-h9-h10-c4p.md",
+]
+
+
+def test_convention_path_goes_into_a_domain_of_a_reports_folder():
+    # « docs/reports/<domaine>/ » (alliage): the parent folder is the domain, not a reports
+    # name. The busiest domain takes the report, not the folder Trame used once.
+    moved, why = pub.convention_path("docs/comptes-rendus/2026-12-02-tests-h9-h10-c4p.md", ALLIAGE_LIKE)
+    assert moved == "docs/reports/core/2026-12-02-tests-h9-h10-c4p.md"
+    assert "docs/reports/core/" in why
+    # A domain the file name mentions wins over the busiest one.
+    assert pub.convention_path("docs/comptes-rendus/2026-12-03-point-gap.md", ALLIAGE_LIKE)[0] == \
+        "docs/reports/gap/2026-12-03-point-gap.md"
+    assert pub.convention_path("docs/comptes-rendus/2026-12-03-revue-ui-ux.md", ALLIAGE_LIKE)[0] == \
+        "docs/reports/ui-ux/2026-12-03-revue-ui-ux.md"
+    # Configured at the reports folder's root: still sorted into a domain.
+    assert pub.convention_path("docs/reports/2026-12-03-hebdo.md", ALLIAGE_LIKE)[0] == \
+        "docs/reports/core/2026-12-03-hebdo.md"
+
+
+def test_convention_path_keeps_a_chosen_domain_or_a_folder_as_busy():
+    # A configured domain folder is kept as chosen.
+    path = "docs/reports/gap/2026-12-03-hebdo.md"
+    assert pub.convention_path(path, ALLIAGE_LIKE) == (path, "")
+    # The configured folder holds as many reports as any other: kept.
+    path = "docs/comptes-rendus/2026-12-03-hebdo.md"
+    assert pub.convention_path(path, [
+        "docs/comptes-rendus/a.md", "docs/comptes-rendus/b.md", "minutes/c.md", "minutes/d.md"]) == (path, "")
+
+
 def test_writable_repos_covers_the_orgs():
     w, gh = writer()
     repos = w.writable_repos(True, ["acme/manuel"], ["acme"])

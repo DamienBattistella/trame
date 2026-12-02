@@ -288,26 +288,62 @@ def confirm_guess(named: Optional[RepoGuess], chosen: Optional[RepoGuess]) -> Op
     return named
 
 
-_REPORT_DIR_RE = re.compile(r"compte|rendu|minutes|meeting|reunion|réunion|^cr$|^crs$", re.IGNORECASE)
+_REPORT_DIR_RE = re.compile(r"report|compte|rendu|minutes|meeting|reunion|réunion|^crs?$", re.IGNORECASE)
+_SKIP_REPORT_NAMES = {"readme.md", "index.md", "template.md"}
+
+
+def _reports_home(p: str) -> Optional[tuple[str, str]]:
+    """(reports folder, domain sub-folder or "") of a Markdown file, from its deepest folder
+    named like a reports folder: « docs/reports/core/2026-11-25-suivi.md » gives
+    (« docs/reports », « core »). None when no folder of its path is one."""
+    parts = p.split("/")
+    if len(parts) < 2 or parts[-1].lower() in _SKIP_REPORT_NAMES:
+        return None
+    folders = parts[:-1]
+    for i in range(len(folders) - 1, -1, -1):
+        if _REPORT_DIR_RE.search(folders[i]):
+            return "/".join(folders[: i + 1]), (folders[i + 1] if i + 1 < len(folders) else "")
+    return None
 
 
 def convention_path(path: str, md_paths: list[str]) -> tuple[str, str]:
     """Where the repo already keeps its meeting reports. The configured path wins when its
-    folder exists in the repo (or the repo has no reports folder); otherwise the file goes
-    in the folder that holds the most reports, under the same file name. Returns (path, why)."""
+    folder holds as many reports as any other (or the repo has no reports folder); otherwise
+    the file goes in the reports folder that holds the most, under the same file name. When
+    that folder sorts its reports by domain (« docs/reports/core/ », « docs/reports/gap/ »),
+    the file goes in the domain its name mentions, else in the busiest one. Returns (path, why)."""
     folder, name = (path.rsplit("/", 1) if "/" in path else ("", path))
-    if not md_paths or (folder and any(p.startswith(folder + "/") for p in md_paths)):
+    if not md_paths:
         return path, ""
     counts: dict[str, int] = {}
+    domains: dict[str, dict[str, int]] = {}
     for p in md_paths:
-        if "/" not in p:
+        home = _reports_home(p)
+        if not home:
             continue
-        parent = p.rsplit("/", 1)[0]
-        if _REPORT_DIR_RE.search(parent.rsplit("/", 1)[-1]):
-            counts[parent] = counts.get(parent, 0) + 1
+        root, domain = home
+        counts[root] = counts.get(root, 0) + 1
+        by_domain = domains.setdefault(root, {})
+        by_domain[domain] = by_domain.get(domain, 0) + 1
     if not counts:
         return path, ""
     best = max(counts, key=lambda d: (counts[d], -d.count("/")))
+    if folder.startswith(best + "/"):
+        return path, ""  # already in one of its domains, or a sub-folder chosen on purpose
+    own = sum(1 for p in md_paths if folder and p.startswith(folder + "/"))
+    if folder != best and own and own >= counts[best]:
+        return path, ""
+    by_domain = domains.get(best, {})
+    loose = by_domain.get("", 0)
+    named = {d: n for d, n in by_domain.items() if d}
+    if named and sum(named.values()) > loose:
+        stem = re.sub(r"\.md$", "", name, flags=re.IGNORECASE)
+        name_words = set(re.split(r"[^0-9a-z]+", title_key(stem)))
+        mentioned = [d for d in named if set(re.split(r"[^0-9a-z]+", title_key(d))) - {""} <= name_words]
+        domain = max(mentioned or named, key=lambda d: (named[d], d))
+        return f"{best}/{domain}/{name}", f"dossier des comptes-rendus du dépôt ({best}/{domain}/)"
+    if folder == best:
+        return path, ""
     return f"{best}/{name}", f"dossier des comptes-rendus du dépôt ({best}/)"
 
 
