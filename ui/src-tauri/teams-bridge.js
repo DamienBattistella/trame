@@ -1658,7 +1658,7 @@
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
   };
-  const attach = async (box, files) => {
+  const attach = async (box, files, mentionCount = 0) => {
     const list = toFiles(files);
     const transfer = () => {
       const dt = new DataTransfer();
@@ -1705,7 +1705,7 @@
         // Teams téléverse le fichier (OneDrive) avant de permettre l'envoi, sans griser
         // Envoyer : on attend la fin, en gardant de quoi envoyer et confirmer avant que le
         // moteur abandonne.
-        const end = Math.max(Date.now() + 2000, (due() || Date.now() + 60000) - 20000);
+        const end = Math.max(Date.now() + 2000, (due() || Date.now() + 60000) - 20000 - 9000 * mentionCount);
         if (!(await uploaded(box, end))) return { how, error: "téléversement toujours en cours" };
         await waitFor(sendReady, 1500);
         return { how };
@@ -5094,34 +5094,19 @@
     closePopup();
     return `mention de « ${who} » non créée par Teams`;
   };
-  const typeWithMentions = async ({ name, text, send, quote, mentions }) => {
-    if (!isOpen(name)) return { ok: false, error: "autre conversation ouverte" };
-    let box = editor();
-    if (!box) return { ok: false, error: "zone de saisie introuvable" };
-    if (occupied(box)) return notEmpty(box);
-    const fail = (error) => {
-      clear(box);
-      return { ok: false, error };
-    };
-    if (quote) {
-      const why = await quoteMessage(quote, box);
-      if (why) return fail(why);
-      if (!isOpen(name)) return fail("conversation changée pendant la citation");
-      box = editor() || box;
-    }
-    const parts = splitMentions(text, mentions);
+  const insertWithMentions = async (box, name, parts) => {
     const wanted = parts.filter((p) => p.mention).length;
-    if (!wanted) return fail("mention absente du texte");
+    if (!wanted) return { error: "mention absente du texte" };
     // Le message cité peut lui-même contenir des mentions : on compte à partir d'ici.
     const base = mentionsIn(box);
     // Un morceau avec du code tapé brut (mise en forme refusée) garde ses marques à l'écran.
     let rawCode = false;
     for (const part of parts) {
-      if (late()) return fail("délai dépassé pendant la saisie");
-      if (!isOpen(name)) return fail("conversation changée pendant la saisie");
+      if (late()) return { error: "délai dépassé pendant la saisie" };
+      if (!isOpen(name)) return { error: "conversation changée pendant la saisie" };
       if (part.mention) {
         const why = await addMention(box, part.mention);
-        if (why) return fail(why);
+        if (why) return { error: why };
         continue;
       }
       // Teams laisse une espace après la mention : pas de double espace.
@@ -5129,25 +5114,12 @@
       if (!chunk) continue;
       caretAtEnd(box);
       const how = await insert(box, chunk);
-      if (!how) return fail("texte non inséré après une mention");
+      if (!how) return { error: "texte non inséré après une mention" };
       if (hasCode(chunk) && how !== "code") rawCode = true;
     }
-    // Un essai de saisie raté vide la zone : toutes les mentions doivent y être encore.
-    if (mentionsIn(box) !== base + wanted) return fail("mentions perdues pendant la saisie");
-    if (!send) return { ok: true };
-    if (!isOpen(name)) return fail("conversation changée avant l'envoi");
-    if (late()) return fail("délai dépassé avant l'envoi");
     // Une fois envoyée, la mention s'affiche sans « @ » : on cherche le texte sans.
-    const shownText = mentions.reduce((t, m) => t.split("@" + m).join(m), rawCode ? text : shownOf(text));
-    const key = flat(shownText).slice(0, 40);
-    const before = lastMessages(3).filter((t) => t.includes(key)).length;
-    await waitFor(sendReady, 1500);
-    if (!sendReady()) return fail("Envoyer reste inactif");
-    sendButton().click();
-    const shown = await waitFor(() => lastMessages(3).filter((t) => t.includes(key)).length > before, 6000);
-    if (shown) return { ok: true };
-    if (box.innerText.trim() || modelText(box)) return fail("envoi refusé par Teams (mentions)");
-    return { ok: false, uncertain: true, error: "message non visible dans la conversation, vérifie dans Teams (mentions)" };
+    const displayed = parts.map((p) => p.mention || p.text).join("");
+    return { displayed: rawCode ? displayed : shownOf(displayed), count: base + wanted };
   };
 
   // --- Un message précis du fil : réagir, répondre ---
@@ -6081,20 +6053,21 @@
       return { messages: shown.map(({ key, ...m }) => m), top, meeting: meetingInfo() };
     },
     type: async ({ name, text, send, quote, mentions, files }) => {
-      if (mentions && mentions.length) {
-        if (Array.isArray(files) && files.length) return { ok: false, error: "pièce jointe et mention dans le même message non prises en charge" };
-        return typeWithMentions({ name, text, send, quote, mentions });
-      }
       if (!isOpen(name)) return { ok: false, error: "autre conversation ouverte" };
       let box = editor();
       if (!box) return { ok: false, error: "zone de saisie introuvable" };
       if (occupied(box)) return notEmpty(box);
       const withFiles = Array.isArray(files) && files.length > 0;
+      const withMentions = Boolean(mentions?.length);
+      const parts = withMentions ? splitMentions(text, mentions) : [];
       if (withFiles && !send) return { ok: false, error: "pièce jointe sans envoi refusée" };
+      let attaching = false;
       const fail = async (error) => {
-        if (quote) unquote(box);
-        clear(box);
-        if (withFiles) await dropLateAttachments(box);
+        if (isOpen(name)) {
+          if (quote) unquote(box);
+          clear(box);
+          if (attaching) await dropLateAttachments(box);
+        }
         return { ok: false, error };
       };
       if (quote) {
@@ -6105,31 +6078,51 @@
       }
       let joined = "";
       if (withFiles) {
-        const got = await attach(box, files);
+        attaching = true;
+        const got = await attach(box, files, mentions?.length);
+        if (isOpen(name)) box = editor() || box;
         if (!got) return fail("Teams n'a pas pris la pièce jointe (menu Joindre, champ fichier, dépôt et collage essayés)");
         if (got.error) return fail(`pièce jointe : ${got.error}`);
         joined = `, pièce jointe : ${got.how}`;
         if (!isOpen(name)) return fail("conversation changée pendant l'ajout de la pièce jointe");
-        box = editor() || box;
       }
-      const how = text ? await insert(box, text) : "aucun texte";
-      if (!how) return fail(`texte non inséré (focus : ${document.hasFocus() ? "oui" : "non"})`);
+      let displayed = text;
+      let mentionCount;
+      let how;
+      if (withMentions) {
+        const inserted = await insertWithMentions(box, name, parts);
+        if (inserted.error) return fail(inserted.error);
+        ({ displayed, count: mentionCount } = inserted);
+        // Un essai de saisie raté peut vider la zone et effacer les mentions précédentes.
+        if (mentionsIn(box) !== mentionCount) return fail("mentions perdues pendant la saisie");
+        how = "mentions";
+      } else {
+        how = text ? await insert(box, text) : "aucun texte";
+        if (!how) return fail(`texte non inséré (focus : ${document.hasFocus() ? "oui" : "non"})`);
+        if (how === "code") displayed = shownOf(text);
+      }
       if (!send) return { ok: true };
+      // Teams active Envoyer une fois le texte pris en compte : lui laisser le temps.
+      await waitFor(sendReady, 1500);
       if (!isOpen(name)) return fail("conversation changée avant l'envoi");
       if (late()) return fail("délai dépassé avant l'envoi");
-      const key = text ? flat(how === "code" ? shownOf(text) : text).slice(0, 40) : "";
-      const before = lastMessages(3).filter((t) => t.includes(key)).length;
-      // Avec des fichiers : preuve = messages apparus après le clic (ils n'étaient pas dans le
-      // fil avant) qui montrent le texte et chaque fichier, lus comme la lecture les lit.
+      if (withMentions) {
+        if (editor() !== box || mentionsIn(box) !== mentionCount) return fail("mentions perdues avant l'envoi");
+        if (!sendReady()) return fail("Envoyer reste inactif");
+      }
+      const fold = withMentions ? (s) => norm(flat(s)) : flat;
+      const key = fold(displayed).slice(0, 40);
+      const matchesText = (t) => fold(t).includes(key);
+      const before = withFiles ? 0 : lastMessages(3).filter(matchesText).length;
+      // Avec une mention, le texte et les fichiers doivent se relire sur le même message.
       const fresh = withFiles ? newMessages() : null;
       const names = withFiles ? files.map((f) => f.name) : [];
       const proof = () => {
-        const els = fresh();
-        const textShown = !key || els.some((el) => flat(el.innerText).includes(key));
-        return { textShown: textShown && els.length > 0, missing: messageFiles.missing(names, els) };
+        const messages = fresh();
+        const candidates = messages.filter((el) => !key || matchesText(withMentions ? bodyOf(el) : el.innerText));
+        if (!withMentions) return candidates.length ? [messageFiles.missing(names, messages)] : [];
+        return candidates.map((el) => messageFiles.missing(names, [el]));
       };
-      // Teams active Envoyer une fois le texte pris en compte : lui laisser le temps.
-      await waitFor(sendReady, 1500);
       const btn = sendButton();
       const via = sendReady() ? "bouton" : "Entrée";
       if (via === "bouton") btn.click();
@@ -6138,20 +6131,18 @@
       // Envoyé seulement si le message apparaît dans la conversation : une zone de saisie
       // vidée ne prouve rien (page gelée, éditeur réinitialisé).
       const shown = withFiles
-        ? await waitFor(() => {
-            const p = proof();
-            return p.textShown && !p.missing.length;
-          }, 15000)
-        : await waitFor(() => lastMessages(3).filter((t) => t.includes(key)).length > before, 6000);
+        ? await waitFor(() => isOpen(name) && proof().some((missing) => !missing.length), 15000)
+        : await waitFor(() => lastMessages(3).filter(matchesText).length > before, 6000);
       if (shown) return { ok: true };
-      if (withFiles) {
+      if (withFiles && isOpen(name)) {
         // Le message est là : ses fichiers doivent l'être aussi, sinon pas de « envoyé ».
-        const p = proof();
-        if (p.textShown) {
-          return { ok: false, uncertain: true, error: `message visible, pièce jointe non visible (${p.missing.join(", ")}) : vérifie dans Teams (${trace})` };
+        const [missing] = proof().sort((a, b) => a.length - b.length);
+        if (missing?.length) {
+          return { ok: false, uncertain: true, error: `message visible, pièce jointe non visible (${missing.join(", ")}) : vérifie dans Teams (${trace})` };
         }
       }
-      if (box.innerText.trim() || modelText(box)) return fail(`envoi refusé par Teams (${trace})`);
+      if (isOpen(name) && !(withFiles && withMentions) && (box.innerText.trim() || modelText(box)))
+        return fail(`envoi refusé par Teams (${trace})`);
       return { ok: false, uncertain: true, error: `message non visible dans la conversation, vérifie dans Teams (${trace})` };
     },
     react: async ({ name, message, reaction, remove }) => {

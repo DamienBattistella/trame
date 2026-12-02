@@ -97,3 +97,90 @@ test("découpage simple inchangé", () => {
     { text: "Salut " }, { mention: "Ana Lopez" }, { text: ", tu vois avec " }, { mention: "Marc" }, { text: " ?" },
   ]);
 });
+
+type DrawnSend = { text: string; files: string[] };
+
+const sendWithFileAndMention = async (afterClick: DrawnSend[], mentionError?: string) => {
+  const start = bridge.indexOf("    type: async ({ name, text, send, quote, mentions, files }) => {");
+  const end = bridge.indexOf("    react: async", start);
+  const mentionsStart = bridge.indexOf("  const insertWithMentions = async ");
+  const mentionsEnd = bridge.indexOf("  // --- Un message précis", mentionsStart);
+  assert.ok(start >= 0 && end > start);
+  assert.ok(mentionsStart >= 0 && mentionsEnd > mentionsStart);
+  const calls: string[] = [];
+  const box = { innerText: "" };
+  const flat = (s: string) => s.replace(/\s+/g, " ").trim();
+  const dependencies = {
+    isOpen: () => true,
+    editor: () => box,
+    occupied: () => false,
+    splitMentions,
+    quoteMessage: async () => { calls.push("quote"); },
+    attach: async () => { calls.push("attach"); return { how: "menu" }; },
+    addMention: async () => {
+      calls.push("mention");
+      return mentionError;
+    },
+    mentionsIn: () => Number(calls.includes("mention")),
+    endsWithSpace: () => true,
+    caretAtEnd: () => {},
+    insert: async (_box: unknown, text: string) => {
+      assert.equal(text, "voici");
+      calls.push("text");
+      return "ckeditor";
+    },
+    hasCode: () => false,
+    shownOf: (text: string) => text,
+    late: () => false,
+    waitFor: async (check: () => boolean) => check(),
+    sendReady: () => true,
+    sendButton: () => ({ click: () => calls.push("send") }),
+    newMessages: () => () => calls.includes("send") ? afterClick : [],
+    bodyOf: (m: DrawnSend) => m.text,
+    messageFiles: {
+      missing: (names: string[], messages: DrawnSend[]) =>
+        names.filter((name) => !messages.some((m) => m.files.includes(name))),
+    },
+    flat,
+    norm: (s: string) => flat(s).toLowerCase(),
+    unquote: () => { calls.push("unquote"); },
+    clear: () => { calls.push("clear"); },
+    dropLateAttachments: async () => { calls.push("dropFiles"); },
+  };
+  const type = new Function(
+    ...Object.keys(dependencies),
+    `${bridge.slice(mentionsStart, mentionsEnd)}\nreturn ({ ${bridge.slice(start, end)} }).type;`,
+  )(...Object.values(dependencies));
+  const result = await type({
+    name: "Discussion",
+    text: "@Ana Lopez voici",
+    send: true,
+    quote: { text: "Tu as le rapport ?" },
+    mentions: ["Ana Lopez"],
+    files: [{ name: "rapport.pdf" }],
+  });
+  return { calls, result };
+};
+
+test("fichier, mention et citation partent en un clic et se confirment sur le même message", async () => {
+  const { calls, result } = await sendWithFileAndMention([{ text: "Ana Lopez voici", files: ["rapport.pdf"] }]);
+  assert.deepEqual(calls, ["quote", "attach", "mention", "text", "send"]);
+  assert.deepEqual(result, { ok: true });
+});
+
+test("voir le texte et le fichier sur deux messages différents ne confirme pas l'envoi", async () => {
+  const { calls, result } = await sendWithFileAndMention([
+    { text: "Ana Lopez voici", files: [] },
+    { text: "Autre message", files: ["rapport.pdf"] },
+  ]);
+  assert.deepEqual(calls, ["quote", "attach", "mention", "text", "send"]);
+  assert.equal(result.ok, false);
+  assert.equal(result.uncertain, true);
+  assert.match(result.error, /rapport\.pdf/);
+});
+
+test("mention refusée : la zone est nettoyée et aucun envoi n'est déclenché", async () => {
+  const { calls, result } = await sendWithFileAndMention([], "mention non créée");
+  assert.deepEqual(calls, ["quote", "attach", "mention", "unquote", "clear", "dropFiles"]);
+  assert.deepEqual(result, { ok: false, error: "mention non créée" });
+});

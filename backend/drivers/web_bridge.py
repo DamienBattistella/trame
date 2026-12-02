@@ -1058,10 +1058,10 @@ class WebBridgeDriver(MailOps, TeamsDriver):
     can_attach = True
     ATTACH_TIMEOUT = 90.0
 
-    def _send_files_into_active(self, thread_id, text, files, reply_to=None) -> bool:
+    def _send_files_into_active(self, thread_id, text, files, reply_to=None, mentions=()) -> bool:
         # Only the bytes the user chose travel to the page: never a path for it to read.
         return self._type(thread_id, text, True, quote=self._ref(reply_to) if reply_to else None,
-                          files=[f.wire() for f in files])
+                          mentions=list(mentions), files=[f.wire() for f in files])
 
     def _type(self, thread_id: str, text: str, send: bool, quote: Optional[dict] = None,
               mentions: Optional[list[str]] = None, files: Optional[list[dict]] = None) -> bool:
@@ -1073,7 +1073,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         if files:
             args["files"] = files
         # Each mention waits for Teams' suggestions: a few more seconds per person.
-        timeout = self.ATTACH_TIMEOUT if files else (self.GESTURE_TIMEOUT + 6 if quote else 15) + 6 * len(mentions or [])
+        timeout = (self.ATTACH_TIMEOUT + 9 * len(mentions or []) if files
+                   else (self.GESTURE_TIMEOUT + 6 if quote else 15) + 6 * len(mentions or []))
         try:
             res = self._rpc("type", timeout=timeout, **args)
         except BridgeUnavailable as e:
