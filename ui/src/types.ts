@@ -191,6 +191,7 @@ export interface PublishedRef {
   draft: boolean;
   repo: string;
   path: string;
+  htmlPath?: string;
   branch: string;
 }
 
@@ -262,6 +263,7 @@ export interface PublishPlan {
   repoReason: string;
   repoConfident: boolean;
   path: string;
+  htmlPath?: string;
   branch: string;
   base: string;
   draft: boolean;
