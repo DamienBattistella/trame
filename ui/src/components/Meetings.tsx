@@ -17,6 +17,7 @@ import {
   FolderSearch,
   GitPullRequest,
   Loader2,
+  Radio,
   Lock,
   MoreHorizontal,
   RefreshCw,
@@ -44,7 +45,7 @@ import {
 import { GroupList, InitialsAvatar, SectionLabel, pop } from "@/components/kit";
 import { cn } from "@/lib/utils";
 import { useMedia } from "@/lib/useMedia";
-import { dedupeMeetings } from "@/lib/calendar";
+import { dedupeMeetings, transcriptOffer } from "@/lib/calendar";
 import { dayOf, durationLabel, durationMinutes, fold, groupByPeriod, matches, occurrences, shortDate, shortPath, slotOf } from "@/lib/meetings";
 import { Meeting, SavedTranscript } from "@/types";
 import { MeetingReportAction, useMeetingReportTargets } from "@/components/MeetingReportAction";
@@ -169,7 +170,7 @@ export function Meetings({ trame }: { trame: Trame }) {
   // « Nouvelles » : avec transcription, pas encore sur le disque, sans refus définitif.
   const fresh = (meetings ?? []).filter((m) => {
     const f = fetches[m.meetingId];
-    return m.transcript && !savedOf(m) && !(f?.state === "error" && f.kind !== "other") && f?.state !== "run";
+    return transcriptOffer(m, new Date()) === "fetch" && !savedOf(m) && !(f?.state === "error" && f.kind !== "other") && f?.state !== "run";
   });
 
   const fetchAll = async () => {
@@ -251,7 +252,7 @@ export function Meetings({ trame }: { trame: Trame }) {
   const crOf = (m: Meeting): MeetingReports | undefined => crIndex?.results[m.meetingId];
   const withReport = (meetings ?? []).filter((m) => crOf(m)?.match).length;
   const reports = useMeetingReportTargets(trame, visible
-    .filter((m) => m.transcript || savedOf(m))
+    .filter((m) => savedOf(m) || transcriptOffer(m, new Date()) === "fetch")
     .map((meeting) => ({ meeting, path: savedOf(meeting)?.path })));
   const groups = useMemo(() => groupByPeriod(visible, new Date()), [visible]);
   const savedCount = (meetings ?? []).filter((m) => savedOf(m)).length;
@@ -553,9 +554,11 @@ type RowProps = {
   onSelect?: () => void;
 };
 
-type RowState = "none" | "available" | "queued" | "run" | "saved" | "partial" | "denied" | "error";
+type RowState = "live" | "none" | "available" | "queued" | "run" | "saved" | "partial" | "denied" | "error";
 
 function rowState(m: Meeting, fetch: Fetch | undefined, saved: RowProps["saved"]): RowState {
+  // Pendant la réunion, la transcription n'est pas complète : rien à récupérer encore.
+  if (!saved && !fetch && transcriptOffer(m, new Date()) === "live") return "live";
   if (!m.transcript) return "none";
   if (fetch?.state === "run" || fetch?.state === "queued") return fetch.state;
   if (fetch?.state === "error") return fetch.kind === "denied" ? "denied" : fetch.kind === "none" ? "none" : "error";
@@ -564,6 +567,7 @@ function rowState(m: Meeting, fetch: Fetch | undefined, saved: RowProps["saved"]
 }
 
 const STATE_ICON: Record<RowState, { icon: React.ReactNode; label: string }> = {
+  live: { icon: <Radio className="size-4 text-teams" />, label: "Réunion en cours" },
   none: { icon: <FileX2 className="size-4 text-muted-foreground/70" />, label: "Pas de transcription" },
   available: { icon: <FileText className="size-4 text-muted-foreground" />, label: "Transcription disponible dans Teams" },
   queued: { icon: <Clock className="size-4 text-muted-foreground" />, label: "En attente" },
@@ -587,6 +591,7 @@ function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, bat
   const got = fetch?.state === "ok" ? fetch.saved : null;
   const detail =
     state === "run" ? "Lecture dans Teams…"
+    : state === "live" ? "Réunion en cours : transcription récupérable une fois terminée"
     : state === "queued" ? "En attente"
     : state === "partial" ? "Relecture incomplète : la liste n'a pas été lue jusqu'au bout. Réessaie."
     : fetch?.state === "error" && state !== "none" ? fetch.error
@@ -812,6 +817,10 @@ function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, 
               </Button>
             </div>
           </>
+        ) : state === "live" ? (
+          <p className="flex items-center gap-2 text-sm text-pretty text-muted-foreground" role="status">
+            <Radio className="size-4 shrink-0 text-teams" /> Réunion en cours : la transcription pourra être récupérée une fois la réunion terminée.
+          </p>
         ) : state === "run" || state === "queued" ? (
           <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
             <Loader2 className="size-4 animate-spin" /> {state === "run" ? "Lecture dans Teams…" : "En attente"}
