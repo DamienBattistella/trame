@@ -2,10 +2,15 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import {
   AlertTriangle,
   Archive,
+  Check,
+  CircleHelp,
   ArrowLeft,
   Download,
   ExternalLink,
   FileText,
+  Flag,
+  FlagOff,
+  Forward,
   ImageIcon,
   Inbox,
   Loader2,
@@ -16,16 +21,26 @@ import {
   Paperclip,
   PenLine,
   RefreshCw,
+  Reply,
+  ReplyAll,
+  Search,
   Send,
+  Trash2,
+  Video,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { Trame } from "@/api";
-import type { MailAttachment, MailFocus, MailMessage, MailPerson, PendingFile } from "@/types";
+import type { MailAttachment, MailFocus, MailMessage, MailPerson, MeetingAnswer, PendingFile } from "@/types";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { MeetingCard, MeetingStrip, type Answer } from "@/components/MailMeeting";
+import { ANSWERS, answerable, inviteOf, RECEIVED_LABEL, splitTeamsFooter, teamsJoinIn } from "@/lib/mailMeeting";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { InitialsAvatar, Segment } from "@/components/kit";
+import { BadgedAvatar, Segment } from "@/components/kit";
 import { ImageViewer } from "@/components/ImageViewer";
 import { PendingFiles } from "@/components/PendingFiles";
 import { isDesktop, openExternal, outlookWebClose, outlookWebOpen } from "@/desktop";
@@ -33,8 +48,10 @@ import { cn } from "@/lib/utils";
 import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
 import { useMedia } from "@/lib/useMedia";
 import { changeMailInbox, mailWatchState, READ_MS, setMailInbox, staleThreads, subscribeMailWatch } from "@/lib/mailWatch";
-import { announcesAttachment, confirmationHolds, expectedAddresses, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
+import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailMatches, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
+import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
+import { MailRichBody, TeamsDetails } from "@/components/MailRichBody";
 
 const SOURCES: readonly { value: "teams" | "outlook"; label: string }[] = [
   { value: "teams", label: "Teams" },
@@ -45,6 +62,9 @@ const FOCUS: readonly { value: MailFocus; label: string }[] = [
   { value: "other", label: "Autres" },
   { value: "all", label: "Tous" },
 ];
+
+/** Ce que la zone de réponse prépare : une réponse, une réponse à tous, ou un transfert. */
+type ComposeMode = "reply" | "all" | "forward";
 
 /** Un fil lu, rangé avec sa conversation : il ne s'affiche que sous elle. */
 type Thread = { id: string; messages: MailMessage[]; truncated: boolean };
@@ -60,9 +80,12 @@ const memory: {
   files: Map<string, PendingFile[]>;
   /** Envoi ou brouillon non prouvé, par conversation : survit au changement de fil ou de section. */
   unproven: Map<string, "draft" | "send">;
+  /** Les destinataires saisis pour un transfert, par conversation. */
+  forwardTo: Map<string, string>;
   owa: boolean;
 } = {
   unproven: new Map(),
+  forwardTo: new Map(),
   threads: new Map(),
   drafts: new Map(),
   files: new Map(),
@@ -100,6 +123,16 @@ const fullDate = (d: Date | null) =>
 const who = (p: MailPerson) => p.name || p.address || "Inconnu";
 
 /**
+ * L'avatar d'une personne d'un mail : sa photo Outlook (par son adresse), la mienne pour mes
+ * mails, sinon sa photo Teams (par son nom), sinon ses initiales.
+ */
+function MailAvatar({ person, me, myPhoto, className }: { person: MailPerson; me: MailPerson | null; myPhoto: string | null; className?: string }) {
+  const byAddress = useMailPhoto(person.address);
+  const photo = (samePerson(person, me) && myPhoto) || byAddress;
+  return <BadgedAvatar name={who(person)} photo={photo} className={className} aria-hidden />;
+}
+
+/**
  * Mails : la boîte de réception Outlook lue sur Graph dans la page Teams, avec le jeton que Teams
  * y a posé. Lecture à la demande ; répondre passe par un brouillon dans Outlook (ou un envoi après
  * confirmation), jamais seul. Liste à gauche (Prioritaire, Autres, Tous), fil à droite.
@@ -122,9 +155,19 @@ export function MailBox({ trame }: { trame: Trame }) {
   const [loaded, setLoaded] = useState<Thread | null>(null);
   const [threadState, setThreadState] = useState<"idle" | "loading" | "error">("idle");
   const [threadError, setThreadError] = useState<string | null>(null);
-  // Un seul geste (lu, archive) à la fois : un second clic ne relance pas la boucle.
-  const [acting, setActing] = useState<null | "read" | "archive">(null);
+  // Un seul geste (lu, indicateur, archive, suppression) à la fois : un second clic ne relance pas la boucle.
+  const [acting, setActing] = useState<null | "read" | "flag" | "archive" | "delete">(null);
+  // Répondre, répondre à tous ou transférer : choisi dans la barre du fil ou dans la zone de réponse.
+  const [mode, setMode] = useState<ComposeMode>("reply");
+  // Un clic sur Répondre / Transférer amène la zone de réponse et y met le curseur.
+  const [focusKey, setFocusKey] = useState(0);
+  const compose = (next: ComposeMode) => {
+    setMode(next);
+    setFocusKey((k) => k + 1);
+  };
   const actingRef = useRef(false);
+  // Recherche dans la boîte déjà lue (objet, expéditeur, aperçu) : rien n'est demandé à Outlook.
+  const [query, setQuery] = useState("");
   const wide = useMedia("(min-width: 64rem)");
   const now = new Date();
   const focus = trame.mailFocus;
@@ -241,6 +284,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     return res.messages;
   };
   const openThread = (conversationId: string) => {
+    if (conversationId !== wanted.current) setMode("reply");
     setOpen(conversationId);
     void readThread(conversationId);
   };
@@ -260,13 +304,14 @@ export function MailBox({ trame }: { trame: Trame }) {
     for (const m of inbox ?? []) {
       if (focus === "focused" && !m.focused) continue;
       if (focus === "other" && m.focused) continue;
+      if (!mailMatches(m, query)) continue;
       const key = m.conversationId || m.id;
       if (seen.has(key)) continue;
       seen.add(key);
       out.push(m);
     }
     return out;
-  }, [inbox, focus]);
+  }, [inbox, focus, query]);
   const inView = (m: MailMessage) => focus === "all" || m.focused === (focus === "focused");
   const unreadOf = (conv: string) => (inbox ?? []).some((m) => m.conversationId === conv && !m.read);
   const unread = (inbox ?? []).filter((m) => !m.read && inView(m)).length;
@@ -297,18 +342,44 @@ export function MailBox({ trame }: { trame: Trame }) {
       setActing(null);
     }
   };
-  const archive = async (conv: string) => {
+  // L'indicateur de suivi du fil : posé sur son dernier mail reçu, retiré de tous ceux qui l'ont.
+  const setFlag = async (conv: string, flagged: boolean) => {
+    if (actingRef.current) return;
+    const live = liveOf(conv);
+    const targets = flagged ? live.slice(0, 1) : live.filter((m) => m.flagged);
+    if (!targets.length) return;
+    actingRef.current = true;
+    setActing("flag");
+    const done = new Set<string>();
+    try {
+      for (const m of targets) {
+        const res = await trame.mailGesture({ action: "flag", messageId: m.id, conversationId: conv, flagged, subject: m.subject });
+        if (!res.ok) {
+          toast.error(flagged ? "Indicateur non posé" : "Indicateur non retiré", { description: `${res.error} ${mailHint(res)}` });
+          break;
+        }
+        done.add(m.id);
+      }
+    } finally {
+      if (done.size) changeMailInbox((list) => list.map((m) => (done.has(m.id) ? { ...m, flagged } : m)));
+      actingRef.current = false;
+      setActing(null);
+    }
+  };
+  // Archiver ou supprimer (Éléments supprimés) : tous les mails de la boîte de ce fil, un à un.
+  const move = async (conv: string, action: "archive" | "delete") => {
     if (actingRef.current) return;
     actingRef.current = true;
-    setActing("archive");
+    setActing(action);
     const done = new Set<string>();
     let failed = false;
+    const verb = action === "archive" ? "archivé" : "supprimé";
     try {
       for (const m of liveOf(conv)) {
-        const res = await trame.mailGesture({ action: "archive", messageId: m.id, conversationId: conv, subject: m.subject });
+        const res = await trame.mailGesture({ action, messageId: m.id, conversationId: conv, subject: m.subject });
         if (!res.ok) {
-          const already = done.size ? ` ${done.size} mail${done.size > 1 ? "s" : ""} du fil ${done.size > 1 ? "sont" : "est"} déjà archivé${done.size > 1 ? "s" : ""}.` : "";
-          toast.error("Pas archivé", { description: `${res.error} ${mailHint(res)}${already}` });
+          const already = done.size ? ` ${done.size} mail${done.size > 1 ? "s" : ""} du fil ${done.size > 1 ? "sont" : "est"} déjà ${verb}${done.size > 1 ? "s" : ""}.` : "";
+          toast.error(`Pas ${verb}`, { description: `${res.error} ${mailHint(res)}${already}` });
           failed = true;
           break;
         }
@@ -322,11 +393,68 @@ export function MailBox({ trame }: { trame: Trame }) {
     }
     if (failed) return;
     if (wanted.current === conv) setOpen(null);
-    toast.success("Archivé dans Outlook");
+    toast.success(action === "archive" ? "Archivé dans Outlook" : "Supprimé", {
+      description: action === "delete" ? "Dans Éléments supprimés d'Outlook : il se récupère depuis Outlook." : undefined,
+    });
+  };
+
+  // Répondre à une invitation (accepter, provisoire, refuser) : une seule réponse à la fois, jamais
+  // rejouée. Réussie, ma réponse est reportée sur le mail dans la boîte et dans le fil lu.
+  const [answering, setAnswering] = useState<{ conv: string; answer: MeetingAnswer } | null>(null);
+  const respond = async (conv: string, m: MailMessage, a: Answer) => {
+    if (actingRef.current) return;
+    actingRef.current = true;
+    setAnswering({ conv, answer: a.answer });
+    const said = ANSWERS.find((x) => x.answer === a.answer)!;
+    try {
+      const res = await trame.mailGesture({ action: "respond", messageId: m.id, conversationId: conv, response: a.answer, sendResponse: a.send,
+        text: a.comment || undefined, subject: m.subject });
+      if (!res.ok) {
+        toast.error(res.code === "uncertain" ? "Réponse non confirmée" : "Pas de réponse à l'invitation", { description: `${res.error} ${mailHint(res)}` });
+        return;
+      }
+      const showAs = a.answer === "accept" ? "busy" : a.answer === "tentative" ? "tentative" : "free";
+      const patch = (x: MailMessage): MailMessage => (x.id === m.id && x.meeting ? { ...x, meeting: { ...x.meeting, response: said.response, showAs } } : x);
+      changeMailInbox((list) => list.map(patch));
+      const known = memory.threads.get(conv);
+      if (known) {
+        const next = { ...known, messages: known.messages.map(patch) };
+        memory.threads.set(conv, next);
+        if (wanted.current === conv) setLoaded(next);
+      }
+      const organizer = m.meeting?.organizer ?? m.from;
+      toast.success(said.done, {
+        description: a.send ? `${who(organizer)} est prévenu${a.comment ? ", avec ton mot" : ""}.` : "Sans prévenir l'organisateur.",
+      });
+    } finally {
+      actingRef.current = false;
+      setAnswering(null);
+    }
+  };
+  // L'invitation d'un fil dans la boîte (la plus récente), pour la ligne et le menu contextuel.
+  const inviteInInbox = (conv: string) => inboxOf(conv).find((x) => x.meeting?.kind === "request" || x.meeting?.kind === "cancelled") ?? null;
+  // Répondre, répondre à tous ou transférer depuis la liste : le fil s'ouvre, la zone de réponse aussi.
+  const composeFrom = (conv: string, next: ComposeMode) => {
+    openThread(conv);
+    compose(next);
   };
 
   const showList = wide || !open;
   const showThread = wide || Boolean(open);
+  const myPhoto = trame.state.myPhoto;
+  // Les photos des personnes visibles (expéditeurs de la liste, du fil, moi), lues par Outlook web.
+  useWantMailPhotos(
+    trame.mailPhotos,
+    [...rows.map((m) => m.from.address), ...(thread?.messages ?? []).map((m) => m.from.address), me?.address ?? ""],
+    trame.mailSource === "outlook"
+  );
+  const voieB = trame.mailSource === "outlook";
+  const flaggedOf = (conv: string) => (inbox ?? []).some((m) => m.conversationId === conv && m.flagged);
+  const replyable = thread ? gestureTarget(thread.messages, me, null) : null;
+  const several = replyable ? replyable.to.length + replyable.cc.length > 1 : false;
+  const lastLink = thread ? [...thread.messages].reverse().find((m) => m.webLink)?.webLink ?? "" : "";
+  // L'invitation du fil ouvert : sa carte se montre sur ce mail-là seulement.
+  const threadInvite = thread ? inviteOf(thread.messages) : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -371,7 +499,39 @@ export function MailBox({ trame }: { trame: Trame }) {
 
       <div className="flex min-h-0 flex-1">
         {showList && (
-          <ul aria-label="Boîte de réception" className={cn("min-h-0 overflow-auto", wide ? "w-[22rem] shrink-0 border-r xl:w-[26rem] 3xl:w-[30rem]" : "flex-1")}>
+          <div className={cn("flex min-h-0 min-w-0 flex-col", wide ? "w-[clamp(16rem,24vw,30rem)] shrink-0 border-r" : "flex-1")}>
+          {inbox && inbox.length > 0 && (
+            <div className="border-b p-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+                <Input
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" && query) {
+                      e.preventDefault();
+                      setQuery("");
+                    }
+                  }}
+                  placeholder="Rechercher dans la boîte"
+                  aria-label="Rechercher dans la boîte : objet, expéditeur, aperçu"
+                  className="h-9 rounded-full pr-9 pl-9 [&::-webkit-search-cancel-button]:hidden"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery("")}
+                    aria-label="Effacer la recherche"
+                    className="absolute top-1/2 right-2 flex size-6 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          <ul aria-label="Boîte de réception" className="min-h-0 flex-1 overflow-auto">
             {!inbox && loading && (
               <li className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
                 <Loader2 className="size-4 animate-spin" /> Lecture de la boîte…
@@ -379,24 +539,34 @@ export function MailBox({ trame }: { trame: Trame }) {
             )}
             {inbox && rows.length === 0 && (
               <li className="flex flex-col items-center gap-2 p-8 text-center text-sm text-muted-foreground">
-                <Inbox className="size-6" aria-hidden /> Rien ici dans les {inbox.length} derniers mails.
+                {query.trim() ? (
+                  <>
+                    <Search className="size-6" aria-hidden /> Aucun mail ne correspond à « {query.trim()} » dans les {inbox.length} derniers.
+                  </>
+                ) : (
+                  <>
+                    <Inbox className="size-6" aria-hidden /> Rien ici dans les {inbox.length} derniers mails.
+                  </>
+                )}
               </li>
             )}
             {rows.map((m) => {
               const conv = m.conversationId || m.id;
               const isUnread = unreadOf(conv);
+              const invite = inviteInInbox(conv);
+              const busy = acting !== null || answering !== null;
+              const several = m.to.length + m.cc.length > 1;
               return (
-                <li key={m.id}>
+                <ContextMenu key={m.id}>
+                <ContextMenuTrigger asChild>
+                <li className={cn("border-b transition-colors hover:bg-accent has-[button:focus-visible]:bg-accent", open === conv && "bg-accent")}>
                   <button
                     type="button"
                     onClick={() => openThread(conv)}
                     aria-current={open === conv ? "true" : undefined}
-                    className={cn(
-                      "flex w-full gap-3 border-b px-4 py-3 text-left outline-none transition-colors hover:bg-accent focus-visible:bg-accent",
-                      open === conv && "bg-accent"
-                    )}
+                    className="flex w-full gap-3 px-4 pt-3 pb-3 text-left outline-none"
                   >
-                    <InitialsAvatar name={who(m.from)} className="mt-0.5 size-8 shrink-0" />
+                    <MailAvatar person={m.from} me={me} myPhoto={myPhoto} className="mt-0.5 size-8 shrink-0" />
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="flex items-baseline gap-2">
                         <span className={cn("truncate text-sm", isUnread ? "font-semibold" : "text-muted-foreground")}>{who(m.from)}</span>
@@ -407,15 +577,87 @@ export function MailBox({ trame }: { trame: Trame }) {
                         {m.importance === "high" && <span className="shrink-0 font-semibold text-destructive" aria-label="Importance haute">!</span>}
                         <span className="truncate">{m.subject || "(sans objet)"}</span>
                         {m.attachments && <Paperclip className="size-3.5 shrink-0 text-muted-foreground" aria-label="Pièce jointe" />}
+                        {flaggedOf(conv) && <Flag className="size-3.5 shrink-0 fill-current text-destructive" aria-label="Indicateur de suivi" />}
                         {isSecret(m) && <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-label="Confidentiel" />}
                       </span>
                       <span className="line-clamp-2 text-xs text-muted-foreground">{mailPreview(m.preview)}</span>
                     </span>
                   </button>
+                  {invite?.meeting && (
+                    // Un clic sur le bandeau ouvre le fil, comme la ligne ; le bouton RSVP garde le sien.
+                    <div className="-mt-1.5 cursor-pointer pr-4 pb-3 pl-15" onClick={() => openThread(conv)}>
+                      <MeetingStrip meeting={invite.meeting} now={now} busy={busy}
+                        onAnswer={(a) => void respond(conv, invite, a)} />
+                    </div>
+                  )}
                 </li>
+                </ContextMenuTrigger>
+                <ContextMenuContent className="min-w-56" aria-label={`Actions sur « ${m.subject || "(sans objet)"} »`}>
+                  {invite?.meeting && answerable(invite.meeting) && !(invite.meeting.end && invite.meeting.end < now) && (
+                    <>
+                      {ANSWERS.map((a) => (
+                        <ContextMenuItem key={a.answer} disabled={busy || invite.meeting!.response === a.response}
+                          onSelect={() => void respond(conv, invite, { answer: a.answer, send: true, comment: "" })}>
+                          {a.answer === "accept" ? <Check className="text-success" /> : a.answer === "tentative" ? <CircleHelp className="text-warning" /> : <X className="text-destructive" />}
+                          {a.label}
+                        </ContextMenuItem>
+                      ))}
+                      <ContextMenuSeparator />
+                    </>
+                  )}
+                  {invite?.meeting?.joinUrl && !invite.meeting.cancelled && (
+                    <>
+                      <ContextMenuItem onSelect={() => void openExternal(invite.meeting!.joinUrl)}>
+                        <Video /> Rejoindre la réunion Teams
+                      </ContextMenuItem>
+                      <ContextMenuSeparator />
+                    </>
+                  )}
+                  <ContextMenuItem onSelect={() => composeFrom(conv, "reply")}>
+                    <Reply /> Répondre
+                  </ContextMenuItem>
+                  {several && (
+                    <ContextMenuItem onSelect={() => composeFrom(conv, "all")}>
+                      <ReplyAll /> Répondre à tous
+                    </ContextMenuItem>
+                  )}
+                  {voieB && (
+                    <ContextMenuItem onSelect={() => composeFrom(conv, "forward")}>
+                      <Forward /> Transférer
+                    </ContextMenuItem>
+                  )}
+                  <ContextMenuSeparator />
+                  {voieB && (
+                    <ContextMenuItem disabled={busy} onSelect={() => void move(conv, "delete")}>
+                      <Trash2 /> Supprimer
+                    </ContextMenuItem>
+                  )}
+                  <ContextMenuItem disabled={busy} onSelect={() => void move(conv, "archive")}>
+                    <Archive /> Archiver
+                  </ContextMenuItem>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem disabled={busy} onSelect={() => void setRead(conv, isUnread)}>
+                    {isUnread ? <MailCheck /> : <MailOpen />} {isUnread ? "Marquer comme lu" : "Marquer comme non lu"}
+                  </ContextMenuItem>
+                  {voieB && (
+                    <ContextMenuItem disabled={busy} onSelect={() => void setFlag(conv, !flaggedOf(conv))}>
+                      {flaggedOf(conv) ? <FlagOff /> : <Flag />} {flaggedOf(conv) ? "Retirer l'indicateur" : "Assurer un suivi"}
+                    </ContextMenuItem>
+                  )}
+                  {m.webLink && (
+                    <>
+                      <ContextMenuSeparator />
+                      <ContextMenuItem onSelect={() => void openExternal(m.webLink)}>
+                        <ExternalLink /> Ouvrir dans Outlook
+                      </ContextMenuItem>
+                    </>
+                  )}
+                </ContextMenuContent>
+                </ContextMenu>
               );
             })}
           </ul>
+          </div>
         )}
 
         {showThread && (
@@ -427,30 +669,66 @@ export function MailBox({ trame }: { trame: Trame }) {
               </div>
             )}
             {open && (
-              // Grand écran : le fil garde une largeur de lecture (≈ 90 caractères) au centre du volet.
-              <div className="mx-auto flex w-full max-w-[56rem] flex-col gap-4 p-4 xl:px-8 xl:py-6 3xl:max-w-[64rem]">
+              <div className="mx-auto flex w-full max-w-[56rem] min-w-0 flex-col gap-4 p-4 xl:px-8 xl:py-6 3xl:max-w-[64rem] min-[120rem]:max-w-[76rem] min-[160rem]:max-w-[96rem]">
                 <div className="flex flex-wrap items-center gap-2">
                   {!wide && (
                     <Button variant="ghost" size="sm" onClick={() => setOpen(null)}>
                       <ArrowLeft className="size-4" /> Boîte de réception
                     </Button>
                   )}
-                  {inboxOf(open).length > 0 && (
-                    <span className="ml-auto flex gap-1">
-                      {unreadOf(open) ? (
-                        <Button variant="ghost" size="sm" disabled={acting !== null} onClick={() => void setRead(open, true)}>
-                          {acting === "read" ? <Loader2 className="size-4 animate-spin" /> : <MailCheck className="size-4" />} Marquer comme lu
-                        </Button>
-                      ) : (
-                        <Button variant="ghost" size="sm" disabled={acting !== null} onClick={() => void setRead(open, false)}>
-                          {acting === "read" ? <Loader2 className="size-4 animate-spin" /> : <MailOpen className="size-4" />} Marquer comme non lu
-                        </Button>
-                      )}
-                      <Button variant="ghost" size="sm" disabled={acting !== null} onClick={() => void archive(open)}>
-                        {acting === "archive" ? <Loader2 className="size-4 animate-spin" /> : <Archive className="size-4" />} Archiver
-                      </Button>
-                    </span>
-                  )}
+                  <span role="toolbar" aria-label="Actions sur le fil" className="ml-auto flex flex-wrap justify-end gap-1">
+                    {thread && replyable && (
+                      <>
+                        <ToolButton label="Répondre" icon={<Reply className="size-4" />} onClick={() => compose("reply")} pressed={mode === "reply"} primary />
+                        {several && <ToolButton label="Répondre à tous" icon={<ReplyAll className="size-4" />} onClick={() => compose("all")} pressed={mode === "all"} primary />}
+                      </>
+                    )}
+                    {thread && voieB && forwardTarget(thread.messages) && (
+                      <ToolButton label="Transférer" icon={<Forward className="size-4" />} onClick={() => compose("forward")} pressed={mode === "forward"} primary />
+                    )}
+                    {inboxOf(open).length > 0 && (
+                      <>
+                        {voieB && (
+                          <ToolButton
+                            label={flaggedOf(open) ? "Retirer l'indicateur" : "Indicateur"}
+                            icon={acting === "flag" ? <Loader2 className="size-4 animate-spin" /> : flaggedOf(open) ? <FlagOff className="size-4" /> : <Flag className="size-4" />}
+                            disabled={acting !== null}
+                            onClick={() => void setFlag(open, !flaggedOf(open))}
+                          />
+                        )}
+                        {unreadOf(open) ? (
+                          <ToolButton
+                            label="Marquer comme lu"
+                            icon={acting === "read" ? <Loader2 className="size-4 animate-spin" /> : <MailCheck className="size-4" />}
+                            disabled={acting !== null}
+                            onClick={() => void setRead(open, true)}
+                          />
+                        ) : (
+                          <ToolButton
+                            label="Marquer comme non lu"
+                            icon={acting === "read" ? <Loader2 className="size-4 animate-spin" /> : <MailOpen className="size-4" />}
+                            disabled={acting !== null}
+                            onClick={() => void setRead(open, false)}
+                          />
+                        )}
+                        <ToolButton
+                          label="Archiver"
+                          icon={acting === "archive" ? <Loader2 className="size-4 animate-spin" /> : <Archive className="size-4" />}
+                          disabled={acting !== null}
+                          onClick={() => void move(open, "archive")}
+                        />
+                        {voieB && (
+                          <ToolButton
+                            label="Supprimer"
+                            icon={acting === "delete" ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
+                            disabled={acting !== null}
+                            onClick={() => void move(open, "delete")}
+                          />
+                        )}
+                      </>
+                    )}
+                    {lastLink && <ToolButton label="Ouvrir dans Outlook" icon={<ExternalLink className="size-4" />} onClick={() => void openExternal(lastLink)} />}
+                  </span>
                 </div>
                 {threadState === "loading" && !thread && (
                   <p className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -463,7 +741,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                   </p>
                 )}
                 {thread && thread.messages.length > 0 && (
-                  <h2 className="text-lg font-semibold">{thread.messages[thread.messages.length - 1].subject || "(sans objet)"}</h2>
+                  <h2 className="text-lg font-semibold wrap-anywhere">{thread.messages[thread.messages.length - 1].subject || "(sans objet)"}</h2>
                 )}
                 {thread?.truncated && (
                   <p className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -472,12 +750,12 @@ export function MailBox({ trame }: { trame: Trame }) {
                   </p>
                 )}
                 {thread?.messages.map((m) => (
-                  <article key={m.id} className={cn("flex flex-col gap-3 rounded-xl border bg-card p-4", samePerson(m.from, me) && "border-primary/30")}>
+                  <article key={m.id} className={cn("flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4", samePerson(m.from, me) && "border-primary/30")}>
                     <header className="flex gap-3">
-                      <InitialsAvatar name={who(m.from)} className="size-9 shrink-0" />
+                      <MailAvatar person={m.from} me={me} myPhoto={myPhoto} className="size-9 shrink-0" />
                       <div className="flex min-w-0 flex-1 flex-col text-sm">
-                        <span className="flex items-baseline gap-2">
-                          <span className="font-medium">{samePerson(m.from, me) ? "Moi" : who(m.from)}</span>
+                        <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                          <span className="min-w-0 font-medium wrap-anywhere">{samePerson(m.from, me) ? "Moi" : who(m.from)}</span>
                           {m.from.address && <span className="truncate text-xs text-muted-foreground">{m.from.address}</span>}
                           <span className="ml-auto shrink-0 text-xs text-muted-foreground">{fullDate(m.received)}</span>
                         </span>
@@ -486,7 +764,20 @@ export function MailBox({ trame }: { trame: Trame }) {
                       </div>
                     </header>
                     {m.draft && <span className="text-xs font-medium text-muted-foreground">Brouillon</span>}
-                    <MailBodyText text={m.body || m.preview} />
+                    {m.meeting && m.id === threadInvite?.id && (
+                      <MeetingCard message={m} now={now} busy={answering?.conv === open ? answering.answer : null}
+                        meeting={{ ...m.meeting, joinUrl: m.meeting.joinUrl || teamsJoinIn((m.bodyHtml || m.body).replace(/&amp;/g, "&")) }}
+                        onAnswer={(a) => void respond(open, m, a)} />
+                    )}
+                    {m.meeting && RECEIVED_LABEL[m.meeting.kind] && (
+                      <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                        {m.meeting.kind === "declined" ? <X className="size-4 shrink-0 text-destructive" aria-hidden /> : <Check className="size-4 shrink-0 text-success" aria-hidden />}
+                        {who(m.from)} {RECEIVED_LABEL[m.meeting.kind]} l'invitation
+                      </p>
+                    )}
+                    {m.bodyHtml
+                      ? <MailRichBody html={m.bodyHtml} meeting={Boolean(m.meeting)} fallback={<MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />} />
+                      : <MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />}
                     {m.files && m.files.length > 0 ? (
                       <MailFiles trame={trame} message={m} conversationId={open} />
                     ) : (
@@ -506,11 +797,17 @@ export function MailBox({ trame }: { trame: Trame }) {
                     thread={thread.messages}
                     truncated={thread.truncated}
                     me={me}
+                    myPhoto={myPhoto}
                     canSend={canSend}
+                    mode={mode}
+                    onMode={setMode}
+                    focusKey={focusKey}
+                    forwardable={voieB}
                     onReread={() => readThread(open, true)}
                     onSent={() => {
                       memory.drafts.delete(open);
                       memory.files.delete(open);
+                      memory.forwardTo.delete(open);
                       void readThread(open, true);
                     }}
                   />
@@ -521,6 +818,17 @@ export function MailBox({ trame }: { trame: Trame }) {
         )}
       </div>
     </div>
+  );
+}
+
+/** Un bouton de la barre du fil : icône seule (libellé au survol) ; libellé affiché à partir de
+ *  2xl pour répondre et transférer, sur les très grands écrans pour les autres. */
+function ToolButton({ label, icon, onClick, disabled, pressed, primary }: { label: string; icon: React.ReactNode; onClick: () => void; disabled?: boolean; pressed?: boolean; primary?: boolean }) {
+  return (
+    <Button variant="ghost" size="sm" disabled={disabled} onClick={onClick} aria-label={label} title={label} aria-pressed={pressed}>
+      {icon}
+      <span className={primary ? "hidden 2xl:inline" : "hidden min-[160rem]:inline"}>{label}</span>
+    </Button>
   );
 }
 
@@ -616,8 +924,9 @@ function MailFiles({ trame, message, conversationId }: { trame: Trame; message: 
 }
 
 /**
- * Répondre : le cerveau propose (rien n'est écrit dans Outlook), tu corriges, puis soit un
- * brouillon dans Outlook (par défaut), soit un envoi après confirmation des destinataires.
+ * Répondre ou transférer : le cerveau propose une réponse (rien n'est écrit dans Outlook), tu
+ * corriges, puis soit un brouillon dans Outlook (par défaut), soit un envoi après confirmation des
+ * destinataires. Un transfert part aux seules adresses saisies, le mail d'origine ajouté par Outlook.
  */
 function Composer({
   trame,
@@ -625,7 +934,12 @@ function Composer({
   thread,
   truncated,
   me,
+  myPhoto,
   canSend,
+  mode,
+  onMode,
+  focusKey,
+  forwardable,
   onReread,
   onSent,
 }: {
@@ -635,7 +949,14 @@ function Composer({
   /** Le fil dépasse ce que Trame lit : pas de proposition sur un fil incomplet. */
   truncated: boolean;
   me: MailPerson | null;
+  myPhoto: string | null;
   canSend: boolean;
+  mode: ComposeMode;
+  onMode: (mode: ComposeMode) => void;
+  /** Change à chaque clic sur Répondre / Transférer : la zone vient à l'écran, curseur dans le texte. */
+  focusKey: number;
+  /** Le transfert passe par Outlook web (voie B) seulement. */
+  forwardable: boolean;
   /** Relit le fil sans toucher à la réponse en cours ; rend ses mails, null si la lecture a échoué. */
   onReread: () => Promise<MailMessage[] | null>;
   onSent: () => void;
@@ -663,7 +984,21 @@ function Composer({
     setFiles(res.files);
     if (res.refused.length) toast.error("Fichier refusé", { description: `${res.refused.join(" ; ")}. Accepté : ${limitsText(limits)}.` });
   };
-  const [all, setAll] = useState(false);
+  const forward = mode === "forward" && forwardable;
+  const box = useRef<HTMLDivElement>(null);
+  const textArea = useRef<HTMLTextAreaElement>(null);
+  const toField = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!focusKey) return;
+    box.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    (forward && !forwardInput.trim() ? toField.current : textArea.current)?.focus();
+  }, [focusKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [forwardInput, setForwardInputState] = useState(() => memory.forwardTo.get(conversationId) ?? "");
+  const setForwardInput = (v: string) => {
+    setForwardInputState(v);
+    if (v.trim()) memory.forwardTo.set(conversationId, v);
+    else memory.forwardTo.delete(conversationId);
+  };
   const [busy, setBusy] = useState<"idle" | "propose" | "draft" | "send" | "reread">("idle");
   // Ce que la fenêtre d'envoi montre est figé à son ouverture : le mail visé et ses destinataires.
   const [confirm, setConfirm] = useState<null | { targetId: string; expect: string[]; recipients: MailPerson[]; outside: MailPerson[] }>(null);
@@ -676,7 +1011,8 @@ function Composer({
     if (v) memory.unproven.set(conversationId, v);
     else memory.unproven.delete(conversationId);
   };
-  const target = gestureTarget(thread, me, proposedId);
+  const replyTo = gestureTarget(thread, me, proposedId);
+  const target = forward ? forwardTarget(thread) : replyTo;
   const setText = (t: string) => {
     setTextState(t);
     memory.drafts.set(conversationId, t);
@@ -684,12 +1020,22 @@ function Composer({
   };
   if (!target) return null;
   const blocked = thread.some(isSecret);
-  const recipients = replyRecipients(target, all, me);
+  const typed = forwardAddresses(forwardInput);
+  // « Répondre à tous » se juge sur le mail auquel on répondrait, même pendant un transfert.
+  const several = replyTo ? replyTo.to.length + replyTo.cc.length > 1 : false;
+  const all = mode === "all" && several;
+  const recipients: MailPerson[] = forward ? typed.valid.map((address) => ({ name: "", address })) : replyRecipients(target, all, me);
   const expect = expectedAddresses(recipients);
   const outside = outsiders(recipients, me);
-  const several = target.to.length + target.cc.length > 1;
   // Envoi non prouvé : ni envoi ni brouillon tant que le fil n'a pas été relu, le texte reste.
   const disarmed = unproven === "send";
+  // Un transfert attend au moins une adresse, et aucune saisie illisible.
+  const unaddressed = forward && (typed.valid.length === 0 || typed.invalid.length > 0);
+  const modes: { value: ComposeMode; label: string }[] = [
+    { value: "reply", label: "Répondre" },
+    ...(several ? [{ value: "all" as const, label: "Répondre à tous" }] : []),
+    ...(forwardable ? [{ value: "forward" as const, label: "Transférer" }] : []),
+  ];
 
   const propose = async () => {
     setBusy("propose");
@@ -729,9 +1075,10 @@ function Composer({
     }
     setBusy(action);
     const res = await trame.mailGesture({
-      action, messageId: target.id, conversationId, text, replyAll: all, subject: target.subject,
+      action, messageId: target.id, conversationId, text, replyAll: !forward && all, subject: target.subject,
       ...(action === "send" ? { expect } : {}),
       ...(files.length ? { files } : {}),
+      ...(forward ? { forwardTo: typed.valid } : {}),
     });
     setBusy("idle");
     setConfirm(null);
@@ -748,23 +1095,25 @@ function Composer({
     const joined = res.files?.length ? ` Pièce${res.files.length > 1 ? "s" : ""} jointe${res.files.length > 1 ? "s" : ""} : ${res.files.join(", ")}.` : "";
     if (action === "draft") {
       const link = res.webLink;
-      toast.success("Brouillon déposé dans Outlook", {
+      toast.success(forward ? "Transfert déposé dans Brouillons" : "Brouillon déposé dans Outlook", {
         description: `Relis-le et envoie-le depuis Outlook.${joined}`,
         action: link ? { label: "Ouvrir", onClick: () => void openExternal(link) } : undefined,
       });
     } else {
       // Les destinataires prouvés par Outlook, pas ceux que l'interface avait calculés.
       const real = [...(res.to ?? []), ...(res.cc ?? [])];
-      toast.success("Réponse envoyée", { description: `${(real.length ? real : recipients).map(who).join(", ")}.${joined}` });
+      toast.success(forward ? "Transfert envoyé" : "Réponse envoyée", { description: `${(real.length ? real : recipients).map(who).join(", ")}.${joined}` });
     }
     setText("");
     setFiles([]);
+    setForwardInput("");
     onSent();
   };
 
   return (
     <div
-      className={cn("flex flex-col gap-3 rounded-xl border bg-card p-4", dragging && "border-link ring-2 ring-link/30")}
+      ref={box}
+      className={cn("flex scroll-mb-4 flex-col gap-3 rounded-xl border bg-card p-4", dragging && "border-link ring-2 ring-link/30")}
       onDragOver={(e) => {
         if (!Array.from(e.dataTransfer.types).includes("Files") || busy !== "idle") return;
         e.preventDefault();
@@ -782,26 +1131,59 @@ function Composer({
       }}
     >
       <div className="flex flex-wrap items-center gap-3 text-sm">
-        <span className="font-medium">Répondre à {who(recipients[0] ?? target.from)}</span>
-        {several && (
-          <label className="flex items-center gap-2 text-muted-foreground">
-            <Switch checked={all} onCheckedChange={setAll} aria-label="Répondre à tous" /> Répondre à tous
-          </label>
+        {modes.length > 1 ? (
+          <Segment value={forward ? "forward" : all ? "all" : "reply"} onChange={onMode} label="Répondre ou transférer" options={modes} disabled={busy !== "idle"} />
+        ) : (
+          <span className="font-medium">Répondre</span>
         )}
-        <Button variant="outline" size="sm" className="ml-auto" disabled={blocked || truncated || busy !== "idle"} onClick={() => void propose()}>
-          {busy === "propose" ? <Loader2 className="size-4 animate-spin" /> : <PenLine className="size-4" />}
-          Proposer une réponse
-        </Button>
+        {!forward && recipients[0] && (
+          <span className="flex min-w-0 items-center gap-2 text-muted-foreground">
+            <MailAvatar person={recipients[0]} me={me} myPhoto={myPhoto} className="size-6 text-3xs" />
+            <span className="truncate">{who(recipients[0])}{recipients.length > 1 ? ` et ${recipients.length - 1} autre${recipients.length > 2 ? "s" : ""}` : ""}</span>
+          </span>
+        )}
+        {!forward && (
+          <Button variant="outline" size="sm" className="ml-auto" disabled={blocked || truncated || busy !== "idle"} onClick={() => void propose()}>
+            {busy === "propose" ? <Loader2 className="size-4 animate-spin" /> : <PenLine className="size-4" />}
+            Proposer une réponse
+          </Button>
+        )}
       </div>
-      {blocked && (
+      {forward && (
+        <div className="flex flex-col gap-1">
+          <label className="flex items-center gap-2 text-sm">
+            <span className="shrink-0 text-muted-foreground">À</span>
+            <Input
+              ref={toField}
+              value={forwardInput}
+              onChange={(e) => setForwardInput(e.target.value)}
+              placeholder="adresse@exemple.fr, autre@exemple.fr"
+              aria-label="Destinataires du transfert"
+              aria-invalid={typed.invalid.length > 0 || undefined}
+              disabled={busy !== "idle"}
+              className="h-8"
+            />
+          </label>
+          {typed.invalid.length > 0 && (
+            <p role="alert" className="text-xs text-destructive">
+              Pas une adresse : {typed.invalid.join(", ")}
+            </p>
+          )}
+          <p className="text-xs text-muted-foreground">
+            Transfert de « {target.subject || "(sans objet)"} » de {who(target.from)}. Outlook ajoute le mail et ses pièces jointes.
+          </p>
+        </div>
+      )}
+      {blocked && !forward && (
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
           <Lock className="size-3.5" aria-hidden /> Mail confidentiel ou privé : rien n'est envoyé au cerveau. Tu peux écrire toi-même.
         </p>
       )}
-      {truncated && !blocked && (
+      {truncated && !blocked && !forward && (
         <p className="text-xs text-muted-foreground">Fil trop long pour être lu en entier : pas de proposition sur un fil incomplet. Tu peux écrire toi-même.</p>
       )}
       <Textarea
+        ref={textArea}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onPaste={(e) => {
@@ -810,10 +1192,10 @@ function Composer({
           e.preventDefault();
           void attach(picked);
         }}
-        placeholder="Ta réponse. La citation du mail d'origine est ajoutée par Outlook."
+        placeholder={forward ? "Ton message. Le mail transféré est ajouté par Outlook." : "Ta réponse. La citation du mail d'origine est ajoutée par Outlook."}
         className="min-h-32"
         disabled={busy !== "idle"}
-        aria-label="Réponse au mail"
+        aria-label={forward ? "Message du transfert" : "Réponse au mail"}
       />
       <PendingFiles files={files} disabled={busy !== "idle"} onRemove={(id) => setFiles(filesRef.current.filter((f) => f.id !== id))} />
       {dragging && <p className="text-center text-xs text-link">Dépose ici pour joindre · {limitsText(limits)}</p>}
@@ -840,15 +1222,15 @@ function Composer({
         >
           <Paperclip className="size-4" /> Joindre
         </Button>
-        <span className="text-xs text-muted-foreground">À : {recipients.map(who).join(", ")}</span>
-          <Button size="sm" className="ml-auto" disabled={!text.trim() || busy !== "idle" || disarmed} onClick={() => void gesture("draft")}>
+        {!forward && <span className="text-xs text-muted-foreground">À : {recipients.map(who).join(", ")}</span>}
+          <Button size="sm" className="ml-auto" disabled={!text.trim() || busy !== "idle" || disarmed || unaddressed} onClick={() => void gesture("draft")}>
             {busy === "draft" ? <Loader2 className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
             Déposer dans Brouillons
           </Button>
           <Button
             size="sm"
             variant="outline"
-            disabled={!canSend || !text.trim() || busy !== "idle" || disarmed || expect.length === 0}
+            disabled={!canSend || !text.trim() || busy !== "idle" || disarmed || unaddressed || expect.length === 0}
             onClick={() => setConfirm({ targetId: target.id, expect, recipients, outside })}
             title={canSend ? undefined : `Le jeton de ${tokenOf} n'a pas le droit d'envoyer un mail : dépose un brouillon et envoie-le depuis Outlook.`}
           >
@@ -859,7 +1241,7 @@ function Composer({
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs">
           <AlertTriangle className="size-3.5 shrink-0 text-destructive" aria-hidden />
           <span className="min-w-0 flex-1">
-            Envoi non confirmé : la réponse est peut-être partie. Vérifie Éléments envoyés dans Outlook avant de renvoyer ; ton texte est gardé.
+            Envoi non confirmé : {forward ? "le transfert est peut-être parti" : "la réponse est peut-être partie"}. Vérifie Éléments envoyés dans Outlook avant de renvoyer ; ton texte est gardé.
           </span>
           <Button size="sm" variant="outline" disabled={busy !== "idle"} onClick={() => void reread()}>
             {busy === "reread" ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
@@ -880,7 +1262,7 @@ function Composer({
       <Dialog open={confirm !== null} onOpenChange={(o) => busy === "idle" && !o && setConfirm(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Envoyer cette réponse ?</DialogTitle>
+            <DialogTitle>{forward ? "Envoyer ce transfert ?" : "Envoyer cette réponse ?"}</DialogTitle>
             <DialogDescription>Elle part tout de suite depuis ta boîte Outlook. Un mail envoyé ne se rattrape pas.</DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-2 text-sm">
@@ -924,11 +1306,20 @@ function Composer({
 }
 
 /** Corps d'un mail : images retirées, liens en pastilles courtes, ouverts dans le navigateur. */
-function MailBodyText({ text }: { text: string }) {
-  const body = useMemo(() => mailBody(text), [text]);
+function MailBodyText({ text, meeting = false }: { text: string; meeting?: boolean }) {
+  // Une invitation : le pied Teams (numéros, code) replié, la carte porte déjà « Rejoindre ».
+  const parts = useMemo(() => (meeting ? splitTeamsFooter(text) : { main: text, footer: "" }), [text, meeting]);
+  const body = useMemo(() => mailBody(parts.main), [parts.main]);
+  const footer = useMemo(() => (parts.footer ? mailBody(parts.footer) : null), [parts.footer]);
+  const [details, setDetails] = useState(false);
   return (
-    <div className="whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] 3xl:text-base">
+    <div className="max-w-[90ch] whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] 3xl:text-base">
       <MessageText text={body.text} links={body.links} />
+      {footer && (
+        <TeamsDetails open={details} onToggle={() => setDetails((v) => !v)}>
+          <MessageText text={footer.text} links={footer.links} />
+        </TeamsDetails>
+      )}
       {body.legal && (
         <details className="mt-3 text-xs text-muted-foreground">
           <summary className="cursor-pointer select-none">Mentions légales</summary>

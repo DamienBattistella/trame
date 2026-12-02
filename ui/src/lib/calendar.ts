@@ -162,6 +162,35 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n > 1 ? man
  * Où en est la réunion par rapport à maintenant : « En cours », « Dans 40 min »,
  * « Il y a 2 h », « Hier », « Il y a 3 jours ». Null sans date.
  */
+/** Où en est la réunion maintenant : à venir, en cours, terminée ; null si on ne peut pas le dire
+ *  (pas de date, ou un jour sans heures qui est aujourd'hui). */
+export function meetingPhase(m: MeetingLike, now: Date): "upcoming" | "live" | "ended" | null {
+  const day = parseDay(m.date);
+  if (!day) return null;
+  const { start, end } = slotOf(m);
+  if (start && end) {
+    const s = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, toMinutes(start));
+    let e = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, toMinutes(end));
+    if (e <= s) e = addDays(e, 1);
+    const t = now.getTime();
+    return t < s.getTime() ? "upcoming" : t < e.getTime() ? "live" : "ended";
+  }
+  const today = isoDay(now);
+  return m.date === today ? null : (m.date ?? "") < today ? "ended" : "upcoming";
+}
+
+/** Ce que Trame propose pour la transcription : la récupérer (Teams en signale une), la chercher
+ *  (réunion de canal, lue sur Graph), rien pendant la réunion, rien sans transcription. */
+export function transcriptOffer(
+  m: MeetingLike & { transcript: boolean; threadId: string },
+  now: Date
+): "fetch" | "search" | "live" | "none" {
+  const phase = meetingPhase(m, now);
+  if (phase === "live" || phase === "upcoming") return "live";
+  if (m.transcript) return "fetch";
+  return m.threadId.startsWith("chan:") ? "search" : "none";
+}
+
 export function relativeLabel(m: MeetingLike, now: Date): string | null {
   const day = parseDay(m.date);
   if (!day) return null;

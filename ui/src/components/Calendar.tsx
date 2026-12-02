@@ -14,7 +14,6 @@ import {
   Lock,
   MapPin,
   MessagesSquare,
-  NotebookPen,
   RefreshCw,
   Repeat,
   Users,
@@ -30,6 +29,7 @@ import { JoinMeeting } from "@/components/JoinMeeting";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { InitialsAvatar, Segment } from "@/components/kit";
+import { MeetingReportAction, useMeetingReportTargets } from "@/components/MeetingReportAction";
 import { ReportDialog } from "@/components/ReportDialog";
 import { memory, type Fetch } from "@/components/Meetings";
 import { cn } from "@/lib/utils";
@@ -49,7 +49,9 @@ import {
   monthLabel,
   parseDay,
   rangeLabel,
+  meetingPhase,
   relativeLabel,
+  transcriptOffer,
   untimed,
   visibleDays,
   weekSpan,
@@ -69,13 +71,13 @@ const LONG_WEEKDAY = new Intl.DateTimeFormat("fr-FR", { weekday: "long" });
 /** Un bloc du calendrier : un événement de l'agenda, sa réunion lue, ou une réunion lue seule. */
 type Item = CalItem<CalendarEvent, Meeting>;
 
-type Tone = "saved" | "available" | "none" | "upcoming" | "personal";
+type Tone = "saved" | "available" | "none" | "live" | "upcoming" | "personal";
 
 /** L'agenda lu par semaine (lundi → événements), gardé le temps de la session. */
 const agenda = new Map<string, CalendarEvent[]>();
 
 /** Une couleur par état, pas par réunion : vert transcription enregistrée, violet Teams à récupérer,
- *  neutre sans transcription, pointillé à venir, effacé pour une absence ou un événement perso. */
+ *  neutre sans transcription, pulsé en cours, pointillé à venir, effacé pour une absence ou un événement perso. */
 const TONE: Record<Tone, { label: string; block: string; dot: string; title: string }> = {
   saved: {
     label: "Transcription enregistrée",
@@ -93,6 +95,12 @@ const TONE: Record<Tone, { label: string; block: string; dot: string; title: str
     label: "Sans transcription",
     block: "border-border bg-muted/50 hover:bg-muted",
     dot: "bg-muted-foreground/60",
+    title: "text-foreground",
+  },
+  live: {
+    label: "Réunion en cours",
+    block: "border-teams/50 bg-teams/8 hover:bg-teams/14",
+    dot: "bg-teams animate-pulse motion-reduce:animate-none",
     title: "text-foreground",
   },
   upcoming: {
@@ -137,7 +145,6 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   const [anchor, setAnchor] = useState(() => new Date());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [report, setReport] = useState<ReportSession | null>(null);
-  const [starting, setStarting] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
   const view = trame.calendarView;
   const personal = trame.calendarPersonal;
@@ -213,10 +220,15 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   };
   const toneOf = (it: Item): Tone => {
     const m = it.meeting;
-    if (m) return savedOf(m) ? "saved" : m.transcript ? "available" : "none";
+    if (m) {
+      if (savedOf(m)) return "saved";
+      // Le créneau de l'agenda d'abord : pendant la réunion, rien à récupérer encore.
+      const offer = transcriptOffer({ ...m, date: it.date, start: it.start ?? m.start, end: it.end ?? m.end }, now);
+      return offer === "live" ? (meetingPhase(it, now) === "upcoming" ? "upcoming" : "live") : m.transcript ? "available" : "none";
+    }
     const e = it.event!;
     if (e.showAs === "oof" || e.private || !e.online) return "personal";
-    return e.ended ? "none" : "upcoming";
+    return e.ended ? "none" : e.started ? "live" : "upcoming";
   };
 
   const days = useMemo(() => visibleDays(anchor, view), [anchor, view]);
@@ -269,15 +281,10 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
       toast.error("Chemin non copié");
     }
   };
-  const startReport = async (m: Meeting) => {
-    setStarting(m.meetingId);
-    const res = await trame.startReport(m, savedOf(m)?.path ?? undefined);
-    setStarting(null);
-    if (res.ok) {
-      setSelectedId(null);
-      setReport(res.report);
-    } else toast.error("Compte-rendu impossible", { description: res.error });
-  };
+  const selectedMeeting = items.find((item) => item.key === selectedId)?.meeting;
+  const reports = useMeetingReportTargets(trame, selectedMeeting && (selectedMeeting.transcript || savedOf(selectedMeeting))
+    ? [{ meeting: selectedMeeting, path: savedOf(selectedMeeting)?.path }]
+    : []);
 
   const openChat = async (chatId: string, title: string) => {
     if (openingChat) return;
@@ -320,13 +327,17 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
         recurring={Boolean(e?.recurring)}
         join={join}
         chat={chat}
-        reporting={starting === raw.meetingId}
         onClose={() => setSelectedId(null)}
         onFetch={() => void fetchOne(raw)}
         onOpen={(p) => void openFile(p)}
         onReveal={(p) => void openFile(p, true)}
         onCopy={(p) => void copyPath(p)}
-        onReport={() => void startReport(raw)}
+        reportAction={(savedOf(raw) || transcriptOffer(m, now) === "fetch") && (
+          <MeetingReportAction key={raw.meetingId} trame={trame} meeting={raw} path={savedOf(raw)?.path}
+            target={reports.targets[raw.meetingId]} blocked={reports.blocked} refresh={reports.refresh}
+            disabled={fetches[raw.meetingId]?.state === "run"}
+            onShowDetails={(session) => { setSelectedId(null); setReport(session); }} />
+        )}
       />
     );
   };
@@ -716,13 +727,12 @@ function MeetingCard({
   recurring,
   join,
   chat,
-  reporting,
   onClose,
   onFetch,
   onOpen,
   onReveal,
   onCopy,
-  onReport,
+  reportAction,
 }: {
   meeting: Meeting;
   now: Date;
@@ -733,13 +743,12 @@ function MeetingCard({
   recurring: boolean;
   join: React.ReactNode;
   chat: React.ReactNode;
-  reporting: boolean;
   onClose: () => void;
   onFetch: () => void;
   onOpen: (path: string) => void;
   onReveal: (path: string) => void;
   onCopy: (path: string) => void;
-  onReport: () => void;
+  reportAction: React.ReactNode;
 }) {
   const { start, end } = slotOf(m);
   const day = parseDay(m.date);
@@ -751,13 +760,9 @@ function MeetingCard({
   const when = [day ? dayLabel(day) : m.when || "Date inconnue", start && end ? `${start} à ${end}` : null].filter(Boolean).join(", ");
   // Réunion de canal : sa transcription se lit sur Graph, que le fil du canal la signale ou non.
   const channel = m.threadId.startsWith("chan:");
+  const offer = transcriptOffer(m, now);
+  const phase = meetingPhase(m, now);
 
-  const reportButton = (
-    <Button size="sm" className="rounded-full" onClick={onReport} disabled={reporting || running || !(m.transcript || saved)}>
-      {reporting ? <Loader2 className="size-4 animate-spin" /> : <NotebookPen className="size-4" />}
-      {reporting ? "Préparation…" : "Compte-rendu"}
-    </Button>
-  );
 
   return (
     <div className="flex flex-col">
@@ -788,17 +793,8 @@ function MeetingCard({
             <span className="min-w-0 flex-1 text-sm text-muted-foreground">Organisation connue une fois la transcription relue</span>
           )}
           {join}
-          {m.transcript || saved ? (
-            reportButton
-          ) : (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="inline-flex">{reportButton}</span>
-              </TooltipTrigger>
-              <TooltipContent>Il faut une transcription pour un compte-rendu</TooltipContent>
-            </Tooltip>
-          )}
         </div>
+        {reportAction}
       </div>
 
       <Tabs defaultValue="transcript" className="gap-0">
@@ -828,7 +824,11 @@ function MeetingCard({
                   ? `Enregistrée en .vtt, prête pour un compte-rendu.`
                   : refused
                     ? refused.error
-                    : m.transcript
+                    : offer === "live"
+                      ? phase === "live"
+                        ? "Réunion en cours : la transcription pourra être récupérée une fois la réunion terminée."
+                        : "Réunion à venir : la transcription pourra être récupérée une fois la réunion terminée."
+                      : m.transcript
                       ? "Disponible dans Teams, pas encore enregistrée sur ce poste."
                       : channel
                         ? "Réunion de canal : Trame peut chercher sa transcription sur Graph."
@@ -852,11 +852,11 @@ function MeetingCard({
                 <Chip onClick={() => onCopy(saved.path)} icon={<Copy className="size-3.5" />}>Copier le chemin</Chip>
               </>
             ) : (
-              (m.transcript || channel) &&
+              (offer === "fetch" || offer === "search") &&
               refused?.kind !== "none" &&
               refused?.kind !== "denied" && (
                 <Chip onClick={onFetch} disabled={running} icon={running ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}>
-                  {running ? "Récupération…" : m.transcript ? "Récupérer la transcription" : "Chercher la transcription"}
+                  {running ? "Récupération…" : offer === "fetch" ? "Récupérer la transcription" : "Chercher la transcription"}
                 </Chip>
               )
             )}

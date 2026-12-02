@@ -1,0 +1,156 @@
+import { createElement, Fragment, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
+import { openExternal } from "@/desktop";
+import { isTeamsRule } from "@/lib/mailMeeting";
+import { cn } from "@/lib/utils";
+
+const ELEMENTS = new Set([
+  "a", "abbr", "b", "blockquote", "br", "caption", "code", "col", "colgroup", "dd", "div", "dl", "dt",
+  "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "li", "ol", "p", "pre", "s", "small",
+  "span", "strong", "sub", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "u", "ul",
+]);
+const OMIT = new Set(["button", "head", "iframe", "input", "noscript", "object", "script", "select", "style", "template", "textarea", "title"]);
+const TABLE_COLORS = new Set(["table", "tr", "th", "td"]);
+
+function urlFor(value: string | null, protocols: string[]): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return protocols.includes(url.protocol) && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function mailStyle(element: HTMLElement): CSSProperties {
+  const { style, localName } = element;
+  const css: CSSProperties = {};
+  const align = style.textAlign || element.getAttribute("align") || "";
+  if (align === "left" || align === "right" || align === "center" || align === "justify") css.textAlign = align;
+  if (style.fontWeight === "bold" || /^[6-9]00$/.test(style.fontWeight)) css.fontWeight = "bold";
+  if (style.fontStyle === "italic") css.fontStyle = "italic";
+  const decoration = style.textDecorationLine || style.textDecoration;
+  if (decoration === "underline" || decoration === "line-through") css.textDecorationLine = decoration;
+
+  const color = style.backgroundColor || element.getAttribute("bgcolor") || "";
+  if (TABLE_COLORS.has(localName) && /^(?:#[\da-f]{3,8}|[a-z]+|rgba?\([\d.,%\s]+\))$/i.test(color)) {
+    css.backgroundColor = `color-mix(in srgb, ${color} 28%, transparent)`;
+  }
+  return css;
+}
+
+function MailImage({ source, alt }: { source: string; alt: string }) {
+  const [requested, setRequested] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const embedded = /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z\d+/\s]+=*$/i.test(source);
+  const remote = urlFor(source, ["https:"]);
+  const label = alt || "Image du message";
+  if (failed || (!embedded && !remote)) {
+    return <span className="text-muted-foreground">{failed ? `${label} (indisponible)` : `${label} (Outlook)`}</span>;
+  }
+  if (remote && !requested) {
+    return <button type="button" className="rounded border px-2 py-1 text-link" onClick={() => setRequested(true)}>Afficher l’image{alt ? ` · ${alt}` : ""}</button>;
+  }
+  return <img src={embedded ? source : remote!} alt={alt} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
+}
+
+function renderMailNode(node: Node, key: number, depth: number): ReactNode {
+  if (node.nodeType === Node.TEXT_NODE) return node.nodeValue;
+  if (!(node instanceof HTMLElement) || OMIT.has(node.localName) || depth > 80) return null;
+  if (node.hidden || node.style.display === "none" || node.style.visibility === "hidden") return null;
+  const tag = node.localName;
+  if (tag === "img") {
+    const source = node.getAttribute("src") || "";
+    return <MailImage key={`${key}:${source}`} source={source} alt={node.getAttribute("alt") || ""} />;
+  }
+  const children = Array.from(node.childNodes, (child, index) => renderMailNode(child, index, depth + 1));
+  if (!ELEMENTS.has(tag)) return createElement(Fragment, { key }, children);
+
+  const props: Record<string, unknown> = { key, style: mailStyle(node) };
+  if (node.dir === "ltr" || node.dir === "rtl" || node.dir === "auto") props.dir = node.dir;
+  if (tag === "a") {
+    const href = urlFor(node.getAttribute("href"), ["https:", "http:", "mailto:", "tel:"]);
+    if (!href) return createElement("span", props, children);
+    props.href = href;
+    // Une URL collée en texte du lien peut se couper n'importe où ; un mot court (« LINK ») jamais.
+    if (/\S{30,}/.test(node.textContent || "")) props.className = "mail-long-link";
+    props.target = "_blank";
+    props.rel = "noopener noreferrer";
+    props.onClick = (event: React.MouseEvent) => {
+      event.preventDefault();
+      void openExternal(href);
+    };
+    props.onAuxClick = props.onClick;
+  }
+  if (tag === "th" || tag === "td") {
+    const cell = node as HTMLTableCellElement;
+    props.colSpan = Math.min(cell.colSpan, 100);
+    props.rowSpan = Math.min(cell.rowSpan, 200);
+    if (tag === "th" && cell.scope) props.scope = cell.scope;
+  }
+  if (tag === "col" || tag === "colgroup") props.span = Math.min((node as HTMLTableColElement).span, 100);
+  if (tag === "ol" && node.hasAttribute("start")) props.start = (node as HTMLOListElement).start;
+  if (tag === "br" || tag === "hr" || tag === "col") return createElement(tag, props);
+  const element = createElement(tag, props, children);
+  if (tag !== "table") return element;
+  return <div key={key} className="mail-table-scroll" tabIndex={0} role="region" aria-label="Tableau du message">{element}</div>;
+}
+
+/**
+ * Détache le pied d'invitation Teams (ligne de soulignés, « Réunion Microsoft Teams », numéros,
+ * code) du corps : il est rendu à part, replié. Rien n'est détaché si ce pied n'est pas trouvé.
+ */
+function detachTeamsFooter(content: DocumentFragment): DocumentFragment | null {
+  const walker = content.ownerDocument.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  for (let n = walker.nextNode(); n && texts.length < 5000; n = walker.nextNode()) texts.push(n as Text);
+  for (let i = 0; i < texts.length; i++) {
+    const own = texts[i].nodeValue || "";
+    if (!/_{20,}/.test(own)) continue;
+    let following = "";
+    for (let j = i + 1; j < texts.length && following.length < 400; j++) following += `${texts[j].nodeValue || ""}\n`;
+    if (!isTeamsRule(own, following)) continue;
+    const range = content.ownerDocument.createRange();
+    range.setStartBefore(texts[i]);
+    range.setEnd(content, content.childNodes.length);
+    return range.extractContents();
+  }
+  return null;
+}
+
+const hasContent = (nodes: ReactNode[]) => nodes.some((node) => (typeof node === "string" ? node.trim() : node != null));
+
+/** Une balise template garde le document inerte pendant l'analyse. React reçoit uniquement
+ * les éléments et attributs reconstruits ci-dessus. `meeting` : le pied d'invitation Teams est
+ * replié sous un bouton (la carte de la réunion porte déjà « Rejoindre »). */
+export function MailRichBody({ html, fallback, meeting = false }: { html: string; fallback: ReactNode; meeting?: boolean }) {
+  const [details, setDetails] = useState(false);
+  const { body, footer } = useMemo(() => {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const cut = meeting ? detachTeamsFooter(template.content) : null;
+    const render = (root: ParentNode) => Array.from(root.childNodes, (node, index) => renderMailNode(node, index, 0));
+    return { body: render(template.content), footer: cut ? render(cut) : [] };
+  }, [html, meeting]);
+  if (!hasContent(body) && !hasContent(footer)) return fallback;
+  return (
+    <div className="mail-rich-body min-w-0 text-sm leading-relaxed 3xl:text-base">
+      {body}
+      {hasContent(footer) && <TeamsDetails open={details} onToggle={() => setDetails((v) => !v)}>{footer}</TeamsDetails>}
+    </div>
+  );
+}
+
+/** Les détails de connexion d'une réunion Teams (numéro, code, téléphone), repliés par défaut. */
+export function TeamsDetails({ open, onToggle, children }: { open: boolean; onToggle: () => void; children: ReactNode }) {
+  return (
+    <div className="mt-3 border-t pt-2 text-xs">
+      <button type="button" onClick={onToggle} aria-expanded={open}
+        className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none">
+        <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} aria-hidden />
+        Détails de connexion Teams (numéro, code, téléphone)
+      </button>
+      {open && <div className="mt-2 text-sm">{children}</div>}
+    </div>
+  );
+}

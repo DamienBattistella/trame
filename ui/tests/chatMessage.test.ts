@@ -149,6 +149,75 @@ test("citation (Répondre) : auteur, heure du message cité, extrait — comme l
   assert.equal(m.edited, false);
 });
 
+test("message transféré (bloc Forward) : auteur et heure d'origine à part, contenu gardé", () => {
+  const sent = new Date(2026, 11, 2, 9, 10).getTime();
+  const m = convert({
+    ...base,
+    content:
+      `<blockquote itemscope="" itemtype="http://schema.skype.com/Forward" itemid="${sent}">` +
+      `<strong itemprop="mri" itemid="8:orgid:abc">Arnaud Meriguet</strong><span itemprop="time" itemid="${sent}"></span>` +
+      `<p>Hello!</p><p>A-t-on déjà des services extérieurs ?</p></blockquote>`,
+  });
+  assert.equal(m.text, "Hello!\nA-t-on déjà des services extérieurs ?");
+  assert.deepEqual(m.forward, { sender: "Arnaud Meriguet", at: "02/12/2026 09:10" });
+  assert.equal(m.quote, null);
+});
+
+test("message transféré (propriétés) : origine lue dans la propriété, contenu repris s'il manque", () => {
+  const m = convert({
+    ...base,
+    content: "",
+    properties: {
+      forwardContext: JSON.stringify({
+        originalMessageId: "1795700000000",
+        originalSentDateTime: new Date(2026, 11, 2, 9, 10).toISOString(),
+        originalMessageSender: { user: { displayName: "Arnaud Meriguet" } },
+        originalMessageContent: "<p>Hello!</p><p>Une question</p>",
+      }),
+    },
+  });
+  assert.deepEqual(m.forward, { sender: "Arnaud Meriguet", at: "02/12/2026 09:10" });
+  assert.equal(m.text, "Hello!\nUne question");
+  // Corps présent : il l'emporte ; l'origine vient quand même des propriétés.
+  const n = convert({ ...base, content: "<p>FYI</p>", properties: { forwardContext: { senderDisplayName: "Ana", originalarrivaltime: 0 } } });
+  assert.equal(n.text, "FYI");
+  assert.equal(n.forward.sender, "Ana");
+  // Message ordinaire ou supprimé : pas de transfert.
+  assert.equal(convert({ ...base, content: "x" }).forward, null);
+  assert.equal(convert({ ...base, content: "", properties: { deletetime: "1", forwardContext: "{}" } }).forward, null);
+});
+
+test("message transféré dans la page : en-tête « Auteur  02/12/2026 09:10 » retiré du texte", () => {
+  const m = messageParts(
+    chatMessage.parseHtml('<div data-tid="forwarded-message"><div>Arnaud Meriguet 02/12/2026 09:10</div><p>Hello!</p><p>Suite</p></div>'),
+  );
+  assert.deepEqual(m.forward, { sender: "Arnaud Meriguet", at: "02/12/2026 09:10" });
+  assert.equal(m.text, "Hello!\nSuite");
+});
+
+test("message transféré, HTML réel de la page (forward-message-card) : en-tête et lien d'origine hors du texte", () => {
+  // Relevé dans Teams (décembre 2026), classes retirées, noms et texte anonymisés.
+  const html =
+    '<div data-tid="chat-pane-message" id="message-body-1796219066613" role="group">' +
+    '<button aria-label="Plus d’options de message" data-tid="message-actions-menu-hidden-button"></button>' +
+    '<div dir="auto" id="content-1796219066613" data-message-content=""><div data-ask-copilot-content="">' +
+    '<i tabindex="0" role="none" aria-hidden="true"></i>' +
+    '<div role="group" data-tid="forward-message-card" aria-label="Référence de début, Hello!…, Ana Martin, 02/12/2026 09:10, référence de fin">' +
+    '<div class="fui-Flex"><div class="fui-Flex"><svg aria-hidden="true"><path d="m15"></path></svg>' +
+    '<span role="presentation" class="fui-Avatar"><img role="presentation" aria-hidden="true" src="https://teams.cloud.microsoft/api/mt/part/x/profilepicturev2/8:orgid:abc"></span>' +
+    '<span dir="auto" data-testid="message-card-header-author-name">Ana Martin</span>' +
+    '<a data-testid="atp-safelink" href="https://teams.cloud.microsoft/l/message/19:abc@unq.gbl.spaces/1796199059864?context=%7B%7D&amp;isForwardDeeplink=true" aria-label="Accéder au message d’origine">' +
+    '<span dir="auto" data-testid="formatted-date-time">02/12/2026 09:10</span></a></div>' +
+    '<div id="content-1796199059864"><p>Hello!</p><p>Des services extérieurs passent-ils par la passerelle ?</p><p>&nbsp;</p>' +
+    '<p>Je cherche un exemple d\'échange de jetons.</p></div></div></div>' +
+    '<i tabindex="0" role="none" aria-hidden="true"></i></div></div></div>';
+  const m = messageParts(chatMessage.parseHtml(html));
+  assert.deepEqual(m.forward, { sender: "Ana Martin", at: "02/12/2026 09:10" });
+  assert.equal(m.text, "Hello!\nDes services extérieurs passent-ils par la passerelle ?\nJe cherche un exemple d'échange de jetons.");
+  assert.deepEqual(m.links, []);
+  assert.equal(m.quote, null);
+});
+
 test("mentions : nom complet recollé quand Teams le découpe par mot", () => {
   const m = convert({
     ...base,

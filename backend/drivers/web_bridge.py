@@ -15,7 +15,7 @@ from drivers import rail_label
 from drivers.base import DeleteUncertain, EditUncertain, NeedsView, ReactUncertain, SendUncertain, TeamsDriver
 from drivers.mail_ops import MailOps
 from drivers.preview_watch import PreviewWatcher
-from models import (DELETED_TEXT, REACTION_KEY, CardRef, ReactionCount, reaction_emoji, FileRef, ImageRef, IncomingMessage, LinkRef, MessageRef, QuoteRef, Surface,
+from models import (DELETED_TEXT, REACTION_KEY, CardRef, ReactionCount, reaction_emoji, FileRef, ImageRef, IncomingMessage, LinkRef, MessageRef, QuoteRef, ForwardRef, Surface,
                     WatchEntity)
 
 
@@ -121,6 +121,13 @@ def _quote(raw: Any) -> Optional[QuoteRef]:
     text = raw.get("text") if isinstance(raw.get("text"), str) else ""
     ref = QuoteRef(sender=_one_line(raw.get("sender"), 200), at=_one_line(raw.get("at"), 40), text=text.strip()[:2000])
     return ref if ref.sender or ref.text else None
+
+
+def _forward(raw: Any) -> Optional[ForwardRef]:
+    """L'origine d'un message transféré, lue par la page : auteur et heure (bornés)."""
+    if not isinstance(raw, dict):
+        return None
+    return ForwardRef(sender=_one_line(raw.get("sender"), 200), at=_one_line(raw.get("at"), 40))
 
 
 def _reaction_counts(raw: Any) -> list[ReactionCount]:
@@ -966,6 +973,7 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                                         files=files, images=images, seen=_seen(m.get("status")), deleted=deleted,
                                         links=[] if deleted else links, cards=[] if deleted else cards,
                                         quote=None if deleted else _quote(m.get("quote")),
+                                        forward=None if deleted else _forward(m.get("forward")),
                                         mentions=[] if deleted else _mentions(m.get("mentions")),
                                         edited=not deleted and m.get("edited") is True,
                                         thread_root=str(m["threadRoot"]) if re.fullmatch(r"\d{10,20}", str(m.get("threadRoot") or "")) else None,

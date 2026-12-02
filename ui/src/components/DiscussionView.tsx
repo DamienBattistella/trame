@@ -1,6 +1,6 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useAnimationControls } from "motion/react";
-import { Ban, BookOpenText, Brain, Check, Copy, ExternalLink, ListChecks, Loader2, Paperclip, Pencil, PenLine, Reply, RotateCcw, SearchX, Send, Smile, SmilePlus, SpellCheck, Star, Trash2, Undo2, X } from "lucide-react";
+import { Ban, BookOpenText, Brain, Check, Copy, ExternalLink, Forward, ListChecks, Loader2, Paperclip, Pencil, PenLine, Reply, RotateCcw, SearchX, Send, Smile, SmilePlus, SpellCheck, Star, Trash2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { StickToBottom, type StickToBottomContext } from "use-stick-to-bottom";
 import { Button } from "@/components/ui/button";
@@ -34,7 +34,7 @@ import { GithubLogo } from "@/brands";
 import { cn } from "@/lib/utils";
 import { threadOrder } from "@/lib/channelThreads";
 import { CANCELLED, DELETED_TEXT, Trame } from "@/api";
-import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionTitle, teamsEmoticonUrl } from "@/types";
+import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageForward, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionPeople, teamsEmoticonUrl } from "@/types";
 import { acceptOf, addFiles, isImageFile, limitsShort, limitsText, pastedFiles, rememberSentPreviews, sentMessage, sentPreview } from "@/lib/attachments";
 import { keepSent, lastRead, sentIn, trailingRun, withSent } from "@/lib/sentMessages";
 import { refusePastedFiles } from "@/lib/pasteRefusal";
@@ -121,6 +121,23 @@ function Quote({ target, className, children }: { target: MessageRef; className?
         <p className="line-clamp-2 text-muted-foreground">
           <MessageText text={target.text} interactive={false} />
         </p>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** Message transféré, comme dans Teams : l'auteur et l'heure du message d'origine en tête,
+ *  son contenu dans un cadre à filet. */
+function Forwarded({ origin, children }: { origin: MessageForward; children: React.ReactNode }) {
+  const who = origin.sender || "un autre message";
+  return (
+    <div className="min-w-0 rounded-lg border-l-2 border-muted-foreground/40 bg-background/40 px-3 py-2">
+      <div className="mb-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" title={`Transféré depuis ${who}`}>
+        <Forward className="size-3.5 shrink-0" aria-hidden />
+        <span className="sr-only">Transféré depuis</span>
+        <span className="truncate font-medium text-foreground/80">{origin.sender || "Message transféré"}</span>
+        {origin.at && <span className="shrink-0 tabular-nums">{origin.at}</span>}
       </div>
       {children}
     </div>
@@ -249,17 +266,79 @@ function CopyButton({ text, separated }: { text: string; separated: boolean }) {
   );
 }
 
-/** « Ajouter une réaction », juste à côté des réactions déjà posées (comme Teams). */
 /** Une réaction : son emoji ; sans équivalent Unicode, l'image de l'émoticône servie par Teams ;
  *  à défaut (clé propre à l'organisation, CDN injoignable), sa clé. */
 function ReactionIcon({ reaction, emoji }: { reaction: Reaction; emoji?: string }) {
   const [broken, setBroken] = useState(false);
   const glyph = reactionGlyph(reaction, emoji);
-  if (glyph !== `:${reaction}:` || broken) return <span className="text-lg leading-none">{glyph}</span>;
-  return <img src={teamsEmoticonUrl(reaction)} alt={glyph} draggable={false} className="size-5" onError={() => setBroken(true)} />;
+  if (glyph !== `:${reaction}:`) return <span aria-hidden className="font-emoji text-lg leading-none">{glyph}</span>;
+  if (broken) return <span aria-hidden className="text-lg leading-none wrap-anywhere">{glyph}</span>;
+  return <img src={teamsEmoticonUrl(reaction)} alt="" draggable={false} className="size-5 shrink-0" onError={() => setBroken(true)} />;
 }
 
-const EmojiPicker = lazy(() => import("@/components/EmojiPicker"));
+function ReactionChip({ tally, canReact, busy, pending, onReact }: {
+  tally: ReactionCount;
+  canReact: boolean;
+  busy: boolean;
+  pending: boolean;
+  onReact: () => void;
+}) {
+  const { key, emoji, count, mine } = tally;
+  const name = REACTIONS.find((reaction) => reaction.key === key)?.label;
+  const label = name ?? reactionGlyph(key, emoji);
+  const people = reactionPeople(tally);
+  const action = mine ? "Retirer la réaction" : "Réagir aussi";
+  const disabled = !canReact || busy;
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <motion.button
+          type="button"
+          initial={{ scale: 0.4, opacity: 0 }}
+          animate={{ scale: 1, opacity: 1 }}
+          exit={{ scale: 0.4, opacity: 0 }}
+          transition={{ type: "spring", stiffness: 500, damping: 22 }}
+          aria-label={canReact ? `${action} : ${label}` : `Réaction : ${label}`}
+          aria-pressed={mine}
+          aria-disabled={disabled || undefined}
+          onClick={disabled ? undefined : onReact}
+          className={cn(
+            "inline-flex h-7 items-center gap-1 rounded-full border px-2 text-xs focus-visible:outline-2 focus-visible:outline-ring",
+            // Fond opaque : la pastille chevauche le bas de la bulle, comme dans Teams.
+            "bg-popover shadow-xs",
+            disabled ? "cursor-default" : "hover:bg-muted",
+            mine ? "border-primary/60" : "border-border"
+          )}
+        >
+          {pending ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <ReactionIcon reaction={key} emoji={emoji} />}
+          {count > 1 && <span className="tabular-nums text-muted-foreground">{count}</span>}
+        </motion.button>
+      </TooltipTrigger>
+      <TooltipContent sideOffset={6} collisionPadding={8} aria-label={people.join(", ")} className="max-w-60 text-left text-wrap wrap-anywhere">
+        <div aria-hidden className="grid gap-1.5">
+          <div className="flex items-center gap-1.5 font-medium">
+            <ReactionIcon reaction={key} emoji={emoji} />
+            {name}
+          </div>
+          <ul>
+            {people.map((person, index) => <li key={index}>{person}</li>)}
+          </ul>
+          {canReact && <p className="font-medium">{action}</p>}
+        </div>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+const EmojiPicker = lazy(async () => {
+  const [picker] = await Promise.all([
+    import("@/components/EmojiPicker"),
+    // Le sélecteur vérifie les glyphes sur un canvas dès son premier rendu.
+    document.fonts.load('24px "Trame Emoji"', "😀").catch(() => undefined),
+  ]);
+  return picker;
+});
 
 /** La bibliothèque d'emoji dans une fenêtre : en réaction (elle se ferme au choix) ou à insérer
  *  dans un message (elle reste ouverte pour en mettre plusieurs). */
@@ -412,7 +491,7 @@ function MessageActions({
                   mine.includes(r.key) && "bg-primary/10"
                 )}
               >
-                {pending === r.key ? <Loader2 className="size-3.5 animate-spin" /> : r.emoji}
+                {pending === r.key ? <Loader2 className="size-3.5 animate-spin" /> : <span aria-hidden className="font-emoji">{r.emoji}</span>}
               </button>
             </TooltipTrigger>
             <TooltipContent>{mine.includes(r.key) ? `${r.label} · cliquer pour retirer` : r.label}</TooltipContent>
@@ -1433,7 +1512,7 @@ export function DiscussionView({
                 const canDelete = live && caps.delete && m.mine && Boolean(m.id);
                 // Texte, aperçus de lien compris (gardés tant que l'adresse reste) : citation,
                 // mention ou pièce jointe seraient perdues en le réécrivant (à modifier dans Teams).
-                const plain = !m.quote && !m.replyTo && !m.mentions?.length && !m.files?.length && !m.images?.length;
+                const plain = !m.quote && !m.forward && !m.replyTo && !m.mentions?.length && !m.files?.length && !m.images?.length;
                 const isEditing = Boolean(editing && m.mine && sameRef(editing.ref, m));
                 const canEdit = live && caps.edit && m.mine && Boolean(m.id) && Boolean(m.text.trim()) && plain && !editing;
                 const canPropose = live && Boolean(m.text.trim() || m.files?.length || m.images?.length);
@@ -1461,50 +1540,49 @@ export function DiscussionView({
                 ) : (
                   <>
                     {(m.replyTo || m.quote) && <Quote target={(m.replyTo || m.quote)!} />}
-                    <MessageText
-                      text={m.text}
-                      links={m.links}
-                      mentions={m.mentions}
-                      jira={jira}
-                      rich
-                      range={isFound ? findFolded(m.text, foundQuery) : null}
-                      github={trame.githubLink}
-                    />
-                    <LinkCards cards={m.cards} />
+                    {m.forward ? (
+                      <Forwarded origin={m.forward}>
+                        <MessageText
+                          text={m.text}
+                          links={m.links}
+                          mentions={m.mentions}
+                          jira={jira}
+                          rich
+                          range={isFound ? findFolded(m.text, foundQuery) : null}
+                          github={trame.githubLink}
+                        />
+                        <LinkCards cards={m.cards} />
+                      </Forwarded>
+                    ) : (
+                      <>
+                        <MessageText
+                          text={m.text}
+                          links={m.links}
+                          mentions={m.mentions}
+                          jira={jira}
+                          rich
+                          range={isFound ? findFolded(m.text, foundQuery) : null}
+                          github={trame.githubLink}
+                        />
+                        <LinkCards cards={m.cards} />
+                      </>
+                    )}
                   </>
                 );
                 const tally = tallyOf(m);
                 const reactions = tally.length > 0 && (
                   <div className={cn("relative flex flex-wrap items-center gap-1", m.mine ? "-mt-2.5 mr-2 justify-end" : "-mt-1")}>
                     <AnimatePresence initial={false}>
-                      {tally.map((t) => {
-                        const r = t.key;
-                        const label = REACTIONS.find((x) => x.key === r)?.label ?? reactionGlyph(r, t.emoji);
-                        return (
-                          <motion.button
-                            key={r}
-                            type="button"
-                            initial={{ scale: 0.4, opacity: 0 }}
-                            animate={{ scale: 1, opacity: 1 }}
-                            exit={{ scale: 0.4, opacity: 0 }}
-                            transition={{ type: "spring", stiffness: 500, damping: 22 }}
-                            title={reactionTitle(t, label, canReact ? (t.mine ? "cliquer pour retirer" : "cliquer pour réagir aussi") : "")}
-                            aria-label={t.mine ? `Retirer la réaction : ${label}` : `Réagir aussi : ${label}`}
-                            aria-pressed={t.mine}
-                            disabled={!canReact || Boolean(reacting)}
-                            onClick={() => react(m, i, r)}
-                            className={cn(
-                              "inline-flex h-7 items-center gap-1 rounded-full border px-2 text-xs focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default",
-                              // Fond opaque : la pastille chevauche le bas de la bulle, comme dans Teams.
-                              "bg-popover shadow-xs enabled:hover:bg-muted",
-                              t.mine ? "border-primary/60" : "border-border"
-                            )}
-                          >
-                            {pending === r ? <Loader2 className="inline size-4 animate-spin" /> : <ReactionIcon reaction={r} emoji={t.emoji} />}
-                            {t.count > 1 && <span className="tabular-nums text-muted-foreground">{t.count}</span>}
-                          </motion.button>
-                        );
-                      })}
+                      {tally.map((t) => (
+                        <ReactionChip
+                          key={t.key}
+                          tally={t}
+                          canReact={canReact}
+                          busy={Boolean(reacting)}
+                          pending={pending === t.key}
+                          onReact={() => react(m, i, t.key)}
+                        />
+                      ))}
                     </AnimatePresence>
                     {canReact && <AddReaction mine={m.reactions ?? []} disabled={Boolean(reacting)} tone={trame.emojiTone} onTone={trame.setEmojiTone} onReact={(r, e) => react(m, i, r, e)} />}
                   </div>

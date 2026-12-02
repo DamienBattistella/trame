@@ -66,6 +66,31 @@ export function replyRecipients(target: MailMessage, all: boolean, me: MailPerso
   return out.filter((p) => p.address || p.name);
 }
 
+/** Une adresse de destinataire saisie : même règle que le moteur et la page Outlook. */
+const ADDRESS = /^[^@\s<>"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$/;
+
+/**
+ * Les destinataires d'un transfert, tels que saisis : séparés par virgule, point-virgule ou
+ * espace, « Nom <adresse> » accepté. `valid` en minuscules et sans doublon ; `invalid` : ce qui
+ * n'est pas une adresse (rien ne part tant qu'il en reste).
+ */
+export function forwardAddresses(input: string): { valid: string[]; invalid: string[] } {
+  const valid: string[] = [];
+  const invalid: string[] = [];
+  const bare = input.replace(/[^<>,;]*<([^<>]*)>/g, " $1 ");
+  for (const part of bare.split(/[\s,;]+/)) {
+    const a = part.trim().toLowerCase();
+    if (!a) continue;
+    if (!ADDRESS.test(a)) invalid.push(part.trim());
+    else if (!valid.includes(a)) valid.push(a);
+  }
+  return { valid, invalid };
+}
+
+/** Le mail à transférer : le dernier du fil qui n'est pas un brouillon (le mien compris). */
+export const forwardTarget = (thread: MailMessage[]): MailMessage | null =>
+  [...thread].reverse().find((m) => !m.draft) ?? null;
+
 /** Les adresses confirmées avant un envoi, en minuscules et sans doublon : la page n'envoie à personne d'autre. */
 export const expectedAddresses = (recipients: MailPerson[]): string[] => [
   ...new Set(recipients.map((p) => p.address.trim().toLowerCase()).filter(Boolean)),
@@ -206,3 +231,17 @@ export function unwrapSafeLink(url: string): string {
  *  d'aperçu (« … [https://img.ex »). */
 export const mailPreview = (preview: string): string =>
   mailBody(preview.replace(/\[(?:https?:\/\/|cid:)[^\]\s]*$/i, "")).text.replace(/\s+/g, " ").trim();
+
+/** Minuscules, sans accents : « Réunion » se trouve en tapant « reunion ». */
+const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+/**
+ * Le mail répond-il à la recherche ? Chaque mot tapé doit se trouver dans l'objet, l'expéditeur
+ * (nom ou adresse) ou l'aperçu. Une recherche vide garde tout. Rien n'est demandé à Outlook :
+ * on filtre la boîte déjà lue.
+ */
+export function mailMatches(m: MailMessage, query: string): boolean {
+  const words = fold(query).split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = fold(`${m.subject} ${m.from.name} ${m.from.address} ${m.preview}`);
+  return words.every((w) => hay.includes(w));
+}

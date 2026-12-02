@@ -3,7 +3,21 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Noto Emoji v2026-09-24-unicode18_0, Noto-COLRv1 convertie en WOFF2. */
+@font-face {
+  font-family: "Trame Emoji";
+  src: url("/fonts/Noto-COLRv1.woff2") format("woff2") tech(color-COLRv1);
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+@utility font-emoji {
+  font-family: var(--font-emoji), sans-serif;
+}
+
 :root {
+  --font-emoji: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", "Trame Emoji";
   --radius: 0.65rem;
   --background: oklch(1 0 0);
   --foreground: oklch(0.141 0.005 285.823);
@@ -189,6 +203,60 @@
   body {
     background-color: var(--background);
     color: var(--foreground);
-    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-family: "Segoe UI", system-ui, -apple-system, var(--font-emoji), sans-serif;
   }
+}
+
+@layer components {
+  .mail-rich-body {
+    overflow-wrap: anywhere;
+  }
+  .mail-rich-body :where(p, ul, ol, blockquote, pre) {
+    margin-block: 0.65em;
+  }
+  .mail-rich-body :where(p, blockquote) {
+    max-inline-size: 90ch;
+  }
+  .mail-rich-body :where(ol, ul) {
+    padding-inline-start: 1.5em;
+  }
+  .mail-rich-body ol { list-style-type: decimal; }
+  .mail-rich-body ul { list-style-type: disc; }
+  .mail-rich-body :where(h1, h2, h3, h4, h5, h6, th) { font-weight: 600; }
+  .mail-rich-body h1 { font-size: 1.4em; }
+  .mail-rich-body h2 { font-size: 1.2em; }
+  .mail-rich-body a {
+    color: var(--link);
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+  .mail-rich-body blockquote {
+    border-inline-start: 2px solid var(--border);
+    padding-inline-start: 0.75em;
+  }
+  .mail-rich-body pre { white-space: pre-wrap; }
+  .mail-rich-body img {
+    display: inline-block;
+    max-inline-size: 100%;
+    block-size: auto;
+  }
+  .mail-table-scroll {
+    max-inline-size: 100%;
+    margin-block: 0.75em;
+    overflow-x: auto;
+  }
+  .mail-table-scroll table {
+    inline-size: max-content;
+    max-inline-size: 100%;
+    border-collapse: collapse;
+    text-align: start;
+  }
+  .mail-table-scroll :where(th, td) {
+    padding: 0.25em 0.55em;
+    border: 1px solid var(--border);
+    vertical-align: top;
+    overflow-wrap: normal;
+  }
+  .mail-table-scroll :where(th, td) .mail-long-link { overflow-wrap: anywhere; }
+  .mail-table-scroll :where(th, td) > :where(p, ul, ol, .mail-table-scroll) { margin-block: 0.15em; }
 }

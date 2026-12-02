@@ -38,7 +38,7 @@ from github import knowledge as ghknow
 from github import publish as ghpublish
 from github import reports_index as ghreports
 from models import (DELETED_TEXT, REACTION_KEY, REACTIONS, reaction_emoji, AppState, Archived, Brief, BriefSources, Capabilities, CardRef, Claim, Draft, FactCheck,
-                    FactCheckSources, FollowUp, IncomingMessage, LinkRef, LogItem, MessageRef, Notice, QueuedSend, ReportNotice, QuoteRef, Surface,
+                    FactCheckSources, FollowUp, IncomingMessage, LinkRef, LogItem, MessageRef, Notice, QueuedSend, ReportNotice, QuoteRef, ForwardRef, Surface,
                     UndoableSend, WatchEntity, AutoSent, brain_text, reactions_note)
 from drivers.base import DeleteUncertain, EditUncertain, Focus, NeedsView, NotSupported, ReactUncertain, SendUncertain, TeamsDriver, same_message
 from attachments import Attachment
@@ -118,6 +118,8 @@ class Watcher:
         self._backup_info: dict = {}
         # Dernier échec journalisé par lecture de mails (boîte, fil) : la veille relit en boucle.
         self._mail_failures: dict[str, tuple] = {}
+        # Photos des personnes des mails : adresse -> (data URL ou None, échéance, réponse nette).
+        self._mail_photo_cache: dict[str, tuple] = {}
         # Un SOUL.md retouché hors de Trame (éditeur, copie) devient une version à part
         # entière, restaurable comme les autres ; puis la copie de secours est rafraîchie.
         try:
@@ -814,8 +816,8 @@ class Watcher:
         can_send = bool(d.mail_can_send()) if callable(getattr(d, "mail_can_send", None)) else False
         return {"messages": messages, "me": me, "can_send": can_send, "source": self._mail_source()}
 
-    def mail_thread(self, conversation_id: str) -> dict:
-        """Les mails d'une conversation, du plus ancien au plus récent, en texte."""
+    def mail_thread(self, conversation_id: str, *, rich: bool = False) -> dict:
+        """Les mails d'une conversation, du plus ancien au plus récent."""
         if not self.MAIL_CONVERSATION.fullmatch(str(conversation_id or "")):
             raise ActionError(422, "Conversation de mail illisible.")
         d = self._mail_driver()
@@ -824,7 +826,7 @@ class Watcher:
         with self._mail_thread_lock:
             try:
                 with telemetry.span("outlook.thread", source=self._mail_source()) as sp:
-                    messages = d.mail_thread(conversation_id)
+                    messages = d.mail_thread(conversation_id, rich=True) if rich else d.mail_thread(conversation_id)
                     telemetry.set_attrs(sp, messages=len(messages))
             except Exception as e:
                 raise self._mail_failed(e, "Fil de mails non lu", once=True)
@@ -859,15 +861,18 @@ class Watcher:
         return theirs[-1]
 
     # Ce que la voie B (Outlook web) ne sait pas encore faire, dit pour ce geste-là.
-    _VOIE_B_MISSING = {
-        "attachment": "Ouvrir une pièce jointe par Outlook web n'est pas encore disponible : ouvre-la depuis Outlook.",
-    }
+    _VOIE_B_MISSING: dict[str, str] = {}
+    # Ce que seule la voie B sait faire (la voie A, abandonnée, n'en a pas reçu l'équivalent).
+    OUTLOOK_ONLY_GESTURES = ("delete", "flag", "forward", "respond")
 
     def _mail_target(self, message_id: str, conversation_id: str, action: str) -> Any:
         """Vérifie le mail visé et rend le pilote qui fera le geste (celui de la source choisie)."""
         if not self.MAIL_ID.fullmatch(str(message_id or "")) or not self.MAIL_CONVERSATION.fullmatch(str(conversation_id or "")):
             raise ActionError(422, "Mail illisible.")
         d = self._mail_driver()
+        if self._mail_source() != "outlook" and action in self.OUTLOOK_ONLY_GESTURES:
+            raise ActionError(501, "Geste disponible seulement avec la source Outlook web : change la source des mails, "
+                                   "ou fais-le depuis Outlook.", "voie_b_only")
         if self._mail_source() == "outlook" and action not in getattr(d, "GESTURES", ()):
             raise ActionError(501, self._VOIE_B_MISSING.get(action, "Geste indisponible par Outlook web : fais-le depuis Outlook."),
                               "voie_b_read_only")
@@ -961,14 +966,34 @@ class Watcher:
 
     def mail_gesture(self, action: str, message_id: str, conversation_id: str, text: str = "",
                      reply_all: bool = False, read: bool = True, subject: str = "",
-                     expect: Optional[list] = None, files: Optional[list] = None) -> dict:
+                     expect: Optional[list] = None, files: Optional[list] = None,
+                     forward_to: Optional[list] = None, flagged: bool = True,
+                     response: str = "", send_response: bool = True) -> dict:
         """Lu / non lu, archive, brouillon de réponse ou envoi dans Outlook, vérifié puis prouvé.
+        response : pour « respond », accepter, provisoire ou refuser une invitation (send_response :
+        prévenir l'organisateur ; text : un mot facultatif). Jamais rejoué : une réponse perdue
+        répond 409 « uncertain », l'organisateur a peut-être déjà été prévenu.
         Jamais rejoué : un envoi qui ne se prouve pas répond 409 « uncertain ». expect : pour un
         envoi, les adresses confirmées par l'utilisateur, que la page compare au brouillon.
-        files : pièces jointes validées (attachments.parse) pour un brouillon ou un envoi."""
-        d = self._mail_target(message_id, conversation_id, action)
+        files : pièces jointes validées (attachments.parse) pour un brouillon ou un envoi.
+        forward_to : un transfert (brouillon ou envoi) à ces adresses au lieu d'une réponse.
+        flagged : pour « flag », poser ou retirer l'indicateur de suivi."""
+        if forward_to is not None and action not in ("draft", "send"):
+            raise ActionError(422, "Un transfert est un brouillon ou un envoi.")
+        d = self._mail_target(message_id, conversation_id, "forward" if forward_to is not None else action)
+        if forward_to is not None:
+            to = sorted({str(a or "").strip().lower() for a in forward_to} - {""})
+            if not to or len(to) > 30 or not all(self.MAIL_ADDRESS.fullmatch(a) for a in to):
+                raise ActionError(422, "Destinataires du transfert manquants ou illisibles : rien n'est fait.")
+            # Un envoi part aux adresses saisies, et l'utilisateur les a confirmées : les mêmes.
+            if action == "send" and sorted({str(a or "").strip().lower() for a in (expect or [])} - {""}) != to:
+                raise ActionError(422, "Destinataires confirmés différents de ceux du transfert : rien n'est envoyé.")
         if action in ("draft", "send") and not str(text or "").strip():
             raise ActionError(422, "Réponse vide.")
+        if action == "respond" and response not in ("accept", "tentative", "decline"):
+            raise ActionError(422, "Réponse à l'invitation manquante : accepter, provisoire ou refuser.")
+        if action != "respond" and response:
+            raise ActionError(422, "Une réponse d'invitation se donne avec le geste « respond ».")
         if files and action not in ("draft", "send"):
             raise ActionError(422, "Pièces jointes seulement pour un brouillon ou un envoi.")
         # Une fenêtre qui joint moins lourd (Outlook web : 3 Mo par fichier) : refus avant tout geste.
@@ -981,6 +1006,13 @@ class Watcher:
         more: dict = {}
         if files:
             more["files"] = list(files)
+        if forward_to is not None:
+            more["forward_to"] = to
+        if action == "flag":
+            more["flagged"] = bool(flagged)
+        if action == "respond":
+            more["response"] = response
+            more["send_response"] = bool(send_response)
         if action == "send":
             wanted = sorted({str(a or "").strip().lower() for a in (expect or [])} - {""})
             if not wanted or len(wanted) > self.MAIL_EXPECT_MAX or any(len(a) > 200 for a in wanted):
@@ -995,6 +1027,10 @@ class Watcher:
         except Exception as e:
             # La commande est partie vers la page et sa réponse s'est perdue (délai, pont coupé) :
             # le mail ou le brouillon existe peut-être. Dire « pas envoyé » inviterait au doublon.
+            if action == "respond" and getattr(e, "dispatched", False):
+                self.log("warn", f"Réponse à l'invitation {label} non confirmée : vérifie l'agenda avant de répondre à nouveau")
+                raise ActionError(409, f"Réponse non confirmée : {via} n'a pas répondu à temps. Vérifie l'agenda "
+                                       "avant de répondre à nouveau.", "uncertain")
             if action in ("draft", "send") and getattr(e, "dispatched", False):
                 if action == "send":
                     self.log("warn", f"Envoi de la réponse à {label} non prouvé : vérifie Éléments envoyés avant de renvoyer")
@@ -1003,8 +1039,9 @@ class Watcher:
                 self.log("warn", f"Brouillon de réponse à {label} non confirmé : vérifie Brouillons avant de recommencer")
                 raise ActionError(409, f"Brouillon non confirmé : {via} n'a pas répondu à temps. Vérifie Brouillons "
                                        "avant de recommencer.", "uncertain")
-            what = {"read": "Mail non marqué", "archive": "Mail non archivé", "draft": "Brouillon non déposé",
-                    "send": "Mail non envoyé"}.get(action, "Geste refusé")
+            what = {"read": "Mail non marqué", "archive": "Mail non archivé", "delete": "Mail non supprimé",
+                    "flag": "Indicateur non changé", "draft": "Brouillon non déposé",
+                    "send": "Mail non envoyé", "respond": "Invitation sans réponse"}.get(action, "Geste refusé")
             # La page dit « incertain » : le mail est peut-être parti, le brouillon peut-être déposé.
             # Jamais « non envoyé » ni « non déposé » dans ce cas (sauf brouillon resté : /send n'a pas abouti).
             if getattr(e, "reason", None) == "uncertain":
@@ -1012,6 +1049,8 @@ class Watcher:
                     what = "Envoi non confirmé"
                 elif action == "draft":
                     what = "Brouillon non confirmé"
+                elif action == "respond":
+                    what = "Réponse non confirmée"
             err = self._mail_failed(e, what)
             # Un brouillon resté en place : /send n'a pas abouti, rien à chercher dans Éléments envoyés.
             if action == "send" and getattr(e, "reason", None) == "uncertain" and not getattr(e, "draft_left", False):
@@ -1020,15 +1059,63 @@ class Watcher:
                 err.message += " Le brouillon reste dans Outlook."
             raise err
         joined = f" avec {attachmod.describe(files)}" if files else ""
+        kind = "transfert" if forward_to is not None else "réponse"
         if action == "draft":
-            self.log("draft", f"Brouillon de réponse déposé dans Outlook : {label}{joined}")
+            self.log("draft", f"Brouillon de {kind} déposé dans Outlook : {label}{joined}")
         elif action == "send":
-            self.log("sent", f"Réponse envoyée depuis Outlook : {label}{joined}")
+            self.log("sent", f"{kind.capitalize()} envoyé{'' if forward_to is not None else 'e'} depuis Outlook : {label}{joined}")
         elif action == "archive":
             self.log("info", f"Mail archivé : {label}")
+        elif action == "delete":
+            self.log("info", f"Mail supprimé (Éléments supprimés) : {label}")
+        elif action == "respond":
+            said = {"accept": "acceptée", "tentative": "acceptée provisoirement", "decline": "refusée"}[response]
+            self.log("info", f"Invitation {said}{'' if send_response else ' (sans prévenir l organisateur)'} : {label}")
         return out
 
     MAIL_ATTACHMENT_ID = re.compile(r"[A-Za-z0-9+/=_-]{8,600}")
+    MAIL_ADDRESS = re.compile(r"[^@\s<>\"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+")
+    # Photos des personnes des mails : gardées en mémoire (jamais sur le disque), relues après un jour ;
+    # une adresse sans photo est redemandée après six heures, une lecture ratée après dix minutes.
+    MAIL_PHOTO_TTL = 24 * 3600.0
+    MAIL_NO_PHOTO_TTL = 6 * 3600.0
+    MAIL_PHOTO_RETRY = 600.0
+
+    def mail_photos(self, addresses: list) -> dict:
+        """Les photos de profil des adresses des mails (data URL), lues par Outlook web à la demande
+        de l'interface. Rien de plus qu'un affichage : ni journal, ni cerveau, ni disque."""
+        want = sorted({str(a or "").strip().lower() for a in addresses or []} - {""})
+        want = [a for a in want if len(a) <= 200 and self.MAIL_ADDRESS.fullmatch(a)][:40]
+        d = self._mail_driver()
+        if not callable(getattr(d, "mail_photos", None)):
+            return {"photos": {}, "available": False}
+        now = time.monotonic()
+        cache = self._mail_photo_cache
+        out: dict = {}
+        ask = []
+        for a in want:
+            hit = cache.get(a)
+            if hit and now < hit[1]:
+                if hit[0] is not None:
+                    out[a] = hit[0]
+                elif hit[2]:
+                    out[a] = None
+            else:
+                ask.append(a)
+        if ask:
+            try:
+                got = d.mail_photos(ask)
+            except Exception:
+                got = {}
+            for a in ask:
+                if a in got:
+                    cache[a] = (got[a], now + (self.MAIL_PHOTO_TTL if got[a] else self.MAIL_NO_PHOTO_TTL), True)
+                    out[a] = got[a]
+                else:
+                    cache[a] = (None, now + self.MAIL_PHOTO_RETRY, False)
+            while len(cache) > 2000:
+                cache.pop(next(iter(cache)))
+        return {"photos": out, "available": True}
 
     def mail_attachment(self, message_id: str, conversation_id: str, attachment_id: str) -> dict:
         """Le contenu d'une pièce jointe d'un mail, à la demande de l'utilisateur (ouvrir, enregistrer).
@@ -2249,7 +2336,8 @@ class Watcher:
                 "files": [f.model_dump() for f in m.files],
                 "images": [i.model_dump() for i in m.images], "seen": m.seen, "deleted": m.deleted,
                 "links": [link.model_dump() for link in m.links], "cards": [c.model_dump() for c in m.cards],
-                "quote": m.quote.model_dump() if m.quote else None, "mentions": list(m.mentions), "edited": m.edited,
+                "quote": m.quote.model_dump() if m.quote else None,
+                "forward": m.forward.model_dump() if m.forward else None, "mentions": list(m.mentions), "edited": m.edited,
                 "thread_root": m.thread_root}
                for m in msgs]
         if self._shows_last_send(thread_id, out):
@@ -2568,8 +2656,8 @@ class Watcher:
         if seen is not None:
             if seen.get("deleted"):
                 raise ActionError(409, "Ce message est supprimé.")
-            if any(seen.get(k) for k in ("quote", "mentions", "files", "images", "cards")):
-                raise ActionError(409, "Ce message a une citation, une mention, une pièce jointe ou un aperçu : "
+            if any(seen.get(k) for k in ("quote", "forward", "mentions", "files", "images", "cards")):
+                raise ActionError(409, "Ce message est transféré, ou a une citation, une mention, une pièce jointe ou un aperçu : "
                                        "modifie-le dans Teams.")
             if " ".join(seen.get("text", "").split()) == " ".join(new.split()):
                 return
@@ -3626,7 +3714,8 @@ class Watcher:
         reflection.check_cancelled()
         def said(m: dict) -> str:
             return brain_text(m["text"], [LinkRef(**x) for x in m.get("links") or []], [CardRef(**x) for x in m.get("cards") or []],
-                              QuoteRef(**m["quote"]) if m.get("quote") else None)
+                              QuoteRef(**m["quote"]) if m.get("quote") else None,
+                              ForwardRef(**m["forward"]) if m.get("forward") else None)
         lines = [f"[{m['at']}] {m['sender']}: {said(m)}" if m.get("at") else f"{m['sender']}: {said(m)}" for m in msgs]
         if target is not None:
             when = f" ({target.at})" if target.at else ""
@@ -3716,7 +3805,7 @@ class Watcher:
         numbers = numbers or []
         extra = [f"[fichier joint : {f.name}]" for f in m.files] + \
             [f"[image {numbers[j]}]" if j < len(numbers) and numbers[j] else "[image]" for j in range(len(m.images))]
-        if not extra and not m.links and not m.cards and not m.quote:
+        if not extra and not m.links and not m.cards and not m.quote and not m.forward:
             return m
         return m.model_copy(update={"text": "\n".join([m.brain_text(), *extra]).strip(), "images": []})
 
@@ -3937,32 +4026,30 @@ class Watcher:
             pending = self.reports.pending_for(transcriptsmod.meeting_id(thread_id, mid))
             if pending is not None:
                 return pending
-        folder = transcriptsmod.chosen_dir(cfgmod._home())
-        vtt: Optional[Path] = None
-        candidate = Path(path) if path else None
-        # Only a .vtt of the transcripts folder: anything else is ignored (the meeting is
-        # then found by name, or fetched again).
-        usable = candidate is not None and candidate.suffix.lower() == ".vtt" and candidate.is_file()
-        if usable and candidate.resolve().parent == folder.resolve():
-            vtt = candidate
-        else:
-            try:
-                when = date.fromisoformat(day) if day else None
-            except ValueError:
-                when = None
-            candidate = transcriptsmod.saved_file(folder, title, when) if title else None
-            if candidate is not None:
-                vtt = candidate
-            elif thread_id and mid:
-                saved = self.save_transcript(thread_id, mid)
-                vtt, title = Path(saved["path"]), title or saved.get("title", "")
-            else:
+        vtt = self._saved_report_transcript(transcriptsmod.chosen_dir(cfgmod._home()), title, day, path)
+        if vtt is None:
+            if not (thread_id and mid):
                 raise ActionError(422, "Réunion ou fichier .vtt à préciser.")
+            saved = self.save_transcript(thread_id, mid)
+            vtt, title = Path(saved["path"]), title or saved.get("title", "")
         try:
             return self.reports.start(found, vtt, title or vtt.stem,
                                       transcriptsmod.meeting_id(thread_id, mid) if thread_id and mid else "")
         except reportsmod.ReportError as e:
             raise ActionError(e.status, e.message)
+
+    @staticmethod
+    def _saved_report_transcript(folder: Path, title: str, day: Optional[str], path: Optional[str]) -> Optional[Path]:
+        candidate = Path(path) if path else None
+        if (candidate and candidate.suffix.lower() == ".vtt" and candidate.is_file()
+                and candidate.resolve().parent == folder.resolve()):
+            return candidate
+        try:
+            when = date.fromisoformat(day) if day else None
+        except ValueError:
+            when = None
+        candidate = transcriptsmod.saved_file(folder, title, when) if title else None
+        return candidate if candidate and candidate.resolve().parent == folder.resolve() else None
 
     def report_call(self, fn: Callable[..., dict], *args) -> dict:
         try:
@@ -4017,9 +4104,21 @@ class Watcher:
         m = self._ISO_PREFIX.match(s.vtt_path.stem)
         return m.group(1) if m else None
 
-    def github_publish_plan(self, report_id: str, gh_status=None) -> dict:
+    def github_publish_plan(self, report_id: str, gh_status=None, *, target_repo: Optional[str] = None) -> dict:
         s = self._report(report_id)
         w, raw = self._write_cfg()
+        if target_repo is not None:
+            blocked = self._publish_blocked(w, gh_status, bool(s.report))
+            if blocked:
+                return {"blocked": blocked}
+            repo = self._authorized_report_repo(w, target_repo)
+            path, _ = self._repo_path(repo, ghpublish.report_path(w.path_template, self._date_of(s), s.title))
+            try:
+                state = self.github_writer.report_state(repo, path).as_dict()
+            except ghpublish.PublishError as e:
+                raise ActionError(e.status, e.message)
+            return {"repo": repo, "repoConfident": True, "path": path, "state": state}
+
         repo_map = raw.get("repo_map", {}) if isinstance(raw.get("repo_map"), dict) else {}
         guess = ghpublish.resolve_repo(s.title, s.vtt, self._match_repos(w), repo_map, self._series(s.meeting_id))
         path = ghpublish.report_path(w.path_template, self._date_of(s), s.title)
@@ -4051,6 +4150,72 @@ class Watcher:
             branch=ghpublish.branch_for(path), base="", draft=w.draft, repos=repos, state=state, blocked=blocked,
             path_reason=path_reason)
         return plan.as_dict()
+
+    def meeting_report_targets(self, meetings: list[dict], gh_status) -> dict:
+        w, raw = self._write_cfg()
+        blocked = self._publish_blocked(w, gh_status, True)
+        repos = self._match_repos(w) if not blocked else []
+        repo_map = raw.get("repo_map") if isinstance(raw.get("repo_map"), dict) else {}
+        default = self._default_repo(w)
+        folder = transcriptsmod.chosen_dir(cfgmod._home())
+        jobs = self.auto_reporter.jobs()
+        targets = {}
+        for meeting in meetings:
+            mid = meeting["meeting_id"]
+            repo = ""
+            if not blocked:
+                title = meeting["title"]
+                vtt = self._saved_report_transcript(folder, title, meeting["date"], meeting["path"])
+                transcript = ""
+                try:
+                    if vtt and vtt.stat().st_size <= reportsmod.MAX_VTT_BYTES:
+                        transcript = vtt.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    pass
+                guess = ghpublish.resolve_repo(title, transcript, repos, repo_map, self._series(mid))
+                if guess and (guess.confident or not default):
+                    try:
+                        repo = self._authorized_report_repo(w, guess.repo)
+                    except ActionError:
+                        pass
+                repo = repo or default or (repos[0] if not w.all_repos and len(repos) == 1 else "")
+            job = jobs.get(mid)
+            if job and job.get("reportId"):
+                try:
+                    if self.reports.get(job["reportId"]).meeting_id != mid:
+                        job = {**job, "reportId": None}
+                except reportsmod.ReportError:
+                    job = {**job, "reportId": None}
+            targets[mid] = {"repo": repo, "job": job}
+        return {"targets": targets, "blocked": blocked}
+
+    def launch_meeting_report(self, meeting: dict, repo: str, gh_status) -> None:
+        w, _ = self._write_cfg()
+        blocked = self._publish_blocked(w, gh_status, True)
+        if blocked:
+            raise ActionError(403, blocked)
+        repo = self._authorized_report_repo(w, repo)
+        try:
+            thread_id, mid = transcriptsmod.split_meeting_id(meeting["meeting_id"])
+        except transcriptsmod.TranscriptError as e:
+            raise ActionError(422, str(e))
+        folder = transcriptsmod.chosen_dir(cfgmod._home())
+        vtt = self._saved_report_transcript(folder, meeting["title"], meeting["date"], meeting["path"])
+        self.auto_reporter.launch({**meeting, "thread_id": thread_id, "mid": mid,
+                                   "saved": {"path": str(vtt)} if vtt else None}, repo)
+
+    @staticmethod
+    def _authorized_report_repo(w: settingsmod.GithubWriteSettings, repo: str) -> str:
+        repo = (repo or "").strip()
+        if not ghpublish._REPO_RE.fullmatch(repo):
+            raise ActionError(422, "Dépôt invalide (attendu : owner/nom).")
+        if w.all_repos:
+            return repo
+        allowed = next((r for r in w.repos_allowlist if r.lower() == repo.lower()), None)
+        if not allowed:
+            raise ActionError(403, f"Dépôt « {repo} » non autorisé : ajoute-le à la liste des dépôts "
+                                   "autorisés (Réglages › GitHub).")
+        return allowed
 
     @staticmethod
     def _series(meeting_id: str) -> str:
@@ -4123,12 +4288,7 @@ class Watcher:
         blocked = self._publish_blocked(w, gh_status, bool(s.report))
         if blocked:
             raise ActionError(403 if "jeton" in blocked or "Connecte" in blocked else 409, blocked)
-        repo = (repo or "").strip()
-        if not ghpublish._REPO_RE.match(repo):
-            raise ActionError(422, "Dépôt invalide (attendu : owner/nom).")
-        if not w.all_repos and repo not in w.repos_allowlist:
-            raise ActionError(403, f"Dépôt « {repo} » non autorisé : ajoute-le à la liste des dépôts "
-                                   "autorisés (Réglages › GitHub).")
+        repo = self._authorized_report_repo(w, repo)
         target = (path or "").strip() or ghpublish.report_path(w.path_template, self._date_of(s), s.title)
         use_draft = w.draft if draft is None else bool(draft)
         # Compte-rendu automatique publié sans personne dans la boucle : ne pas dire qu'il a été relu.
@@ -4138,7 +4298,7 @@ class Watcher:
         body = (f"Compte-rendu de la réunion « {s.title} », préparé par Trame avec le skill "
                 f"`{s.skill.name}`, {reviewed}.\n\n"
                 f"- Transcription : `{s.vtt_path.name}` ({s.cues} prises de parole)\n"
-                f"- Brouillon : à relire et compléter avant fusion.\n")
+                f"- À relire et compléter avant fusion.\n")
         try:
             result = self.github_writer.create_report_pr(repo, target, s.title, s.report, draft=use_draft, pr_body=body)
         except ghpublish.PublishError as e:

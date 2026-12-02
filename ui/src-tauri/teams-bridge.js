@@ -1931,6 +1931,10 @@
     // typé Reply (auteur, heure, extrait) ; dans la page, la carte de citation de Teams.
     const isQuote = (el) => /schema\.skype\.com\/Reply/i.test(attr(el, "itemtype")) || /quoted-reply/i.test(attr(el, "data-tid"));
     const isMention = (el) => /schema\.skype\.com\/Mention/i.test(attr(el, "itemtype"));
+    // Message transféré (« Transférer » dans Teams) : un bloc typé Forward dans le HTML du
+    // service de chat, ou un bloc « forward… » dans la page. Son en-tête (auteur et heure du
+    // message d'origine) est lu à part (seen.forward) ; son contenu reste le texte du message.
+    const isForward = (el) => /schema\.skype\.com\/Forward/i.test(attr(el, "itemtype")) || /forward/i.test(attr(el, "data-tid"));
     const isEmoji = (el) => tag(el) === "EMOJI" || (tag(el) === "IMG" && /schema\.skype\.com\/Emoji/i.test(attr(el, "itemtype")));
     // L'alt donne le caractère ; un ancien émoticône n'a qu'un code (« (cool) ») : gardé tel quel.
     const emojiOf = (el) => one(attr(el, "alt")) || one(attr(el, "title"));
@@ -1986,6 +1990,13 @@
         if (n !== root && isQuote(n)) {
           if (seen && !seen.quote) seen.quote = quoteOf(n);
           return;
+        }
+        if (seen && seen.skip && seen.skip.has(n)) return;
+        if (seen && !seen.forward && isForward(n)) {
+          const f = forwardOf(n);
+          seen.forward = f.ref;
+          if (!seen.skip) seen.skip = new Set();
+          for (const h of f.head) seen.skip.add(h);
         }
         if (seen && isMention(n)) {
           // Teams découpe un nom mentionné en un élément par mot : « Ana » puis « Lopez ». Deux
@@ -2055,6 +2066,8 @@
       const seen = new Set();
       for (const a of find(root, (el) => isCard(el) || isQuote(el) || (tag(el) === "A" && attr(el, "href")))) {
         if (isCard(a) || isQuote(a)) continue;
+        // Lien « Accéder au message d'origine » d'un message transféré : l'en-tête, pas le message.
+        if (/[?&]isForwardDeeplink=true\b/i.test(attr(a, "href"))) continue;
         const url = safeUrl(attr(a, "href"));
         const text = one(textOf(a)) || url;
         if (!url || seen.has(`${text}\n${url}`)) continue;
@@ -2126,12 +2139,44 @@
       sender = sender.slice(0, 200);
       return text || sender ? { sender, at: at.slice(0, 40), text: text.slice(0, 2000) } : null;
     };
-    const EMPTY = () => ({ text: "", links: [], cards: [], quote: null, mentions: [] });
+    // En-tête d'un message transféré : l'auteur et l'heure du message d'origine, par leurs
+    // propriétés (service de chat : itemprop mri / time), sinon par les éléments nommés de la
+    // page (auteur, horodatage), sinon par la première ligne « Auteur  02/12/2026 09:10 ».
+    // head : les éléments de l'en-tête, retirés du texte.
+    const forwardOf = (el) => {
+      const byProp = (k) => first(el, (x) => attr(x, "itemprop") === k);
+      // La page marque l'en-tête par data-testid (« message-card-header-author-name »,
+      // « formatted-date-time ») ; data-tid gardé pour les autres versions de Teams.
+      const byTid = (re) => first(el, (x) => (re.test(attr(x, "data-tid")) || re.test(attr(x, "data-testid"))) && !isQuote(x));
+      const who = byProp("mri") || byTid(/author|sender|display-?name/i);
+      const when = byProp("time") || byTid(/time|date/i) || first(el, (x) => tag(x) === "TIME");
+      const head = [who, when].filter(Boolean);
+      let sender = who ? one(textOf(who)) : "";
+      let at = when ? one(textOf(when)) || one(attr(when, "datetime")) : "";
+      if (!who && !when) {
+        // Première ligne de l'en-tête : un bloc dont le texte finit par une heure.
+        const top = elements(el).find((x) => one(textOf(x)));
+        const line = top ? one(textOf(top)) : "";
+        const m = /^(.*?)\s*((?:\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\s+)?\d{1,2}:\d{2})$/.exec(line);
+        if (m && m[1] && elements(el).length > 1) {
+          sender = m[1];
+          at = m[2];
+          head.push(top);
+        }
+      }
+      return { ref: { sender: sender.slice(0, 200), at: at.slice(0, 40) }, head };
+    };
+    const EMPTY = () => ({ text: "", links: [], cards: [], quote: null, forward: null, mentions: [] });
     return (root) => {
       if (!root) return EMPTY();
-      const seen = { quote: null, mentions: [] };
+      const seen = { quote: null, forward: null, mentions: [] };
+      if (isForward(root)) {
+        const f = forwardOf(root);
+        seen.forward = f.ref;
+        seen.skip = new Set(f.head);
+      }
       const text = textOf(root, seen);
-      return { text, links: linksOf(root), cards: cardsOf(root), quote: seen.quote, mentions: [...new Set(seen.mentions)].slice(0, 20) };
+      return { text, links: linksOf(root), cards: cardsOf(root), quote: seen.quote, forward: seen.forward, mentions: [...new Set(seen.mentions)].slice(0, 20) };
     };
   })();
   // <<< message-parts
@@ -2593,6 +2638,49 @@
       }
       return root;
     };
+    // Message transféré, d'après ses propriétés : une propriété « forward… » ou « original… »
+    // (objet ou JSON) qui nomme l'auteur, l'heure et parfois le contenu du message d'origine.
+    // Les noms de champs varient selon les versions de Teams : on cherche, sans descendre trop.
+    const FWD_NAME = /^(displayName|imdisplayname|senderDisplayName|originalMessageSenderName|fromDisplayName|senderName|authorName|name)$/i;
+    const FWD_TIME = /^(originalSentDateTime|originalarrivaltime|originalComposeTime|composetime|sentDateTime|createdDateTime|timestamp|time)$/i;
+    const FWD_BODY = /^(originalMessageContent|originalContent|messageContent|content)$/i;
+    const stamp = (v) => {
+      const n = typeof v === "number" || /^\d{10,16}$/.test(String(v)) ? Number(v) : Date.parse(String(v || ""));
+      const d = new Date(n);
+      return Number.isFinite(n) && !Number.isNaN(d.getTime())
+        ? `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+        : "";
+    };
+    const forwardFrom = (props) => {
+      for (const [k, v] of Object.entries(props || {})) {
+        if (!/forward|originalmessage/i.test(k)) continue;
+        let o = v;
+        if (typeof o === "string") {
+          if (/^(true|1)$/i.test(o.trim())) return { sender: "", at: "", html: "" };
+          try {
+            o = JSON.parse(o);
+          } catch {
+            continue;
+          }
+        }
+        if (o === true) return { sender: "", at: "", html: "" };
+        if (!o || typeof o !== "object") continue;
+        const out = { sender: "", at: "", html: "" };
+        const walk = (x, depth) => {
+          if (!x || typeof x !== "object" || depth > 4) return;
+          for (const [key, val] of Object.entries(x)) {
+            if (typeof val === "string" || typeof val === "number") {
+              if (!out.sender && typeof val === "string" && FWD_NAME.test(key) && val.trim()) out.sender = val.trim().slice(0, 200);
+              else if (!out.at && FWD_TIME.test(key)) out.at = stamp(val);
+              else if (!out.html && typeof val === "string" && FWD_BODY.test(key)) out.html = val;
+            } else walk(val, depth + 1);
+          }
+        };
+        walk(o, 0);
+        return out;
+      }
+      return null;
+    };
     // raw : message du service de chat ; me : mri de l'utilisateur ; parse(html) → élément racine.
     const threadRootOf = (raw) => {
       const id = String(raw.id || "");
@@ -2611,7 +2699,16 @@
       const ts = Date.parse(raw.originalarrivaltime || raw.composetime || "");
       const deleted = Boolean(props.deletetime);
       const root = deleted ? null : mentionOwners(quoteTimes(parse(String(raw.content || ""))), props.mentions);
-      const p = root ? parts(root) : { text: "", links: [], cards: [], quote: null, mentions: [] };
+      let p = root ? parts(root) : { text: "", links: [], cards: [], quote: null, forward: null, mentions: [] };
+      const fp = deleted ? null : forwardFrom(props);
+      // Transfert sans texte dans le corps : le contenu d'origine, s'il est dans les propriétés.
+      if (fp && fp.html && !String(p.text || "").trim()) {
+        const q = parts(quoteTimes(parse(fp.html)));
+        p = { ...q, forward: p.forward || q.forward };
+      }
+      const forward = deleted || !(p.forward || fp)
+        ? null
+        : { sender: (p.forward && p.forward.sender) || (fp && fp.sender) || "", at: (p.forward && p.forward.at) || (fp && fp.at) || "" };
       return {
         sender: String(raw.imdisplayname || "").trim(),
         text: deleted ? "Ce message a été supprimé." : String(p.text || "").replace(/\s+\n/g, "\n").trim(),
@@ -2625,6 +2722,7 @@
         links: deleted ? [] : p.links || [],
         cards: deleted ? [] : [...(p.cards || []), ...cardsFrom(props)].slice(0, 5),
         quote: deleted ? null : p.quote || null,
+        forward,
         mentions: deleted ? [] : p.mentions || [],
         // Modifié par son auteur : Teams affiche « Modifié » à côté de l'heure.
         edited: !deleted && Boolean(props.edittime || raw.skypeeditedid),
@@ -4559,8 +4657,8 @@
     return { ok: true, messages: r.json.value.filter((m) => m && typeof m === "object").map(mailItem), me: await mailWhoAmI(), can_send: mailCanSend() };
   };
   // Un fil : tous les mails d'une conversation (reçus, envoyés), du plus ancien au plus récent,
-  // avec la partie propre à chacun (`uniqueBody`, sans la citation des précédents) en texte.
-  const mailThread = async ({ conversationId = "" } = {}) => {
+  // avec la partie propre à chacun (`uniqueBody`, sans la citation des précédents).
+  const mailThread = async ({ conversationId = "", rich = false } = {}) => {
     const id = String(conversationId || "");
     if (!MAIL_CONVERSATION.test(id)) return { ok: false, reason: "error", error: "conversation de mail illisible" };
     const filter = encodeURIComponent(`conversationId eq '${id}'`);
@@ -4568,22 +4666,44 @@
     if (!apiCapture.signable(url)) return NO_GRAPH;
     // Le fil ENTIER, ou dit tronqué : la garde « confidentiel » et le choix du mail auquel
     // répondre se font dessus. Au plus 4 pages (200 mails) ; une page en échec, tout échoue.
-    const raw = [];
+    const messages = [];
     let more = false;
+    let remainingHtml = 2_000_000;
+    const readPage = (type) => mailGet(url, { Prefer: `outlook.body-content-type="${type}"` });
     for (let page = 0; page < 4 && url; page++) {
-      // `Prefer` à chaque page : sans lui, les corps des pages suivantes reviennent en HTML.
-      const r = await mailGet(url, { Prefer: 'outlook.body-content-type="text"' });
+      let r = await readPage(rich ? "html" : "text");
+      // webfetch borne le JSON avant de le décoder. Une page HTML trop grande se relit en texte.
+      if (rich && r?.ok && !r.json) r = await readPage("text");
       if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return mailFailure(r, "fil de mails illisible");
-      raw.push(...r.json.value);
+      const fallback = new Map();
+      for (const m of r.json.value) {
+        if (!m || typeof m !== "object" || String(m.conversationId || "") !== id) continue;
+        const content = m.uniqueBody?.content;
+        const html = String(m.uniqueBody?.contentType || "").toLowerCase() === "html";
+        const item = { ...mailItem(m), body: html ? "" : mailText(content) };
+        if (rich && html && typeof content === "string" && content.length) {
+          if (content.length <= Math.min(250_000, remainingHtml)) {
+            item.body_html = content;
+            remainingHtml -= content.length;
+          } else {
+            fallback.set(m.id, item);
+          }
+        }
+        messages.push(item);
+      }
+      if (fallback.size) {
+        const plain = await readPage("text");
+        if (Array.isArray(plain?.json?.value)) for (const m of plain.json.value) {
+          const item = fallback.get(m?.id);
+          if (item && String(m.uniqueBody?.contentType || "").toLowerCase() !== "html") item.body = mailText(m.uniqueBody?.content);
+        }
+      }
       const next = String(r.json["@odata.nextLink"] || "");
       // Une suite qu'on ne suit pas (plafond atteint, lien hors Graph) : le fil est dit tronqué.
       more = Boolean(next);
       url = next.startsWith("https://graph.microsoft.com/") && apiCapture.signable(next) ? next : "";
     }
-    const messages = raw
-      .filter((m) => m && typeof m === "object" && String(m.conversationId || "") === id)
-      .map((m) => ({ ...mailItem(m), body: mailText(m.uniqueBody && m.uniqueBody.content) }))
-      .sort((a, b) => (a.received < b.received ? -1 : a.received > b.received ? 1 : 0));
+    messages.sort((a, b) => (a.received < b.received ? -1 : a.received > b.received ? 1 : 0));
     // Les pièces jointes des 20 mails les plus récents qui en ont, quatre lectures à la fois. Une
     // liste que Graph refuse laisse le mail sans `files` (l'interface renvoie alors à Outlook).
     const withFiles = messages.filter((m) => m.attachments && MAIL_ID.test(m.id)).slice(-20);
@@ -5902,7 +6022,7 @@
     read: async ({ last = 30, since = null }) => {
       const snap = () =>
         Array.from(document.querySelectorAll(MSGS)).map((el) => {
-          const { text: body, links, cards, quote, mentions } = partsOf(el);
+          const { text: body, links, cards, quote, forward, mentions } = partsOf(el);
           const time = el.querySelector("time");
           const at = time?.innerText?.trim() || time?.getAttribute("datetime") || "";
           const ts = Date.parse(time?.getAttribute("datetime") || "");
@@ -5930,6 +6050,7 @@
             links,
             cards,
             quote,
+            forward,
             mentions,
             edited: Boolean(el.querySelector('[data-tid*="edited" i]')),
             ts: Number.isNaN(ts) ? null : ts,
@@ -5953,7 +6074,7 @@
       for (const m of acc) {
         if (m.who) sender = m.who;
         if (since != null && m.ts != null && m.ts < since) continue;
-        out.push({ sender, text: m.text, at: m.at, id: m.mid, status: m.status, reactions: m.reactions, files: m.files, key: m.key, images: m.images, links: m.links, cards: m.cards, quote: m.quote, mentions: m.mentions, edited: m.edited });
+        out.push({ sender, text: m.text, at: m.at, id: m.mid, status: m.status, reactions: m.reactions, files: m.files, key: m.key, images: m.images, links: m.links, cards: m.cards, quote: m.quote, forward: m.forward, mentions: m.mentions, edited: m.edited });
       }
       const shown = out.slice(-last);
       await thumbnails(shown);

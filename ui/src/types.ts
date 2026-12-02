@@ -182,6 +182,12 @@ export interface AutoReportRecord {
   at: string;
   url?: string;
   repo?: string;
+  reportId?: string | null;
+}
+
+export interface MeetingReportTarget {
+  repo: string;
+  job: Omit<AutoReportRecord, "meetingId"> | null;
 }
 
 /** Une pull request ouverte pour publier un compte-rendu. */
@@ -341,17 +347,17 @@ export interface ReactionCount {
   /** Les autres qui ont réagi, nommés quand Teams les donne (peut être plus court que count). */
   people?: string[];
 }
-/** L'infobulle d'une réaction, comme la liste de Teams au survol : l'emoji, puis les noms un
- *  par ligne quand Teams les donne (le reste compté) ; sinon « Toi et 2 autres » / « 3 personnes ». */
-export const reactionTitle = (t: ReactionCount, label: string, hint = ""): string => {
+/** Les personnes d'une réaction, avec un décompte quand Teams ne fournit pas tous les noms. */
+export const reactionPeople = (t: ReactionCount): string[] => {
   const people = t.people ?? [];
   if (!people.length) {
     const who = t.mine ? (t.count > 1 ? `Toi et ${t.count - 1} autre${t.count > 2 ? "s" : ""}` : "Toi") : `${t.count} personne${t.count > 1 ? "s" : ""}`;
-    return `${who} : ${label}${hint ? ` · ${hint}` : ""}`;
+    return [who];
   }
   const names = [...(t.mine ? ["Toi"] : []), ...people];
   const rest = t.count - names.length;
-  return [label, ...names, ...(rest > 0 ? [`et ${rest} autre${rest > 1 ? "s" : ""}`] : []), ...(hint ? [hint] : [])].join("\n");
+  if (rest > 0) names.push(`et ${rest} autre${rest > 1 ? "s" : ""}`);
+  return names;
 };
 export const REACTIONS: { key: Reaction; emoji: string; label: string }[] = [
   { key: "like", emoji: "👍", label: "J'aime" },
@@ -397,6 +403,8 @@ export interface ThreadMessage {
   cards?: LinkCard[];
   /** Message cité par cette réponse (« Répondre » dans Teams), lu dans Teams. */
   quote?: MessageQuote | null;
+  /** Message transféré (« Transférer » dans Teams) : auteur et heure du message d'origine. */
+  forward?: MessageForward | null;
   /** Personnes mentionnées (@nom), telles qu'elles apparaissent dans le texte. */
   mentions?: string[];
   /** Modifié par son auteur après l'envoi (« Modifié » dans Teams). */
@@ -405,6 +413,12 @@ export interface ThreadMessage {
   thread_root?: string | null;
   /** Ajouté par l'interface à l'envoi, en attendant que Teams rende le message. */
   local?: boolean;
+}
+
+/** L'origine d'un message transféré, telle que Teams l'affiche en tête : auteur, heure. */
+export interface MessageForward {
+  sender: string;
+  at: string;
 }
 
 /** Le message cité au-dessus d'une réponse : auteur, heure telle que Teams l'affiche, extrait. */
@@ -708,13 +722,62 @@ export interface MailMessage {
   /** normal, personal, private, confidential ; toute autre valeur (unknown, vide) se traite comme confidentielle. */
   sensitivity: string;
   draft: boolean;
+  /** Indicateur de suivi posé dans Outlook. */
+  flagged: boolean;
+  /** Le mail dans Outlook web (vide si Outlook ne l'a pas donné). */
+  webLink: string;
   /** Le texte propre à ce mail (sans la citation des précédents) : seulement dans un fil. */
   body: string;
+  /** Corps HTML brut du même mail, réservé au volet de lecture. */
+  bodyHtml?: string;
   /**
    * Ses pièces jointes (noms et tailles, jamais le contenu) : seulement dans un fil, et seulement
    * quand Graph les a données. Absent avec `attachments` vrai : à ouvrir dans Outlook.
    */
   files?: MailAttachment[];
+  /** Une invitation de réunion (ou son annulation, ou une réponse reçue) : absent pour un mail ordinaire. */
+  meeting?: MailMeeting;
+}
+
+/** Ma réponse à une invitation. `organizer` : c'est moi qui l'organise. */
+export type MeetingResponse = "none" | "organizer" | "accepted" | "tentative" | "declined";
+/** Ce que je peux répondre à une invitation. */
+export type MeetingAnswer = "accept" | "tentative" | "decline";
+
+/** Une réunion vue dans un mail (voie B, Outlook web), d'après l'événement lié de l'agenda. */
+export interface MailMeeting {
+  /** request : invitation (ou mise à jour) ; cancelled : annulation ; accepted, tentative, declined : réponse reçue. */
+  kind: "request" | "cancelled" | "accepted" | "tentative" | "declined" | "other";
+  /** Le reste n'est là que si Outlook a rendu l'événement lié. */
+  start: Date | null;
+  end: Date | null;
+  allDay: boolean;
+  location: string;
+  organizer: MailPerson | null;
+  response: MeetingResponse;
+  responseRequested: boolean;
+  cancelled: boolean;
+  /** free, tentative, busy, oof, workingelsewhere : comment le créneau apparaît dans mon agenda. */
+  showAs: string;
+  recurring: boolean;
+  /** Le lien Teams pour rejoindre (vide sinon). */
+  joinUrl: string;
+  /** L'événement dans le calendrier d'Outlook web (vide sinon). */
+  eventWebLink: string;
+  /** Mes autres événements occupés sur ce créneau ; null : inconnu (passé, annulé, non lu). */
+  conflicts: number | null;
+  /** Volet de lecture : mes événements du jour autour du créneau (l'invitation marquée `self`). */
+  agenda?: MeetingAgendaItem[];
+}
+
+/** Un événement de mon agenda autour d'une invitation. */
+export interface MeetingAgendaItem {
+  subject: string;
+  start: Date;
+  end: Date;
+  showAs: string;
+  cancelled: boolean;
+  self: boolean;
 }
 
 /** Une pièce jointe d'un mail. `kind` : file (téléchargeable), item (mail joint), reference (lien OneDrive), other. */

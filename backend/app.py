@@ -228,6 +228,14 @@ class ReportStateBody(BaseModel):
     path: Optional[str] = Field(default=None, max_length=600)
 
 
+class ReportTargetsBody(BaseModel):
+    meetings: list[ReportStateBody] = Field(max_length=600)
+
+
+class ReportLaunchBody(ReportStateBody):
+    repo: str = Field(max_length=200)
+
+
 class MeetingRef(BaseModel):
     meeting_id: str = Field(max_length=300)
     title: str = Field(default="", max_length=300)
@@ -362,7 +370,7 @@ class MailProposeBody(BaseModel):
 
 
 class MailGestureBody(BaseModel):
-    action: Literal["read", "archive", "draft", "send"]
+    action: Literal["read", "archive", "delete", "flag", "draft", "send", "respond"]
     message_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
     conversation_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
     text: Optional[str] = Field(default=None, max_length=20000)
@@ -373,6 +381,17 @@ class MailGestureBody(BaseModel):
     expect: Optional[list[Annotated[str, Field(max_length=200)]]] = Field(default=None, max_length=60)
     # Brouillon ou envoi : les fichiers à joindre (mêmes limites que dans Teams).
     attachments: list[attachmod.AttachmentIn] = Field(default_factory=list, max_length=attachmod.MAX_FILES)
+    # Transfert (brouillon ou envoi) : les adresses saisies ; absent pour une réponse.
+    forward_to: Optional[list[Annotated[str, Field(max_length=200)]]] = Field(default=None, max_length=30)
+    # Indicateur de suivi : le poser (True) ou le retirer.
+    flagged: bool = True
+    # Invitation : accepter, provisoire ou refuser, et prévenir (ou non) l'organisateur. `text` : un mot facultatif.
+    response: Optional[Literal["accept", "tentative", "decline"]] = None
+    send_response: bool = True
+
+
+class MailPhotosBody(BaseModel):
+    addresses: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=40)
 
 
 class TranscriptBody(BaseModel):
@@ -754,9 +773,9 @@ def create_app(
         return {"ok": True, **watcher.mail_ready()}
 
     @app.get("/api/mail/thread")
-    def mail_thread(id: str):
-        """Les mails d'une conversation Outlook, en texte : lecture seule."""
-        return {"ok": True, **watcher.mail_thread(id)}
+    def mail_thread(id: str, rich: bool = False):
+        """Les mails d'une conversation Outlook : lecture seule."""
+        return {"ok": True, **watcher.mail_thread(id, rich=rich)}
 
     @app.post("/api/mail/propose")
     def mail_propose(body: MailProposeBody):
@@ -765,7 +784,7 @@ def create_app(
 
     @app.post("/api/mail/gesture")
     def mail_gesture(body: MailGestureBody):
-        """Lu / non lu, archive, brouillon de réponse ou envoi dans Outlook, vérifié puis prouvé."""
+        """Lu / non lu, indicateur, archive, suppression, brouillon ou envoi (réponse, transfert), réponse à une invitation, dans Outlook, vérifié puis prouvé."""
         if body.attachments and body.action not in ("draft", "send"):
             raise ActionError(422, "Pièces jointes seulement pour un brouillon ou un envoi.")
         try:
@@ -774,7 +793,13 @@ def create_app(
             raise ActionError(422, f"Rien n'a été fait : {e}") from None
         return watcher.mail_gesture(body.action, body.message_id, body.conversation_id, body.text or "",
                                     body.reply_all, body.read, body.subject or "", expect=body.expect,
-                                    files=files or None)
+                                    files=files or None, forward_to=body.forward_to, flagged=body.flagged,
+                                    response=body.response or "", send_response=body.send_response)
+
+    @app.post("/api/mail/photos")
+    def mail_photos(body: MailPhotosBody):
+        """Les photos de profil des personnes des mails (data URL), lues par Outlook web."""
+        return {"ok": True, **watcher.mail_photos(body.addresses)}
 
     @app.get("/api/mail/attachment")
     def mail_attachment(message_id: str, conversation_id: str, attachment_id: str):
@@ -902,6 +927,15 @@ def create_app(
     @app.get("/api/reports")
     def list_reports():
         return {"ok": True, "reports": watcher.reports.list()}
+
+    @app.post("/api/reports/targets")
+    def report_targets(body: ReportTargetsBody):
+        return {"ok": True, **watcher.meeting_report_targets([m.model_dump() for m in body.meetings], gh_auth.status())}
+
+    @app.post("/api/reports/launch", status_code=202)
+    def launch_report(body: ReportLaunchBody):
+        watcher.launch_meeting_report(body.model_dump(exclude={"repo"}), body.repo, gh_auth.status())
+        return {"ok": True}
 
     @app.get("/api/reports/{report_id}")
     def get_report(report_id: str):

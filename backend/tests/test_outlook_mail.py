@@ -50,6 +50,27 @@ def test_thread_tracks_truncated_and_can_read_mail():
     assert out[0]["body"] == "Bonjour" and b.mail_thread_truncated() is True
 
 
+def test_engine_requests_html_only_for_the_reading_pane(make_client):
+    from tests.test_mail import CONV
+
+    client, watcher, _ = make_client()
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    bridge = watcher.outlook_mail
+    _ready(bridge)
+    table = "<table><tr><td>Version actuelle</td><td>Fabric</td></tr></table>"
+    served = {}
+    def reply(cmd):
+        return {"ok": True, "messages": [{"id": "m", "body": "Version actuelle Fabric", "body_html": table}]}
+    for rich in (True, False):
+        relay = threading.Thread(target=lambda: served.update(cmd=_serve(bridge, reply)))
+        relay.start()
+        response = client.get("/api/mail/thread", params={"id": CONV, "rich": str(rich).lower()})
+        relay.join()
+        assert response.status_code == 200
+        assert served["cmd"]["args"].get("rich", False) is rich
+        assert response.json()["messages"][0].get("body_html") == (table if rich else None)
+
+
 def test_rpc_not_ready_when_relay_silent():
     b = OutlookMailBridge()
     with pytest.raises(OutlookBridgeUnavailable) as e:
@@ -57,7 +78,7 @@ def test_rpc_not_ready_when_relay_silent():
     assert e.value.reason == "not_ready"
 
 
-def test_engine_picks_outlook_source_and_refuses_gestures(make_client):
+def test_engine_picks_outlook_source(make_client):
     from tests.test_mail import full_driver, raw, CONV, MID
     driver = full_driver([raw()])
     client, w, _d = make_client(driver=driver)
@@ -68,11 +89,43 @@ def test_engine_picks_outlook_source_and_refuses_gestures(make_client):
     # La lecture passe maintenant par le canal Outlook : sans relais, « pas prête ».
     r = client.get("/api/mail")
     assert r.status_code == 503 and r.json()["code"] == "not_ready"
-    # Ouvrir une pièce jointe reçue n'est pas encore écrit en voie B : refus clair, jamais le pilote Teams.
-    from watcher import ActionError
-    with pytest.raises(ActionError) as e:
-        w.mail_attachment(MID, CONV, "AAMkATTACH01")
-    assert e.value.status == 501 and e.value.code == "voie_b_read_only" and driver.gestures == []
+    # Sans relais, ouvrir une pièce jointe échoue aussi net, et jamais par le pilote Teams.
+    r = client.get("/api/mail/attachment", params={"message_id": MID, "conversation_id": CONV, "attachment_id": "AAMkATTACH01"})
+    assert r.status_code == 503 and driver.gestures == []
+
+
+def test_engine_opens_received_attachment_through_outlook(make_client):
+    """Voie B : une pièce jointe reçue s'ouvre par la fenêtre Outlook web (mail vérifié dans la
+    page), et la liste des fichiers d'un fil remonte avec ses mails ; rien par le pilote Teams."""
+    import base64
+    from tests.test_mail import full_driver, raw, CONV, MID
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    data = base64.b64encode(b"%PDF-1.4 devis").decode()
+    served = {}
+    t = threading.Thread(target=lambda: served.update(cmd=_serve(b, lambda c: {"ok": True, "name": "Devis.pdf", "type": "application/pdf",
+                                                                               "size": 14, "data": data}, wait=5.0)))
+    t.start()
+    r = client.get("/api/mail/attachment", params={"message_id": MID, "conversation_id": CONV, "attachment_id": "AAMkATTACH01"})
+    t.join()
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == "Devis.pdf" and r.json()["data"] == data and r.json()["size"] == 14
+    cmd = served["cmd"]
+    assert cmd["op"] == "mailattachment"
+    assert cmd["args"] == {"id": MID, "conversationId": CONV, "attachmentId": "AAMkATTACH01"}
+    # Le fil rend les fichiers listés par la page (noms et tailles, jamais le contenu).
+    files = [{"id": "AAMkATTACH01", "name": "Devis.pdf", "type": "application/pdf", "size": 14, "kind": "file"}]
+    t = threading.Thread(target=lambda: _serve(b, lambda c: {"ok": True, "messages": [{"id": MID, "conversation_id": CONV, "body": "Ci-joint",
+                                                                                        "attachments": True, "files": files}]}, wait=5.0))
+    t.start()
+    r = client.get("/api/mail/thread", params={"id": CONV})
+    t.join()
+    assert r.status_code == 200, r.text
+    assert r.json()["messages"][0]["files"] == files
+    assert driver.gestures == []
 
 
 def test_engine_archives_and_marks_read_through_outlook(make_client):
@@ -205,3 +258,150 @@ def test_op_poll_and_reply_routes_round_trip(make_client):
     out = got["r"]
     assert not isinstance(out, Exception), out
     assert out[0]["subject"] == "Hi"
+
+
+def test_engine_deletes_and_flags_through_outlook(make_client):
+    """Voie B : supprimer (Éléments supprimés) et l'indicateur de suivi passent par Outlook web ;
+    avec la source Teams, ces gestes sont refusés avant tout appel."""
+    from tests.test_mail import full_driver, raw, CONV, MID
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    for action in ("delete", "flag"):
+        r = client.post("/api/mail/gesture", json={"action": action, "message_id": MID, "conversation_id": CONV})
+        assert r.status_code == 501 and r.json()["code"] == "voie_b_only", r.text
+    assert driver.gestures == []
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    r, cmd = _gesture_via_outlook(client, b, {"action": "delete", "message_id": MID, "conversation_id": CONV},
+                                  {"ok": True, "moved_to": "AAMkDELETED1"})
+    assert r.status_code == 200, r.text
+    assert cmd["args"]["action"] == "delete" and cmd["args"]["id"] == MID
+    r, cmd = _gesture_via_outlook(client, b, {"action": "flag", "message_id": MID, "conversation_id": CONV, "flagged": False},
+                                  {"ok": True, "flagged": False})
+    assert r.status_code == 200 and r.json()["flagged"] is False, r.text
+    assert cmd["args"]["action"] == "flag" and cmd["args"]["flagged"] is False
+    assert driver.gestures == []
+
+
+def test_engine_forwards_through_outlook_to_the_typed_addresses_only(make_client):
+    """Voie B : un transfert part aux adresses saisies (en minuscules, dédoublonnées) ; un envoi
+    exige que les adresses confirmées soient les mêmes, et une adresse illisible n'appelle rien."""
+    from tests.test_mail import full_driver, raw, CONV, MID
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    bob = {"name": "", "address": "bob@ex.fr"}
+    r, cmd = _gesture_via_outlook(client, b, {"action": "draft", "message_id": MID, "conversation_id": CONV, "text": "Pour info",
+                                              "forward_to": ["Bob@ex.fr", "bob@ex.fr"]},
+                                  {"ok": True, "to": [bob], "cc": [], "web_link": ""})
+    assert r.status_code == 200, r.text
+    assert cmd["args"]["forward"] is True and cmd["args"]["to"] == ["bob@ex.fr"] and cmd["args"]["text"] == "Pour info"
+    r, cmd = _gesture_via_outlook(client, b, {"action": "send", "message_id": MID, "conversation_id": CONV, "text": "Pour info",
+                                              "forward_to": ["bob@ex.fr"], "expect": ["bob@ex.fr"]},
+                                  {"ok": True, "sent": True, "to": [bob], "cc": []})
+    assert r.status_code == 200 and r.json()["sent"] is True, r.text
+    assert cmd["args"]["forward"] is True and cmd["args"]["expect"] == ["bob@ex.fr"]
+    for bad in ({"forward_to": ["pas une adresse"]}, {"forward_to": ["bob@ex.fr"], "expect": ["ana@ex.fr"], "action": "send"},
+                {"forward_to": ["bob@ex.fr"], "action": "archive"}):
+        r = client.post("/api/mail/gesture", json={"action": "draft", "message_id": MID, "conversation_id": CONV, "text": "x", **bad})
+        assert r.status_code == 422, r.text
+    assert b.next_command(0.1) is None and driver.gestures == []
+
+
+def test_engine_reads_mail_photos_through_outlook_and_caches_them(make_client):
+    """Photos des personnes des mails : lues par Outlook web, seules les images JPEG/PNG gardées,
+    « pas de photo » retenu ; une seconde demande ne rappelle pas la page."""
+    from tests.test_mail import full_driver, raw
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    r = client.post("/api/mail/photos", json={"addresses": ["ana@ex.fr"]})
+    assert r.status_code == 200 and r.json()["available"] is False and r.json()["photos"] == {}
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    jpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
+    served = {}
+    t = threading.Thread(target=lambda: served.update(cmd=_serve(b, lambda c: {"ok": True, "photos": {
+        "ana@ex.fr": jpeg, "bob@ex.fr": None, "eve@ex.fr": "data:text/html;base64,PHNjcmlwdD4="}}, wait=5.0)))
+    t.start()
+    r = client.post("/api/mail/photos", json={"addresses": ["Ana@ex.fr", "bob@ex.fr", "eve@ex.fr", "zoe@ex.fr", "nope"]})
+    t.join()
+    assert r.status_code == 200, r.text
+    assert served["cmd"]["op"] == "mailphotos"
+    assert served["cmd"]["args"]["addresses"] == ["ana@ex.fr", "bob@ex.fr", "eve@ex.fr", "zoe@ex.fr"]
+    assert r.json()["photos"] == {"ana@ex.fr": jpeg, "bob@ex.fr": None}
+    # Déjà connues (photo ou absence) : pas de nouvel appel ; eve et zoe (illisible, non lue) seront redemandées plus tard.
+    r = client.post("/api/mail/photos", json={"addresses": ["ana@ex.fr", "bob@ex.fr"]})
+    assert r.json()["photos"] == {"ana@ex.fr": jpeg, "bob@ex.fr": None}
+    assert b.next_command(0.1) is None
+
+
+def test_outlook_meeting_invite_is_cleaned_and_kept_on_the_mail():
+    """Une invitation : genre, créneau UTC, lieu, organisateur, ma réponse, conflits et agenda
+    gardés ; un lien Teams étranger, une heure hors format ou un genre inconnu sont jetés."""
+    b = OutlookMailBridge()
+    _ready(b)
+    invite = {"kind": "request", "start": "2026-12-11T10:00:00Z", "end": "2026-12-11T11:00:00Z", "location": " Réunion  Teams ",
+              "organizer": {"name": "Edouard", "address": "edouard@ex.fr"}, "response": "none", "conflicts": 2,
+              "join_url": "https://teams.microsoft.com/l/meetup-join/19%3ameeting", "show_as": "tentative",
+              "agenda": [{"subject": "Partage", "start": "2026-12-11T10:00:00Z", "end": "2026-12-11T11:00:00Z", "self": True},
+                         {"subject": "Bad", "start": "demain", "end": "2026-12-11T11:00:00Z"}]}
+    msgs = [
+        {"id": "AAMk1", "conversation_id": "CONV-abc-123", "subject": "Partage", "meeting": invite},
+        {"id": "AAMk2", "conversation_id": "CONV-abc-124", "subject": "Piège",
+         "meeting": {**invite, "join_url": "https://evil.example/teams", "start": "11/12/2026", "conflicts": True, "response": "boss"}},
+        {"id": "AAMk3", "conversation_id": "CONV-abc-125", "subject": "Inconnu", "meeting": {"kind": "party"}},
+        {"id": "AAMk4", "conversation_id": "CONV-abc-126", "subject": "Annulé : x", "meeting": {"kind": "cancelled"}},
+    ]
+    t = threading.Thread(target=lambda: _serve(b, lambda c: {"ok": True, "messages": msgs, "me": {"name": "", "address": "moi@ex.fr"}}))
+    t.start()
+    out = b.mail_list(50)
+    t.join()
+    m = out[0]["meeting"]
+    assert m["kind"] == "request" and m["start"] == "2026-12-11T10:00:00Z" and m["location"] == "Réunion Teams"
+    assert m["organizer"] == {"name": "Edouard", "address": "edouard@ex.fr"} and m["conflicts"] == 2 and m["show_as"] == "tentative"
+    assert m["join_url"].startswith("https://teams.microsoft.com/") and [e["subject"] for e in m["agenda"]] == ["Partage"]
+    bad = out[1]["meeting"]
+    assert bad["join_url"] == "" and bad["start"] == "" and bad["conflicts"] is None and bad["response"] == "none"
+    assert "meeting" not in out[2]
+    assert out[3]["meeting"] == {"kind": "cancelled"}
+
+
+def test_engine_responds_to_an_invite_through_outlook_only(make_client):
+    """Répondre à une invitation : voie B seulement, réponse et « prévenir l'organisateur » transmis
+    avec le mot ; sans réponse valable, rien ne part ; une réponse perdue est « non confirmée »."""
+    from tests.test_mail import full_driver, raw, CONV, MID
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    body = {"action": "respond", "message_id": MID, "conversation_id": CONV, "response": "accept"}
+    r = client.post("/api/mail/gesture", json=body)
+    assert r.status_code == 501 and r.json()["code"] == "voie_b_only", r.text
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    r = client.post("/api/mail/gesture", json={**body, "response": None})
+    assert r.status_code == 422, r.text
+    r = client.post("/api/mail/gesture", json={**body, "action": "read"})
+    assert r.status_code == 422, r.text
+    assert b.next_command(0.1) is None
+    r, cmd = _gesture_via_outlook(client, b, {**body, "response": "tentative", "send_response": False, "text": "Je confirme lundi"},
+                                  {"ok": True, "response": "tentative"})
+    assert r.status_code == 200 and r.json()["response"] == "tentative", r.text
+    assert cmd["args"]["action"] == "respond" and cmd["args"]["response"] == "tentative"
+    assert cmd["args"]["sendResponse"] is False and cmd["args"]["text"] == "Je confirme lundi"
+    # Outlook ne montre pas la réponse : « non confirmée », jamais rejouée.
+    r, _cmd = _gesture_via_outlook(client, b, body, {"ok": False, "reason": "uncertain", "error": "Outlook ne montre pas encore la réponse"})
+    assert r.status_code == 409 and r.json()["code"] == "uncertain" and "non confirmée" in r.json()["error"], r.text
+    # La page ne répond pas : l'organisateur a peut-être été prévenu.
+    orig = b._mail_call
+    b._mail_call = lambda op, timeout=30, **a: orig(op, timeout=0.3, **a)
+    t = threading.Thread(target=lambda: b.next_command(5.0))
+    t.start()
+    r = client.post("/api/mail/gesture", json=body)
+    t.join()
+    assert r.status_code == 409 and r.json()["code"] == "uncertain" and "agenda" in r.json()["error"], r.text
+    b._mail_call = orig
+    assert driver.gestures == []
