@@ -169,6 +169,9 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 
 - Section **Mails** du rail (Ctrl+2 ; Réunions, Calendrier et Journal passent à Ctrl+3, 4, 5).
 - Onglets Prioritaire / Autres / Tous, enregistrés dans `config.json` (`ui.mail_focus`).
+- **Rechercher dans la boîte** : un champ en tête de liste filtre les fils déjà lus (objet,
+  expéditeur, aperçu ; chaque mot, sans casse ni accents ; Échap efface). Rien n'est demandé à
+  Outlook, et la recherche n'est pas enregistrée (ce n'est pas une préférence).
 - Fil en texte ; « Marquer comme lu / non lu », « Archiver ». Ouvrir la boîte ne marque rien.
 - Pièces jointes reçues sous chaque mail (nom, taille) : une image s'ouvre dans la visionneuse
   (copier, zoomer) avec un bouton pour la télécharger, un autre fichier se télécharge ; un mail
@@ -245,6 +248,8 @@ jeton qu'Outlook pose lui-même ; ce jeton ne quitte jamais la page.
 | Op | Appels | Preuve |
 |---|---|---|
 | `maillist`, `mailthread` | `mailFolders/inbox/messages`, `messages?$filter=ConversationId eq …` | sensibilité lue dans la propriété MAPI 0x36 |
+| pièces jointes d'un fil | `messages/{id}/attachments?$select=Id,Name,ContentType,Size,IsInline` pour les 20 derniers mails qui en ont | noms et tailles seulement, images du texte (`IsInline`) écartées |
+| `mailattachment` | `messages/{id}` (conversation vérifiée), `…/attachments/{aid}` (taille d'abord, puis `ContentBytes`) | fichier seulement (mail joint, lien partagé : dans Outlook) ; 10 Mo au plus |
 | `mailgesture` `read` | `PATCH` `IsRead` | relu |
 | `mailgesture` `archive` | `mailFolders/archive` puis `…/move` | nouvel `Id` rendu |
 | `mailgesture` `draft` | `createreply` / `createreplyall`, `PATCH` du `Body` (texte en tête, échappé, citation gardée), puis `POST …/attachments` (`#Microsoft.OutlookServices.FileAttachment`) | brouillon relu (`IsDraft`, début du texte, fichiers par nom) |
@@ -256,7 +261,7 @@ jeton qu'Outlook pose lui-même ; ce jeton ne quitte jamais la page.
 - **Pièces jointes à la réponse** : 3 Mo au plus par fichier (un seul `POST` par fichier, pas
   de session d'envoi), 3 fichiers. Refusé avant tout appel, par l'interface
   (`OUTLOOK_WEB_LIMITS`), le moteur (413) et la page.
-- **Pas encore en voie B** : ouvrir une pièce jointe reçue (501 `voie_b_read_only`).
+- **Pièces jointes reçues** : listées et ouvertes comme en voie A (§3), par l'API REST d'Outlook.
 - **Délai dépassé** : « non confirmé : Outlook web n'a pas répondu à temps » (409 `uncertain`),
   jamais « non envoyé ».
 

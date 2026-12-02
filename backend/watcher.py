@@ -862,9 +862,7 @@ class Watcher:
         return theirs[-1]
 
     # Ce que la voie B (Outlook web) ne sait pas encore faire, dit pour ce geste-là.
-    _VOIE_B_MISSING = {
-        "attachment": "Ouvrir une pièce jointe par Outlook web n'est pas encore disponible : ouvre-la depuis Outlook.",
-    }
+    _VOIE_B_MISSING: dict[str, str] = {}
 
     def _mail_target(self, message_id: str, conversation_id: str, action: str) -> Any:
         """Vérifie le mail visé et rend le pilote qui fera le geste (celui de la source choisie)."""

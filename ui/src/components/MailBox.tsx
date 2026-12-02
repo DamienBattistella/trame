@@ -16,12 +16,15 @@ import {
   Paperclip,
   PenLine,
   RefreshCw,
+  Search,
   Send,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { Trame } from "@/api";
 import type { MailAttachment, MailFocus, MailMessage, MailPerson, PendingFile } from "@/types";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
@@ -33,7 +36,7 @@ import { cn } from "@/lib/utils";
 import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
 import { useMedia } from "@/lib/useMedia";
 import { changeMailInbox, mailWatchState, READ_MS, setMailInbox, staleThreads, subscribeMailWatch } from "@/lib/mailWatch";
-import { announcesAttachment, confirmationHolds, expectedAddresses, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
+import { announcesAttachment, confirmationHolds, expectedAddresses, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailMatches, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
 import { MessageText } from "@/components/MessageText";
 
 const SOURCES: readonly { value: "teams" | "outlook"; label: string }[] = [
@@ -125,6 +128,8 @@ export function MailBox({ trame }: { trame: Trame }) {
   // Un seul geste (lu, archive) à la fois : un second clic ne relance pas la boucle.
   const [acting, setActing] = useState<null | "read" | "archive">(null);
   const actingRef = useRef(false);
+  // Recherche dans la boîte déjà lue (objet, expéditeur, aperçu) : rien n'est demandé à Outlook.
+  const [query, setQuery] = useState("");
   const wide = useMedia("(min-width: 64rem)");
   const now = new Date();
   const focus = trame.mailFocus;
@@ -260,13 +265,14 @@ export function MailBox({ trame }: { trame: Trame }) {
     for (const m of inbox ?? []) {
       if (focus === "focused" && !m.focused) continue;
       if (focus === "other" && m.focused) continue;
+      if (!mailMatches(m, query)) continue;
       const key = m.conversationId || m.id;
       if (seen.has(key)) continue;
       seen.add(key);
       out.push(m);
     }
     return out;
-  }, [inbox, focus]);
+  }, [inbox, focus, query]);
   const inView = (m: MailMessage) => focus === "all" || m.focused === (focus === "focused");
   const unreadOf = (conv: string) => (inbox ?? []).some((m) => m.conversationId === conv && !m.read);
   const unread = (inbox ?? []).filter((m) => !m.read && inView(m)).length;
@@ -371,7 +377,39 @@ export function MailBox({ trame }: { trame: Trame }) {
 
       <div className="flex min-h-0 flex-1">
         {showList && (
-          <ul aria-label="Boîte de réception" className={cn("min-h-0 overflow-auto", wide ? "w-[22rem] shrink-0 border-r xl:w-[26rem] 3xl:w-[30rem]" : "flex-1")}>
+          <div className={cn("flex min-h-0 flex-col", wide ? "w-[22rem] shrink-0 border-r xl:w-[26rem] 3xl:w-[30rem]" : "flex-1")}>
+          {inbox && inbox.length > 0 && (
+            <div className="border-b p-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+                <Input
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" && query) {
+                      e.preventDefault();
+                      setQuery("");
+                    }
+                  }}
+                  placeholder="Rechercher dans la boîte"
+                  aria-label="Rechercher dans la boîte : objet, expéditeur, aperçu"
+                  className="h-9 rounded-full pr-9 pl-9 [&::-webkit-search-cancel-button]:hidden"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery("")}
+                    aria-label="Effacer la recherche"
+                    className="absolute top-1/2 right-2 flex size-6 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          <ul aria-label="Boîte de réception" className="min-h-0 flex-1 overflow-auto">
             {!inbox && loading && (
               <li className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
                 <Loader2 className="size-4 animate-spin" /> Lecture de la boîte…
@@ -379,7 +417,15 @@ export function MailBox({ trame }: { trame: Trame }) {
             )}
             {inbox && rows.length === 0 && (
               <li className="flex flex-col items-center gap-2 p-8 text-center text-sm text-muted-foreground">
-                <Inbox className="size-6" aria-hidden /> Rien ici dans les {inbox.length} derniers mails.
+                {query.trim() ? (
+                  <>
+                    <Search className="size-6" aria-hidden /> Aucun mail ne correspond à « {query.trim()} » dans les {inbox.length} derniers.
+                  </>
+                ) : (
+                  <>
+                    <Inbox className="size-6" aria-hidden /> Rien ici dans les {inbox.length} derniers mails.
+                  </>
+                )}
               </li>
             )}
             {rows.map((m) => {
@@ -416,6 +462,7 @@ export function MailBox({ trame }: { trame: Trame }) {
               );
             })}
           </ul>
+          </div>
         )}
 
         {showThread && (

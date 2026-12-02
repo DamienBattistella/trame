@@ -57,7 +57,7 @@ def test_rpc_not_ready_when_relay_silent():
     assert e.value.reason == "not_ready"
 
 
-def test_engine_picks_outlook_source_and_refuses_gestures(make_client):
+def test_engine_picks_outlook_source(make_client):
     from tests.test_mail import full_driver, raw, CONV, MID
     driver = full_driver([raw()])
     client, w, _d = make_client(driver=driver)
@@ -70,11 +70,43 @@ def test_engine_picks_outlook_source_and_refuses_gestures(make_client):
     # La lecture passe maintenant par le canal Outlook : sans relais, « pas prête ».
     r = client.get("/api/mail")
     assert r.status_code == 503 and r.json()["code"] == "not_ready"
-    # Ouvrir une pièce jointe reçue n'est pas encore écrit en voie B : refus clair, jamais le pilote Teams.
-    from watcher import ActionError
-    with pytest.raises(ActionError) as e:
-        w.mail_attachment(MID, CONV, "AAMkATTACH01")
-    assert e.value.status == 501 and e.value.code == "voie_b_read_only" and driver.gestures == []
+    # Sans relais, ouvrir une pièce jointe échoue aussi net, et jamais par le pilote Teams.
+    r = client.get("/api/mail/attachment", params={"message_id": MID, "conversation_id": CONV, "attachment_id": "AAMkATTACH01"})
+    assert r.status_code == 503 and driver.gestures == []
+
+
+def test_engine_opens_received_attachment_through_outlook(make_client):
+    """Voie B : une pièce jointe reçue s'ouvre par la fenêtre Outlook web (mail vérifié dans la
+    page), et la liste des fichiers d'un fil remonte avec ses mails ; rien par le pilote Teams."""
+    import base64
+    from tests.test_mail import full_driver, raw, CONV, MID
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    data = base64.b64encode(b"%PDF-1.4 devis").decode()
+    served = {}
+    t = threading.Thread(target=lambda: served.update(cmd=_serve(b, lambda c: {"ok": True, "name": "Devis.pdf", "type": "application/pdf",
+                                                                               "size": 14, "data": data}, wait=5.0)))
+    t.start()
+    r = client.get("/api/mail/attachment", params={"message_id": MID, "conversation_id": CONV, "attachment_id": "AAMkATTACH01"})
+    t.join()
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == "Devis.pdf" and r.json()["data"] == data and r.json()["size"] == 14
+    cmd = served["cmd"]
+    assert cmd["op"] == "mailattachment"
+    assert cmd["args"] == {"id": MID, "conversationId": CONV, "attachmentId": "AAMkATTACH01"}
+    # Le fil rend les fichiers listés par la page (noms et tailles, jamais le contenu).
+    files = [{"id": "AAMkATTACH01", "name": "Devis.pdf", "type": "application/pdf", "size": 14, "kind": "file"}]
+    t = threading.Thread(target=lambda: _serve(b, lambda c: {"ok": True, "messages": [{"id": MID, "conversation_id": CONV, "body": "Ci-joint",
+                                                                                        "attachments": True, "files": files}]}, wait=5.0))
+    t.start()
+    r = client.get("/api/mail/thread", params={"id": CONV})
+    t.join()
+    assert r.status_code == 200, r.text
+    assert r.json()["messages"][0]["files"] == files
+    assert driver.gestures == []
 
 
 def test_engine_archives_and_marks_read_through_outlook(make_client):
