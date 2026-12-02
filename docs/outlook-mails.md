@@ -172,7 +172,9 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 - **Rechercher dans la boîte** : un champ en tête de liste filtre les fils déjà lus (objet,
   expéditeur, aperçu ; chaque mot, sans casse ni accents ; Échap efface). Rien n'est demandé à
   Outlook, et la recherche n'est pas enregistrée (ce n'est pas une préférence).
-- Fil en texte ; « Marquer comme lu / non lu », « Archiver ». Ouvrir la boîte ne marque rien.
+- Fil en texte ; « Marquer comme lu / non lu », « Archiver », « Supprimer » (voie B seulement :
+  le fil va dans Éléments supprimés, récupérable depuis Outlook). Ouvrir la boîte ne marque rien.
+- ↑ / ↓ dans la liste : passer au fil voisin et l'ouvrir.
 - Pièces jointes reçues sous chaque mail (nom, taille) : une image s'ouvre dans la visionneuse
   (copier, zoomer) avec un bouton pour la télécharger, un autre fichier se télécharge ; un mail
   joint ou un lien OneDrive est marqué « dans Outlook ». Le contenu n'est lu qu'au clic.
@@ -252,6 +254,7 @@ jeton qu'Outlook pose lui-même ; ce jeton ne quitte jamais la page.
 | `mailattachment` | `messages/{id}` (conversation vérifiée), `…/attachments/{aid}` (taille d'abord, puis `ContentBytes`) | fichier seulement (mail joint, lien partagé : dans Outlook) ; 10 Mo au plus |
 | `mailgesture` `read` | `PATCH` `IsRead` | relu |
 | `mailgesture` `archive` | `mailFolders/archive` puis `…/move` | nouvel `Id` rendu |
+| `mailgesture` `delete` | `mailFolders/deleteditems` puis `…/move` (jamais `DELETE` : récupérable) | nouvel `Id` rendu |
 | `mailgesture` `draft` | `createreply` / `createreplyall`, `PATCH` du `Body` (texte en tête, échappé, citation gardée), puis `POST …/attachments` (`#Microsoft.OutlookServices.FileAttachment`) | brouillon relu (`IsDraft`, début du texte, fichiers par nom) |
 | `mailgesture` `send` | le même brouillon, puis `POST …/send` (sans corps) | comme la voie A (§4) : destinataires comparés à ceux confirmés, relevé de `sentitems` avant, un nouveau mail du fil après, une seule tentative |
 

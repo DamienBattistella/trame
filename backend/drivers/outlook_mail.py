@@ -23,7 +23,7 @@ class OutlookMailBridge(MailOps):
     # Toutes les ops mail sont « quiet » : un échec ne dit rien de repères à recontrôler.
     _QUIET_OPS = frozenset({"maillist", "mailthread", "mailready", "mailme", "mailgesture", "mailattachment"})
     # Gestes faits en voie B, ouvrir une pièce jointe reçue compris.
-    GESTURES = ("read", "archive", "draft", "send", "attachment")
+    GESTURES = ("read", "archive", "delete", "draft", "send", "attachment")
     # L'API REST d'Outlook prend un fichier joint en un seul POST : 3 Mo au plus par fichier.
     MAIL_FILE_MAX = 3 * 1024 * 1024
 

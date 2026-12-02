@@ -21,7 +21,7 @@ class MailOps:
             self.status = status
 
     MAIL_REASONS = ("no_graph_token", "forbidden", "expired", "uncertain", "recipients_changed")
-    MAIL_ACTIONS = ("read", "archive", "draft", "send")
+    MAIL_ACTIONS = ("read", "archive", "delete", "draft", "send")
     MAIL_SENSITIVITIES = ("normal", "personal", "private", "confidential")
     MAIL_EXPECT_MAX = 60
     _mail_me: Optional[dict] = None

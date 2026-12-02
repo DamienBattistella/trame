@@ -1128,7 +1128,7 @@ const DEMO_MAIL: { conv: string; from: MailPerson; subject: string; body: string
 const DEMO_ME: MailPerson = { name: "Damien", address: "damien@exemple.fr" };
 /** Un geste sur un mail, côté interface. */
 export type MailGesture = {
-  action: "read" | "archive" | "draft" | "send";
+  action: "read" | "archive" | "delete" | "draft" | "send";
   messageId: string;
   conversationId: string;
   text?: string;

@@ -118,6 +118,7 @@ def test_engine_archives_and_marks_read_through_outlook(make_client):
     b = w.outlook_mail
     _ready(b)
     for action, extra, reply in (("archive", {}, {"ok": True, "moved_to": "AAMkMOVED1"}),
+                                 ("delete", {}, {"ok": True, "moved_to": "AAMkMOVED2"}),
                                  ("read", {"read": True}, {"ok": True, "read": True})):
         served = {}
         t = threading.Thread(target=lambda: served.update(cmd=_serve(b, lambda c: reply, wait=5.0)))
@@ -239,3 +240,13 @@ def test_op_poll_and_reply_routes_round_trip(make_client):
     out = got["r"]
     assert not isinstance(out, Exception), out
     assert out[0]["subject"] == "Hi"
+
+
+def test_delete_refused_with_teams_source(make_client):
+    """Supprimer n'existe que par Outlook web : avec la source Teams, refus net, rien ne part."""
+    from tests.test_mail import full_driver, raw, CONV, MID
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
+    r = client.post("/api/mail/gesture", json={"action": "delete", "message_id": MID, "conversation_id": CONV})
+    assert r.status_code == 501 and driver.gestures == []
