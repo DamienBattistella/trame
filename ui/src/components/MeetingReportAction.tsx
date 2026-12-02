@@ -118,7 +118,7 @@ export function MeetingReportAction({ trame, meeting, path, target, blocked, ref
       {report && <ReportDialog trame={trame} session={report} onClose={() => { setReport(null); refresh(true); }} />}
       <div className="flex flex-wrap items-center gap-1">
         {running ? (
-          <span role="status" className="inline-flex items-center gap-1.5 px-2 text-xs text-muted-foreground">
+          <span role="status" data-report-running="" className="inline-flex items-center gap-1.5 px-2 text-xs text-muted-foreground">
             <Loader2 className="size-3.5 animate-spin" /> Génération en cours{job?.repo ? ` sur ${job.repo}` : "…"}
           </span>
         ) : result ? (
