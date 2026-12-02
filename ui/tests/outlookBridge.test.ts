@@ -349,7 +349,7 @@ test("voie B : le repartiteur d'op execute une lecture et rend son resultat, san
   assert.ok(!/OWA-T/.test(JSON.stringify(p.sent)));
 });
 
-test("voie B : archiver et marquer lu, cible vérifiée puis résultat prouvé ; répondre refusé", async () => {
+test("voie B : archiver et marquer lu, cible vérifiée puis résultat prouvé", async () => {
   const p = outlookPage("outlook.cloud.microsoft");
   await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
     method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:d@ex.fr" },
@@ -382,10 +382,5 @@ test("voie B : archiver et marquer lu, cible vérifiée puis résultat prouvé ;
   const wrong = await ops.mailgesture({ action: "archive", id: "AAMk00001", conversationId: "AAQkOTHER001" });
   assert.equal(wrong.ok, false);
   assert.ok(!calls.some((c) => c.method !== "GET"));
-  // Répondre n'est pas écrit en voie B : aucun appel.
-  calls.length = 0;
-  const draft = await ops.mailgesture({ action: "draft", id: "AAMk00001", conversationId: "AAQkCONV0001", text: "Bonjour" });
-  assert.equal(draft.ok, false);
-  assert.equal(calls.length, 0);
-  assert.ok(!/OWA-T/.test(JSON.stringify([arch, rd, wrong, draft])));
+  assert.ok(!/OWA-T/.test(JSON.stringify([arch, rd, wrong])));
 });

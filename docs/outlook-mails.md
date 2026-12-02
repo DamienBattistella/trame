@@ -10,8 +10,8 @@ la page Teams, avec le jeton Graph que Teams y pose.
   jeton porte un jour `Mail.Send`.
 - **Limite** : le jeton n'existe que lorsque Teams appelle Graph lui-même, et il disparaît au
   rechargement de la page. Ouvrir le Calendrier de Trame ne le fait pas apparaître (voir §2).
-  Pour des mails toujours disponibles, la piste est la voie B (§8), dont seule l'étape de relevé
-  est livrée.
+  Pour des mails toujours disponibles, la piste est la voie B (§8, §9) : lecture, gestes et
+  réponse (brouillon, envoi) écrits, pas encore essayés sur le poste pour la réponse.
 
 Ce document décrit ce qui est livré (§2 à §7), puis la voie B (§8). L'exploration d'origine est
 résumée en §1.
@@ -26,7 +26,7 @@ partagés ; la boîte mail est la même ressource (`/me/messages`). Trois voies 
 | Principe | ops de mail dans `teams-bridge.js`, signées dans la page | 2ᵉ fenêtre sur Outlook web + `outlook-bridge.js` | inscription Entra, consentement |
 | Droits mail | lecture et écriture, pas d'envoi (vérifié) | ceux d'Outlook web | à demander |
 | Jeton toujours là ? | non | oui | oui |
-| État | **livrée** | relevé seulement (§8) | **écartée** : le consentement admin est le blocage qui a fait naître Trame |
+| État | **livrée** | lecture, gestes et réponse écrits (§9), à essayer sur le poste | **écartée** : le consentement admin est le blocage qui a fait naître Trame |
 
 Une sonde (`diagnose` : `token_grants`, des noms de droits seulement, et `mail_probe`, un statut
 seulement) a tranché : les droits de lecture et d'écriture sont là, donc A.
@@ -234,3 +234,29 @@ déjà ouverte sert, sinon on se connecte normalement (fenêtre visible).
 brouillon dans la fenêtre) : choisir les appels, puis écrire les ops `maillist` / `mailthread` /
 `mailgesture` de la voie B dans ce script, avec les mêmes garde-fous que la voie A. Si le relevé
 montre `workers` > 0 ou `service_worker` = true, lire les appels de mail dans `native`.
+
+## 9. Voie B : lecture, gestes et réponse par Outlook web
+
+Source choisie dans la section Mails (« Source des mails », réglage `ui.mail_source` =
+`outlook`). Les ops passent par la fenêtre Outlook web de Trame (`/api/outlook-web/op-poll` puis
+`op-reply`), sur l'API REST d'Outlook (`/api/beta/me`, champs en PascalCase), signées avec le
+jeton qu'Outlook pose lui-même ; ce jeton ne quitte jamais la page.
+
+| Op | Appels | Preuve |
+|---|---|---|
+| `maillist`, `mailthread` | `mailFolders/inbox/messages`, `messages?$filter=ConversationId eq …` | sensibilité lue dans la propriété MAPI 0x36 |
+| `mailgesture` `read` | `PATCH` `IsRead` | relu |
+| `mailgesture` `archive` | `mailFolders/archive` puis `…/move` | nouvel `Id` rendu |
+| `mailgesture` `draft` | `createreply` / `createreplyall`, `PATCH` du `Body` (texte en tête, échappé, citation gardée), puis `POST …/attachments` (`#Microsoft.OutlookServices.FileAttachment`) | brouillon relu (`IsDraft`, début du texte, fichiers par nom) |
+| `mailgesture` `send` | le même brouillon, puis `POST …/send` (sans corps) | comme la voie A (§4) : destinataires comparés à ceux confirmés, relevé de `sentitems` avant, un nouveau mail du fil après, une seule tentative |
+
+- **Droit d'envoyer** : la page lit `scp` dans le jeton d'Outlook et n'en rend qu'un booléen
+  (`can_send`). Sans `Mail.Send`, ou avec un jeton illisible, « Envoyer » est grisé et la réponse
+  reste un brouillon. L'auto-test (`__trameOutlookSelftest`) rend aussi ce booléen.
+- **Pièces jointes à la réponse** : 3 Mo au plus par fichier (un seul `POST` par fichier, pas
+  de session d'envoi), 3 fichiers. Refusé avant tout appel, par l'interface
+  (`OUTLOOK_WEB_LIMITS`), le moteur (413) et la page.
+- **Pas encore en voie B** : ouvrir une pièce jointe reçue (501 `voie_b_read_only`).
+- **Délai dépassé** : « non confirmé : Outlook web n'a pas répondu à temps » (409 `uncertain`),
+  jamais « non envoyé ».
+

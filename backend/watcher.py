@@ -860,8 +860,6 @@ class Watcher:
 
     # Ce que la voie B (Outlook web) ne sait pas encore faire, dit pour ce geste-là.
     _VOIE_B_MISSING = {
-        "draft": "Déposer une réponse par Outlook web n'est pas encore disponible : réponds depuis Outlook.",
-        "send": "Envoyer une réponse par Outlook web n'est pas encore disponible : réponds depuis Outlook.",
         "attachment": "Ouvrir une pièce jointe par Outlook web n'est pas encore disponible : ouvre-la depuis Outlook.",
     }
 
@@ -973,6 +971,13 @@ class Watcher:
             raise ActionError(422, "Réponse vide.")
         if files and action not in ("draft", "send"):
             raise ActionError(422, "Pièces jointes seulement pour un brouillon ou un envoi.")
+        # Une fenêtre qui joint moins lourd (Outlook web : 3 Mo par fichier) : refus avant tout geste.
+        cap = getattr(d, "MAIL_FILE_MAX", None)
+        if files and cap and (big := next((f for f in files if f.size > cap), None)):
+            raise ActionError(413, f"« {big.name} » dépasse {cap // (1024 * 1024)} Mo, la limite d'Outlook web : "
+                                   "joins-le depuis Outlook, ou passe la source des mails sur Teams.")
+        # Qui exécute le geste, pour le dire juste quand il ne répond pas.
+        via = "Outlook web" if self._mail_source() == "outlook" else "Teams"
         more: dict = {}
         if files:
             more["files"] = list(files)
@@ -993,10 +998,10 @@ class Watcher:
             if action in ("draft", "send") and getattr(e, "dispatched", False):
                 if action == "send":
                     self.log("warn", f"Envoi de la réponse à {label} non prouvé : vérifie Éléments envoyés avant de renvoyer")
-                    raise ActionError(409, "Envoi non confirmé : Teams n'a pas répondu à temps. Vérifie Éléments envoyés "
+                    raise ActionError(409, f"Envoi non confirmé : {via} n'a pas répondu à temps. Vérifie Éléments envoyés "
                                            "et Brouillons avant de recommencer.", "uncertain")
                 self.log("warn", f"Brouillon de réponse à {label} non confirmé : vérifie Brouillons avant de recommencer")
-                raise ActionError(409, "Brouillon non confirmé : Teams n'a pas répondu à temps. Vérifie Brouillons "
+                raise ActionError(409, f"Brouillon non confirmé : {via} n'a pas répondu à temps. Vérifie Brouillons "
                                        "avant de recommencer.", "uncertain")
             what = {"read": "Mail non marqué", "archive": "Mail non archivé", "draft": "Brouillon non déposé",
                     "send": "Mail non envoyé"}.get(action, "Geste refusé")

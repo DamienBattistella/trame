@@ -10,6 +10,10 @@ export const DEFAULT_LIMITS: AttachmentLimits = {
   extensions: ["pdf", "txt", "md", "csv", "log", "json", "xml", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "png", "jpg", "jpeg", "gif", "webp", "zip"],
 };
 
+/** Mails par Outlook web (voie B) : l'API d'Outlook prend un fichier joint en un seul envoi,
+ *  3 Mo au plus chacun (même plafond que le moteur, OutlookMailBridge.MAIL_FILE_MAX). */
+export const OUTLOOK_WEB_LIMITS: AttachmentLimits = { ...DEFAULT_LIMITS, maxFileBytes: 3 * 1024 * 1024, maxTotalBytes: 9 * 1024 * 1024 };
+
 export function humanSize(n: number): string {
   if (n < 1024) return `${n} o`;
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} Ko`;

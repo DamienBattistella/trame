@@ -68,10 +68,11 @@ def test_engine_picks_outlook_source_and_refuses_gestures(make_client):
     # La lecture passe maintenant par le canal Outlook : sans relais, « pas prête ».
     r = client.get("/api/mail")
     assert r.status_code == 503 and r.json()["code"] == "not_ready"
-    # Déposer ou envoyer n'est pas encore écrit en voie B : refus clair, jamais un faux envoi.
-    g = client.post("/api/mail/gesture", json={"action": "draft", "message_id": MID, "conversation_id": CONV, "text": "Bonjour"})
-    assert g.status_code == 501 and g.json()["code"] == "voie_b_read_only" and driver.gestures == []
-    assert "Déposer" in g.json()["error"]
+    # Ouvrir une pièce jointe reçue n'est pas encore écrit en voie B : refus clair, jamais le pilote Teams.
+    from watcher import ActionError
+    with pytest.raises(ActionError) as e:
+        w.mail_attachment(MID, CONV, "AAMkATTACH01")
+    assert e.value.status == 501 and e.value.code == "voie_b_read_only" and driver.gestures == []
 
 
 def test_engine_archives_and_marks_read_through_outlook(make_client):
@@ -94,6 +95,88 @@ def test_engine_archives_and_marks_read_through_outlook(make_client):
         assert cmd["op"] == "mailgesture" and cmd["args"]["action"] == action
         assert cmd["args"]["id"] == MID and cmd["args"]["conversationId"] == CONV
     assert driver.gestures == []  # rien n'est passé par le pilote Teams
+
+
+def _gesture_via_outlook(client, b, body, reply):
+    served = {}
+    t = threading.Thread(target=lambda: served.update(cmd=_serve(b, lambda c: reply, wait=5.0)))
+    t.start()
+    r = client.post("/api/mail/gesture", json=body)
+    t.join()
+    return r, served.get("cmd")
+
+
+def test_engine_drafts_and_sends_through_outlook(make_client):
+    """Voie B : déposer et envoyer une réponse passent par la fenêtre Outlook web, avec le texte,
+    « répondre à tous », les destinataires confirmés et les fichiers ; rien par le pilote Teams."""
+    from tests.test_mail import full_driver, raw, CONV, MID, PDF
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    ana = {"name": "Ana", "address": "ana@ex.fr"}
+    r, cmd = _gesture_via_outlook(client, b, {
+        "action": "draft", "message_id": MID, "conversation_id": CONV, "text": "Merci Ana", "reply_all": True,
+        "attachments": [{"name": "Devis.pdf", "type": "application/pdf", "data": PDF}],
+    }, {"ok": True, "to": [ana], "cc": [], "files": ["Devis.pdf"],
+        "web_link": "https://outlook.cloud.microsoft/mail/deeplink/compose/AAMk"})
+    assert r.status_code == 200, r.text
+    assert cmd["op"] == "mailgesture" and cmd["args"]["action"] == "draft" and cmd["args"]["all"] is True
+    assert cmd["args"]["text"] == "Merci Ana" and cmd["args"]["files"][0]["name"] == "Devis.pdf"
+    assert r.json()["web_link"].startswith("https://outlook.cloud.microsoft/") and r.json()["files"] == ["Devis.pdf"]
+    r, cmd = _gesture_via_outlook(client, b, {
+        "action": "send", "message_id": MID, "conversation_id": CONV, "text": "Merci Ana", "expect": ["Ana@ex.fr"],
+    }, {"ok": True, "sent": True, "to": [ana], "cc": []})
+    assert r.status_code == 200 and r.json()["sent"] is True, r.text
+    assert cmd["args"]["action"] == "send" and cmd["args"]["expect"] == ["ana@ex.fr"]
+    assert driver.gestures == []  # rien n'est passé par le pilote Teams
+
+
+def test_engine_outlook_send_failures_say_outlook_and_never_replay(make_client):
+    """Voie B : un envoi sans réponse est « non confirmé » (Outlook web, pas Teams), un écart de
+    destinataires est refusé avec le brouillon laissé, et un fichier trop lourd ne part pas."""
+    from tests.test_mail import full_driver, raw, CONV, MID
+    import base64
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    send = {"action": "send", "message_id": MID, "conversation_id": CONV, "text": "Ok", "expect": ["ana@ex.fr"]}
+    # La page ne répond pas : peut-être parti, jamais « non envoyé ».
+    b.RPC_TIMEOUT = 0.3
+    orig = b._mail_call
+    b._mail_call = lambda op, timeout=30, **a: orig(op, timeout=0.3, **a)
+    t = threading.Thread(target=lambda: b.next_command(5.0))  # prise, jamais rendue
+    t.start()
+    r = client.post("/api/mail/gesture", json=send)
+    t.join()
+    assert r.status_code == 409 and r.json()["code"] == "uncertain", r.text
+    assert "Outlook web" in r.json()["error"] and "Teams" not in r.json()["error"]
+    b._mail_call = orig
+    # Outlook vise d'autres destinataires : refus net, le brouillon reste.
+    r, _cmd = _gesture_via_outlook(client, b, send, {"ok": False, "reason": "recipients_changed", "draft_left": True,
+                                                    "error": "Outlook adresse cette réponse à d'autres destinataires"})
+    assert r.status_code == 409 and r.json()["code"] == "recipients_changed", r.text
+    assert "Le brouillon reste dans Outlook" in r.json()["error"]
+    # Plus de 3 Mo : refusé avant tout appel à la page.
+    big = base64.b64encode(b"%PDF-1.4 " + b"x" * (3 * 1024 * 1024)).decode()
+    r = client.post("/api/mail/gesture", json={**send, "action": "draft", "attachments": [{"name": "Gros.pdf", "type": "application/pdf", "data": big}]})
+    assert r.status_code == 413 and "Gros.pdf" in r.json()["error"], r.text
+    assert b.next_command(0.1) is None and driver.gestures == []
+
+
+def test_outlook_can_send_follows_the_page():
+    """« Envoyer » n'est proposé en voie B que si la page voit Mail.Send dans le jeton d'Outlook."""
+    b = OutlookMailBridge()
+    _ready(b)
+    assert b.mail_can_send() is False
+    t = threading.Thread(target=lambda: _serve(b, lambda c: {"ok": True, "ready": True, "can_send": True}))
+    t.start()
+    assert b.mail_ready() == {"ready": True, "can_send": True}
+    t.join()
+    assert b.mail_can_send() is True
 
 
 def test_op_poll_and_reply_routes_round_trip(make_client):

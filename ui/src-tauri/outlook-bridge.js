@@ -107,7 +107,8 @@
     return out;
   };
   // Une écriture signée avec le jeton d'Outlook (jamais rendu au moteur), même origine : seulement
-  // pour les gestes que l'utilisateur demande (lu / non lu, archiver). Corps JSON, réponse lue.
+  // pour les gestes que l'utilisateur demande (lu / non lu, archiver, brouillon, envoi). Corps
+  // JSON (aucun corps quand `body` est null : /send), réponse lue.
   const signedWrite = async (path, method, body) => {
     const url = location.origin + path;
     const c = credsFor(url);
@@ -116,7 +117,10 @@
     if (c && c.anchor) headers["X-AnchorMailbox"] = c.anchor;
     let res;
     try {
-      res = await fetch(url, { method, credentials: "include", cache: "no-store", headers, body: JSON.stringify(body || {}) });
+      const init = { method, credentials: "include", cache: "no-store", headers };
+      if (body === null) delete headers["Content-Type"];
+      else init.body = JSON.stringify(body || {});
+      res = await fetch(url, init);
     } catch {
       return { status: 0, signed: Boolean(c && c.authorization) };
     }
@@ -475,7 +479,7 @@
     if (!credsFor(location.origin + path)) return OWA_NO_TOKEN;
     const r = await signedGet(path, { readBody: true });
     if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, "boîte de réception illisible");
-    return { ok: true, messages: r.json.value.filter((m) => m && typeof m === "object").map(owaItem), me: await owaMe(), can_send: false };
+    return { ok: true, messages: r.json.value.filter((m) => m && typeof m === "object").map(owaItem), me: await owaMe(), can_send: owaCanSend() };
   };
   // Un fil : tous les mails d'une conversation (reçus, envoyés), en texte, en suivant la pagination.
   const owaThread = async ({ conversationId = "" } = {}) => {
@@ -510,16 +514,102 @@
     all.sort((a, b) => (a.received < b.received ? -1 : a.received > b.received ? 1 : 0));
     return { ok: true, messages: all, me: await owaMe(), truncated };
   };
-  // Un geste sur un mail (voie B) : vérifier la cible (le mail existe, même conversation), agir
-  // une fois, puis prouver le résultat. Seuls « lu / non lu » et « archiver » sont écrits ici ;
-  // déposer ou envoyer une réponse se fait encore depuis Outlook.
+  // --- Gestes sur un mail (voie B) --------------------------------------------------------------
+  // Vérifier la cible (le mail existe, même conversation), agir une fois, puis prouver le
+  // résultat en relisant. Jamais rejoué : en cas de doute, « uncertain ». Même contrat que la
+  // voie A (teams-bridge.js, mailGesture), sur l'API REST d'Outlook (champs en PascalCase).
+  //   read    : marquer lu (read=true) ou non lu ;
+  //   archive : déplacer dans Archive ;
+  //   draft   : créer la réponse (ou « répondre à tous ») dans Brouillons, le texte en tête ;
+  //   send    : la même, puis l'envoyer ; prouvé dans Éléments envoyés. `expect` : les adresses
+  //             (en minuscules) confirmées à l'écran ; si le brouillon d'Outlook en vise d'autres
+  //             (Reply-To, alias), rien ne part.
+  //   files   : pour draft et send, les fichiers à joindre ({name, type, data en base64}), ajoutés
+  //             au brouillon puis relus sur lui avant tout envoi.
   const owaMid = /^[A-Za-z0-9+/=_-]{8,400}$/;
-  const owaGesture = async ({ action = "", id = "", conversationId = "", read = true } = {}) => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const owaOk = (r) => Boolean(r && r.status >= 200 && r.status < 300);
+  // Le droit d'envoyer (Mail.Send) lu dans le jeton qu'Outlook a posé : seulement un booléen,
+  // jamais le jeton ni ses autres champs. Un jeton illisible (opaque) vaut « non » : brouillon seul.
+  const owaCanSend = () => {
+    try {
+      const c = credsFor(location.origin + OWA_REST);
+      const raw = String((c && c.authorization) || "").replace(/^bearer\s+/i, "");
+      const part = raw.split(".")[1];
+      if (!part) return false;
+      const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+      const claims = JSON.parse(atob(b64 + "===".slice((b64.length + 3) % 4)));
+      return String((claims && claims.scp) || "").split(/\s+/).some((s) => /^mail\.send$/i.test(s));
+    } catch {
+      return false;
+    }
+  };
+  const escapeHtml = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  // Le texte de la réponse en HTML (paragraphes, sauts de ligne), placé en tête du corps
+  // qu'Outlook a préparé (signature et citation du mail d'origine gardées en dessous).
+  const replyHtml = (text) =>
+    String(text)
+      .replace(/\r\n?/g, "\n")
+      .trim()
+      .split(/\n{2,}/)
+      .map((para) => `<p>${escapeHtml(para).replace(/\n/g, "<br>")}</p>`)
+      .join("");
+  const withReply = (html, text) => {
+    const ours = `<div>${replyHtml(text)}</div>`;
+    const body = String(html || "");
+    const m = /<body[^>]*>/i.exec(body);
+    return m ? body.slice(0, m.index + m[0].length) + ours + body.slice(m.index + m[0].length) : ours + body;
+  };
+  const owaFlat = (t) => String(t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const OWA_WEB_LINK = /^https:\/\/outlook\.(office365\.com|office\.com|cloud\.microsoft)\//;
+  // Pièces jointes : l'API REST d'Outlook prend un fichier en un seul POST (base64 dans le JSON).
+  // Au-delà de 3 Mo la requête dépasse ce qu'elle accepte : refusé AVANT de créer le brouillon.
+  const OWA_FILES_MAX = 3;
+  const OWA_FILE_MAX = 3 * 1024 * 1024;
+  const B64 = /^[A-Za-z0-9+/]*={0,2}$/;
+  const b64Size = (b64) => Math.floor((b64.length * 3) / 4) - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
+  // Les fichiers à joindre, tels que le moteur les a validés ; null si illisibles, "big" si trop lourds.
+  const owaFilesIn = (files) => {
+    if (files == null) return [];
+    if (!Array.isArray(files) || files.length > OWA_FILES_MAX) return null;
+    const out = [];
+    for (const f of files) {
+      const name = owaCut(f && f.name, 255);
+      const data = String((f && f.data) || "");
+      if (!name || !data || !B64.test(data) || data.length % 4 !== 0) return null;
+      if (b64Size(data) > OWA_FILE_MAX) return { big: name };
+      out.push({ name, type: owaCut(f.type, 200) || "application/octet-stream", data });
+    }
+    return out;
+  };
+  // Les fichiers voulus sont-ils tous sur le brouillon ? Comparés par nom (casse ignorée), un par un.
+  const owaFilesOn = async (draft, files) => {
+    const r = await signedGet(`${draft}/attachments?$select=Name,Size,IsInline&$top=50`, { readBody: true });
+    if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return false;
+    const names = r.json.value.map((a) => String((a && a.Name) || "").trim().toLowerCase());
+    return files.every((f) => {
+      const i = names.indexOf(f.name.trim().toLowerCase());
+      if (i < 0) return false;
+      names.splice(i, 1);
+      return true;
+    });
+  };
+  const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     if (!owaMid.test(mid) || !owaConv.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
-    if (action !== "read" && action !== "archive")
-      return { ok: false, reason: "error", error: "Répondre par Outlook web n'est pas encore disponible : réponds depuis Outlook." };
+    if (!["read", "archive", "draft", "send"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
+    const reply = action === "draft" || action === "send";
+    if (reply && !String(text || "").trim()) return { ok: false, reason: "error", error: "réponse vide" };
+    const attach = reply ? owaFilesIn(files) : [];
+    if (!attach) return { ok: false, reason: "error", error: "pièces jointes illisibles : rien n'a été fait" };
+    if (attach.big)
+      return { ok: false, reason: "error", error: `« ${attach.big} » dépasse 3 Mo, la limite d'Outlook web pour Trame : rien n'a été fait, joins-le depuis Outlook` };
+    const confirmed = Array.isArray(expect) ? expect.map((a) => String(a || "").trim().toLowerCase()) : [];
+    if (action === "send" && (!confirmed.length || confirmed.length > 60 || confirmed.some((a) => !a || a.length > 200)))
+      return { ok: false, reason: "error", error: "destinataires confirmés absents ou illisibles : rien n'a été envoyé" };
+    if (action === "send" && !owaCanSend())
+      return { ok: false, reason: "forbidden", error: "Le jeton d'Outlook web n'a pas le droit d'envoyer un mail (Mail.Send) : dépose un brouillon et envoie-le depuis Outlook." };
     const target = `${OWA_REST}/messages/${encodeURIComponent(mid)}`;
     if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
     const seen = await signedGet(`${target}?$select=Id,ConversationId,IsRead`, { readBody: true });
@@ -528,31 +618,117 @@
     if (action === "read") {
       const want = read !== false;
       const r = await signedWrite(target, "PATCH", { IsRead: want });
-      if (!r || r.status < 200 || r.status >= 300) return owaFailure(r, want ? "mail non marqué lu" : "mail non marqué non lu");
+      if (!owaOk(r)) return owaFailure(r, want ? "mail non marqué lu" : "mail non marqué non lu");
       const back = await signedGet(`${target}?$select=IsRead`, { readBody: true });
       if (!back || back.status !== 200 || !back.json || back.json.IsRead !== want)
         return { ok: false, reason: "uncertain", error: "Outlook ne montre pas encore le changement" };
       return { ok: true, read: want };
     }
-    // Archive : l'identifiant du dossier Archive (nom bien connu), puis le déplacement.
-    const folder = await signedGet(`${OWA_REST}/mailFolders/archive?$select=Id`, { readBody: true });
-    const dest = String((folder && folder.status === 200 && folder.json && folder.json.Id) || "");
-    if (!dest) return owaFailure(folder, "dossier Archive introuvable");
-    const r = await signedWrite(`${target}/move`, "POST", { DestinationId: dest });
-    if (!r || r.status < 200 || r.status >= 300 || !r.json || !r.json.Id) return owaFailure(r, "mail non archivé");
-    return { ok: true, moved_to: owaCut(r.json.Id, 400) };
+    if (action === "archive") {
+      // L'identifiant du dossier Archive (nom bien connu), puis le déplacement.
+      const folder = await signedGet(`${OWA_REST}/mailFolders/archive?$select=Id`, { readBody: true });
+      const dest = String((folder && folder.status === 200 && folder.json && folder.json.Id) || "");
+      if (!dest) return owaFailure(folder, "dossier Archive introuvable");
+      const r = await signedWrite(`${target}/move`, "POST", { DestinationId: dest });
+      if (!owaOk(r) || !r.json || !r.json.Id) return owaFailure(r, "mail non archivé");
+      return { ok: true, moved_to: owaCut(r.json.Id, 400) };
+    }
+    // Réponse : un brouillon d'abord (createreply / createreplyall), le texte en tête du corps.
+    const created = await signedWrite(`${target}/${all ? "createreplyall" : "createreply"}`, "POST", {});
+    if (!owaOk(created) || !created.json || !owaMid.test(String(created.json.Id || ""))) return owaFailure(created, "brouillon non créé");
+    const draftId = String(created.json.Id);
+    const draft = `${OWA_REST}/messages/${encodeURIComponent(draftId)}`;
+    const bodyHtml = (created.json.Body && created.json.Body.Content) || "";
+    const patched = await signedWrite(draft, "PATCH", { Body: { ContentType: "HTML", Content: withReply(bodyHtml, text) } });
+    if (!owaOk(patched)) return { ...owaFailure(patched, "texte non posé dans le brouillon"), draft_left: true };
+    // Les fichiers, un par un, puis relus sur le brouillon : un envoi ne part jamais sans eux.
+    const nothingSent = (r) => (action === "send" ? { ...r, error: `${r.error} : rien n'a été envoyé` } : r);
+    for (const f of attach) {
+      const added = await signedWrite(`${draft}/attachments`, "POST", {
+        "@odata.type": "#Microsoft.OutlookServices.FileAttachment",
+        Name: f.name,
+        ContentType: f.type,
+        ContentBytes: f.data,
+      });
+      if (!owaOk(added)) return { ...nothingSent(owaFailure(added, `« ${f.name} » non joint`)), draft_left: true };
+    }
+    if (attach.length && !(await owaFilesOn(draft, attach))) {
+      const lost = { ok: false, reason: action === "send" ? "error" : "uncertain", error: "les pièces jointes n'ont pas pu être relues sur le brouillon" };
+      return { ...nothingSent(lost), draft_left: true };
+    }
+    const joined = attach.map((f) => f.name);
+    const check = await signedGet(`${draft}?$select=Id,IsDraft,BodyPreview,WebLink,ToRecipients,CcRecipients`, { readBody: true });
+    const head = owaFlat(text).slice(0, 40);
+    if (!check || check.status !== 200 || !check.json || check.json.IsDraft !== true || !owaFlat(check.json.BodyPreview).startsWith(head.slice(0, Math.min(head.length, 30)))) {
+      // Avant l'envoi, rien n'est parti : jamais « uncertain », réservé à l'après-envoi.
+      if (action === "send") {
+        const base = check && check.status !== 200 ? owaFailure(check, "brouillon non relu") : { ok: false, reason: "error", error: "le brouillon n'a pas pu être relu" };
+        return { ...base, error: `${base.error} : rien n'a été envoyé`, draft_left: true };
+      }
+      return { ok: false, reason: "uncertain", error: "le brouillon n'a pas pu être relu", draft_left: true };
+    }
+    const recipients = { to: owaPeople(check.json.ToRecipients), cc: owaPeople(check.json.CcRecipients) };
+    const link = String(check.json.WebLink || "");
+    const webLink = OWA_WEB_LINK.test(link) ? link.slice(0, 2000) : "";
+    if (action === "draft") return { ok: true, draft_id: draftId, web_link: webLink, files: joined, ...recipients };
+    // Les destinataires qu'Outlook a mis sur le brouillon sont-ils ceux confirmés à l'écran ?
+    const actual = new Set([...recipients.to, ...recipients.cc].map((w) => w.address.trim().toLowerCase()).filter(Boolean));
+    const wanted = new Set(confirmed);
+    // Une liste coupée (plus de 30 par champ) ne se compare pas : refus, comme un écart.
+    const cut = [check.json.ToRecipients, check.json.CcRecipients].some((l) => Array.isArray(l) && l.length > 30);
+    if (cut || !actual.size || actual.size !== wanted.size || [...actual].some((a) => !wanted.has(a)))
+      return {
+        ok: false,
+        reason: "recipients_changed",
+        error: "Outlook adresse cette réponse à d'autres destinataires que ceux confirmés : relis le brouillon dans Outlook.",
+        draft_left: true,
+        web_link: webLink,
+        ...recipients,
+      };
+    const left = { draft_left: true, web_link: webLink, ...recipients };
+    // Repère de la preuve : les mails de cette conversation déjà dans Éléments envoyés, relevés
+    // juste avant l'envoi (par id : pas d'horloge). Sans ce relevé complet, rien ne part.
+    const sentBox = `${OWA_REST}/mailFolders/sentitems/messages?$filter=${encodeURIComponent(`ConversationId eq '${conv}'`)}&$select=Id&$top=100`;
+    const snap = await signedGet(sentBox, { readBody: true });
+    if (!snap || snap.status !== 200 || !snap.json || !Array.isArray(snap.json.value)) {
+      const base = owaFailure(snap, "Éléments envoyés illisibles");
+      return { ...base, error: `${base.error} : rien n'a été envoyé`, ...left };
+    }
+    if (snap.json["@odata.nextLink"] || snap.json.value.length >= 100)
+      return { ok: false, reason: "error", error: "trop de réponses envoyées dans ce fil pour prouver l'envoi : rien n'a été envoyé, envoie le brouillon depuis Outlook", ...left };
+    const before = new Set(snap.json.value.map((m) => String((m && m.Id) || "")));
+    const sent = await signedWrite(`${draft}/send`, "POST", null);
+    // Un 4xx est un refus net : rien n'est parti, le brouillon reste.
+    if (sent && sent.status >= 400 && sent.status < 500) return { ...owaFailure(sent, "mail non envoyé"), ...left };
+    // Sans réponse (réseau coupé) ou sur un 5xx, le mail a pu partir quand même : la preuve tranche.
+    const doubtful = !owaOk(sent);
+    for (let i = 0; i < 4; i++) {
+      await sleep(1500);
+      const box = await signedGet(sentBox, { readBody: true });
+      const hit = box && box.status === 200 && box.json && Array.isArray(box.json.value) ? box.json.value.find((m) => m && m.Id && !before.has(String(m.Id))) : null;
+      if (hit) return { ok: true, sent: true, files: joined, ...recipients };
+    }
+    if (doubtful) {
+      // Une seule relecture : encore un brouillon, il n'est pas parti ; sinon on ne sait pas.
+      const still = await signedGet(`${draft}?$select=Id,IsDraft`, { readBody: true });
+      if (still && still.status === 200 && still.json && still.json.IsDraft === true) return { ...owaFailure(sent, "mail non envoyé"), ...left };
+      return { ok: false, reason: "uncertain", error: "pas de réponse nette d'Outlook et le brouillon n'en est plus un : vérifie Éléments envoyés avant de renvoyer", ...recipients };
+    }
+    return { ok: false, reason: "uncertain", error: "envoyé, mais pas encore vu dans Éléments envoyés : vérifie avant de renvoyer", ...recipients };
   };
-  const owaReady = () => ({ ok: true, ready: Boolean(credsFor(location.origin + OWA_REST)), can_send: false });
+  const owaReady = () => ({ ok: true, ready: Boolean(credsFor(location.origin + OWA_REST)), can_send: owaCanSend() });
 
   // Auto-test de la lecture voie B : lit la boîte et un fil, et n'en rend que la STRUCTURE
   // (statuts, nombres, présence de champs en booléens) pour confirmer le mapping sur de vrais
   // mails, sans qu'aucune valeur ne sorte. Déclenché par Trame.
   window.__trameOutlookSelftest = async () => {
     if (!OUTLOOK_PAGE.test(location.hostname)) return;
-    const out = { me: false, list: null, thread: null };
+    const out = { me: false, can_send: false, list: null, thread: null };
     try {
       const me = await owaMe();
       out.me = Boolean(me.address);
+      // Le droit d'envoyer, en booléen : dit si « Envoyer » sera proposé en voie B.
+      out.can_send = owaCanSend();
       const list = await owaList({ top: 10 });
       if (!list.ok) out.list = { ok: false, reason: list.reason, status: list.status || 0 };
       else {
@@ -582,7 +758,7 @@
     } catch {}
     return out;
   };
-  // Les ops de la voie B, pour le moteur : lecture, et les gestes lu / non lu et archiver.
+  // Les ops de la voie B, pour le moteur : lecture, et les gestes (lu / non lu, archiver, brouillon, envoi).
   window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.

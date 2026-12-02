@@ -22,8 +22,10 @@ class OutlookMailBridge(MailOps):
     RPC_TIMEOUT = 30.0
     # Toutes les ops mail sont « quiet » : un échec ne dit rien de repères à recontrôler.
     _QUIET_OPS = frozenset({"maillist", "mailthread", "mailready", "mailme", "mailgesture"})
-    # Gestes écrits en voie B : lu / non lu et archiver. Déposer ou envoyer une réponse, pas encore.
-    GESTURES = ("read", "archive")
+    # Gestes écrits en voie B. Ouvrir une pièce jointe reçue, pas encore.
+    GESTURES = ("read", "archive", "draft", "send")
+    # L'API REST d'Outlook prend un fichier joint en un seul POST : 3 Mo au plus par fichier.
+    MAIL_FILE_MAX = 3 * 1024 * 1024
 
     def __init__(self) -> None:
         self._commands: "queue.Queue[dict]" = queue.Queue()
@@ -106,9 +108,10 @@ class OutlookMailBridge(MailOps):
                      reply_all: bool = False, read: bool = True, **more: Any) -> dict:
         if action not in self.GESTURES:
             raise ValueError(f"geste non disponible par Outlook web : {action}")
-        return self.mail_gesture_api(action, message_id, conversation_id, read=read)
+        return self.mail_gesture_api(action, message_id, conversation_id, text, reply_all, read,
+                                     expect=more.get("expect"), files=more.get("files"))
 
     def mail_can_send(self) -> bool:
-        # La voie B ne sait pas encore envoyer (createReply/send à écrire) : lecture et
-        # proposition seulement. L'interface masque donc « Envoyer ».
-        return False
+        # Le jeton qu'Outlook web a posé porte-t-il Mail.Send (vu par la page, en booléen) ?
+        # Sans lui, déposer un brouillon reste possible ; « Envoyer » est grisé.
+        return self.mail_can_send_api()
