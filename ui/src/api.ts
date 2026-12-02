@@ -2941,7 +2941,7 @@ export function useTrame() {
     }
     return request<{ repos: string[] }>("GET", "/api/github/writable-repos");
   };
-  /** Ouvre une pull request brouillon ajoutant le .md du compte-rendu au dépôt choisi (sur confirmation explicite). */
+  /** Ouvre une pull request prête pour revue ajoutant le .md du compte-rendu au dépôt choisi (sur confirmation explicite). */
   const githubPublish = async (reportId: string, repo: string, opts?: { path?: string; draft?: boolean }): Promise<Result<{ published: PublishedRef; report: ReportSession }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
