@@ -865,8 +865,8 @@ def test_notification_ui_section_not_object_does_not_crash(make_client, fresh_ho
     assert json.loads(path.read_text(encoding="utf-8"))["ui"] == ui_value
 
 
-def test_notification_prefs_invalid_values_are_repaired_at_engine_start(make_client, fresh_home):
-    """Au démarrage, les valeurs invalides des notifications sont corrigées et persistes."""
+def test_notification_prefs_invalid_values_are_preserved_but_display_defaults(make_client, fresh_home):
+    """Au démarrage, une valeur déjà enregistrée reste sur disque ; l'API continue d'utiliser un repli sûr."""
     path = fresh_home / "config.json"
     cfg = json.loads(path.read_text(encoding="utf-8"))
     cfg.setdefault("ui", {}).update({
@@ -885,6 +885,23 @@ def test_notification_prefs_invalid_values_are_repaired_at_engine_start(make_cli
     assert (ui["notifications"], ui["notify_scope"], ui["notify_quiet"]) == (True, "all", False)
     assert (ui["notify_quiet_from"], ui["notify_quiet_to"]) == ("19:00", "08:00")
 
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert saved["notifications"] == "oui"
+    assert saved["notify_scope"] == "tout"
+    assert saved["notify_quiet"] == "oui"
+    assert saved["notify_quiet_from"] == "25:00"
+    assert saved["notify_quiet_to"] == "8h"
+    assert saved["theme"] == "light" and saved["future_option"] == 1
+
+
+def test_notification_prefs_missing_keys_are_filled_at_engine_start(make_client, fresh_home):
+    """Les clés absentes sont complétées une seule fois avec les valeurs sûres."""
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("ui", {}).update({"theme": "light", "future_option": 1})
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    client, _watcher, _driver = make_client()
     saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
     assert (saved["notifications"], saved["notify_scope"], saved["notify_quiet"]) == (True, "all", False)
     assert (saved["notify_quiet_from"], saved["notify_quiet_to"]) == ("19:00", "08:00")
