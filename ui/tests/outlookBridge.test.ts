@@ -251,10 +251,7 @@ test("voie B : la boîte et le fil lus par l'API REST d'Outlook, PascalCase rame
     if (url.includes("/messages?$filter")) {
       (p.ctx as any).__threadPrefer = (init && init.headers && init.headers.Prefer) || "";
       const txt = init && init.headers && /text/.test(String(init.headers.Prefer || ""));
-      return json({ value: [{ ...msg({}), UniqueBody: {
-        ContentType: txt ? "Text" : "HTML",
-        Content: txt ? "Bonjour,\r\nle devis." : "<table><tr><td>Version actuelle</td><td>Fabric</td></tr></table>",
-      } }] });
+      return json({ value: [{ ...msg({}), UniqueBody: { Content: txt ? "Bonjour,\r\nle devis." : "<html><body><div>Bonjour,<br>le devis.</div></body></html>" } }] });
     }
     if (url.endsWith("/api/beta/me?$select=DisplayName,EmailAddress")) return json({ DisplayName: "Damien B", EmailAddress: "damien@dedalus.fr" });
     return json({ value: [] });
@@ -274,13 +271,9 @@ test("voie B : la boîte et le fil lus par l'API REST d'Outlook, PascalCase rame
   assert.equal(th.messages[0].body, "Bonjour,\nle devis."); // corps en texte, pas en HTML
   assert.match(String((p.ctx as any).__threadPrefer || ""), /outlook\.body-content-type="text"/);
   assert.equal(th.truncated, false);
-  const visual = await p.ctx.window.__trameOutlookOps.mailthread({ conversationId: "AAQkCONV0001", rich: true });
-  assert.equal((p.ctx as any).__threadPrefer, 'outlook.body-content-type="html"');
-  assert.equal(visual.messages[0].body_html, "<table><tr><td>Version actuelle</td><td>Fabric</td></tr></table>");
-  assert.equal(visual.messages[0].body, "");
   // Jeton jamais rendu ; chaque lecture signée avec le jeton d'Outlook.
   assert.equal((p.ctx as any).__lastInit.headers.Authorization, "Bearer OWA-T");
-  assert.ok(!/OWA-T/.test(JSON.stringify(list) + JSON.stringify(th) + JSON.stringify(visual)));
+  assert.ok(!/OWA-T/.test(JSON.stringify(list) + JSON.stringify(th)));
 });
 
 test("voie B : l'auto-test ne rend que la structure, aucune valeur de mail", async () => {

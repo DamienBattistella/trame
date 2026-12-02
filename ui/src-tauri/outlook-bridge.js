@@ -571,6 +571,7 @@
   // voie A (teams-bridge.js, mailGesture), sur l'API REST d'Outlook (champs en PascalCase).
   //   read    : marquer lu (read=true) ou non lu ;
   //   archive : déplacer dans Archive ;
+  //   delete  : déplacer dans Éléments supprimés (récupérable depuis Outlook, jamais effacé pour de bon) ;
   //   draft   : créer la réponse (ou « répondre à tous ») dans Brouillons, le texte en tête ;
   //   send    : la même, puis l'envoyer ; prouvé dans Éléments envoyés. `expect` : les adresses
   //             (en minuscules) confirmées à l'écran ; si le brouillon d'Outlook en vise d'autres

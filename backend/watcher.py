@@ -1787,14 +1787,15 @@ class Watcher:
             try:
                 with telemetry.span("teams.type", conversation=thread_id, send=send, auto=auto,
                                     reply=reply_to is not None, mentions=len(mentions), files=len(files)) as sp:
-                    options: dict[str, Any] = {}
-                    if reply_to is not None or files or mentions:
-                        options["reply_to"] = reply_to
-                    if mentions:
-                        options["mentions"] = list(mentions)
                     if files:
-                        options["files"] = files
-                    focus = self.driver.type_focused(thread_id, text, send, restore, **options)
+                        focus = self.driver.type_focused(thread_id, text, send, restore, reply_to=reply_to, files=files)
+                    elif mentions:
+                        focus = self.driver.type_focused(thread_id, text, send, restore, reply_to=reply_to,
+                                                         mentions=list(mentions))
+                    elif reply_to is None:
+                        focus = self.driver.type_focused(thread_id, text, send, restore)
+                    else:
+                        focus = self.driver.type_focused(thread_id, text, send, restore, reply_to=reply_to)
                     telemetry.set_attrs(sp, confirmed=focus.ok, restored=focus.restored)
             except SendUncertain as e:
                 # Never report "nothing was sent" here: a resend could duplicate it.
@@ -2161,6 +2162,7 @@ class Watcher:
             typed = text.strip() if text and text.strip() else ""
             body = typed or ("" if files else d.proposal)
             names = self._mentions_in(body, mentions)
+            self._attach_allowed(files, names)
             # Teams pas prêt : le message part plus tard, par la file d'envoi.
             why = self._not_ready(d.thread_id)
             queued = None
@@ -2444,9 +2446,12 @@ class Watcher:
                          f"{'s' if len(results) > 1 else ''}")
         return {"results": results, "scope": scope}
 
-    def _attach_allowed(self, files: Sequence[Attachment]) -> None:
+    def _attach_allowed(self, files: Sequence[Attachment], mentions: Optional[Sequence[str]] = None) -> None:
         if files and not self.driver.can_attach:
             raise ActionError(501, f"Pièce jointe impossible : {self.driver.attach_unsupported}.")
+        if files and mentions:
+            raise ActionError(422, "Pièce jointe et mention dans le même message : pas encore pris en charge. "
+                                   "Envoie le fichier dans un message sans mention.")
 
     @staticmethod
     def _joined(files: Sequence[Attachment]) -> str:
@@ -2502,7 +2507,7 @@ class Watcher:
         if reply_to is not None:
             self._require("reply")
         names = self._mentions_in(body, mentions)
-        self._attach_allowed(files)
+        self._attach_allowed(files, names)
         # Teams pas prêt : le message part plus tard, par la file d'envoi.
         why = self._not_ready(thread_id)
         if why:
