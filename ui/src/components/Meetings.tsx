@@ -594,8 +594,9 @@ function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, bat
     : "";
   const tone = state === "denied" || state === "error" ? "text-destructive" : "text-muted-foreground";
   const path = got?.path ?? saved?.path ?? "";
-  // Ce qui reste visible au repos : la reprise d'une erreur ; le reste paraît au survol ou au focus.
-  const reveal = "sm:opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 has-[[data-state=open]]:opacity-100";
+  // Ce qui reste visible au repos : la reprise d'une erreur et une génération de compte-rendu en cours ;
+  // le reste paraît au survol ou au focus.
+  const reveal = "sm:opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 has-[[data-state=open]]:opacity-100 has-[[data-report-running]]:opacity-100";
 
   return (
     <div
