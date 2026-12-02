@@ -1013,6 +1013,11 @@ def create_app(
         file path, whether it is already there, and why publishing may be blocked. No write."""
         return {"ok": True, "plan": watcher.github_publish_plan(body.report_id, gh_auth.status())}
 
+    @app.get("/api/github/writable-repos")
+    def github_writable_repos():
+        """Repos a report may be published to, for the repo search fields. No write."""
+        return {"ok": True, "repos": watcher.github_writable_repos(gh_auth.status())}
+
     @app.post("/api/github/publish")
     def github_publish(body: PublishBody):
         """Open a pull request (a draft unless unticked or refused by the repo) adding the

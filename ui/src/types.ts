@@ -167,6 +167,8 @@ export interface GithubWriteSettings {
   draft: boolean;
   /** Après chaque réunion transcrite : compte-rendu, contrôle et PR brouillon dans son dépôt. */
   autoReport: boolean;
+  /** Dépôt présélectionné pour publier un compte-rendu quand rien ne le lie à un autre ("" : aucun). */
+  defaultRepo: string;
 }
 
 /** Une réunion traitée par les comptes-rendus automatiques. */

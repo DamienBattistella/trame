@@ -384,3 +384,31 @@ def test_publish_remembers_the_meeting_series(monkeypatch):
     w.github_publish("cr1", "acme/portail", None, True, STATUS_OK)
     saved = w.cfg["context"]["github"]["write"]["repo_map"]
     assert saved[pub.series_key("19:meeting_abc@thread.v2")] == "acme/portail"
+
+
+# --- the default repo -----------------------------------------------------------------
+
+def test_plan_preselects_the_default_repo_without_asking_the_brain(monkeypatch):
+    on = _watcher(monkeypatch, {**WRITE_ON, "repos_allowlist": ["acme/portail", "acme/cr"], "default_repo": "acme/cr"})
+    monkeypatch.setattr(on.reports, "get", lambda _id: _session(vtt="Rien de nommé ici.", title="Hebdo portail"))
+    on.github_writer = pub.GithubWriter(run=FakeGh().run)
+    monkeypatch.setattr(on.brain, "complete", lambda *a, **k: pytest.fail("the brain must not be asked"))
+    plan = on.github_publish_plan("cr1", STATUS_OK)
+    assert plan["repo"] == "acme/cr" and plan["repoConfident"] and "par défaut" in plan["repoReason"]
+    assert "acme/cr" in plan["repos"]
+
+
+def test_a_github_link_or_a_remembered_mapping_outranks_the_default(monkeypatch):
+    on = _watcher(monkeypatch, {**WRITE_ON, "repos_allowlist": ["acme/portail", "acme/cr"], "default_repo": "acme/cr"})
+    monkeypatch.setattr(on.reports, "get", lambda _id: _session())  # transcript links acme/portail
+    on.github_writer = pub.GithubWriter(run=FakeGh().run)
+    assert on.github_publish_plan("cr1", STATUS_OK)["repo"] == "acme/portail"
+
+
+def test_a_default_repo_outside_the_allowlist_is_ignored(monkeypatch):
+    on = _watcher(monkeypatch, {**WRITE_ON, "default_repo": "acme/ailleurs"})
+    monkeypatch.setattr(on.reports, "get", lambda _id: _session(vtt="Rien.", title="Hebdo"))
+    on.github_writer = pub.GithubWriter(run=FakeGh().run)
+    monkeypatch.setattr(on.brain, "complete", lambda *a, **k: "{}")
+    plan = on.github_publish_plan("cr1", STATUS_OK)
+    assert plan["repo"] is None and "acme/ailleurs" not in plan["repos"]

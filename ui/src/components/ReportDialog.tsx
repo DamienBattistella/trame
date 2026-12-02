@@ -3,11 +3,11 @@ import { AlertTriangle, Ban, Brain, Check, ChevronDown, ChevronRight, Copy, Exte
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { StepLine } from "@/components/ReflectionPanel";
 import { GithubLogo } from "@/brands";
+import { RepoCombobox } from "@/components/RepoCombobox";
 import { openExternal } from "@/desktop";
 import { Markdown } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
@@ -452,23 +452,17 @@ function PublishDialog({ trame, s, onPublished, onClose }: { trame: Trame; s: Re
                 {plan.repos.length === 0 && !plan.repo ? (
                   <span className="text-sm text-muted-foreground">Aucun dépôt autorisé. Ajoute-en un dans Réglages › GitHub.</span>
                 ) : (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button variant="outline" size="sm" className="rounded-full font-mono" disabled={publishing}>
-                          {repo || "Choisir un dépôt"} <ChevronDown className="size-3.5" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="max-h-64 overflow-auto">
-                        {Array.from(new Set([...(plan.repo ? [plan.repo] : []), ...plan.repos])).map((r) => (
-                          <DropdownMenuItem key={r} onSelect={() => setRepo(r)} className="font-mono text-xs">
-                            {r === repo && <Check className="size-3.5" />} {r}
-                          </DropdownMenuItem>
-                        ))}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                  <div className="flex flex-col gap-1.5">
+                    <RepoCombobox
+                      repos={Array.from(new Set([...(plan.repo ? [plan.repo] : []), ...plan.repos]))}
+                      value={repo}
+                      onChange={setRepo}
+                      disabled={publishing}
+                      placeholder="Choisir un dépôt"
+                      testId="publish-repo"
+                    />
                     {repo && repo === plan.repo && !plan.repoConfident && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5 text-2xs text-warning">
+                      <span className="inline-flex w-fit items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5 text-2xs text-warning">
                         <AlertTriangle className="size-3 text-warning" /> déduit, à confirmer
                       </span>
                     )}

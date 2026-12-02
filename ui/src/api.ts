@@ -379,6 +379,7 @@ function mapSettings(s: any): Settings {
         pathTemplate: String(g.write?.path_template ?? "docs/comptes-rendus/{date}-{slug}.md"),
         draft: g.write?.draft === undefined ? true : Boolean(g.write.draft),
         autoReport: Boolean(g.write?.auto_report),
+        defaultRepo: typeof g.write?.default_repo === "string" ? g.write.default_repo : DEFAULT_REPORT_REPO,
       },
     },
     safety: {
@@ -642,6 +643,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
       if (p.github.write.pathTemplate !== undefined) w.path_template = p.github.write.pathTemplate;
       if (p.github.write.draft !== undefined) w.draft = p.github.write.draft;
       if (p.github.write.autoReport !== undefined) w.auto_report = p.github.write.autoReport;
+      if (p.github.write.defaultRepo !== undefined) w.default_repo = p.github.write.defaultRepo;
       g.write = w;
     }
     out.github = g;
@@ -775,6 +777,9 @@ function mockState(): TrameState {
   };
 }
 
+/** Dépôt où vont la plupart des comptes-rendus, tant que l'utilisateur n'en a pas choisi un autre. */
+export const DEFAULT_REPORT_REPO = "Dedalus-ERP-PAS/alliage";
+
 // Réglages du mode démo : vivent le temps de la session.
 let localSettings: Settings = {
   onboarded: false,
@@ -785,7 +790,7 @@ let localSettings: Settings = {
     allRepos: true,
     reposAllowlist: [],
     knowledge: true,
-    write: { enabled: false, allRepos: false, reposAllowlist: ["Wifsimster/passerelle"], pathTemplate: "docs/comptes-rendus/{date}-{slug}.md", draft: true, autoReport: false },
+    write: { enabled: false, allRepos: false, reposAllowlist: ["Wifsimster/passerelle"], pathTemplate: "docs/comptes-rendus/{date}-{slug}.md", draft: true, autoReport: false, defaultRepo: DEFAULT_REPORT_REPO },
   },
   safety: {
     autoPauseOnScreenShare: true,
@@ -852,6 +857,13 @@ function demoGithubStatus(): GithubStatus {
 const DEMO_WRITE_REPO = "Wifsimster/passerelle";
 const demoPublishedReports: Record<string, PublishedRef> = {};
 const demoPublishedMeetings = new Set<string>();
+/** Dépôts proposés en démo : ceux d'un compte avec une organisation bien fournie. */
+function demoWritableRepos(): string[] {
+  const w = localSettings.github.write;
+  const org = ["alliage", "hexaflux", "hexagone-referentials", "erp-pas-rd-infra", "foundation-skills"].map((r) => `Dedalus-ERP-PAS/${r}`);
+  return Array.from(new Set([DEMO_WRITE_REPO, ...(w.defaultRepo ? [w.defaultRepo] : []), ...org, ...w.reposAllowlist]));
+}
+
 function demoPublishPlan(reportId: string, meetingId: string, title: string, date: string | null): PublishPlan {
   const w = localSettings.github.write;
   const slug = (title || "compte-rendu").normalize("NFKD").replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase().slice(0, 60);
@@ -867,7 +879,7 @@ function demoPublishPlan(reportId: string, meetingId: string, title: string, dat
   return {
     reportId, writeEnabled: w.enabled, repo: DEMO_WRITE_REPO,
     repoReason: "lien GitHub vers Wifsimster/passerelle dans la transcription", repoConfident: true,
-    path, branch, base: "main", draft: w.draft, repos: [DEMO_WRITE_REPO, ...w.reposAllowlist.filter((r) => r !== DEMO_WRITE_REPO)],
+    path, branch, base: "main", draft: w.draft, repos: demoWritableRepos(),
     state: already
       ? { repo: DEMO_WRITE_REPO, exists: false, prUrl: already.url, prNumber: already.number, prDraft: already.draft, reason: "une pull request ouvre déjà ce compte-rendu", path, branch }
       : { repo: DEMO_WRITE_REPO, exists: false, path, branch },
@@ -2920,6 +2932,15 @@ export function useTrame() {
     }
     return request<{ plan: PublishPlan }>("POST", "/api/github/publish/plan", { report_id: reportId });
   };
+  /** Dépôts où un compte-rendu peut être publié (champs de recherche de dépôt). */
+  const githubWritableRepos = async (): Promise<Result<{ repos: string[] }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(200);
+      return { ok: true, repos: demoWritableRepos() };
+    }
+    return request<{ repos: string[] }>("GET", "/api/github/writable-repos");
+  };
   /** Ouvre une pull request brouillon ajoutant le .md du compte-rendu au dépôt choisi (sur confirmation explicite). */
   const githubPublish = async (reportId: string, repo: string, opts?: { path?: string; draft?: boolean }): Promise<Result<{ published: PublishedRef; report: ReportSession }>> => {
     if (!connectedRef.current) {
@@ -3104,6 +3125,7 @@ export function useTrame() {
     githubLogin,
     cancelGithubLogin,
     githubPublishPlan,
+    githubWritableRepos,
     askRepos,
     autoReports,
     githubPublish,

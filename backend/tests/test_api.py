@@ -151,7 +151,8 @@ def test_settings_get(make_client):
         "models": {"claude_model": "haiku", "claude_effort": "", "copilot_model": "gpt-6-luna", "copilot_effort": "low"},
         "github": {"enabled": True, "all_repos": True, "repos_allowlist": [], "knowledge": True,
                    "write": {"enabled": False, "all_repos": False, "repos_allowlist": [],
-                             "path_template": "docs/comptes-rendus/{date}-{slug}.md", "draft": True, "auto_report": False}},
+                             "path_template": "docs/comptes-rendus/{date}-{slug}.md", "draft": True, "auto_report": False,
+                             "default_repo": "Dedalus-ERP-PAS/alliage"}},
         "safety": {
             "auto_pause_on_screen_share": True,
             "selftest_gate": True,
@@ -901,3 +902,19 @@ def test_pause_survives_restart(make_client, fresh_home):
     assert watcher.state.paused is False
     client, watcher, _driver = make_client()
     assert watcher.state.paused is False
+
+
+def test_default_report_repo_is_alliage_and_a_saved_choice_survives(make_client, fresh_home):
+    """Le dépôt par défaut des comptes-rendus vaut alliage tant que rien n'est enregistré ;
+    un choix enregistré (même vide) n'est jamais réécrit par le défaut."""
+    client, _watcher, _driver = make_client()
+    write = lambda: client.get("/api/settings").json()["settings"]["github"]["write"]
+    assert write()["default_repo"] == "Dedalus-ERP-PAS/alliage"
+    r = client.put("/api/settings", json={"github": {"write": {"default_repo": "acme/cr"}}})
+    assert r.status_code == 200 and write()["default_repo"] == "acme/cr"
+    client.put("/api/settings", json={"ui": {"conversation_sort": "alpha"}})
+    assert write()["default_repo"] == "acme/cr"
+    assert client.put("/api/settings", json={"github": {"write": {"default_repo": ""}}}).status_code == 200
+    saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
+    assert saved["context"]["github"]["write"]["default_repo"] == "" and write()["default_repo"] == ""
+    assert client.put("/api/settings", json={"github": {"write": {"default_repo": "pas un dépôt"}}}).status_code == 422
