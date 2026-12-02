@@ -3,6 +3,8 @@ import type { TextLink } from "./linkify.ts";
 
 /** Ce qu'on peut faire quand Graph n'a pas répondu, selon la raison donnée par la page. */
 export function mailHint(f: { status?: number; code?: string }): string {
+  // Un geste que la voie B (Outlook web) n'a pas encore : le message du moteur dit déjà quoi faire.
+  if (f.code === "voie_b_read_only") return "";
   if (f.status === 501) return "Le pilote Teams actif ne sait pas lire les mails : il faut « Teams intégré ».";
   if (f.code === "not_ready") return "La fenêtre Teams de Trame démarre encore.";
   if (f.code === "no_graph_token" || f.code === "expired")

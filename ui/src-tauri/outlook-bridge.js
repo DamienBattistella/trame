@@ -106,6 +106,27 @@
     }
     return out;
   };
+  // Une écriture signée avec le jeton d'Outlook (jamais rendu au moteur), même origine : seulement
+  // pour les gestes que l'utilisateur demande (lu / non lu, archiver). Corps JSON, réponse lue.
+  const signedWrite = async (path, method, body) => {
+    const url = location.origin + path;
+    const c = credsFor(url);
+    const headers = { Accept: "application/json", "Content-Type": "application/json" };
+    if (c && c.authorization) headers.Authorization = c.authorization;
+    if (c && c.anchor) headers["X-AnchorMailbox"] = c.anchor;
+    let res;
+    try {
+      res = await fetch(url, { method, credentials: "include", cache: "no-store", headers, body: JSON.stringify(body || {}) });
+    } catch {
+      return { status: 0, signed: Boolean(c && c.authorization) };
+    }
+    const out = { status: res.status || 0, signed: Boolean(c && c.authorization) };
+    try {
+      const txt = await res.text();
+      out.json = txt ? JSON.parse(txt) : null;
+    } catch {}
+    return out;
+  };
   const ACTION = /^[A-Za-z][A-Za-z0-9.]{0,59}$/;
   const MAX = 200;
   const seen = new Map();
@@ -489,6 +510,38 @@
     all.sort((a, b) => (a.received < b.received ? -1 : a.received > b.received ? 1 : 0));
     return { ok: true, messages: all, me: await owaMe(), truncated };
   };
+  // Un geste sur un mail (voie B) : vérifier la cible (le mail existe, même conversation), agir
+  // une fois, puis prouver le résultat. Seuls « lu / non lu » et « archiver » sont écrits ici ;
+  // déposer ou envoyer une réponse se fait encore depuis Outlook.
+  const owaMid = /^[A-Za-z0-9+/=_-]{8,400}$/;
+  const owaGesture = async ({ action = "", id = "", conversationId = "", read = true } = {}) => {
+    const mid = String(id || "");
+    const conv = String(conversationId || "");
+    if (!owaMid.test(mid) || !owaConv.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
+    if (action !== "read" && action !== "archive")
+      return { ok: false, reason: "error", error: "Répondre par Outlook web n'est pas encore disponible : réponds depuis Outlook." };
+    const target = `${OWA_REST}/messages/${encodeURIComponent(mid)}`;
+    if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
+    const seen = await signedGet(`${target}?$select=Id,ConversationId,IsRead`, { readBody: true });
+    if (!seen || seen.status !== 200 || !seen.json) return owaFailure(seen, "mail introuvable");
+    if (String(seen.json.ConversationId || "") !== conv) return { ok: false, reason: "error", error: "ce mail n'est plus dans cette conversation" };
+    if (action === "read") {
+      const want = read !== false;
+      const r = await signedWrite(target, "PATCH", { IsRead: want });
+      if (!r || r.status < 200 || r.status >= 300) return owaFailure(r, want ? "mail non marqué lu" : "mail non marqué non lu");
+      const back = await signedGet(`${target}?$select=IsRead`, { readBody: true });
+      if (!back || back.status !== 200 || !back.json || back.json.IsRead !== want)
+        return { ok: false, reason: "uncertain", error: "Outlook ne montre pas encore le changement" };
+      return { ok: true, read: want };
+    }
+    // Archive : l'identifiant du dossier Archive (nom bien connu), puis le déplacement.
+    const folder = await signedGet(`${OWA_REST}/mailFolders/archive?$select=Id`, { readBody: true });
+    const dest = String((folder && folder.status === 200 && folder.json && folder.json.Id) || "");
+    if (!dest) return owaFailure(folder, "dossier Archive introuvable");
+    const r = await signedWrite(`${target}/move`, "POST", { DestinationId: dest });
+    if (!r || r.status < 200 || r.status >= 300 || !r.json || !r.json.Id) return owaFailure(r, "mail non archivé");
+    return { ok: true, moved_to: owaCut(r.json.Id, 400) };
+  };
   const owaReady = () => ({ ok: true, ready: Boolean(credsFor(location.origin + OWA_REST)), can_send: false });
 
   // Auto-test de la lecture voie B : lit la boîte et un fil, et n'en rend que la STRUCTURE
@@ -529,10 +582,10 @@
     } catch {}
     return out;
   };
-  // Les ops de lecture de la voie B, pour le moteur (câblage dans une PR suivante).
-  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe };
+  // Les ops de la voie B, pour le moteur : lecture, et les gestes lu / non lu et archiver.
+  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
-  // rend son résultat. Seules les ops de lecture existent : une op inconnue échoue proprement.
+  // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {
     const reply = (ok, result, error) => {
       try {

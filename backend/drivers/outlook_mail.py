@@ -21,7 +21,9 @@ class OutlookMailBridge(MailOps):
     can_read_mail = True
     RPC_TIMEOUT = 30.0
     # Toutes les ops mail sont « quiet » : un échec ne dit rien de repères à recontrôler.
-    _QUIET_OPS = frozenset({"maillist", "mailthread", "mailready", "mailme"})
+    _QUIET_OPS = frozenset({"maillist", "mailthread", "mailready", "mailme", "mailgesture"})
+    # Gestes écrits en voie B : lu / non lu et archiver. Déposer ou envoyer une réponse, pas encore.
+    GESTURES = ("read", "archive")
 
     def __init__(self) -> None:
         self._commands: "queue.Queue[dict]" = queue.Queue()
@@ -99,6 +101,12 @@ class OutlookMailBridge(MailOps):
 
     def mail_me(self) -> dict:
         return self.mail_me_api()
+
+    def mail_gesture(self, action: str, message_id: str, conversation_id: str, text: str = "",
+                     reply_all: bool = False, read: bool = True, **more: Any) -> dict:
+        if action not in self.GESTURES:
+            raise ValueError(f"geste non disponible par Outlook web : {action}")
+        return self.mail_gesture_api(action, message_id, conversation_id, read=read)
 
     def mail_can_send(self) -> bool:
         # La voie B ne sait pas encore envoyer (createReply/send à écrire) : lecture et
