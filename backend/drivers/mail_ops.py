@@ -130,7 +130,7 @@ class MailOps:
             out["cc"] = [self._mail_who(p) for p in (res.get("cc") if isinstance(res.get("cc"), list) else [])[:30]]
         if action == "draft":
             link = str(res.get("web_link") or "")
-            out["web_link"] = link[:2000] if re.match(r"^https://outlook\.(office365|office)\.com/", link) else ""
+            out["web_link"] = link[:2000] if re.match(r"^https://outlook\.(office365\.com|office\.com|cloud\.microsoft)/", link) else ""
         if action == "send":
             out["sent"] = res.get("sent") is True
         if args.get("files"):

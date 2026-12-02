@@ -30,7 +30,7 @@ import { ImageViewer } from "@/components/ImageViewer";
 import { PendingFiles } from "@/components/PendingFiles";
 import { isDesktop, openExternal, outlookWebClose, outlookWebOpen } from "@/desktop";
 import { cn } from "@/lib/utils";
-import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
+import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
 import { useMedia } from "@/lib/useMedia";
 import { changeMailInbox, mailWatchState, READ_MS, setMailInbox, staleThreads, subscribeMailWatch } from "@/lib/mailWatch";
 import { announcesAttachment, confirmationHolds, expectedAddresses, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
@@ -652,16 +652,19 @@ function Composer({
   };
   const picker = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+  // Voie B (Outlook web) : mêmes gestes, fichiers joints plus légers, et c'est le jeton d'Outlook
+  // (pas celui de Teams) qui porte ou non le droit d'envoyer.
+  const voieB = trame.mailSource === "outlook";
+  const limits = voieB ? OUTLOOK_WEB_LIMITS : DEFAULT_LIMITS;
+  const tokenOf = voieB ? "Outlook web" : "Teams";
   const attach = async (picked: File[]) => {
     if (!picked.length) return;
-    const res = await addFiles(filesRef.current, picked, DEFAULT_LIMITS);
+    const res = await addFiles(filesRef.current, picked, limits);
     setFiles(res.files);
-    if (res.refused.length) toast.error("Fichier refusé", { description: `${res.refused.join(" ; ")}. Accepté : ${limitsText(DEFAULT_LIMITS)}.` });
+    if (res.refused.length) toast.error("Fichier refusé", { description: `${res.refused.join(" ; ")}. Accepté : ${limitsText(limits)}.` });
   };
   const [all, setAll] = useState(false);
   const [busy, setBusy] = useState<"idle" | "propose" | "draft" | "send" | "reread">("idle");
-  // Voie B (Outlook web) : on lit et on propose, mais déposer/envoyer n'est pas encore écrit.
-  const voieB = trame.mailSource === "outlook";
   // Ce que la fenêtre d'envoi montre est figé à son ouverture : le mail visé et ses destinataires.
   const [confirm, setConfirm] = useState<null | { targetId: string; expect: string[]; recipients: MailPerson[]; outside: MailPerson[] }>(null);
   // Le mail auquel le moteur a répondu en proposant : le brouillon ou l'envoi doit viser le même.
@@ -813,54 +816,44 @@ function Composer({
         aria-label="Réponse au mail"
       />
       <PendingFiles files={files} disabled={busy !== "idle"} onRemove={(id) => setFiles(filesRef.current.filter((f) => f.id !== id))} />
-      {dragging && <p className="text-center text-xs text-link">Dépose ici pour joindre · {limitsText(DEFAULT_LIMITS)}</p>}
+      {dragging && <p className="text-center text-xs text-link">Dépose ici pour joindre · {limitsText(limits)}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <input
           ref={picker}
           type="file"
           multiple
           hidden
-          accept={acceptOf(DEFAULT_LIMITS)}
+          accept={acceptOf(limits)}
           onChange={(e) => {
             const picked = Array.from(e.target.files ?? []);
             e.target.value = "";
             void attach(picked);
           }}
         />
-        {!voieB && (
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={busy !== "idle"}
-            onClick={() => picker.current?.click()}
-            title={`Joindre un fichier, ou Ctrl+V d'une capture. ${limitsText(DEFAULT_LIMITS)}`}
-            aria-label="Joindre un fichier"
-          >
-            <Paperclip className="size-4" /> Joindre
-          </Button>
-        )}
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={busy !== "idle"}
+          onClick={() => picker.current?.click()}
+          title={`Joindre un fichier, ou Ctrl+V d'une capture. ${limitsText(limits)}`}
+          aria-label="Joindre un fichier"
+        >
+          <Paperclip className="size-4" /> Joindre
+        </Button>
         <span className="text-xs text-muted-foreground">À : {recipients.map(who).join(", ")}</span>
-        {voieB ? (
-          <span className="ml-auto text-xs text-muted-foreground">
-            Voie B (Outlook web) : lecture et proposition. Copie la réponse et envoie-la depuis Outlook ; le dépôt automatique arrive bientôt.
-          </span>
-        ) : (
-          <>
-            <Button size="sm" className="ml-auto" disabled={!text.trim() || busy !== "idle" || disarmed} onClick={() => void gesture("draft")}>
-              {busy === "draft" ? <Loader2 className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
-              Déposer dans Brouillons
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!canSend || !text.trim() || busy !== "idle" || disarmed || expect.length === 0}
-              onClick={() => setConfirm({ targetId: target.id, expect, recipients, outside })}
-              title={canSend ? undefined : "Le jeton de Teams n'a pas le droit d'envoyer un mail : dépose un brouillon et envoie-le depuis Outlook."}
-            >
-              <Send className="size-4" /> Envoyer…
-            </Button>
-          </>
-        )}
+          <Button size="sm" className="ml-auto" disabled={!text.trim() || busy !== "idle" || disarmed} onClick={() => void gesture("draft")}>
+            {busy === "draft" ? <Loader2 className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
+            Déposer dans Brouillons
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!canSend || !text.trim() || busy !== "idle" || disarmed || expect.length === 0}
+            onClick={() => setConfirm({ targetId: target.id, expect, recipients, outside })}
+            title={canSend ? undefined : `Le jeton de ${tokenOf} n'a pas le droit d'envoyer un mail : dépose un brouillon et envoie-le depuis Outlook.`}
+          >
+            <Send className="size-4" /> Envoyer…
+          </Button>
       </div>
       {unproven === "send" && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs">
@@ -881,7 +874,7 @@ function Composer({
       )}
       {!canSend && (
         <p className="text-xs text-muted-foreground">
-          Envoi depuis Trame indisponible : le jeton de Teams ne porte pas le droit d'envoyer (Mail.Send). Dépose un brouillon, puis envoie-le depuis Outlook.
+          Envoi depuis Trame indisponible : le jeton de {tokenOf} ne porte pas le droit d'envoyer (Mail.Send). Dépose un brouillon, puis envoie-le depuis Outlook.
         </p>
       )}
       <Dialog open={confirm !== null} onOpenChange={(o) => busy === "idle" && !o && setConfirm(null)}>
