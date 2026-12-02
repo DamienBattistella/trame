@@ -1357,8 +1357,10 @@ class WebApiDriver:
         """Les derniers mails reçus. Lève si Graph n'est pas joignable ou refuse (`reason`)."""
         return self._inner.mail_list_api(top)
 
-    def mail_thread(self, conversation_id: str) -> list[dict]:
+    def mail_thread(self, conversation_id: str, *, rich: bool = False) -> list[dict]:
         """Les mails d'une conversation, du plus ancien au plus récent."""
+        if rich:
+            return self._inner.mail_thread_api(conversation_id, rich=True)
         return self._inner.mail_thread_api(conversation_id)
 
     def mail_thread_truncated(self) -> bool:

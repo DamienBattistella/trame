@@ -1113,6 +1113,9 @@ const mapMail = (m: any): MailMessage => {
     received: at && !Number.isNaN(at.getTime()) ? at : null, read: Boolean(m.read), preview: String(m.preview || ""),
     attachments: Boolean(m.attachments), importance: m.importance === "high" || m.importance === "low" ? m.importance : "normal",
     focused: m.focused !== false, sensitivity: String(m.sensitivity || "unknown"), draft: Boolean(m.draft), body: String(m.body || ""),
+    flagged: m.flagged === true,
+    webLink: typeof m.web_link === "string" && /^https:\/\/outlook\.(office365\.com|office\.com|cloud\.microsoft)\//.test(m.web_link) ? m.web_link : "",
+    ...(typeof m.body_html === "string" && m.body_html ? { bodyHtml: m.body_html } : {}),
     ...(Array.isArray(m.files) ? { files: m.files.map(mapMailAttachment).filter((a: MailAttachment) => a.id) } : {}),
   };
 };
@@ -1129,7 +1132,7 @@ const DEMO_MAIL: { conv: string; from: MailPerson; subject: string; body: string
 const DEMO_ME: MailPerson = { name: "Damien", address: "damien@exemple.fr" };
 /** Un geste sur un mail, côté interface. */
 export type MailGesture = {
-  action: "read" | "archive" | "delete" | "draft" | "send";
+  action: "read" | "archive" | "delete" | "flag" | "draft" | "send";
   messageId: string;
   conversationId: string;
   text?: string;
@@ -1140,6 +1143,10 @@ export type MailGesture = {
   expect?: string[];
   /** Brouillon ou envoi : les fichiers à joindre, relus sur le brouillon avant tout envoi. */
   files?: PendingFile[];
+  /** Brouillon ou envoi : un transfert à ces adresses (minuscules) au lieu d'une réponse. */
+  forwardTo?: string[];
+  /** Indicateur de suivi : le poser (vrai) ou le retirer. */
+  flagged?: boolean;
 };
 /** Les pièces jointes de démo, sur le mail du devis. */
 const DEMO_MAIL_FILES: MailAttachment[] = [
@@ -1182,7 +1189,7 @@ function demoMail(): MailMessage[] {
   return DEMO_MAIL.map((d, i) => ({
     id: `demo-mail-${i}`, conversationId: d.conv, subject: d.subject, from: d.from, to: [{ name: "Damien", address: "damien@exemple.fr" }], cc: [], replyTo: [],
     received: new Date(now - d.hoursAgo * 3600_000), read: d.read, preview: d.body.replace(/\s+/g, " ").slice(0, 160),
-    attachments: Boolean(d.attachments), importance: d.importance ?? "normal", focused: d.focused, sensitivity: "normal", draft: false, body: "",
+    attachments: Boolean(d.attachments), importance: d.importance ?? "normal", focused: d.focused, sensitivity: "normal", draft: false, flagged: false, webLink: "", body: "",
   }));
 }
 function demoMailThread(conversationId: string): MailMessage[] {
@@ -2240,26 +2247,28 @@ export function useTrame() {
     return res.ok ? { ok: true, text: res.text, messageId: String(res.message_id || "") } : res;
   };
   /** Un geste sur un mail dans Outlook (lu / non lu, archive, brouillon de réponse, envoi), vérifié puis prouvé. */
-  const mailGesture = async (g: MailGesture): Promise<Result<{ webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[] }>> => {
+  const mailGesture = async (g: MailGesture): Promise<Result<{ webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[]; flagged?: boolean }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       await wait(700);
       if (g.action === "draft" || g.action === "send") return { ok: false, error: "Démo : le brouillon et l'envoi se font quand Trame est relié à Teams." };
       return { ok: true };
     }
-    const res = await request<{ web_link?: string; to?: any[]; cc?: any[]; sent?: boolean; files?: string[] }>("POST", "/api/mail/gesture", {
+    const res = await request<{ web_link?: string; to?: any[]; cc?: any[]; sent?: boolean; files?: string[]; flagged?: boolean }>("POST", "/api/mail/gesture", {
       action: g.action, message_id: g.messageId, conversation_id: g.conversationId, text: g.text ?? null,
       reply_all: Boolean(g.replyAll), read: g.read ?? true, subject: g.subject ?? null,
       ...(g.expect ? { expect: g.expect } : {}),
       ...(g.files?.length ? { attachments: g.files.map((f) => ({ name: f.name, type: f.type || null, data: f.data })) } : {}),
+      ...(g.forwardTo ? { forward_to: g.forwardTo } : {}),
+      ...(g.action === "flag" ? { flagged: g.flagged !== false } : {}),
     });
     return res.ok
       ? { ok: true, webLink: res.web_link || undefined, to: (res.to || []).map(mailPerson), cc: (res.cc || []).map(mailPerson), sent: res.sent,
-          files: Array.isArray(res.files) ? res.files.map(String) : [] }
+          files: Array.isArray(res.files) ? res.files.map(String) : [], flagged: res.flagged === true }
       : lostAnswer(g.action, res);
   };
   /**
-   * Les mails d'une conversation Outlook, du plus ancien au plus récent, en texte. `truncated` :
+   * Les mails d'une conversation Outlook pour le volet de lecture. `truncated` :
    * le fil dépasse ce que la page lit (200 mails), il en manque donc.
    */
   const mailThread = async (conversationId: string): Promise<Result<{ messages: MailMessage[]; truncated: boolean }>> => {
@@ -2267,8 +2276,18 @@ export function useTrame() {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       return demo(200, { messages: demoMailThread(conversationId), truncated: false });
     }
-    const res = await request<{ messages: any[]; truncated?: boolean }>("GET", `/api/mail/thread?id=${encodeURIComponent(conversationId)}`);
+    const res = await request<{ messages: any[]; truncated?: boolean }>("GET", `/api/mail/thread?id=${encodeURIComponent(conversationId)}&rich=true`);
     return res.ok ? { ok: true, messages: res.messages.map(mapMail), truncated: res.truncated === true } : res;
+  };
+  /** Les photos de profil des adresses des mails (data URL ; null : pas de photo), lues par Outlook web. */
+  const mailPhotos = async (addresses: string[]): Promise<Result<{ photos: Record<string, string | null> }>> => {
+    if (!connectedRef.current) return demo(0, { photos: {} });
+    const res = await request<{ photos?: Record<string, unknown> }>("POST", "/api/mail/photos", { addresses: addresses.slice(0, 40) });
+    if (!res.ok) return res;
+    const photos: Record<string, string | null> = {};
+    for (const [a, v] of Object.entries(res.photos ?? {}))
+      if (v === null || (typeof v === "string" && /^data:image\/(png|jpeg);base64,/.test(v))) photos[a.toLowerCase()] = v as string | null;
+    return { ok: true, photos };
   };
   /** Le contenu d'une pièce jointe d'un mail (base64, 10 Mo au plus), pour l'afficher ou l'enregistrer. */
   const mailAttachment = async (
@@ -3154,6 +3173,7 @@ export function useTrame() {
     mailPropose,
     mailGesture,
     mailAttachment,
+    mailPhotos,
     emojiTone,
     setEmojiTone,
     setNotificationSound,

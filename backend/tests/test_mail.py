@@ -174,8 +174,11 @@ def test_api_mail_gestures_reach_the_driver_and_are_logged(make_client):
     assert any(l.level == "draft" and "Devis" in l.text for l in w.state.logs)
     assert client.post("/api/mail/gesture", json={"action": "send", "message_id": MID, "conversation_id": CONV,
                                                   "text": "  "}).status_code == 422
-    assert client.post("/api/mail/gesture", json={"action": "forward", "message_id": MID,
+    assert client.post("/api/mail/gesture", json={"action": "purge", "message_id": MID,
                                                   "conversation_id": CONV}).status_code == 422
+    # Supprimer existe, mais seulement par Outlook web : refusé net avec la source Teams.
+    r = client.post("/api/mail/gesture", json={"action": "delete", "message_id": MID, "conversation_id": CONV})
+    assert r.status_code == 501 and r.json()["code"] == "voie_b_only"
     assert client.post("/api/mail/gesture", json={"action": "read", "message_id": MID, "conversation_id": CONV,
                                                   "read": False}).status_code == 200
     assert driver.gestures[-1][0] == "read" and driver.gestures[-1][5] is False

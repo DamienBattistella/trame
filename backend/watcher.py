@@ -121,6 +121,8 @@ class Watcher:
         self._backup_info: dict = {}
         # Dernier échec journalisé par lecture de mails (boîte, fil) : la veille relit en boucle.
         self._mail_failures: dict[str, tuple] = {}
+        # Photos des personnes des mails : adresse -> (data URL ou None, échéance, réponse nette).
+        self._mail_photo_cache: dict[str, tuple] = {}
         # Un SOUL.md retouché hors de Trame (éditeur, copie) devient une version à part
         # entière, restaurable comme les autres ; puis la copie de secours est rafraîchie.
         try:
@@ -817,8 +819,8 @@ class Watcher:
         can_send = bool(d.mail_can_send()) if callable(getattr(d, "mail_can_send", None)) else False
         return {"messages": messages, "me": me, "can_send": can_send, "source": self._mail_source()}
 
-    def mail_thread(self, conversation_id: str) -> dict:
-        """Les mails d'une conversation, du plus ancien au plus récent, en texte."""
+    def mail_thread(self, conversation_id: str, *, rich: bool = False) -> dict:
+        """Les mails d'une conversation, du plus ancien au plus récent."""
         if not self.MAIL_CONVERSATION.fullmatch(str(conversation_id or "")):
             raise ActionError(422, "Conversation de mail illisible.")
         d = self._mail_driver()
@@ -827,7 +829,7 @@ class Watcher:
         with self._mail_thread_lock:
             try:
                 with telemetry.span("outlook.thread", source=self._mail_source()) as sp:
-                    messages = d.mail_thread(conversation_id)
+                    messages = d.mail_thread(conversation_id, rich=True) if rich else d.mail_thread(conversation_id)
                     telemetry.set_attrs(sp, messages=len(messages))
             except Exception as e:
                 raise self._mail_failed(e, "Fil de mails non lu", once=True)
@@ -863,12 +865,17 @@ class Watcher:
 
     # Ce que la voie B (Outlook web) ne sait pas encore faire, dit pour ce geste-là.
     _VOIE_B_MISSING: dict[str, str] = {}
+    # Ce que seule la voie B sait faire (la voie A, abandonnée, n'en a pas reçu l'équivalent).
+    OUTLOOK_ONLY_GESTURES = ("delete", "flag", "forward")
 
     def _mail_target(self, message_id: str, conversation_id: str, action: str) -> Any:
         """Vérifie le mail visé et rend le pilote qui fera le geste (celui de la source choisie)."""
         if not self.MAIL_ID.fullmatch(str(message_id or "")) or not self.MAIL_CONVERSATION.fullmatch(str(conversation_id or "")):
             raise ActionError(422, "Mail illisible.")
         d = self._mail_driver()
+        if self._mail_source() != "outlook" and action in self.OUTLOOK_ONLY_GESTURES:
+            raise ActionError(501, "Geste disponible seulement avec la source Outlook web : change la source des mails, "
+                                   "ou fais-le depuis Outlook.", "voie_b_only")
         if self._mail_source() == "outlook" and action not in getattr(d, "GESTURES", ()):
             raise ActionError(501, self._VOIE_B_MISSING.get(action, "Geste indisponible par Outlook web : fais-le depuis Outlook."),
                               "voie_b_read_only")
@@ -962,15 +969,24 @@ class Watcher:
 
     def mail_gesture(self, action: str, message_id: str, conversation_id: str, text: str = "",
                      reply_all: bool = False, read: bool = True, subject: str = "",
-                     expect: Optional[list] = None, files: Optional[list] = None) -> dict:
+                     expect: Optional[list] = None, files: Optional[list] = None,
+                     forward_to: Optional[list] = None, flagged: bool = True) -> dict:
         """Lu / non lu, archive, brouillon de réponse ou envoi dans Outlook, vérifié puis prouvé.
         Jamais rejoué : un envoi qui ne se prouve pas répond 409 « uncertain ». expect : pour un
         envoi, les adresses confirmées par l'utilisateur, que la page compare au brouillon.
-        files : pièces jointes validées (attachments.parse) pour un brouillon ou un envoi."""
-        d = self._mail_target(message_id, conversation_id, action)
-        # Supprimer n'existe que par Outlook web : la page Teams (voie A) ne connaît pas ce geste.
-        if action == "delete" and self._mail_source() != "outlook":
-            raise ActionError(501, "Supprimer un mail passe par Outlook web : choisis cette source des mails.")
+        files : pièces jointes validées (attachments.parse) pour un brouillon ou un envoi.
+        forward_to : un transfert (brouillon ou envoi) à ces adresses au lieu d'une réponse.
+        flagged : pour « flag », poser ou retirer l'indicateur de suivi."""
+        if forward_to is not None and action not in ("draft", "send"):
+            raise ActionError(422, "Un transfert est un brouillon ou un envoi.")
+        d = self._mail_target(message_id, conversation_id, "forward" if forward_to is not None else action)
+        if forward_to is not None:
+            to = sorted({str(a or "").strip().lower() for a in forward_to} - {""})
+            if not to or len(to) > 30 or not all(self.MAIL_ADDRESS.fullmatch(a) for a in to):
+                raise ActionError(422, "Destinataires du transfert manquants ou illisibles : rien n'est fait.")
+            # Un envoi part aux adresses saisies, et l'utilisateur les a confirmées : les mêmes.
+            if action == "send" and sorted({str(a or "").strip().lower() for a in (expect or [])} - {""}) != to:
+                raise ActionError(422, "Destinataires confirmés différents de ceux du transfert : rien n'est envoyé.")
         if action in ("draft", "send") and not str(text or "").strip():
             raise ActionError(422, "Réponse vide.")
         if files and action not in ("draft", "send"):
@@ -985,6 +1001,10 @@ class Watcher:
         more: dict = {}
         if files:
             more["files"] = list(files)
+        if forward_to is not None:
+            more["forward_to"] = to
+        if action == "flag":
+            more["flagged"] = bool(flagged)
         if action == "send":
             wanted = sorted({str(a or "").strip().lower() for a in (expect or [])} - {""})
             if not wanted or len(wanted) > self.MAIL_EXPECT_MAX or any(len(a) > 200 for a in wanted):
@@ -1008,7 +1028,7 @@ class Watcher:
                 raise ActionError(409, f"Brouillon non confirmé : {via} n'a pas répondu à temps. Vérifie Brouillons "
                                        "avant de recommencer.", "uncertain")
             what = {"read": "Mail non marqué", "archive": "Mail non archivé", "delete": "Mail non supprimé",
-                    "draft": "Brouillon non déposé",
+                    "flag": "Indicateur non changé", "draft": "Brouillon non déposé",
                     "send": "Mail non envoyé"}.get(action, "Geste refusé")
             # La page dit « incertain » : le mail est peut-être parti, le brouillon peut-être déposé.
             # Jamais « non envoyé » ni « non déposé » dans ce cas (sauf brouillon resté : /send n'a pas abouti).
@@ -1025,10 +1045,11 @@ class Watcher:
                 err.message += " Le brouillon reste dans Outlook."
             raise err
         joined = f" avec {attachmod.describe(files)}" if files else ""
+        kind = "transfert" if forward_to is not None else "réponse"
         if action == "draft":
-            self.log("draft", f"Brouillon de réponse déposé dans Outlook : {label}{joined}")
+            self.log("draft", f"Brouillon de {kind} déposé dans Outlook : {label}{joined}")
         elif action == "send":
-            self.log("sent", f"Réponse envoyée depuis Outlook : {label}{joined}")
+            self.log("sent", f"{kind.capitalize()} envoyé{'' if forward_to is not None else 'e'} depuis Outlook : {label}{joined}")
         elif action == "archive":
             self.log("info", f"Mail archivé : {label}")
         elif action == "delete":
@@ -1036,6 +1057,48 @@ class Watcher:
         return out
 
     MAIL_ATTACHMENT_ID = re.compile(r"[A-Za-z0-9+/=_-]{8,600}")
+    MAIL_ADDRESS = re.compile(r"[^@\s<>\"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+")
+    # Photos des personnes des mails : gardées en mémoire (jamais sur le disque), relues après un jour ;
+    # une adresse sans photo est redemandée après six heures, une lecture ratée après dix minutes.
+    MAIL_PHOTO_TTL = 24 * 3600.0
+    MAIL_NO_PHOTO_TTL = 6 * 3600.0
+    MAIL_PHOTO_RETRY = 600.0
+
+    def mail_photos(self, addresses: list) -> dict:
+        """Les photos de profil des adresses des mails (data URL), lues par Outlook web à la demande
+        de l'interface. Rien de plus qu'un affichage : ni journal, ni cerveau, ni disque."""
+        want = sorted({str(a or "").strip().lower() for a in addresses or []} - {""})
+        want = [a for a in want if len(a) <= 200 and self.MAIL_ADDRESS.fullmatch(a)][:40]
+        d = self._mail_driver()
+        if not callable(getattr(d, "mail_photos", None)):
+            return {"photos": {}, "available": False}
+        now = time.monotonic()
+        cache = self._mail_photo_cache
+        out: dict = {}
+        ask = []
+        for a in want:
+            hit = cache.get(a)
+            if hit and now < hit[1]:
+                if hit[0] is not None:
+                    out[a] = hit[0]
+                elif hit[2]:
+                    out[a] = None
+            else:
+                ask.append(a)
+        if ask:
+            try:
+                got = d.mail_photos(ask)
+            except Exception:
+                got = {}
+            for a in ask:
+                if a in got:
+                    cache[a] = (got[a], now + (self.MAIL_PHOTO_TTL if got[a] else self.MAIL_NO_PHOTO_TTL), True)
+                    out[a] = got[a]
+                else:
+                    cache[a] = (None, now + self.MAIL_PHOTO_RETRY, False)
+            while len(cache) > 2000:
+                cache.pop(next(iter(cache)))
+        return {"photos": out, "available": True}
 
     def mail_attachment(self, message_id: str, conversation_id: str, attachment_id: str) -> dict:
         """Le contenu d'une pièce jointe d'un mail, à la demande de l'utilisateur (ouvrir, enregistrer).

@@ -2,14 +2,14 @@
 // annoncée, mail secret, cible d'une proposition, issue d'un brouillon ou d'un envoi.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailMatches, mailPreview, unwrapSafeLink, mailHint, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds } from "../src/lib/mail.ts";
+import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailMatches, mailPreview, unwrapSafeLink, mailHint, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget } from "../src/lib/mail.ts";
 import type { MailMessage } from "../src/types.ts";
 
 const me = { name: "Damien", address: "damien@dedalus.fr" };
 const mail = (over: Partial<MailMessage>): MailMessage => ({
   id: "m", conversationId: "c", subject: "Devis", from: { name: "Ana", address: "ana@dedalus.fr" }, to: [me], cc: [], replyTo: [],
   received: null, read: true, preview: "", attachments: false, importance: "normal", focused: true, sensitivity: "normal",
-  draft: false, body: "", ...over,
+  draft: false, flagged: false, webLink: "", body: "", ...over,
 });
 
 test("on répond au dernier mail reçu, jamais au mien ni à un brouillon", () => {
@@ -205,4 +205,19 @@ test("recherche dans la boîte : objet, expéditeur ou aperçu, chaque mot, sans
   assert.equal(mailMatches(m, "ana@dedalus"), true);
   assert.equal(mailMatches(m, "ordre jour"), true);
   assert.equal(mailMatches(m, "budget facture"), false);
+});
+
+test("transfert : adresses saisies (virgule, point-virgule, « Nom <adresse> »), minuscules, sans doublon", () => {
+  assert.deepEqual(forwardAddresses("Bob@Ex.fr; ana@dedalus.fr, Eve Martin <eve@ex.fr>  bob@ex.fr"), {
+    valid: ["bob@ex.fr", "ana@dedalus.fr", "eve@ex.fr"],
+    invalid: [],
+  });
+  assert.deepEqual(forwardAddresses("bob@ex.fr, bob, @ex.fr"), { valid: ["bob@ex.fr"], invalid: ["bob", "@ex.fr"] });
+  assert.deepEqual(forwardAddresses("   "), { valid: [], invalid: [] });
+});
+
+test("transfert : le dernier mail du fil qui n'est pas un brouillon, le mien compris", () => {
+  const thread = [mail({ id: "a" }), mail({ id: "b", from: me }), mail({ id: "c", draft: true })];
+  assert.equal(forwardTarget(thread)?.id, "b");
+  assert.equal(forwardTarget([mail({ id: "d", draft: true })]), null);
 });
