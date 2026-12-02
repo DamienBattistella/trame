@@ -852,6 +852,19 @@ def test_notification_prefs_persist_and_keep_other_ui_keys(make_client, fresh_ho
     assert {k: saved[k] for k in legacy} == legacy
 
 
+@pytest.mark.parametrize("ui_value", [None, [], "invalide"] )
+def test_notification_ui_section_not_object_does_not_crash(make_client, fresh_home, ui_value):
+    """Une section ui malformée ne doit ni casser le démarrage ni être réécrite silencieusement."""
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg["ui"] = ui_value
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    client, _watcher, _driver = make_client()
+    assert client.get("/api/settings").status_code == 200
+    assert json.loads(path.read_text(encoding="utf-8"))["ui"] == ui_value
+
+
 def test_notification_prefs_invalid_values_are_repaired_at_engine_start(make_client, fresh_home):
     """Au démarrage, les valeurs invalides des notifications sont corrigées et persistes."""
     path = fresh_home / "config.json"

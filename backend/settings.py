@@ -439,7 +439,10 @@ def from_config(cfg: dict) -> Settings:
 def normalize_notification_prefs(cfg: dict) -> tuple[dict, bool]:
     """Repair notification UI values and persist only the five notification keys."""
     out = copy.deepcopy(cfg)
-    ui = out.setdefault("ui", {})
+    ui_value = out.get("ui")
+    if not isinstance(ui_value, dict):
+        return out, False
+    ui = ui_value
     normalized = _ui(ui)
     defaults = {
         "notifications": normalized.notifications,
