@@ -113,7 +113,7 @@ export function reactionKey(e: Emoji, tone: SkinTone): string | null {
   return tone && e.toneKey && e.skins ? `${e.toneKey}-tone${tone}` : e.teamsKey;
 }
 
-/** Les emoji que la police du système sait dessiner : un emoji trop récent pour elle
+/** Les emoji que les polices disponibles savent dessiner : un emoji trop récent
  *  s'afficherait en carré vide ou en glyphes séparés. Seuls les emoji récents (Emoji 13 et
  *  plus) sont testés ; les drapeaux, que Windows écrit en deux lettres, restent. */
 export function drawable(list: Emoji[], flagsGroup: number, canDraw: (emoji: string) => boolean): Emoji[] {
@@ -128,7 +128,8 @@ export function canvasCanDraw(): (emoji: string) => boolean {
   canvas.width = canvas.height = 32;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return () => true;
-  ctx.font = "24px 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif";
+  const emojiFonts = getComputedStyle(document.documentElement).getPropertyValue("--font-emoji");
+  ctx.font = `24px ${emojiFonts}, sans-serif`;
   ctx.textBaseline = "top";
   const ref = ctx.measureText("😀").width;
   return (emoji) => {
