@@ -68,9 +68,32 @@ def test_engine_picks_outlook_source_and_refuses_gestures(make_client):
     # La lecture passe maintenant par le canal Outlook : sans relais, « pas prête ».
     r = client.get("/api/mail")
     assert r.status_code == 503 and r.json()["code"] == "not_ready"
-    # Les gestes ne sont pas encore écrits en voie B : refus clair, jamais un faux envoi.
+    # Déposer ou envoyer n'est pas encore écrit en voie B : refus clair, jamais un faux envoi.
     g = client.post("/api/mail/gesture", json={"action": "draft", "message_id": MID, "conversation_id": CONV, "text": "Bonjour"})
     assert g.status_code == 501 and g.json()["code"] == "voie_b_read_only" and driver.gestures == []
+    assert "Déposer" in g.json()["error"]
+
+
+def test_engine_archives_and_marks_read_through_outlook(make_client):
+    """Voie B : archiver et marquer lu passent par la fenêtre Outlook web, pas par le pilote Teams."""
+    from tests.test_mail import full_driver, raw, CONV, MID
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    for action, extra, reply in (("archive", {}, {"ok": True, "moved_to": "AAMkMOVED1"}),
+                                 ("read", {"read": True}, {"ok": True, "read": True})):
+        served = {}
+        t = threading.Thread(target=lambda: served.update(cmd=_serve(b, lambda c: reply, wait=5.0)))
+        t.start()
+        r = client.post("/api/mail/gesture", json={"action": action, "message_id": MID, "conversation_id": CONV, **extra})
+        t.join()
+        assert r.status_code == 200, r.text
+        cmd = served["cmd"]
+        assert cmd["op"] == "mailgesture" and cmd["args"]["action"] == action
+        assert cmd["args"]["id"] == MID and cmd["args"]["conversationId"] == CONV
+    assert driver.gestures == []  # rien n'est passé par le pilote Teams
 
 
 def test_op_poll_and_reply_routes_round_trip(make_client):

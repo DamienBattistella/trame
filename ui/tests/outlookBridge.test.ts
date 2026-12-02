@@ -342,9 +342,50 @@ test("voie B : le repartiteur d'op execute une lecture et rend son resultat, san
   const op = p.sent.find((m: any) => m.args?.payload?.kind === "op");
   assert.ok(op && op.args.payload.id === 7 && op.args.payload.ok === true);
   assert.equal(op.args.payload.result.messages[0].conversation_id, "AAQkCONV0001");
-  await p.ctx.window.__trameOutlookRun({ id: 8, op: "mailgesture", args: {} });
+  await p.ctx.window.__trameOutlookRun({ id: 8, op: "mailsend", args: {} });
   const bad = p.sent.reverse().find((m: any) => m.args?.payload?.kind === "op" && m.args.payload.id === 8);
   assert.equal(bad.args.payload.ok, false);
   assert.match(bad.args.payload.error, /op inconnue/);
   assert.ok(!/OWA-T/.test(JSON.stringify(p.sent)));
+});
+
+test("voie B : archiver et marquer lu, cible vérifiée puis résultat prouvé ; répondre refusé", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:d@ex.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  const calls: { url: string; method: string; body: any; auth: string }[] = [];
+  let isRead = false;
+  p.ctx.fetch = async (url: string, init: any) => {
+    const method = (init && init.method) || "GET";
+    calls.push({ url: decodeURIComponent(url), method, body: init && init.body ? JSON.parse(init.body) : null, auth: init?.headers?.Authorization });
+    const json = (o: any, status = 200) => ({ status, ok: status < 300, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (url.endsWith("/mailFolders/archive?$select=Id")) return json({ Id: "FOLDER-ARCHIVE" });
+    if (url.includes("/move")) return json({ Id: "AAMkMOVED1" }, 201);
+    if (method === "PATCH") { isRead = JSON.parse(init.body).IsRead; return json({}); }
+    if (url.includes("$select=IsRead") && !url.includes("ConversationId")) return json({ IsRead: isRead });
+    return json({ Id: "AAMk00001", ConversationId: "AAQkCONV0001", IsRead: isRead });
+  };
+  const ops = p.ctx.window.__trameOutlookOps;
+  const arch = await ops.mailgesture({ action: "archive", id: "AAMk00001", conversationId: "AAQkCONV0001" });
+  assert.equal(arch.ok, true);
+  const move = calls.find((c) => c.method === "POST")!;
+  assert.match(move.url, /\/api\/beta\/me\/messages\/AAMk00001\/move$/);
+  assert.equal(move.body.DestinationId, "FOLDER-ARCHIVE");
+  assert.equal(move.auth, "Bearer OWA-T");
+  const rd = await ops.mailgesture({ action: "read", id: "AAMk00001", conversationId: "AAQkCONV0001", read: true });
+  assert.equal(rd.ok, true);
+  assert.equal(rd.read, true);
+  // Autre conversation : rien n'est déplacé.
+  calls.length = 0;
+  const wrong = await ops.mailgesture({ action: "archive", id: "AAMk00001", conversationId: "AAQkOTHER001" });
+  assert.equal(wrong.ok, false);
+  assert.ok(!calls.some((c) => c.method !== "GET"));
+  // Répondre n'est pas écrit en voie B : aucun appel.
+  calls.length = 0;
+  const draft = await ops.mailgesture({ action: "draft", id: "AAMk00001", conversationId: "AAQkCONV0001", text: "Bonjour" });
+  assert.equal(draft.ok, false);
+  assert.equal(calls.length, 0);
+  assert.ok(!/OWA-T/.test(JSON.stringify([arch, rd, wrong, draft])));
 });

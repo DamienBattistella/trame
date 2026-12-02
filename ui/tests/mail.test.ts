@@ -34,6 +34,8 @@ test("pièce jointe annoncée et conseils selon le refus de Graph", () => {
   assert.doesNotMatch(mailHint({ code: "no_graph_token" }), /Calendrier/);
   assert.match(mailHint({ code: "forbidden" }), /Outlook web/);
   assert.match(mailHint({ status: 501 }), /Teams intégré/);
+  // Refus de la voie B : pas de « pilote Teams » trompeur, le message du moteur suffit.
+  assert.equal(mailHint({ status: 501, code: "voie_b_read_only" }), "");
 });
 
 test("un Reply-To remplace l'expéditeur : la réponse part là, et un Reply-To externe est signalé", () => {

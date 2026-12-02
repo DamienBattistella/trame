@@ -858,14 +858,24 @@ class Watcher:
             raise ActionError(409, "Aucun mail à qui répondre dans ce fil.")
         return theirs[-1]
 
-    def _mail_target(self, message_id: str, conversation_id: str) -> None:
+    # Ce que la voie B (Outlook web) ne sait pas encore faire, dit pour ce geste-là.
+    _VOIE_B_MISSING = {
+        "draft": "Déposer une réponse par Outlook web n'est pas encore disponible : réponds depuis Outlook.",
+        "send": "Envoyer une réponse par Outlook web n'est pas encore disponible : réponds depuis Outlook.",
+        "attachment": "Ouvrir une pièce jointe par Outlook web n'est pas encore disponible : ouvre-la depuis Outlook.",
+    }
+
+    def _mail_target(self, message_id: str, conversation_id: str, action: str) -> Any:
+        """Vérifie le mail visé et rend le pilote qui fera le geste (celui de la source choisie)."""
         if not self.MAIL_ID.fullmatch(str(message_id or "")) or not self.MAIL_CONVERSATION.fullmatch(str(conversation_id or "")):
             raise ActionError(422, "Mail illisible.")
-        if self._mail_source() == "outlook":
-            raise ActionError(501, "Répondre par Outlook web n'est pas encore disponible : dépose la réponse depuis Outlook.",
+        d = self._mail_driver()
+        if self._mail_source() == "outlook" and action not in getattr(d, "GESTURES", ()):
+            raise ActionError(501, self._VOIE_B_MISSING.get(action, "Geste indisponible par Outlook web : fais-le depuis Outlook."),
                               "voie_b_read_only")
-        if not callable(getattr(self.driver, "mail_gesture", None)):
+        if not callable(getattr(d, "mail_attachment" if action == "attachment" else "mail_gesture", None)):
             raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
+        return d
 
     def _teams_dm(self, name: str) -> Optional[WatchEntity]:
         key = " ".join(str(name or "").split()).casefold()
@@ -958,7 +968,7 @@ class Watcher:
         Jamais rejoué : un envoi qui ne se prouve pas répond 409 « uncertain ». expect : pour un
         envoi, les adresses confirmées par l'utilisateur, que la page compare au brouillon.
         files : pièces jointes validées (attachments.parse) pour un brouillon ou un envoi."""
-        self._mail_target(message_id, conversation_id)
+        d = self._mail_target(message_id, conversation_id, action)
         if action in ("draft", "send") and not str(text or "").strip():
             raise ActionError(422, "Réponse vide.")
         if files and action not in ("draft", "send"):
@@ -973,8 +983,8 @@ class Watcher:
             more["expect"] = wanted
         label = f"« {subject[:60]} »" if subject else "un mail"
         try:
-            with telemetry.span(f"outlook.{action}"):
-                out = self.driver.mail_gesture(action, message_id, conversation_id, text, reply_all, read, **more)
+            with telemetry.span(f"outlook.{action}", source=self._mail_source()):
+                out = d.mail_gesture(action, message_id, conversation_id, text, reply_all, read, **more)
         except ActionError:
             raise
         except Exception as e:
@@ -1018,14 +1028,12 @@ class Watcher:
     def mail_attachment(self, message_id: str, conversation_id: str, attachment_id: str) -> dict:
         """Le contenu d'une pièce jointe d'un mail, à la demande de l'utilisateur (ouvrir, enregistrer).
         Rien ne part au cerveau ni ne s'écrit sur le disque : les octets vont à l'interface."""
-        self._mail_target(message_id, conversation_id)
         if not self.MAIL_ATTACHMENT_ID.fullmatch(str(attachment_id or "")):
             raise ActionError(422, "Pièce jointe illisible.")
-        if not callable(getattr(self.driver, "mail_attachment", None)):
-            raise ActionError(501, "Pièces jointes de mail indisponibles avec ce pilote Teams.")
+        d = self._mail_target(message_id, conversation_id, "attachment")
         try:
             with telemetry.span("outlook.attachment") as sp:
-                out = self.driver.mail_attachment(message_id, conversation_id, attachment_id)
+                out = d.mail_attachment(message_id, conversation_id, attachment_id)
                 telemetry.set_attrs(sp, bytes=int(out.get("size") or 0))
         except ActionError:
             raise
