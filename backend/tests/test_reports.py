@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -65,7 +66,7 @@ def wait_for(client, rid, statuses=("waiting", "done", "error", "cancelled"), ti
     raise AssertionError(f"statut {r['status']}")
 
 
-def setup(make_client, fresh_home, transcripts_dir, brain, skill=True, vtt=True):
+def setup(make_client, fresh_home, transcripts_dir, brain, skill=True, vtt=True, github_auth=None):
     if skill:
         d = fresh_home / "skills" / "meeting-report"
         d.mkdir(parents=True, exist_ok=True)
@@ -75,11 +76,66 @@ def setup(make_client, fresh_home, transcripts_dir, brain, skill=True, vtt=True)
     if vtt:
         transcripts_dir.mkdir(parents=True, exist_ok=True)
         (transcripts_dir / "2026-11-24 Point interop HL7.vtt").write_text(VTT, encoding="utf-8")
-    client, watcher, driver = make_client(brain=brain)
+    client, watcher, driver = make_client(brain=brain, github_auth=github_auth)
     return client, watcher, driver
 
 
 START = {"thread_id": "19:meeting_demo1@thread.v2", "mid": "1", "title": "Point interop HL7", "date": "2026-11-24"}
+
+
+def test_one_click_opens_a_reviewable_pr_in_the_displayed_repo(
+        make_client, fresh_home, transcripts_dir, tmp_path, monkeypatch):
+    from github import publish
+    from test_github_publish import FakeGh, STATUS_OK, WRITE_ON
+
+    markdown = "# CR\n\n## Point d'attention\n\nLa date de livraison reste à confirmer."
+    brain = Scripted([f"<compte-rendu>\n{markdown}\n</compte-rendu>"])
+    brain.gate = threading.Event()
+    auth = SimpleNamespace(status=lambda: STATUS_OK, cancel=lambda: None)
+    client, watcher, _ = setup(make_client, fresh_home, transcripts_dir, brain, github_auth=auth)
+    watcher.auto_reporter.home = lambda: tmp_path
+    monkeypatch.setattr("autoreport.POLL", 0.02)
+    github = FakeGh()
+    calls = []
+
+    def run(cmd, timeout, stdin):
+        calls.append(cmd)
+        return github.run(cmd, timeout, stdin)
+
+    watcher.github_writer = publish.GithubWriter(run=run)
+    mid = t.meeting_id(START["thread_id"], START["mid"])
+    write = {**WRITE_ON, "repos_allowlist": ["acme/portail", "acme/interop"], "default_repo": "acme/portail",
+             "repo_map": {publish.series_key(START["thread_id"]): "acme/interop"}}
+    watcher.cfg["context"]["github"]["write"] = write
+    meeting = {"meeting_id": mid, "title": START["title"], "date": START["date"]}
+
+    def target():
+        res = client.post("/api/reports/targets", json={"meetings": [meeting]})
+        assert res.status_code == 200 and not res.json()["blocked"]
+        return res.json()["targets"][mid]
+
+    shown = target()["repo"]
+    assert shown == "acme/interop" and not github.created_prs
+    assert client.post("/api/reports/launch", json={**meeting, "repo": "acme/autre"}).status_code == 403
+    assert client.post("/api/reports/launch", json={**meeting, "repo": shown}).status_code == 202
+    assert target()["job"]["status"] == "running"
+    assert client.post("/api/reports/launch", json={**meeting, "repo": shown}).status_code == 202
+    write["repo_map"] = {}
+    brain.gate.set()
+    deadline = time.monotonic() + 5
+    while (job := target()["job"])["status"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    assert job["status"] == "published" and job["repo"] == shown, job
+    assert github.created_prs[0]["draft"] is False
+    assert "sans relecture humaine" in github.created_prs[0]["body"]
+    assert any("repos/acme/interop/pulls" in call for call in calls)
+    assert client.post("/api/reports/launch", json={**meeting, "repo": shown}).status_code == 202
+    assert target()["job"]["status"] == "published"
+    assert len(github.created_prs) == len(brain.prompts) == 1
+    assert reports.AUTONOMOUS_RULE in brain.prompts[0]
+    detail = client.get(f"/api/reports/{job['reportId']}").json()["report"]
+    assert detail["report"] == markdown and detail["published"]["repo"] == shown
 
 
 def test_multi_turn_question_answer_then_report(make_client, fresh_home, transcripts_dir):

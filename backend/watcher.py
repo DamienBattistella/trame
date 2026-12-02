@@ -3944,32 +3944,30 @@ class Watcher:
             pending = self.reports.pending_for(transcriptsmod.meeting_id(thread_id, mid))
             if pending is not None:
                 return pending
-        folder = transcriptsmod.chosen_dir(cfgmod._home())
-        vtt: Optional[Path] = None
-        candidate = Path(path) if path else None
-        # Only a .vtt of the transcripts folder: anything else is ignored (the meeting is
-        # then found by name, or fetched again).
-        usable = candidate is not None and candidate.suffix.lower() == ".vtt" and candidate.is_file()
-        if usable and candidate.resolve().parent == folder.resolve():
-            vtt = candidate
-        else:
-            try:
-                when = date.fromisoformat(day) if day else None
-            except ValueError:
-                when = None
-            candidate = transcriptsmod.saved_file(folder, title, when) if title else None
-            if candidate is not None:
-                vtt = candidate
-            elif thread_id and mid:
-                saved = self.save_transcript(thread_id, mid)
-                vtt, title = Path(saved["path"]), title or saved.get("title", "")
-            else:
+        vtt = self._saved_report_transcript(transcriptsmod.chosen_dir(cfgmod._home()), title, day, path)
+        if vtt is None:
+            if not (thread_id and mid):
                 raise ActionError(422, "Réunion ou fichier .vtt à préciser.")
+            saved = self.save_transcript(thread_id, mid)
+            vtt, title = Path(saved["path"]), title or saved.get("title", "")
         try:
             return self.reports.start(found, vtt, title or vtt.stem,
                                       transcriptsmod.meeting_id(thread_id, mid) if thread_id and mid else "")
         except reportsmod.ReportError as e:
             raise ActionError(e.status, e.message)
+
+    @staticmethod
+    def _saved_report_transcript(folder: Path, title: str, day: Optional[str], path: Optional[str]) -> Optional[Path]:
+        candidate = Path(path) if path else None
+        if (candidate and candidate.suffix.lower() == ".vtt" and candidate.is_file()
+                and candidate.resolve().parent == folder.resolve()):
+            return candidate
+        try:
+            when = date.fromisoformat(day) if day else None
+        except ValueError:
+            when = None
+        candidate = transcriptsmod.saved_file(folder, title, when) if title else None
+        return candidate if candidate and candidate.resolve().parent == folder.resolve() else None
 
     def report_call(self, fn: Callable[..., dict], *args) -> dict:
         try:
@@ -4024,9 +4022,21 @@ class Watcher:
         m = self._ISO_PREFIX.match(s.vtt_path.stem)
         return m.group(1) if m else None
 
-    def github_publish_plan(self, report_id: str, gh_status=None) -> dict:
+    def github_publish_plan(self, report_id: str, gh_status=None, *, target_repo: Optional[str] = None) -> dict:
         s = self._report(report_id)
         w, raw = self._write_cfg()
+        if target_repo is not None:
+            blocked = self._publish_blocked(w, gh_status, bool(s.report))
+            if blocked:
+                return {"blocked": blocked}
+            repo = self._authorized_report_repo(w, target_repo)
+            path, _ = self._repo_path(repo, ghpublish.report_path(w.path_template, self._date_of(s), s.title))
+            try:
+                state = self.github_writer.report_state(repo, path).as_dict()
+            except ghpublish.PublishError as e:
+                raise ActionError(e.status, e.message)
+            return {"repo": repo, "repoConfident": True, "path": path, "state": state}
+
         repo_map = raw.get("repo_map", {}) if isinstance(raw.get("repo_map"), dict) else {}
         guess = ghpublish.resolve_repo(s.title, s.vtt, self._match_repos(w), repo_map, self._series(s.meeting_id))
         path = ghpublish.report_path(w.path_template, self._date_of(s), s.title)
@@ -4058,6 +4068,72 @@ class Watcher:
             branch=ghpublish.branch_for(path), base="", draft=w.draft, repos=repos, state=state, blocked=blocked,
             path_reason=path_reason)
         return plan.as_dict()
+
+    def meeting_report_targets(self, meetings: list[dict], gh_status) -> dict:
+        w, raw = self._write_cfg()
+        blocked = self._publish_blocked(w, gh_status, True)
+        repos = self._match_repos(w) if not blocked else []
+        repo_map = raw.get("repo_map") if isinstance(raw.get("repo_map"), dict) else {}
+        default = self._default_repo(w)
+        folder = transcriptsmod.chosen_dir(cfgmod._home())
+        jobs = self.auto_reporter.jobs()
+        targets = {}
+        for meeting in meetings:
+            mid = meeting["meeting_id"]
+            repo = ""
+            if not blocked:
+                title = meeting["title"]
+                vtt = self._saved_report_transcript(folder, title, meeting["date"], meeting["path"])
+                transcript = ""
+                try:
+                    if vtt and vtt.stat().st_size <= reportsmod.MAX_VTT_BYTES:
+                        transcript = vtt.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    pass
+                guess = ghpublish.resolve_repo(title, transcript, repos, repo_map, self._series(mid))
+                if guess and (guess.confident or not default):
+                    try:
+                        repo = self._authorized_report_repo(w, guess.repo)
+                    except ActionError:
+                        pass
+                repo = repo or default or (repos[0] if not w.all_repos and len(repos) == 1 else "")
+            job = jobs.get(mid)
+            if job and job.get("reportId"):
+                try:
+                    if self.reports.get(job["reportId"]).meeting_id != mid:
+                        job = {**job, "reportId": None}
+                except reportsmod.ReportError:
+                    job = {**job, "reportId": None}
+            targets[mid] = {"repo": repo, "job": job}
+        return {"targets": targets, "blocked": blocked}
+
+    def launch_meeting_report(self, meeting: dict, repo: str, gh_status) -> None:
+        w, _ = self._write_cfg()
+        blocked = self._publish_blocked(w, gh_status, True)
+        if blocked:
+            raise ActionError(403, blocked)
+        repo = self._authorized_report_repo(w, repo)
+        try:
+            thread_id, mid = transcriptsmod.split_meeting_id(meeting["meeting_id"])
+        except transcriptsmod.TranscriptError as e:
+            raise ActionError(422, str(e))
+        folder = transcriptsmod.chosen_dir(cfgmod._home())
+        vtt = self._saved_report_transcript(folder, meeting["title"], meeting["date"], meeting["path"])
+        self.auto_reporter.launch({**meeting, "thread_id": thread_id, "mid": mid,
+                                   "saved": {"path": str(vtt)} if vtt else None}, repo)
+
+    @staticmethod
+    def _authorized_report_repo(w: settingsmod.GithubWriteSettings, repo: str) -> str:
+        repo = (repo or "").strip()
+        if not ghpublish._REPO_RE.fullmatch(repo):
+            raise ActionError(422, "Dépôt invalide (attendu : owner/nom).")
+        if w.all_repos:
+            return repo
+        allowed = next((r for r in w.repos_allowlist if r.lower() == repo.lower()), None)
+        if not allowed:
+            raise ActionError(403, f"Dépôt « {repo} » non autorisé : ajoute-le à la liste des dépôts "
+                                   "autorisés (Réglages › GitHub).")
+        return allowed
 
     @staticmethod
     def _series(meeting_id: str) -> str:
@@ -4130,12 +4206,7 @@ class Watcher:
         blocked = self._publish_blocked(w, gh_status, bool(s.report))
         if blocked:
             raise ActionError(403 if "jeton" in blocked or "Connecte" in blocked else 409, blocked)
-        repo = (repo or "").strip()
-        if not ghpublish._REPO_RE.match(repo):
-            raise ActionError(422, "Dépôt invalide (attendu : owner/nom).")
-        if not w.all_repos and repo not in w.repos_allowlist:
-            raise ActionError(403, f"Dépôt « {repo} » non autorisé : ajoute-le à la liste des dépôts "
-                                   "autorisés (Réglages › GitHub).")
+        repo = self._authorized_report_repo(w, repo)
         target = (path or "").strip() or ghpublish.report_path(w.path_template, self._date_of(s), s.title)
         use_draft = w.draft if draft is None else bool(draft)
         # Compte-rendu automatique publié sans personne dans la boucle : ne pas dire qu'il a été relu.
@@ -4145,7 +4216,7 @@ class Watcher:
         body = (f"Compte-rendu de la réunion « {s.title} », préparé par Trame avec le skill "
                 f"`{s.skill.name}`, {reviewed}.\n\n"
                 f"- Transcription : `{s.vtt_path.name}` ({s.cues} prises de parole)\n"
-                f"- Brouillon : à relire et compléter avant fusion.\n")
+                f"- À relire et compléter avant fusion.\n")
         try:
             result = self.github_writer.create_report_pr(repo, target, s.title, s.report, draft=use_draft, pr_body=body)
         except ghpublish.PublishError as e:

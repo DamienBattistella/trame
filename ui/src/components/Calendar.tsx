@@ -14,7 +14,6 @@ import {
   Lock,
   MapPin,
   MessagesSquare,
-  NotebookPen,
   RefreshCw,
   Repeat,
   Users,
@@ -30,6 +29,7 @@ import { JoinMeeting } from "@/components/JoinMeeting";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { InitialsAvatar, Segment } from "@/components/kit";
+import { MeetingReportAction, useMeetingReportTargets } from "@/components/MeetingReportAction";
 import { ReportDialog } from "@/components/ReportDialog";
 import { memory, type Fetch } from "@/components/Meetings";
 import { cn } from "@/lib/utils";
@@ -137,7 +137,6 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   const [anchor, setAnchor] = useState(() => new Date());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [report, setReport] = useState<ReportSession | null>(null);
-  const [starting, setStarting] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
   const view = trame.calendarView;
   const personal = trame.calendarPersonal;
@@ -269,15 +268,10 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
       toast.error("Chemin non copié");
     }
   };
-  const startReport = async (m: Meeting) => {
-    setStarting(m.meetingId);
-    const res = await trame.startReport(m, savedOf(m)?.path ?? undefined);
-    setStarting(null);
-    if (res.ok) {
-      setSelectedId(null);
-      setReport(res.report);
-    } else toast.error("Compte-rendu impossible", { description: res.error });
-  };
+  const selectedMeeting = items.find((item) => item.key === selectedId)?.meeting;
+  const reports = useMeetingReportTargets(trame, selectedMeeting && (selectedMeeting.transcript || savedOf(selectedMeeting))
+    ? [{ meeting: selectedMeeting, path: savedOf(selectedMeeting)?.path }]
+    : []);
 
   const openChat = async (chatId: string, title: string) => {
     if (openingChat) return;
@@ -320,13 +314,17 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
         recurring={Boolean(e?.recurring)}
         join={join}
         chat={chat}
-        reporting={starting === raw.meetingId}
         onClose={() => setSelectedId(null)}
         onFetch={() => void fetchOne(raw)}
         onOpen={(p) => void openFile(p)}
         onReveal={(p) => void openFile(p, true)}
         onCopy={(p) => void copyPath(p)}
-        onReport={() => void startReport(raw)}
+        reportAction={(raw.transcript || savedOf(raw)) && (
+          <MeetingReportAction key={raw.meetingId} trame={trame} meeting={raw} path={savedOf(raw)?.path}
+            target={reports.targets[raw.meetingId]} blocked={reports.blocked} refresh={reports.refresh}
+            disabled={fetches[raw.meetingId]?.state === "run"}
+            onShowDetails={(session) => { setSelectedId(null); setReport(session); }} />
+        )}
       />
     );
   };
@@ -716,13 +714,12 @@ function MeetingCard({
   recurring,
   join,
   chat,
-  reporting,
   onClose,
   onFetch,
   onOpen,
   onReveal,
   onCopy,
-  onReport,
+  reportAction,
 }: {
   meeting: Meeting;
   now: Date;
@@ -733,13 +730,12 @@ function MeetingCard({
   recurring: boolean;
   join: React.ReactNode;
   chat: React.ReactNode;
-  reporting: boolean;
   onClose: () => void;
   onFetch: () => void;
   onOpen: (path: string) => void;
   onReveal: (path: string) => void;
   onCopy: (path: string) => void;
-  onReport: () => void;
+  reportAction: React.ReactNode;
 }) {
   const { start, end } = slotOf(m);
   const day = parseDay(m.date);
@@ -752,12 +748,6 @@ function MeetingCard({
   // Réunion de canal : sa transcription se lit sur Graph, que le fil du canal la signale ou non.
   const channel = m.threadId.startsWith("chan:");
 
-  const reportButton = (
-    <Button size="sm" className="rounded-full" onClick={onReport} disabled={reporting || running || !(m.transcript || saved)}>
-      {reporting ? <Loader2 className="size-4 animate-spin" /> : <NotebookPen className="size-4" />}
-      {reporting ? "Préparation…" : "Compte-rendu"}
-    </Button>
-  );
 
   return (
     <div className="flex flex-col">
@@ -788,17 +778,8 @@ function MeetingCard({
             <span className="min-w-0 flex-1 text-sm text-muted-foreground">Organisation connue une fois la transcription relue</span>
           )}
           {join}
-          {m.transcript || saved ? (
-            reportButton
-          ) : (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="inline-flex">{reportButton}</span>
-              </TooltipTrigger>
-              <TooltipContent>Il faut une transcription pour un compte-rendu</TooltipContent>
-            </Tooltip>
-          )}
         </div>
+        {reportAction}
       </div>
 
       <Tabs defaultValue="transcript" className="gap-0">

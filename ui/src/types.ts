@@ -182,6 +182,12 @@ export interface AutoReportRecord {
   at: string;
   url?: string;
   repo?: string;
+  reportId?: string | null;
+}
+
+export interface MeetingReportTarget {
+  repo: string;
+  job: Omit<AutoReportRecord, "meetingId"> | null;
 }
 
 /** Une pull request ouverte pour publier un compte-rendu. */
