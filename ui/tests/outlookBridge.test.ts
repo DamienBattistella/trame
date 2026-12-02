@@ -441,3 +441,31 @@ test("voie B : pièces jointes reçues, listées dans le fil puis ouvertes à la
   assert.equal(wrong.ok, false);
   assert.ok(!calls.some((c) => /\/attachments/.test(c)));
 });
+
+test("voie B : supprimer déplace dans Éléments supprimés (jamais de DELETE), cible vérifiée", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:d@ex.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  const calls: { url: string; method: string; body: any }[] = [];
+  p.ctx.fetch = async (url: string, init: any) => {
+    const method = (init && init.method) || "GET";
+    calls.push({ url: decodeURIComponent(url), method, body: init && init.body ? JSON.parse(init.body) : null });
+    const json = (o: any, status = 200) => ({ status, ok: status < 300, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (url.endsWith("/mailFolders/deleteditems?$select=Id")) return json({ Id: "FOLDER-TRASH" });
+    if (url.includes("/move")) return json({ Id: "AAMkMOVED1" }, 201);
+    return json({ Id: "AAMk00001", ConversationId: "AAQkCONV0001" });
+  };
+  const ops = p.ctx.window.__trameOutlookOps;
+  const del = await ops.mailgesture({ action: "delete", id: "AAMk00001", conversationId: "AAQkCONV0001" });
+  assert.equal(del.ok, true);
+  const move = calls.find((c) => c.method === "POST")!;
+  assert.match(move.url, /\/api\/beta\/me\/messages\/AAMk00001\/move$/);
+  assert.equal(move.body.DestinationId, "FOLDER-TRASH");
+  assert.ok(!calls.some((c) => c.method === "DELETE"));
+  calls.length = 0;
+  const wrong = await ops.mailgesture({ action: "delete", id: "AAMk00001", conversationId: "AAQkOTHER001" });
+  assert.equal(wrong.ok, false);
+  assert.ok(!calls.some((c) => c.method !== "GET"));
+});

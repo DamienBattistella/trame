@@ -968,6 +968,9 @@ class Watcher:
         envoi, les adresses confirmées par l'utilisateur, que la page compare au brouillon.
         files : pièces jointes validées (attachments.parse) pour un brouillon ou un envoi."""
         d = self._mail_target(message_id, conversation_id, action)
+        # Supprimer n'existe que par Outlook web : la page Teams (voie A) ne connaît pas ce geste.
+        if action == "delete" and self._mail_source() != "outlook":
+            raise ActionError(501, "Supprimer un mail passe par Outlook web : choisis cette source des mails.")
         if action in ("draft", "send") and not str(text or "").strip():
             raise ActionError(422, "Réponse vide.")
         if files and action not in ("draft", "send"):
@@ -1004,7 +1007,8 @@ class Watcher:
                 self.log("warn", f"Brouillon de réponse à {label} non confirmé : vérifie Brouillons avant de recommencer")
                 raise ActionError(409, f"Brouillon non confirmé : {via} n'a pas répondu à temps. Vérifie Brouillons "
                                        "avant de recommencer.", "uncertain")
-            what = {"read": "Mail non marqué", "archive": "Mail non archivé", "draft": "Brouillon non déposé",
+            what = {"read": "Mail non marqué", "archive": "Mail non archivé", "delete": "Mail non supprimé",
+                    "draft": "Brouillon non déposé",
                     "send": "Mail non envoyé"}.get(action, "Geste refusé")
             # La page dit « incertain » : le mail est peut-être parti, le brouillon peut-être déposé.
             # Jamais « non envoyé » ni « non déposé » dans ce cas (sauf brouillon resté : /send n'a pas abouti).
@@ -1027,6 +1031,8 @@ class Watcher:
             self.log("sent", f"Réponse envoyée depuis Outlook : {label}{joined}")
         elif action == "archive":
             self.log("info", f"Mail archivé : {label}")
+        elif action == "delete":
+            self.log("info", f"Mail mis dans Éléments supprimés : {label}")
         return out
 
     MAIL_ATTACHMENT_ID = re.compile(r"[A-Za-z0-9+/=_-]{8,600}")

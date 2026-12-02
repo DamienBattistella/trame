@@ -530,6 +530,7 @@
   // voie A (teams-bridge.js, mailGesture), sur l'API REST d'Outlook (champs en PascalCase).
   //   read    : marquer lu (read=true) ou non lu ;
   //   archive : déplacer dans Archive ;
+  //   delete  : déplacer dans Éléments supprimés (récupérable depuis Outlook, jamais effacé pour de bon) ;
   //   draft   : créer la réponse (ou « répondre à tous ») dans Brouillons, le texte en tête ;
   //   send    : la même, puis l'envoyer ; prouvé dans Éléments envoyés. `expect` : les adresses
   //             (en minuscules) confirmées à l'écran ; si le brouillon d'Outlook en vise d'autres
@@ -608,7 +609,7 @@
     const mid = String(id || "");
     const conv = String(conversationId || "");
     if (!owaMid.test(mid) || !owaConv.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
-    if (!["read", "archive", "draft", "send"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
+    if (!["read", "archive", "delete", "draft", "send"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
     const reply = action === "draft" || action === "send";
     if (reply && !String(text || "").trim()) return { ok: false, reason: "error", error: "réponse vide" };
     const attach = reply ? owaFilesIn(files) : [];
@@ -641,6 +642,15 @@
       if (!dest) return owaFailure(folder, "dossier Archive introuvable");
       const r = await signedWrite(`${target}/move`, "POST", { DestinationId: dest });
       if (!owaOk(r) || !r.json || !r.json.Id) return owaFailure(r, "mail non archivé");
+      return { ok: true, moved_to: owaCut(r.json.Id, 400) };
+    }
+    if (action === "delete") {
+      // Éléments supprimés (nom bien connu), puis le déplacement : jamais de DELETE, le mail se récupère.
+      const folder = await signedGet(`${OWA_REST}/mailFolders/deleteditems?$select=Id`, { readBody: true });
+      const dest = String((folder && folder.status === 200 && folder.json && folder.json.Id) || "");
+      if (!dest) return owaFailure(folder, "dossier Éléments supprimés introuvable");
+      const r = await signedWrite(`${target}/move`, "POST", { DestinationId: dest });
+      if (!owaOk(r) || !r.json || !r.json.Id) return owaFailure(r, "mail non supprimé");
       return { ok: true, moved_to: owaCut(r.json.Id, 400) };
     }
     // Réponse : un brouillon d'abord (createreply / createreplyall), le texte en tête du corps.
@@ -831,7 +841,7 @@
     } catch {}
     return out;
   };
-  // Les ops de la voie B, pour le moteur : lecture, pièces jointes reçues, et les gestes (lu / non lu, archiver, brouillon, envoi).
+  // Les ops de la voie B, pour le moteur : lecture, pièces jointes reçues, et les gestes (lu / non lu, archiver, supprimer, brouillon, envoi).
   window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, mailattachment: owaAttachment };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.

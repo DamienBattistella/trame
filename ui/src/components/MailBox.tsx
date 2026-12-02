@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  Trash2,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -125,8 +126,8 @@ export function MailBox({ trame }: { trame: Trame }) {
   const [loaded, setLoaded] = useState<Thread | null>(null);
   const [threadState, setThreadState] = useState<"idle" | "loading" | "error">("idle");
   const [threadError, setThreadError] = useState<string | null>(null);
-  // Un seul geste (lu, archive) à la fois : un second clic ne relance pas la boucle.
-  const [acting, setActing] = useState<null | "read" | "archive">(null);
+  // Un seul geste (lu, archive, suppression) à la fois : un second clic ne relance pas la boucle.
+  const [acting, setActing] = useState<null | "read" | "archive" | "delete">(null);
   const actingRef = useRef(false);
   // Recherche dans la boîte déjà lue (objet, expéditeur, aperçu) : rien n'est demandé à Outlook.
   const [query, setQuery] = useState("");
@@ -303,18 +304,26 @@ export function MailBox({ trame }: { trame: Trame }) {
       setActing(null);
     }
   };
-  const archive = async (conv: string) => {
+  // Archiver ou supprimer : chaque mail du fil est déplacé (Archive, ou Éléments supprimés,
+  // récupérable depuis Outlook), vérifié puis prouvé par la page.
+  const MOVES = {
+    archive: { failed: "Pas archivé", moved: "archivé", done: "Archivé dans Outlook" },
+    delete: { failed: "Pas supprimé", moved: "supprimé", done: "Mis dans Éléments supprimés" },
+  } as const;
+  const move = async (conv: string, action: "archive" | "delete") => {
     if (actingRef.current) return;
     actingRef.current = true;
-    setActing("archive");
+    setActing(action);
+    const words = MOVES[action];
     const done = new Set<string>();
     let failed = false;
     try {
       for (const m of liveOf(conv)) {
-        const res = await trame.mailGesture({ action: "archive", messageId: m.id, conversationId: conv, subject: m.subject });
+        const res = await trame.mailGesture({ action, messageId: m.id, conversationId: conv, subject: m.subject });
         if (!res.ok) {
-          const already = done.size ? ` ${done.size} mail${done.size > 1 ? "s" : ""} du fil ${done.size > 1 ? "sont" : "est"} déjà archivé${done.size > 1 ? "s" : ""}.` : "";
-          toast.error("Pas archivé", { description: `${res.error} ${mailHint(res)}${already}` });
+          const n = done.size;
+          const already = n ? ` ${n} mail${n > 1 ? "s" : ""} du fil ${n > 1 ? "sont" : "est"} déjà ${words.moved}${n > 1 ? "s" : ""}.` : "";
+          toast.error(words.failed, { description: `${res.error} ${mailHint(res)}${already}` });
           failed = true;
           break;
         }
@@ -328,7 +337,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     }
     if (failed) return;
     if (wanted.current === conv) setOpen(null);
-    toast.success("Archivé dans Outlook");
+    toast.success(words.done, action === "delete" ? { description: "Il se récupère depuis Outlook." } : undefined);
   };
 
   const showList = wide || !open;
@@ -436,6 +445,17 @@ export function MailBox({ trame }: { trame: Trame }) {
                   <button
                     type="button"
                     onClick={() => openThread(conv)}
+                    onKeyDown={(e) => {
+                      // ↑ / ↓ : passer au fil voisin et l'ouvrir, comme dans Outlook.
+                      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+                      const li = e.currentTarget.closest("li");
+                      const next = (e.key === "ArrowDown" ? li?.nextElementSibling : li?.previousElementSibling)?.querySelector<HTMLButtonElement>("button[data-conv]");
+                      if (!next) return;
+                      e.preventDefault();
+                      next.focus();
+                      next.click();
+                    }}
+                    data-conv={conv}
                     aria-current={open === conv ? "true" : undefined}
                     className={cn(
                       "flex w-full gap-3 border-b px-4 py-3 text-left outline-none transition-colors hover:bg-accent focus-visible:bg-accent",
@@ -493,9 +513,21 @@ export function MailBox({ trame }: { trame: Trame }) {
                           {acting === "read" ? <Loader2 className="size-4 animate-spin" /> : <MailOpen className="size-4" />} Marquer comme non lu
                         </Button>
                       )}
-                      <Button variant="ghost" size="sm" disabled={acting !== null} onClick={() => void archive(open)}>
+                      <Button variant="ghost" size="sm" disabled={acting !== null} onClick={() => void move(open, "archive")}>
                         {acting === "archive" ? <Loader2 className="size-4 animate-spin" /> : <Archive className="size-4" />} Archiver
                       </Button>
+                      {trame.mailSource === "outlook" && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={acting !== null}
+                          onClick={() => void move(open, "delete")}
+                          title="Mettre le fil dans Éléments supprimés (récupérable depuis Outlook)"
+                          className="hover:text-destructive"
+                        >
+                          {acting === "delete" ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />} Supprimer
+                        </Button>
+                      )}
                     </span>
                   )}
                 </div>

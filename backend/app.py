@@ -362,7 +362,7 @@ class MailProposeBody(BaseModel):
 
 
 class MailGestureBody(BaseModel):
-    action: Literal["read", "archive", "draft", "send"]
+    action: Literal["read", "archive", "delete", "draft", "send"]
     message_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
     conversation_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
     text: Optional[str] = Field(default=None, max_length=20000)
