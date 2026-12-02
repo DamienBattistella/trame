@@ -436,6 +436,23 @@ def from_config(cfg: dict) -> Settings:
     )
 
 
+def normalize_notification_prefs(cfg: dict) -> tuple[dict, bool]:
+    """Repair notification UI values and persist only the five notification keys."""
+    out = copy.deepcopy(cfg)
+    ui = out.setdefault("ui", {})
+    normalized = _ui(ui)
+    defaults = {
+        "notifications": normalized.notifications,
+        "notify_scope": normalized.notify_scope,
+        "notify_quiet": normalized.notify_quiet,
+        "notify_quiet_from": normalized.notify_quiet_from,
+        "notify_quiet_to": normalized.notify_quiet_to,
+    }
+    changed = any(ui.get(k) != v for k, v in defaults.items())
+    ui.update(defaults)
+    return out, changed
+
+
 def _saved_repo(v) -> str:
     """A hand-edited default repo that is not owner/name is dropped, not fatal."""
     v = str(v or "").strip() if isinstance(v, str) else ""

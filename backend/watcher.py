@@ -109,6 +109,9 @@ class Watcher:
         self.brain = brain
         self.brain_factory = brain_factory
         self.cfg = cfgmod.load()
+        self.cfg, notification_prefs_repaired = settingsmod.normalize_notification_prefs(self.cfg)
+        if notification_prefs_repaired:
+            cfgmod.save(self.cfg)
         self.soul = cfgmod.load_soul()
         # Versions du SOUL.md et ce que Trame apprend de tes réponses (sur ce poste).
         self.soul_history = personamod.History()

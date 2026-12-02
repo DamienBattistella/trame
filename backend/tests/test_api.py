@@ -852,6 +852,32 @@ def test_notification_prefs_persist_and_keep_other_ui_keys(make_client, fresh_ho
     assert {k: saved[k] for k in legacy} == legacy
 
 
+def test_notification_prefs_invalid_values_are_repaired_at_engine_start(make_client, fresh_home):
+    """Au démarrage, les valeurs invalides des notifications sont corrigées et persistes."""
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("ui", {}).update({
+        "theme": "light",
+        "future_option": 1,
+        "notifications": "oui",
+        "notify_scope": "tout",
+        "notify_quiet": "oui",
+        "notify_quiet_from": "25:00",
+        "notify_quiet_to": "8h",
+    })
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    client, _watcher, _driver = make_client()
+    ui = client.get("/api/settings").json()["settings"]["ui"]
+    assert (ui["notifications"], ui["notify_scope"], ui["notify_quiet"]) == (True, "all", False)
+    assert (ui["notify_quiet_from"], ui["notify_quiet_to"]) == ("19:00", "08:00")
+
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert (saved["notifications"], saved["notify_scope"], saved["notify_quiet"]) == (True, "all", False)
+    assert (saved["notify_quiet_from"], saved["notify_quiet_to"]) == ("19:00", "08:00")
+    assert saved["theme"] == "light" and saved["future_option"] == 1
+
+
 def test_notification_prefs_hand_edited_fall_back_to_defaults():
     from settings import from_config
 
