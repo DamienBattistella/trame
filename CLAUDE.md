@@ -16,3 +16,8 @@ Une mise à jour de Trame ne supprime ni ne modifie aucune option ou aucun param
 ## Tester l'interface
 
 L'interface appelle `127.0.0.1:8731` par défaut (`ENGINE` dans `ui/src/api.ts`, surchargeable par `VITE_TRAME_PORT`) : quand le Trame installé tourne, un aperçu de dev parle au vrai moteur (vraies conversations Teams). Demander avant de le piloter, ou lancer un moteur de dev sur un autre port.
+
+## Pull requests
+
+- Pour chaque modification de l'interface ou de l'expérience utilisateur (UI/UX), inclure dans la description de la PR une capture d'écran **Avant** et une capture d'écran **Après**. Montrer le même écran ou la même étape du parcours dans des conditions comparables.
+- Activer la fusion automatique sur chaque PR. GitHub doit la fusionner dès que la CI est verte et que les conditions de fusion du dépôt sont satisfaites.
