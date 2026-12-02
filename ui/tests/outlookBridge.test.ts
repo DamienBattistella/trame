@@ -469,3 +469,140 @@ test("voie B : supprimer déplace dans Éléments supprimés (jamais de DELETE),
   assert.equal(wrong.ok, false);
   assert.ok(!calls.some((c) => c.method !== "GET"));
 });
+
+const signedPage = async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:d@ex.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  return p;
+};
+
+test("voie B : supprimer (Éléments supprimés) et indicateur de suivi, cible vérifiée puis résultat relu", async () => {
+  const p = await signedPage();
+  const calls: { url: string; method: string; body: any }[] = [];
+  let flag = "NotFlagged";
+  p.ctx.fetch = async (url: string, init: any) => {
+    const method = (init && init.method) || "GET";
+    calls.push({ url: decodeURIComponent(url), method, body: init && init.body ? JSON.parse(init.body) : null });
+    const json = (o: any, status = 200) => ({ status, ok: status < 300, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (url.endsWith("/mailFolders/deleteditems?$select=Id")) return json({ Id: "FOLDER-DELETED" });
+    if (url.includes("/move")) return json({ Id: "AAMkMOVED1" }, 201);
+    if (method === "PATCH") { flag = JSON.parse(init.body).Flag.FlagStatus; return json({}); }
+    if (url.endsWith("$select=Flag")) return json({ Flag: { FlagStatus: flag } });
+    return json({ Id: "AAMk00001", ConversationId: "AAQkCONV0001", IsRead: true });
+  };
+  const ops = p.ctx.window.__trameOutlookOps;
+  const del = await ops.mailgesture({ action: "delete", id: "AAMk00001", conversationId: "AAQkCONV0001" });
+  assert.equal(del.ok, true);
+  const move = calls.find((c) => c.method === "POST")!;
+  assert.match(move.url, /\/messages\/AAMk00001\/move$/);
+  assert.equal(move.body.DestinationId, "FOLDER-DELETED"); // jamais une suppression définitive
+  assert.ok(!calls.some((c) => c.method === "DELETE"));
+  const on = await ops.mailgesture({ action: "flag", id: "AAMk00001", conversationId: "AAQkCONV0001", flagged: true });
+  assert.equal(on.ok, true);
+  assert.equal(on.flagged, true);
+  assert.equal(calls.find((c) => c.method === "PATCH")!.body.Flag.FlagStatus, "Flagged");
+  const off = await ops.mailgesture({ action: "flag", id: "AAMk00001", conversationId: "AAQkCONV0001", flagged: false });
+  assert.equal(off.flagged, false);
+  // Outlook ne montre pas le changement : « incertain », pas « fait ».
+  p.ctx.fetch = async (url: string, init: any) => {
+    const json = (o: any) => ({ status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (init && init.method === "PATCH") return json({});
+    if (url.endsWith("$select=Flag")) return json({ Flag: { FlagStatus: "NotFlagged" } });
+    return json({ Id: "AAMk00001", ConversationId: "AAQkCONV0001" });
+  };
+  const doubt = await ops.mailgesture({ action: "flag", id: "AAMk00001", conversationId: "AAQkCONV0001", flagged: true });
+  assert.equal(doubt.ok, false);
+  assert.equal(doubt.reason, "uncertain");
+});
+
+test("voie B : transférer, brouillon adressé aux seules adresses saisies ; un écart n'envoie rien", async () => {
+  const p = await signedPage();
+  const calls: { url: string; method: string; body: any }[] = [];
+  let onDraft: string[] = [];
+  p.ctx.fetch = async (url: string, init: any) => {
+    const method = (init && init.method) || "GET";
+    const u = decodeURIComponent(url);
+    const body = init && init.body ? JSON.parse(init.body) : null;
+    calls.push({ url: u, method, body });
+    const json = (o: any, status = 200) => ({ status, ok: status < 300, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (u.endsWith("/createforward")) return json({ Id: "AAMkDRAFT01", Body: { Content: "<html><body><p>---- Message transféré ----</p></body></html>" } }, 201);
+    if (method === "PATCH") { onDraft = (body.ToRecipients || []).map((r: any) => r.EmailAddress.Address); return json({}); }
+    if (u.includes("/messages/AAMkDRAFT01?$select=Id,IsDraft"))
+      return json({ Id: "AAMkDRAFT01", IsDraft: true, BodyPreview: "Pour info, voir plus bas",
+        WebLink: "https://outlook.cloud.microsoft/mail/deeplink/AAMkDRAFT01", ToRecipients: onDraft.map((a) => ({ EmailAddress: { Name: "", Address: a } })), CcRecipients: [] });
+    return json({ Id: "AAMk00001", ConversationId: "AAQkCONV0001", IsRead: true });
+  };
+  const ops = p.ctx.window.__trameOutlookOps;
+  const draft = await ops.mailgesture({ action: "draft", id: "AAMk00001", conversationId: "AAQkCONV0001", text: "Pour info, voir plus bas",
+    forward: true, to: ["Bob@Ex.fr", "eve@ex.fr"] });
+  assert.equal(draft.ok, true, draft.error);
+  assert.ok(calls.some((c) => c.method === "POST" && /\/messages\/AAMk00001\/createforward$/.test(c.url)));
+  assert.ok(!calls.some((c) => /createreply/.test(c.url)));
+  const patch = calls.find((c) => c.method === "PATCH")!;
+  assert.deepEqual(patch.body.ToRecipients.map((r: any) => r.EmailAddress.Address), ["bob@ex.fr", "eve@ex.fr"]);
+  assert.match(patch.body.Body.Content, /^<html><body><div><p>Pour info, voir plus bas<\/p><\/div><p>---- Message transféré/);
+  // Adresse illisible : rien n'est créé.
+  calls.length = 0;
+  const bad = await ops.mailgesture({ action: "draft", id: "AAMk00001", conversationId: "AAQkCONV0001", text: "x", forward: true, to: ["pas une adresse"] });
+  assert.equal(bad.ok, false);
+  assert.equal(calls.length, 0);
+  // Outlook garde un autre destinataire sur le brouillon : l'envoi ne part pas.
+  p.ctx.fetch = async (url: string, init: any) => {
+    const method = (init && init.method) || "GET";
+    const u = decodeURIComponent(url);
+    calls.push({ url: u, method, body: null });
+    const json = (o: any, status = 200) => ({ status, ok: status < 300, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (u.endsWith("/createforward")) return json({ Id: "AAMkDRAFT02", Body: { Content: "" } }, 201);
+    if (method === "PATCH") return json({});
+    if (u.includes("/messages/AAMkDRAFT02?$select=Id,IsDraft"))
+      return json({ Id: "AAMkDRAFT02", IsDraft: true, BodyPreview: "Pour info", ToRecipients: [{ EmailAddress: { Address: "bob@ex.fr" } }, { EmailAddress: { Address: "x@ex.fr" } }], CcRecipients: [] });
+    return json({ Id: "AAMk00001", ConversationId: "AAQkCONV0001" });
+  };
+  // Le jeton n'a pas Mail.Send : on contrôle d'abord le refus net, puis l'écart sur un brouillon.
+  const noSend = await ops.mailgesture({ action: "send", id: "AAMk00001", conversationId: "AAQkCONV0001", text: "Pour info", forward: true, to: ["bob@ex.fr"], expect: ["bob@ex.fr"] });
+  assert.equal(noSend.ok, false);
+  assert.equal(noSend.reason, "forbidden");
+  const drift = await ops.mailgesture({ action: "draft", id: "AAMk00001", conversationId: "AAQkCONV0001", text: "Pour info", forward: true, to: ["bob@ex.fr"] });
+  assert.equal(drift.ok, false);
+  assert.equal(drift.draft_left, true);
+  assert.ok(!calls.some((c) => /\/send$/.test(c.url)));
+});
+
+test("voie B : photos des personnes, JPEG/PNG en data URL, absence retenue, rien d'autre rendu", async () => {
+  const p = await signedPage();
+  const asked: { url: string; auth?: string }[] = [];
+  const img = (type: string, bytes: number[], status = 200) => ({
+    status, ok: status === 200, headers: { get: (h: string) => (/content-type/i.test(h) ? type : "") },
+    arrayBuffer: async () => new Uint8Array(bytes).buffer, text: async () => "",
+  });
+  p.ctx.btoa = (s: string) => Buffer.from(s, "binary").toString("base64");
+  p.ctx.fetch = async (url: string, init: any) => {
+    const u = decodeURIComponent(url);
+    asked.push({ url: u, auth: init?.headers?.Authorization });
+    if (u.endsWith("/api/beta/me?$select=DisplayName,EmailAddress"))
+      return { status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify({ DisplayName: "D", EmailAddress: "d@ex.fr" }) };
+    if (u.includes("/me/photos('64x64')/$value")) return img("image/png", [137, 80, 78, 71]);
+    if (u.includes("Users('ana@ex.fr')")) return img("image/jpeg", [255, 216, 255]);
+    if (u.includes("Users('bob@ex.fr')")) return img("", [], 404);
+    if (u.includes("Users('eve@ex.fr')")) return img("text/html", [60, 104]);
+    if (u.includes("Users('zoe@ex.fr')")) return img("", [], 403);
+    if (u.includes("userphoto?email=zoe@ex.fr")) return img("image/jpeg", [255, 216]);
+    return img("", [], 500);
+  };
+  const res = await p.ctx.window.__trameOutlookOps.mailphotos({ addresses: ["Ana@ex.fr", "bob@ex.fr", "eve@ex.fr", "zoe@ex.fr", "d@ex.fr", "kim@ex.fr", "nope"] });
+  assert.equal(res.ok, true);
+  assert.deepEqual({ ...res.photos }, {
+    "ana@ex.fr": "data:image/jpeg;base64,/9j/",
+    "bob@ex.fr": null,
+    "eve@ex.fr": null,
+    "zoe@ex.fr": "data:image/jpeg;base64,/9g=",
+    "d@ex.fr": "data:image/png;base64,iVBORw==",
+  }); // kim : lecture ratée, pas rendue (à redemander) ; « nope » n'est pas une adresse
+  assert.ok(!asked.some((a) => /nope/.test(a.url)));
+  assert.equal(asked.find((a) => a.url.includes("Users('ana@ex.fr')"))!.auth, "Bearer OWA-T");
+  assert.equal(asked.find((a) => a.url.includes("userphoto"))!.auth, undefined); // service photo : session de la page seule
+  assert.ok(!/OWA-T/.test(JSON.stringify(res)));
+});

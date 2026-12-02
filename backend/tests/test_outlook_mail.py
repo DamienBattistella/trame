@@ -50,6 +50,27 @@ def test_thread_tracks_truncated_and_can_read_mail():
     assert out[0]["body"] == "Bonjour" and b.mail_thread_truncated() is True
 
 
+def test_engine_requests_html_only_for_the_reading_pane(make_client):
+    from tests.test_mail import CONV
+
+    client, watcher, _ = make_client()
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    bridge = watcher.outlook_mail
+    _ready(bridge)
+    table = "<table><tr><td>Version actuelle</td><td>Fabric</td></tr></table>"
+    served = {}
+    def reply(cmd):
+        return {"ok": True, "messages": [{"id": "m", "body": "Version actuelle Fabric", "body_html": table}]}
+    for rich in (True, False):
+        relay = threading.Thread(target=lambda: served.update(cmd=_serve(bridge, reply)))
+        relay.start()
+        response = client.get("/api/mail/thread", params={"id": CONV, "rich": str(rich).lower()})
+        relay.join()
+        assert response.status_code == 200
+        assert served["cmd"]["args"].get("rich", False) is rich
+        assert response.json()["messages"][0].get("body_html") == (table if rich else None)
+
+
 def test_rpc_not_ready_when_relay_silent():
     b = OutlookMailBridge()
     with pytest.raises(OutlookBridgeUnavailable) as e:
@@ -250,3 +271,82 @@ def test_delete_refused_with_teams_source(make_client):
     client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
     r = client.post("/api/mail/gesture", json={"action": "delete", "message_id": MID, "conversation_id": CONV})
     assert r.status_code == 501 and driver.gestures == []
+def test_engine_deletes_and_flags_through_outlook(make_client):
+    """Voie B : supprimer (Éléments supprimés) et l'indicateur de suivi passent par Outlook web ;
+    avec la source Teams, ces gestes sont refusés avant tout appel."""
+    from tests.test_mail import full_driver, raw, CONV, MID
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
+    for action in ("delete", "flag"):
+        r = client.post("/api/mail/gesture", json={"action": action, "message_id": MID, "conversation_id": CONV})
+        assert r.status_code == 501 and r.json()["code"] == "voie_b_only", r.text
+    assert driver.gestures == []
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    r, cmd = _gesture_via_outlook(client, b, {"action": "delete", "message_id": MID, "conversation_id": CONV},
+                                  {"ok": True, "moved_to": "AAMkDELETED1"})
+    assert r.status_code == 200, r.text
+    assert cmd["args"]["action"] == "delete" and cmd["args"]["id"] == MID
+    r, cmd = _gesture_via_outlook(client, b, {"action": "flag", "message_id": MID, "conversation_id": CONV, "flagged": False},
+                                  {"ok": True, "flagged": False})
+    assert r.status_code == 200 and r.json()["flagged"] is False, r.text
+    assert cmd["args"]["action"] == "flag" and cmd["args"]["flagged"] is False
+    assert driver.gestures == []
+
+
+def test_engine_forwards_through_outlook_to_the_typed_addresses_only(make_client):
+    """Voie B : un transfert part aux adresses saisies (en minuscules, dédoublonnées) ; un envoi
+    exige que les adresses confirmées soient les mêmes, et une adresse illisible n'appelle rien."""
+    from tests.test_mail import full_driver, raw, CONV, MID
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    bob = {"name": "", "address": "bob@ex.fr"}
+    r, cmd = _gesture_via_outlook(client, b, {"action": "draft", "message_id": MID, "conversation_id": CONV, "text": "Pour info",
+                                              "forward_to": ["Bob@ex.fr", "bob@ex.fr"]},
+                                  {"ok": True, "to": [bob], "cc": [], "web_link": ""})
+    assert r.status_code == 200, r.text
+    assert cmd["args"]["forward"] is True and cmd["args"]["to"] == ["bob@ex.fr"] and cmd["args"]["text"] == "Pour info"
+    r, cmd = _gesture_via_outlook(client, b, {"action": "send", "message_id": MID, "conversation_id": CONV, "text": "Pour info",
+                                              "forward_to": ["bob@ex.fr"], "expect": ["bob@ex.fr"]},
+                                  {"ok": True, "sent": True, "to": [bob], "cc": []})
+    assert r.status_code == 200 and r.json()["sent"] is True, r.text
+    assert cmd["args"]["forward"] is True and cmd["args"]["expect"] == ["bob@ex.fr"]
+    for bad in ({"forward_to": ["pas une adresse"]}, {"forward_to": ["bob@ex.fr"], "expect": ["ana@ex.fr"], "action": "send"},
+                {"forward_to": ["bob@ex.fr"], "action": "archive"}):
+        r = client.post("/api/mail/gesture", json={"action": "draft", "message_id": MID, "conversation_id": CONV, "text": "x", **bad})
+        assert r.status_code == 422, r.text
+    assert b.next_command(0.1) is None and driver.gestures == []
+
+
+def test_engine_reads_mail_photos_through_outlook_and_caches_them(make_client):
+    """Photos des personnes des mails : lues par Outlook web, seules les images JPEG/PNG gardées,
+    « pas de photo » retenu ; une seconde demande ne rappelle pas la page."""
+    from tests.test_mail import full_driver, raw
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
+    r = client.post("/api/mail/photos", json={"addresses": ["ana@ex.fr"]})
+    assert r.status_code == 200 and r.json()["available"] is False and r.json()["photos"] == {}
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    jpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
+    served = {}
+    t = threading.Thread(target=lambda: served.update(cmd=_serve(b, lambda c: {"ok": True, "photos": {
+        "ana@ex.fr": jpeg, "bob@ex.fr": None, "eve@ex.fr": "data:text/html;base64,PHNjcmlwdD4="}}, wait=5.0)))
+    t.start()
+    r = client.post("/api/mail/photos", json={"addresses": ["Ana@ex.fr", "bob@ex.fr", "eve@ex.fr", "zoe@ex.fr", "nope"]})
+    t.join()
+    assert r.status_code == 200, r.text
+    assert served["cmd"]["op"] == "mailphotos"
+    assert served["cmd"]["args"]["addresses"] == ["ana@ex.fr", "bob@ex.fr", "eve@ex.fr", "zoe@ex.fr"]
+    assert r.json()["photos"] == {"ana@ex.fr": jpeg, "bob@ex.fr": None}
+    # Déjà connues (photo ou absence) : pas de nouvel appel ; eve et zoe (illisible, non lue) seront redemandées plus tard.
+    r = client.post("/api/mail/photos", json={"addresses": ["ana@ex.fr", "bob@ex.fr"]})
+    assert r.json()["photos"] == {"ana@ex.fr": jpeg, "bob@ex.fr": None}
+    assert b.next_command(0.1) is None

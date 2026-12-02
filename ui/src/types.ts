@@ -714,8 +714,14 @@ export interface MailMessage {
   /** normal, personal, private, confidential ; toute autre valeur (unknown, vide) se traite comme confidentielle. */
   sensitivity: string;
   draft: boolean;
+  /** Indicateur de suivi posé dans Outlook. */
+  flagged: boolean;
+  /** Le mail dans Outlook web (vide si Outlook ne l'a pas donné). */
+  webLink: string;
   /** Le texte propre à ce mail (sans la citation des précédents) : seulement dans un fil. */
   body: string;
+  /** Corps HTML brut du même mail, réservé au volet de lecture. */
+  bodyHtml?: string;
   /**
    * Ses pièces jointes (noms et tailles, jamais le contenu) : seulement dans un fil, et seulement
    * quand Graph les a données. Absent avec `attachments` vrai : à ouvrir dans Outlook.

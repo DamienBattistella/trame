@@ -21,7 +21,11 @@ class MailOps:
             self.status = status
 
     MAIL_REASONS = ("no_graph_token", "forbidden", "expired", "uncertain", "recipients_changed")
-    MAIL_ACTIONS = ("read", "archive", "delete", "draft", "send")
+    MAIL_ACTIONS = ("read", "archive", "delete", "flag", "draft", "send")
+    # Une adresse de destinataire saisie (transfert) : même règle que la page.
+    MAIL_ADDRESS = re.compile(r"[^@\s<>\"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+")
+    MAIL_PHOTO = re.compile(r"data:image/(png|jpeg);base64,[A-Za-z0-9+/]+={0,2}")
+    MAIL_PHOTO_MAX = 300_000
     MAIL_SENSITIVITIES = ("normal", "personal", "private", "confidential")
     MAIL_EXPECT_MAX = 60
     _mail_me: Optional[dict] = None
@@ -54,6 +58,8 @@ class MailOps:
             # Une valeur absente ou inattendue n'est pas « normal » : le moteur la traite en secret.
             "sensitivity": s if (s := _one_line(m.get("sensitivity"), 20)) in self.MAIL_SENSITIVITIES else "unknown",
             "draft": m.get("draft") is True,
+            "flagged": m.get("flagged") is True,
+            "web_link": link if re.match(r"^https://outlook\.(office365\.com|office\.com|cloud\.microsoft)/", link := str(m.get("web_link") or "")[:2000]) else "",
         }
 
     def _mail_call(self, op: str, timeout: float = 30, **args: Any) -> dict:
@@ -102,17 +108,27 @@ class MailOps:
 
     def mail_gesture_api(self, action: str, message_id: str, conversation_id: str, text: str = "",
                          reply_all: bool = False, read: bool = True, expect: Optional[list] = None,
-                         files: Optional[list] = None) -> dict:
+                         files: Optional[list] = None, forward_to: Optional[list] = None, flagged: bool = True) -> dict:
         """Un geste sur un mail, fait DANS la page : le mail est vérifié (même conversation) avant,
         le résultat relu après. Lève ApiError (`reason` « uncertain » quand on ne peut pas prouver).
         expect : pour un envoi, les adresses que l'utilisateur a confirmées ; la page n'envoie
         que si le brouillon créé par Outlook est adressé exactement à elles.
         files : pour un brouillon ou un envoi, les pièces jointes déjà validées (attachments.Attachment) ;
-        la page les ajoute au brouillon et les relit dessus avant tout envoi."""
+        la page les ajoute au brouillon et les relit dessus avant tout envoi.
+        forward_to : pour un brouillon ou un envoi, un transfert à ces adresses au lieu d'une réponse.
+        flagged : pour « flag », poser (True) ou retirer l'indicateur de suivi."""
         if action not in self.MAIL_ACTIONS:
             raise ValueError(f"geste inconnu : {action}")
         args: dict = {"action": action, "id": str(message_id), "conversationId": str(conversation_id),
                       "text": str(text or ""), "all": bool(reply_all), "read": bool(read)}
+        if action == "flag":
+            args["flagged"] = bool(flagged)
+        if forward_to is not None:
+            to = sorted({str(a or "").strip().lower() for a in forward_to} - {""})
+            if action not in ("draft", "send") or not to or len(to) > 30 or not all(self.MAIL_ADDRESS.fullmatch(a) for a in to):
+                raise ValueError("destinataires du transfert absents ou illisibles : rien n'est fait")
+            args["forward"] = True
+            args["to"] = to
         if action == "send":
             wanted = sorted({str(a or "").strip().lower() for a in (expect or [])} - {""})
             if not wanted or len(wanted) > self.MAIL_EXPECT_MAX or any(len(a) > 200 for a in wanted):
@@ -125,6 +141,8 @@ class MailOps:
         out: dict = {"ok": True}
         if action == "read":
             out["read"] = res.get("read") is True
+        if action == "flag":
+            out["flagged"] = res.get("flagged") is True
         if action in ("draft", "send"):
             out["to"] = [self._mail_who(p) for p in (res.get("to") if isinstance(res.get("to"), list) else [])[:30]]
             out["cc"] = [self._mail_who(p) for p in (res.get("cc") if isinstance(res.get("cc"), list) else [])[:30]]
@@ -174,18 +192,42 @@ class MailOps:
         return {"name": _one_line(res.get("name"), 255) or "piece-jointe", "type": _one_line(res.get("type"), 120),
                 "size": len(raw), "data": data}
 
+    def mail_photos_api(self, addresses: list) -> dict[str, Optional[str]]:
+        """Les photos de profil des adresses (data URL JPEG/PNG), lues DANS la page. None : pas de
+        photo ; une adresse absente du résultat n'a pas pu être lue (à redemander plus tard)."""
+        want = sorted({str(a or "").strip().lower() for a in addresses or []} - {""})
+        want = [a for a in want if self.MAIL_ADDRESS.fullmatch(a)][:40]
+        if not want:
+            return {}
+        res = self._mail_call("mailphotos", timeout=60, addresses=want)
+        photos = res.get("photos") if isinstance(res.get("photos"), dict) else {}
+        out: dict[str, Optional[str]] = {}
+        for a in want:
+            if a not in photos:
+                continue
+            v = photos[a]
+            if v is None:
+                out[a] = None
+            elif isinstance(v, str) and len(v) <= self.MAIL_PHOTO_MAX and self.MAIL_PHOTO.fullmatch(v):
+                out[a] = v
+        return out
+
     def mail_list_api(self, top: int = 50) -> list[dict]:
         """Les derniers mails de la boîte de réception, lus DANS la page sur Graph avec le jeton
         que Teams a posé. Lève ApiError (avec `reason`) si Graph n'est pas joignable ou refuse."""
         return [self._mail_item(m) for m in self._mail_rpc("maillist", top=int(top))]
 
-    def mail_thread_api(self, conversation_id: str) -> list[dict]:
-        """Les mails d'une conversation, du plus ancien au plus récent, chacun avec sa propre
-        partie en texte (sans la citation des précédents)."""
+    def mail_thread_api(self, conversation_id: str, *, rich: bool = False) -> list[dict]:
+        """Les mails d'une conversation, du plus ancien au plus récent, sans la citation
+        des précédents. Le HTML est réservé aux lectures avec rich=True."""
         out = []
-        for m in self._mail_rpc("mailthread", conversationId=str(conversation_id)):
+        options = {"rich": True} if rich else {}
+        for m in self._mail_rpc("mailthread", conversationId=str(conversation_id), **options):
             item = self._mail_item(m)
             item["body"] = str(m.get("body") or "")[:20000]
+            html = m.get("body_html")
+            if rich and isinstance(html, str) and 0 < len(html) <= 250_000:
+                item["body_html"] = html
             files = self._mail_files(m.get("files"))
             if files is not None:
                 item["files"] = files

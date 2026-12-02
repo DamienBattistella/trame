@@ -2750,6 +2750,28 @@ test("mailthread : un fil en texte, du plus ancien au plus récent, sans la cita
   assert.equal(r.messages[1].body, "Merci !\n\nDamien");
 });
 
+test("mailthread : conserve le tableau HTML et relit en texte un corps HTML trop volumineux", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  const table = "<table><tr><td>Version actuelle</td><td>Fabric</td></tr></table>";
+  p.setResponse((url, init) => {
+    if (!url.includes("/messages?")) return fakeResponse("{}");
+    const text = init.headers.Prefer === 'outlook.body-content-type="text"';
+    const uniqueBody = (content: string) => ({ contentType: text ? "text" : "html", content });
+    return fakeResponse(JSON.stringify({ value: [
+      graphMail({ id: "m1", uniqueBody: uniqueBody(text ? "Version actuelle Fabric" : table) }),
+      graphMail({ id: "m2", uniqueBody: uniqueBody(text ? "Texte complet" : "a".repeat(250_001)) }),
+    ] }));
+  });
+  const before = p.fetchCalls.length;
+  const result = (await p.run("mailthread", { conversationId: MAIL_CONV, rich: true })).result;
+  assert.equal(p.fetchCalls[before].init.headers.Prefer, 'outlook.body-content-type="html"');
+  assert.equal(p.fetchCalls[before + 1].init.headers.Prefer, 'outlook.body-content-type="text"');
+  assert.equal(result.messages[0].body_html, table);
+  assert.equal(result.messages[1].body_html, undefined);
+  assert.equal(result.messages[1].body, "Texte complet");
+});
+
 test("mailthread : un id de conversation qui n'en est pas un n'appelle rien", async () => {
   const p = teamsPage();
   await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));

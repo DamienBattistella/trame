@@ -387,7 +387,7 @@
   // (noms en minuscules, from {name,address}) pour que le moteur traite les deux pareil.
   const OWA_REST = "/api/beta/me";
   const OWA_FIELDS =
-    "Id,ConversationId,Subject,From,ToRecipients,CcRecipients,ReplyTo,ReceivedDateTime,IsRead,BodyPreview,HasAttachments,Importance,InferenceClassification,IsDraft";
+    "Id,ConversationId,Subject,From,ToRecipients,CcRecipients,ReplyTo,ReceivedDateTime,IsRead,BodyPreview,HasAttachments,Importance,InferenceClassification,IsDraft,Flag,WebLink";
   // La sensibilité n'est pas un champ de cette API (elle refuse `Sensitivity` dans $select, 400) :
   // elle se lit dans la propriété étendue MAPI PidTagSensitivity (0x0036), par $expand, avec la
   // syntaxe d'Outlook web (`PropertyId eq 'Integer 0x36'`, celle qui répond 200 sur le poste).
@@ -437,6 +437,8 @@
     focused: String(m.InferenceClassification || "").toLowerCase() !== "other",
     sensitivity: owaSensitivity(m),
     draft: m.IsDraft === true,
+    flagged: String((m.Flag && m.Flag.FlagStatus) || "").toLowerCase() === "flagged",
+    web_link: OWA_WEB_LINK.test(String(m.WebLink || "")) ? String(m.WebLink).slice(0, 2000) : "",
   });
   const owaConv = /^[A-Za-z0-9+/=_.-]{8,400}$/;
   const OWA_NO_TOKEN = {
@@ -481,8 +483,8 @@
     if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, "boîte de réception illisible");
     return { ok: true, messages: r.json.value.filter((m) => m && typeof m === "object").map(owaItem), me: await owaMe(), can_send: owaCanSend() };
   };
-  // Un fil : tous les mails d'une conversation (reçus, envoyés), en texte, en suivant la pagination.
-  const owaThread = async ({ conversationId = "" } = {}) => {
+  // Un fil : chacun de ses corps uniques, en texte ou en HTML pour le volet de lecture.
+  const owaThread = async ({ conversationId = "", rich = false } = {}) => {
     const id = String(conversationId || "");
     if (!owaConv.test(id)) return { ok: false, reason: "error", error: "conversation de mail illisible" };
     const filter = encodeURIComponent(`ConversationId eq '${id}'`);
@@ -490,12 +492,34 @@
     if (!credsFor(location.origin + path)) return OWA_NO_TOKEN;
     const all = [];
     let truncated = false;
+    let remainingHtml = 2_000_000;
+    const readPage = (type) => signedGet(path, { readBody: true, headers: { Prefer: `outlook.body-content-type="${type}"` } });
     for (let page = 0; page < 4; page++) {
-      const r = await signedGet(path, { readBody: true, headers: { Prefer: 'outlook.body-content-type="text"' } });
+      const r = await readPage(rich ? "html" : "text");
       if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, "fil de mails illisible");
-      for (const m of r.json.value)
-        if (m && typeof m === "object" && String(m.ConversationId || "") === id)
-          all.push({ ...owaItem(m), body: owaText(m.UniqueBody && m.UniqueBody.Content) });
+      const fallback = new Map();
+      for (const m of r.json.value) {
+        if (!m || typeof m !== "object" || String(m.ConversationId || "") !== id) continue;
+        const content = m.UniqueBody?.Content;
+        const html = String(m.UniqueBody?.ContentType || "").toLowerCase() === "html";
+        const item = { ...owaItem(m), body: html ? "" : owaText(content) };
+        if (rich && html && typeof content === "string" && content.length) {
+          if (content.length <= Math.min(250_000, remainingHtml)) {
+            item.body_html = content;
+            remainingHtml -= content.length;
+          } else {
+            fallback.set(m.Id, item);
+          }
+        }
+        all.push(item);
+      }
+      if (fallback.size) {
+        const plain = await readPage("text");
+        if (Array.isArray(plain?.json?.value)) for (const m of plain.json.value) {
+          const item = fallback.get(m?.Id);
+          if (item && String(m.UniqueBody?.ContentType || "").toLowerCase() !== "html") item.body = owaText(m.UniqueBody?.Content);
+        }
+      }
       const next = String(r.json["@odata.nextLink"] || "");
       if (!next) break; // fin du fil, rien de tronqué
       // Le lien suivant est absolu : on n'en garde que le chemin, même origine, même hôte autorisé.
@@ -537,6 +561,10 @@
   //             (Reply-To, alias), rien ne part.
   //   files   : pour draft et send, les fichiers à joindre ({name, type, data en base64}), ajoutés
   //             au brouillon puis relus sur lui avant tout envoi.
+  //   forward : pour draft et send, un transfert (createforward) au lieu d'une réponse, adressé aux
+  //             seules adresses de `to` (relues sur le brouillon : un écart n'envoie rien) ;
+  //   delete  : déplacer dans Éléments supprimés (récupérable, comme dans Outlook) ;
+  //   flag    : poser (flagged=true) ou retirer l'indicateur de suivi, relu après.
   const owaMid = /^[A-Za-z0-9+/=_-]{8,400}$/;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const owaOk = (r) => Boolean(r && r.status >= 200 && r.status < 300);
@@ -605,13 +633,18 @@
       return true;
     });
   };
-  const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null } = {}) => {
+  const OWA_ADDRESS = /^[^@\s<>"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$/;
+  const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, forward = false, to = null, flagged = true } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     if (!owaMid.test(mid) || !owaConv.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
-    if (!["read", "archive", "delete", "draft", "send"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
+    if (!["read", "archive", "delete", "flag", "draft", "send"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
     const reply = action === "draft" || action === "send";
-    if (reply && !String(text || "").trim()) return { ok: false, reason: "error", error: "réponse vide" };
+    if (reply && !String(text || "").trim()) return { ok: false, reason: "error", error: forward ? "message de transfert vide" : "réponse vide" };
+    // Un transfert vise les adresses saisies, et seulement elles : illisibles, rien n'est fait.
+    const forwardTo = forward ? (Array.isArray(to) ? [...new Set(to.map((a) => String(a || "").trim().toLowerCase()))] : []) : [];
+    if (forward && (!reply || !forwardTo.length || forwardTo.length > 30 || forwardTo.some((a) => !OWA_ADDRESS.test(a))))
+      return { ok: false, reason: "error", error: "destinataires du transfert absents ou illisibles : rien n'a été fait" };
     const attach = reply ? owaFilesIn(files) : [];
     if (!attach) return { ok: false, reason: "error", error: "pièces jointes illisibles : rien n'a été fait" };
     if (attach.big)
@@ -635,31 +668,34 @@
         return { ok: false, reason: "uncertain", error: "Outlook ne montre pas encore le changement" };
       return { ok: true, read: want };
     }
-    if (action === "archive") {
-      // L'identifiant du dossier Archive (nom bien connu), puis le déplacement.
-      const folder = await signedGet(`${OWA_REST}/mailFolders/archive?$select=Id`, { readBody: true });
+    if (action === "flag") {
+      const want = flagged !== false;
+      const r = await signedWrite(target, "PATCH", { Flag: { FlagStatus: want ? "Flagged" : "NotFlagged" } });
+      if (!owaOk(r)) return owaFailure(r, want ? "indicateur non posé" : "indicateur non retiré");
+      const back = await signedGet(`${target}?$select=Flag`, { readBody: true });
+      const now = String((back && back.json && back.json.Flag && back.json.Flag.FlagStatus) || "").toLowerCase() === "flagged";
+      if (!back || back.status !== 200 || !back.json || now !== want) return { ok: false, reason: "uncertain", error: "Outlook ne montre pas encore le changement" };
+      return { ok: true, flagged: want };
+    }
+    if (action === "archive" || action === "delete") {
+      // L'identifiant du dossier (nom bien connu : Archive, Éléments supprimés), puis le déplacement.
+      const wellKnown = action === "archive" ? "archive" : "deleteditems";
+      const folder = await signedGet(`${OWA_REST}/mailFolders/${wellKnown}?$select=Id`, { readBody: true });
       const dest = String((folder && folder.status === 200 && folder.json && folder.json.Id) || "");
-      if (!dest) return owaFailure(folder, "dossier Archive introuvable");
+      if (!dest) return owaFailure(folder, action === "archive" ? "dossier Archive introuvable" : "dossier Éléments supprimés introuvable");
       const r = await signedWrite(`${target}/move`, "POST", { DestinationId: dest });
-      if (!owaOk(r) || !r.json || !r.json.Id) return owaFailure(r, "mail non archivé");
+      if (!owaOk(r) || !r.json || !r.json.Id) return owaFailure(r, action === "archive" ? "mail non archivé" : "mail non supprimé");
       return { ok: true, moved_to: owaCut(r.json.Id, 400) };
     }
-    if (action === "delete") {
-      // Éléments supprimés (nom bien connu), puis le déplacement : jamais de DELETE, le mail se récupère.
-      const folder = await signedGet(`${OWA_REST}/mailFolders/deleteditems?$select=Id`, { readBody: true });
-      const dest = String((folder && folder.status === 200 && folder.json && folder.json.Id) || "");
-      if (!dest) return owaFailure(folder, "dossier Éléments supprimés introuvable");
-      const r = await signedWrite(`${target}/move`, "POST", { DestinationId: dest });
-      if (!owaOk(r) || !r.json || !r.json.Id) return owaFailure(r, "mail non supprimé");
-      return { ok: true, moved_to: owaCut(r.json.Id, 400) };
-    }
-    // Réponse : un brouillon d'abord (createreply / createreplyall), le texte en tête du corps.
-    const created = await signedWrite(`${target}/${all ? "createreplyall" : "createreply"}`, "POST", {});
+    // Réponse ou transfert : un brouillon d'abord (createreply / createreplyall / createforward), le texte en tête du corps.
+    const created = await signedWrite(`${target}/${forward ? "createforward" : all ? "createreplyall" : "createreply"}`, "POST", {});
     if (!owaOk(created) || !created.json || !owaMid.test(String(created.json.Id || ""))) return owaFailure(created, "brouillon non créé");
     const draftId = String(created.json.Id);
     const draft = `${OWA_REST}/messages/${encodeURIComponent(draftId)}`;
     const bodyHtml = (created.json.Body && created.json.Body.Content) || "";
-    const patched = await signedWrite(draft, "PATCH", { Body: { ContentType: "HTML", Content: withReply(bodyHtml, text) } });
+    const patch = { Body: { ContentType: "HTML", Content: withReply(bodyHtml, text) } };
+    if (forward) patch.ToRecipients = forwardTo.map((a) => ({ EmailAddress: { Address: a } }));
+    const patched = await signedWrite(draft, "PATCH", patch);
     if (!owaOk(patched)) return { ...owaFailure(patched, "texte non posé dans le brouillon"), draft_left: true };
     // Les fichiers, un par un, puis relus sur le brouillon : un envoi ne part jamais sans eux.
     const nothingSent = (r) => (action === "send" ? { ...r, error: `${r.error} : rien n'a été envoyé` } : r);
@@ -690,6 +726,13 @@
     const recipients = { to: owaPeople(check.json.ToRecipients), cc: owaPeople(check.json.CcRecipients) };
     const link = String(check.json.WebLink || "");
     const webLink = OWA_WEB_LINK.test(link) ? link.slice(0, 2000) : "";
+    if (forward) {
+      const on = [...recipients.to, ...recipients.cc].map((w) => w.address.trim().toLowerCase());
+      if (on.length !== forwardTo.length || forwardTo.some((a) => !on.includes(a)))
+        return { ok: false, reason: action === "send" ? "recipients_changed" : "uncertain",
+          error: "Outlook n'a pas adressé le transfert aux destinataires saisis : relis le brouillon dans Outlook." + (action === "send" ? " Rien n'a été envoyé." : ""),
+          draft_left: true, web_link: webLink, ...recipients };
+    }
     if (action === "draft") return { ok: true, draft_id: draftId, web_link: webLink, files: joined, ...recipients };
     // Les destinataires qu'Outlook a mis sur le brouillon sont-ils ceux confirmés à l'écran ?
     const actual = new Set([...recipients.to, ...recipients.cc].map((w) => w.address.trim().toLowerCase()).filter(Boolean));
@@ -700,7 +743,7 @@
       return {
         ok: false,
         reason: "recipients_changed",
-        error: "Outlook adresse cette réponse à d'autres destinataires que ceux confirmés : relis le brouillon dans Outlook.",
+        error: `Outlook adresse ${forward ? "ce transfert" : "cette réponse"} à d'autres destinataires que ceux confirmés : relis le brouillon dans Outlook.`,
         draft_left: true,
         web_link: webLink,
         ...recipients,
@@ -801,6 +844,67 @@
     return { ok: true, name: item.name, type: item.type, size: b64Size(data), data };
   };
 
+  // --- Photos des personnes (voie B) ------------------------------------------------------------
+  // La photo de profil d'une adresse (expéditeur, destinataire, moi), telle qu'Outlook web l'affiche :
+  // l'API REST d'Outlook signée avec son jeton, sinon le service photo d'OWA (session de la page).
+  // Rien que des images JPEG ou PNG de 200 Ko au plus, rendues en data URL. Une adresse sans photo
+  // (404) vaut null ; une lecture ratée n'est pas rendue (le moteur réessaiera plus tard).
+  const OWA_PHOTO_MAX = 200 * 1024;
+  const owaImage = async (path, signed) => {
+    const url = location.origin + path;
+    const c = signed ? credsFor(url) : null;
+    if (signed && !(c && c.authorization)) return { status: 0 };
+    const headers = { Accept: "image/jpeg, image/png" };
+    if (c && c.authorization) headers.Authorization = c.authorization;
+    if (c && c.anchor) headers["X-AnchorMailbox"] = c.anchor;
+    let res;
+    try {
+      res = await fetch(url, { method: "GET", credentials: "include", cache: "no-store", headers });
+    } catch {
+      return { status: 0 };
+    }
+    const status = res.status || 0;
+    if (status !== 200) return { status };
+    const type = String((res.headers && res.headers.get && res.headers.get("content-type")) || "").split(";")[0].trim().toLowerCase();
+    if (type !== "image/jpeg" && type !== "image/png") return { status, none: true };
+    let bytes;
+    try {
+      bytes = new Uint8Array(await res.arrayBuffer());
+    } catch {
+      return { status: 0 };
+    }
+    if (!bytes.length || bytes.length > OWA_PHOTO_MAX) return { status, none: true };
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return { status, url: `data:${type};base64,${btoa(bin)}` };
+  };
+  const owaPhoto = async (address, mine) => {
+    const rest = mine ? `${OWA_REST}/photos('64x64')/$value` : `/api/beta/Users('${encodeURIComponent(address)}')/photos('64x64')/$value`;
+    const first = await owaImage(rest, true);
+    if (first.url) return first.url;
+    if (first.status === 404 || first.none) return null;
+    const svc = await owaImage(`/owa/service.svc/userphoto?email=${encodeURIComponent(address)}&UA=0&size=HR64x64`, false);
+    if (svc.url) return svc.url;
+    if (svc.status === 404 || svc.none) return null;
+    return undefined;
+  };
+  const owaPhotos = async ({ addresses = [] } = {}) => {
+    if (!credsFor(location.origin + OWA_REST)) return OWA_NO_TOKEN;
+    const me = (await owaMe()).address.toLowerCase();
+    const want = [...new Set((Array.isArray(addresses) ? addresses : []).map((a) => String(a || "").trim().toLowerCase()))]
+      .filter((a) => OWA_ADDRESS.test(a))
+      .slice(0, 40);
+    const photos = {};
+    for (let i = 0; i < want.length; i += 4)
+      await Promise.all(
+        want.slice(i, i + 4).map(async (a) => {
+          const got = await owaPhoto(a, Boolean(me) && a === me);
+          if (got !== undefined) photos[a] = got;
+        })
+      );
+    return { ok: true, photos };
+  };
+
   // Auto-test de la lecture voie B : lit la boîte et un fil, et n'en rend que la STRUCTURE
   // (statuts, nombres, présence de champs en booléens) pour confirmer le mapping sur de vrais
   // mails, sans qu'aucune valeur ne sorte. Déclenché par Trame.
@@ -841,8 +945,8 @@
     } catch {}
     return out;
   };
-  // Les ops de la voie B, pour le moteur : lecture, pièces jointes reçues, et les gestes (lu / non lu, archiver, supprimer, brouillon, envoi).
-  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, mailattachment: owaAttachment };
+  // Les ops de la voie B, pour le moteur : lecture, pièces jointes reçues, photos des personnes, et les gestes (lu / non lu, indicateur, archiver, supprimer, brouillon, envoi, transfert).
+  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, mailattachment: owaAttachment, mailphotos: owaPhotos };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {

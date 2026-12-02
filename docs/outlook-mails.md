@@ -62,7 +62,7 @@ Ce que l'exploration prévoyait et qui a changé à la livraison :
 | Op | Graph | Garde-fous |
 |---|---|---|
 | `maillist` | `GET /me/mailFolders/inbox/messages` (50, tri par date) + `GET /me` | champs bornés, aucun en-tête ; ne marque rien comme lu |
-| `mailthread` | `GET /me/messages?$filter=conversationId eq '…'`, `uniqueBody` en texte ; puis `GET /me/messages/{id}/attachments?$select=id,name,contentType,size,isInline` pour les 20 derniers mails qui en ont | id de conversation vérifié ; pages suivies, voir ci-dessous ; pièces jointes : noms et tailles seulement, images du texte (`isInline`) écartées, une liste refusée laisse le mail sans `files` |
+| `mailthread` | `GET /me/messages?$filter=conversationId eq '…'`, `uniqueBody` en texte ou en HTML pour le volet de lecture ; puis `GET /me/messages/{id}/attachments?$select=id,name,contentType,size,isInline` pour les 20 derniers mails qui en ont | id de conversation vérifié ; pages suivies, voir ci-dessous ; pièces jointes : noms et tailles seulement, images intégrées (`isInline`) écartées de la liste des fichiers, une liste refusée laisse le mail sans `files` |
 | `mailattachment` | `GET /me/messages/{id}/attachments/{aid}` (taille d'abord, puis `contentBytes`) | mail relu (même conversation) ; fichier seulement (un mail joint ou un lien OneDrive s'ouvre dans Outlook) ; 10 Mo au plus |
 | `mailready` | aucun appel | sondage passif |
 | `mailgesture` `read` | `PATCH /me/messages/{id}` `isRead` | cible relue (même conversation), puis `isRead` relu |
@@ -72,8 +72,11 @@ Ce que l'exploration prévoyait et qui a changé à la livraison :
 
 **Un mail rendu par la page** : objet, expéditeur, destinataires (`to`, `cc`), `reply_to`
 (l'adresse de réponse demandée par l'expéditeur, bornée comme `to` et `cc`), dates, lu / non lu,
-aperçu ou corps en texte borné, noms et tailles des pièces jointes, importance, sensibilité.
-Rien d'autre ne sort de la page.
+aperçu ou corps borné, noms et tailles des pièces jointes, importance, sensibilité.
+Le volet de lecture demande le HTML (`rich=true`) sur les deux voies. Il reconstruit notamment
+les tableaux, listes et liens à partir d'éléments autorisés. Les images distantes HTTPS se chargent
+sur demande et les images référencées par `cid:` restent visibles dans Outlook. Au-delà de
+250 000 caractères HTML par message ou 2 000 000 par fil, le pont relit le texte des corps concernés.
 
 **Un fil long** : `mailthread` rend `{ ok, messages, me, truncated }`. Il suit
 `@odata.nextLink` (seulement vers `https://graph.microsoft.com/`, même en-tête `Prefer` à chaque
@@ -172,9 +175,15 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 - **Rechercher dans la boîte** : un champ en tête de liste filtre les fils déjà lus (objet,
   expéditeur, aperçu ; chaque mot, sans casse ni accents ; Échap efface). Rien n'est demandé à
   Outlook, et la recherche n'est pas enregistrée (ce n'est pas une préférence).
-- Fil en texte ; « Marquer comme lu / non lu », « Archiver », « Supprimer » (voie B seulement :
-  le fil va dans Éléments supprimés, récupérable depuis Outlook). Ouvrir la boîte ne marque rien.
+- Fil en texte ; barre d'actions du fil : « Répondre », « Répondre à tous », « Transférer »,
+  « Indicateur », « Marquer comme lu / non lu », « Archiver », « Supprimer » (le fil va dans
+  Éléments supprimés, récupérable depuis Outlook), « Ouvrir dans Outlook » (transférer, indicateur
+  et supprimer : source Outlook web). Ouvrir la boîte ne marque rien.
 - ↑ / ↓ dans la liste : passer au fil voisin et l'ouvrir.
+- Avatars : la photo Outlook de l'expéditeur (par son adresse), la mienne sur mes mails, sinon
+  la photo Teams de la personne, sinon ses initiales.
+- Transférer : champ « À » (virgule, point-virgule, « Nom <adresse> ») ; rien ne part tant
+  qu'une saisie n'est pas une adresse. Le mail transféré est le dernier du fil (le mien compris).
 - Pièces jointes reçues sous chaque mail (nom, taille) : une image s'ouvre dans la visionneuse
   (copier, zoomer) avec un bouton pour la télécharger, un autre fichier se télécharge ; un mail
   joint ou un lien OneDrive est marqué « dans Outlook ». Le contenu n'est lu qu'au clic.
@@ -254,7 +263,10 @@ jeton qu'Outlook pose lui-même ; ce jeton ne quitte jamais la page.
 | `mailattachment` | `messages/{id}` (conversation vérifiée), `…/attachments/{aid}` (taille d'abord, puis `ContentBytes`) | fichier seulement (mail joint, lien partagé : dans Outlook) ; 10 Mo au plus |
 | `mailgesture` `read` | `PATCH` `IsRead` | relu |
 | `mailgesture` `archive` | `mailFolders/archive` puis `…/move` | nouvel `Id` rendu |
-| `mailgesture` `delete` | `mailFolders/deleteditems` puis `…/move` (jamais `DELETE` : récupérable) | nouvel `Id` rendu |
+| `mailgesture` `delete` | `mailFolders/deleteditems` puis `…/move` (jamais de `DELETE` : récupérable dans Outlook) | nouvel `Id` rendu |
+| `mailgesture` `flag` | `PATCH` `Flag.FlagStatus` (`Flagged` / `NotFlagged`) | relu (`$select=Flag`), sinon `uncertain` |
+| `mailgesture` `draft` / `send` + `forward` | `createforward`, puis `PATCH` du `Body` et des `ToRecipients` (les seules adresses saisies) | comme une réponse ; en plus, les destinataires du brouillon doivent être exactement ceux saisis, sinon rien ne part |
+| `mailphotos` | `Users('{adresse}')/photos('64x64')/$value` signé (ma photo : `me/photos('64x64')/$value`), sinon `/owa/service.svc/userphoto` (session de la page) | JPEG ou PNG de 200 Ko au plus, en data URL ; 404 = pas de photo |
 | `mailgesture` `draft` | `createreply` / `createreplyall`, `PATCH` du `Body` (texte en tête, échappé, citation gardée), puis `POST …/attachments` (`#Microsoft.OutlookServices.FileAttachment`) | brouillon relu (`IsDraft`, début du texte, fichiers par nom) |
 | `mailgesture` `send` | le même brouillon, puis `POST …/send` (sans corps) | comme la voie A (§4) : destinataires comparés à ceux confirmés, relevé de `sentitems` avant, un nouveau mail du fil après, une seule tentative |
 
@@ -267,4 +279,9 @@ jeton qu'Outlook pose lui-même ; ce jeton ne quitte jamais la page.
 - **Pièces jointes reçues** : listées et ouvertes comme en voie A (§3), par l'API REST d'Outlook.
 - **Délai dépassé** : « non confirmé : Outlook web n'a pas répondu à temps » (409 `uncertain`),
   jamais « non envoyé ».
+- **Supprimer, indicateur, transférer** : voie B seulement. Avec la source Teams, le moteur les
+  refuse avant tout appel (501 `voie_b_only`).
+- **Photos** (`POST /api/mail/photos`, 40 adresses au plus) : gardées en mémoire par le moteur
+  (une journée ; « pas de photo » six heures ; une lecture ratée est redemandée après dix
+  minutes), jamais écrites sur le disque ni journalisées.
 

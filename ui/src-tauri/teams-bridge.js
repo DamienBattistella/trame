@@ -4559,8 +4559,8 @@
     return { ok: true, messages: r.json.value.filter((m) => m && typeof m === "object").map(mailItem), me: await mailWhoAmI(), can_send: mailCanSend() };
   };
   // Un fil : tous les mails d'une conversation (reçus, envoyés), du plus ancien au plus récent,
-  // avec la partie propre à chacun (`uniqueBody`, sans la citation des précédents) en texte.
-  const mailThread = async ({ conversationId = "" } = {}) => {
+  // avec la partie propre à chacun (`uniqueBody`, sans la citation des précédents).
+  const mailThread = async ({ conversationId = "", rich = false } = {}) => {
     const id = String(conversationId || "");
     if (!MAIL_CONVERSATION.test(id)) return { ok: false, reason: "error", error: "conversation de mail illisible" };
     const filter = encodeURIComponent(`conversationId eq '${id}'`);
@@ -4568,22 +4568,44 @@
     if (!apiCapture.signable(url)) return NO_GRAPH;
     // Le fil ENTIER, ou dit tronqué : la garde « confidentiel » et le choix du mail auquel
     // répondre se font dessus. Au plus 4 pages (200 mails) ; une page en échec, tout échoue.
-    const raw = [];
+    const messages = [];
     let more = false;
+    let remainingHtml = 2_000_000;
+    const readPage = (type) => mailGet(url, { Prefer: `outlook.body-content-type="${type}"` });
     for (let page = 0; page < 4 && url; page++) {
-      // `Prefer` à chaque page : sans lui, les corps des pages suivantes reviennent en HTML.
-      const r = await mailGet(url, { Prefer: 'outlook.body-content-type="text"' });
+      let r = await readPage(rich ? "html" : "text");
+      // webfetch borne le JSON avant de le décoder. Une page HTML trop grande se relit en texte.
+      if (rich && r?.ok && !r.json) r = await readPage("text");
       if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return mailFailure(r, "fil de mails illisible");
-      raw.push(...r.json.value);
+      const fallback = new Map();
+      for (const m of r.json.value) {
+        if (!m || typeof m !== "object" || String(m.conversationId || "") !== id) continue;
+        const content = m.uniqueBody?.content;
+        const html = String(m.uniqueBody?.contentType || "").toLowerCase() === "html";
+        const item = { ...mailItem(m), body: html ? "" : mailText(content) };
+        if (rich && html && typeof content === "string" && content.length) {
+          if (content.length <= Math.min(250_000, remainingHtml)) {
+            item.body_html = content;
+            remainingHtml -= content.length;
+          } else {
+            fallback.set(m.id, item);
+          }
+        }
+        messages.push(item);
+      }
+      if (fallback.size) {
+        const plain = await readPage("text");
+        if (Array.isArray(plain?.json?.value)) for (const m of plain.json.value) {
+          const item = fallback.get(m?.id);
+          if (item && String(m.uniqueBody?.contentType || "").toLowerCase() !== "html") item.body = mailText(m.uniqueBody?.content);
+        }
+      }
       const next = String(r.json["@odata.nextLink"] || "");
       // Une suite qu'on ne suit pas (plafond atteint, lien hors Graph) : le fil est dit tronqué.
       more = Boolean(next);
       url = next.startsWith("https://graph.microsoft.com/") && apiCapture.signable(next) ? next : "";
     }
-    const messages = raw
-      .filter((m) => m && typeof m === "object" && String(m.conversationId || "") === id)
-      .map((m) => ({ ...mailItem(m), body: mailText(m.uniqueBody && m.uniqueBody.content) }))
-      .sort((a, b) => (a.received < b.received ? -1 : a.received > b.received ? 1 : 0));
+    messages.sort((a, b) => (a.received < b.received ? -1 : a.received > b.received ? 1 : 0));
     // Les pièces jointes des 20 mails les plus récents qui en ont, quatre lectures à la fois. Une
     // liste que Graph refuse laisse le mail sans `files` (l'interface renvoie alors à Outlook).
     const withFiles = messages.filter((m) => m.attachments && MAIL_ID.test(m.id)).slice(-20);
