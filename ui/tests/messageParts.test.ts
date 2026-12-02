@@ -85,7 +85,7 @@ test("message simple : mention gardée, adresse en clair, javascript: refusé, S
 });
 
 test("sans racine : rien", () => {
-  assert.deepEqual(messageParts(null), { text: "", links: [], cards: [], quote: null, mentions: [] });
+  assert.deepEqual(messageParts(null), { text: "", links: [], cards: [], quote: null, forward: null, mentions: [] });
 });
 
 test("tableau Teams : transcrit en Markdown, cellules sur une ligne, barres échappées, liens gardés", () => {

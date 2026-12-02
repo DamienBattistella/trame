@@ -403,6 +403,8 @@ export interface ThreadMessage {
   cards?: LinkCard[];
   /** Message cité par cette réponse (« Répondre » dans Teams), lu dans Teams. */
   quote?: MessageQuote | null;
+  /** Message transféré (« Transférer » dans Teams) : auteur et heure du message d'origine. */
+  forward?: MessageForward | null;
   /** Personnes mentionnées (@nom), telles qu'elles apparaissent dans le texte. */
   mentions?: string[];
   /** Modifié par son auteur après l'envoi (« Modifié » dans Teams). */
@@ -411,6 +413,12 @@ export interface ThreadMessage {
   thread_root?: string | null;
   /** Ajouté par l'interface à l'envoi, en attendant que Teams rende le message. */
   local?: boolean;
+}
+
+/** L'origine d'un message transféré, telle que Teams l'affiche en tête : auteur, heure. */
+export interface MessageForward {
+  sender: string;
+  at: string;
 }
 
 /** Le message cité au-dessus d'une réponse : auteur, heure telle que Teams l'affiche, extrait. */
