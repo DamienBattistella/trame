@@ -9,6 +9,8 @@ import {
   monthGrid,
   rangeLabel,
   relativeLabel,
+  meetingPhase,
+  transcriptOffer,
   untimed,
   visibleDays,
   weekSpan,
@@ -102,6 +104,30 @@ test("libellé relatif à maintenant", () => {
   assert.equal(relativeLabel(m("x", "2026-11-23", "09:00", "10:00"), now), "Hier");
   assert.equal(relativeLabel(m("x", "2026-11-20"), now), "Il y a 4 jours");
   assert.equal(relativeLabel(m("x", null), now), null);
+});
+
+test("phase d'une réunion : à venir, en cours, terminée, ou inconnue sans créneau", () => {
+  const now = new Date(2026, 10, 24, 13, 20);
+  assert.equal(meetingPhase(m("x", "2026-11-24", "14:00", "15:30"), now), "upcoming");
+  assert.equal(meetingPhase(m("x", "2026-11-24", "13:00", "14:00"), now), "live");
+  assert.equal(meetingPhase(m("x", "2026-11-24", "09:00", "10:00"), now), "ended");
+  assert.equal(meetingPhase(m("x", "2026-11-23"), now), "ended");
+  assert.equal(meetingPhase(m("x", "2026-11-25"), now), "upcoming");
+  assert.equal(meetingPhase(m("x", "2026-11-24"), now), null);
+  assert.equal(meetingPhase(m("x", null), now), null);
+});
+
+test("la transcription ne se propose que si Teams en signale une et que la réunion est finie", () => {
+  const now = new Date(2026, 10, 24, 13, 20);
+  const meeting = (transcript: boolean, start: string, end: string, threadId = "t-19:meeting_x") =>
+    ({ ...m("x", "2026-11-24", start, end), transcript, threadId });
+  assert.equal(transcriptOffer(meeting(true, "09:00", "10:00"), now), "fetch");
+  assert.equal(transcriptOffer(meeting(false, "09:00", "10:00"), now), "none");
+  assert.equal(transcriptOffer(meeting(true, "13:00", "14:00"), now), "live");
+  assert.equal(transcriptOffer(meeting(false, "13:00", "14:00"), now), "live");
+  // Réunion de canal : Graph peut avoir une transcription que le fil ne signale pas, mais pas avant la fin.
+  assert.equal(transcriptOffer(meeting(false, "09:00", "10:00", "chan:19:abc"), now), "search");
+  assert.equal(transcriptOffer(meeting(false, "13:00", "14:00", "chan:19:abc"), now), "live");
 });
 
 test("semaine de travail : du lundi au vendredi ; l'agenda est lu sur la semaine entière", () => {
