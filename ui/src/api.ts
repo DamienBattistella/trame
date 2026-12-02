@@ -432,7 +432,7 @@ function mapSettings(s: any): Settings {
       entourageView: s?.ui?.entourage_view === "org" ? "org" : "list",
       orgDepth: orgDepthOf(s?.ui?.org_depth),
       mailFocus: toMailFocus(s?.ui?.mail_focus),
-      mailSource: s?.ui?.mail_source === "outlook" ? "outlook" : "teams",
+      mailSource: s?.ui?.mail_source === "teams" ? "teams" : "outlook",
       activityUnreadOnly: s?.ui?.activity_unread_only === true,
       mailWatch: s?.ui?.mail_watch === true,
       notifications: s?.ui?.notifications !== false,
@@ -810,7 +810,7 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false, lan: false },
   teamsWeb: { enabled: false },
-  ui: { conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused", mailSource: "teams", activityUnreadOnly: false, mailWatch: false, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
+  ui: { conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
 };
 const localBriefs = new Map<string, Brief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).

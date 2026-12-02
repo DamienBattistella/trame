@@ -61,7 +61,9 @@ def test_engine_picks_outlook_source_and_refuses_gestures(make_client):
     from tests.test_mail import full_driver, raw, CONV, MID
     driver = full_driver([raw()])
     client, w, _d = make_client(driver=driver)
-    # Par défaut : voie A (Teams).
+    # Par défaut : voie B (Outlook web) ; la voie A (Teams) seulement si elle est choisie.
+    assert w._mail_source() == "outlook" and w._mail_driver() is w.outlook_mail
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
     assert w._mail_source() == "teams" and w._mail_driver() is w.driver
     client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
     assert w._mail_source() == "outlook" and w._mail_driver() is w.outlook_mail

@@ -5,11 +5,23 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from drivers.mock import MockTeamsDriver
 from drivers.web_api import WebApiDriver
 from drivers.web_bridge import WebBridgeDriver
 
 CONV = "AAQkADAwATM0MDAAMS1iNjc0LTVjZjQtMDACLTAwCgAQAJk3pE8dGk1Nqz8"
+
+
+@pytest.fixture(autouse=True)
+def voie_a(fresh_home):
+    """Ces tests passent par le pilote Teams factice : la voie A, choisie explicitement
+    depuis que la voie B (Outlook web) est la source par défaut."""
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("ui", {})["mail_source"] = "teams"
+    path.write_text(json.dumps(cfg), encoding="utf-8")
 
 
 def raw(**kw):
