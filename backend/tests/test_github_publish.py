@@ -144,8 +144,12 @@ def test_create_report_pr_opens_a_draft_branch_file_pr():
     assert branch == "trame/compte-rendu/2026-11-26-point" and branch != gh.default_branch
     assert gh.created_refs[0]["sha"] == gh.base_sha
     # The file is written only on that branch — never a push to main.
-    assert len(gh.put_files) == 1 and gh.put_files[0]["branch"] == branch
+    assert len(gh.put_files) == 2 and gh.put_files[0]["branch"] == branch
     assert base64.b64decode(gh.put_files[0]["content"]).decode().startswith("# CR")
+    assert gh.put_files[1]["path"] == "docs/comptes-rendus/2026-11-26-point.html"
+    html = base64.b64decode(gh.put_files[1]["content"]).decode()
+    assert "<!doctype html>" in html and "<h1>Point interop</h1>" in html
+    assert res["htmlPath"] == "docs/comptes-rendus/2026-11-26-point.html"
     # The PR targets the default branch from the new branch; it is a draft.
     pr = gh.created_prs[0]
     assert pr["base"] == "main" and pr["head"] == branch and pr["draft"] is True

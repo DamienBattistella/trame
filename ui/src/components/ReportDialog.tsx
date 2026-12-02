@@ -493,7 +493,16 @@ function PublishDialog({ trame, s, onPublished, onClose }: { trame: Trame; s: Re
 
               <Field label="Branche"><span className="font-mono text-sm break-all">{plan.branch}</span></Field>
               <Field label="Fichier">
-                <span className="font-mono text-sm break-all">{plan.path}</span>
+                <div className="rounded-xl border bg-muted/20 p-2">
+                  <div className="grid grid-cols-[1.25rem_minmax(0,1fr)] items-center gap-2 px-1 py-1 text-sm">
+                    <span className="text-center font-mono text-xs font-semibold text-success" title="Ajout">+</span>
+                    <span className="font-mono break-all">{plan.path}</span>
+                  </div>
+                  <div className="grid grid-cols-[1.25rem_minmax(0,1fr)] items-center gap-2 px-1 py-1 text-sm">
+                    <span className="text-center font-mono text-xs font-semibold text-success" title="Ajout">+</span>
+                    <span className="font-mono break-all">{plan.htmlPath || plan.path.replace(/\.md$/, ".html")}</span>
+                  </div>
+                </div>
                 {plan.pathReason && <p className="text-xs text-muted-foreground">{plan.pathReason}.</p>}
               </Field>
 
