@@ -1,6 +1,6 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useAnimationControls } from "motion/react";
-import { Ban, BookOpenText, Brain, Check, Copy, ExternalLink, ListChecks, Loader2, Paperclip, Pencil, PenLine, Reply, RotateCcw, SearchX, Send, Smile, SmilePlus, SpellCheck, Star, Trash2, Undo2, X } from "lucide-react";
+import { Ban, BookOpenText, Brain, Check, Copy, ExternalLink, Forward, ListChecks, Loader2, Paperclip, Pencil, PenLine, Reply, RotateCcw, SearchX, Send, Smile, SmilePlus, SpellCheck, Star, Trash2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { StickToBottom, type StickToBottomContext } from "use-stick-to-bottom";
 import { Button } from "@/components/ui/button";
@@ -34,7 +34,7 @@ import { GithubLogo } from "@/brands";
 import { cn } from "@/lib/utils";
 import { threadOrder } from "@/lib/channelThreads";
 import { CANCELLED, DELETED_TEXT, Trame } from "@/api";
-import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionPeople, teamsEmoticonUrl } from "@/types";
+import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageForward, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionPeople, teamsEmoticonUrl } from "@/types";
 import { acceptOf, addFiles, isImageFile, limitsShort, limitsText, pastedFiles, rememberSentPreviews, sentMessage, sentPreview } from "@/lib/attachments";
 import { keepSent, lastRead, sentIn, trailingRun, withSent } from "@/lib/sentMessages";
 import { refusePastedFiles } from "@/lib/pasteRefusal";
@@ -121,6 +121,23 @@ function Quote({ target, className, children }: { target: MessageRef; className?
         <p className="line-clamp-2 text-muted-foreground">
           <MessageText text={target.text} interactive={false} />
         </p>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** Message transféré, comme dans Teams : l'auteur et l'heure du message d'origine en tête,
+ *  son contenu dans un cadre à filet. */
+function Forwarded({ origin, children }: { origin: MessageForward; children: React.ReactNode }) {
+  const who = origin.sender || "un autre message";
+  return (
+    <div className="min-w-0 rounded-lg border-l-2 border-muted-foreground/40 bg-background/40 px-3 py-2">
+      <div className="mb-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" title={`Transféré depuis ${who}`}>
+        <Forward className="size-3.5 shrink-0" aria-hidden />
+        <span className="sr-only">Transféré depuis</span>
+        <span className="truncate font-medium text-foreground/80">{origin.sender || "Message transféré"}</span>
+        {origin.at && <span className="shrink-0 tabular-nums">{origin.at}</span>}
       </div>
       {children}
     </div>
@@ -1495,7 +1512,7 @@ export function DiscussionView({
                 const canDelete = live && caps.delete && m.mine && Boolean(m.id);
                 // Texte, aperçus de lien compris (gardés tant que l'adresse reste) : citation,
                 // mention ou pièce jointe seraient perdues en le réécrivant (à modifier dans Teams).
-                const plain = !m.quote && !m.replyTo && !m.mentions?.length && !m.files?.length && !m.images?.length;
+                const plain = !m.quote && !m.forward && !m.replyTo && !m.mentions?.length && !m.files?.length && !m.images?.length;
                 const isEditing = Boolean(editing && m.mine && sameRef(editing.ref, m));
                 const canEdit = live && caps.edit && m.mine && Boolean(m.id) && Boolean(m.text.trim()) && plain && !editing;
                 const canPropose = live && Boolean(m.text.trim() || m.files?.length || m.images?.length);
@@ -1523,16 +1540,33 @@ export function DiscussionView({
                 ) : (
                   <>
                     {(m.replyTo || m.quote) && <Quote target={(m.replyTo || m.quote)!} />}
-                    <MessageText
-                      text={m.text}
-                      links={m.links}
-                      mentions={m.mentions}
-                      jira={jira}
-                      rich
-                      range={isFound ? findFolded(m.text, foundQuery) : null}
-                      github={trame.githubLink}
-                    />
-                    <LinkCards cards={m.cards} />
+                    {m.forward ? (
+                      <Forwarded origin={m.forward}>
+                        <MessageText
+                          text={m.text}
+                          links={m.links}
+                          mentions={m.mentions}
+                          jira={jira}
+                          rich
+                          range={isFound ? findFolded(m.text, foundQuery) : null}
+                          github={trame.githubLink}
+                        />
+                        <LinkCards cards={m.cards} />
+                      </Forwarded>
+                    ) : (
+                      <>
+                        <MessageText
+                          text={m.text}
+                          links={m.links}
+                          mentions={m.mentions}
+                          jira={jira}
+                          rich
+                          range={isFound ? findFolded(m.text, foundQuery) : null}
+                          github={trame.githubLink}
+                        />
+                        <LinkCards cards={m.cards} />
+                      </>
+                    )}
                   </>
                 );
                 const tally = tallyOf(m);

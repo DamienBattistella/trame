@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from drivers.mock import MockTeamsDriver
 from drivers.web_bridge import WebBridgeDriver
-from models import CardRef, IncomingMessage, LinkRef, Surface, brain_text
+from models import CardRef, ForwardRef, IncomingMessage, LinkRef, Surface, brain_text
 import search
 
 DM = "19:bb22@thread.v2"
@@ -124,3 +124,14 @@ def test_mock_demo_message_has_a_text_link_a_jira_card_and_a_github_card():
     rich = next(m for m in msgs if m.cards)
     assert rich.links and {c.source for c in rich.cards} == {"Jira", "GitHub"}
     assert all(link.url not in rich.text for link in rich.links)
+
+
+def test_brain_text_says_a_message_was_forwarded_and_by_whom():
+    out = brain_text("Hello!", [], [], forward=ForwardRef(sender="Arnaud", at="02/12/2026 09:10"))
+    assert out == "(message transféré, écrit par Arnaud (02/12/2026 09:10))\nHello!"
+
+
+def test_bridge_keeps_the_origin_of_a_forwarded_message():
+    from drivers.web_bridge import _forward
+    assert _forward({"sender": " Arnaud\nMeriguet ", "at": "02/12/2026 09:10"}) == ForwardRef(sender="Arnaud Meriguet", at="02/12/2026 09:10")
+    assert _forward(None) is None and _forward("x") is None

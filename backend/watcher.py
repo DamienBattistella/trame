@@ -38,7 +38,7 @@ from github import knowledge as ghknow
 from github import publish as ghpublish
 from github import reports_index as ghreports
 from models import (DELETED_TEXT, REACTION_KEY, REACTIONS, reaction_emoji, AppState, Archived, Brief, BriefSources, Capabilities, CardRef, Claim, Draft, FactCheck,
-                    FactCheckSources, FollowUp, IncomingMessage, LinkRef, LogItem, MessageRef, Notice, QueuedSend, ReportNotice, QuoteRef, Surface,
+                    FactCheckSources, FollowUp, IncomingMessage, LinkRef, LogItem, MessageRef, Notice, QueuedSend, ReportNotice, QuoteRef, ForwardRef, Surface,
                     UndoableSend, WatchEntity, AutoSent, brain_text, reactions_note)
 from drivers.base import DeleteUncertain, EditUncertain, Focus, NeedsView, NotSupported, ReactUncertain, SendUncertain, TeamsDriver, same_message
 from attachments import Attachment
@@ -2319,7 +2319,8 @@ class Watcher:
                 "files": [f.model_dump() for f in m.files],
                 "images": [i.model_dump() for i in m.images], "seen": m.seen, "deleted": m.deleted,
                 "links": [link.model_dump() for link in m.links], "cards": [c.model_dump() for c in m.cards],
-                "quote": m.quote.model_dump() if m.quote else None, "mentions": list(m.mentions), "edited": m.edited,
+                "quote": m.quote.model_dump() if m.quote else None,
+                "forward": m.forward.model_dump() if m.forward else None, "mentions": list(m.mentions), "edited": m.edited,
                 "thread_root": m.thread_root}
                for m in msgs]
         if self._shows_last_send(thread_id, out):
@@ -2638,8 +2639,8 @@ class Watcher:
         if seen is not None:
             if seen.get("deleted"):
                 raise ActionError(409, "Ce message est supprimé.")
-            if any(seen.get(k) for k in ("quote", "mentions", "files", "images", "cards")):
-                raise ActionError(409, "Ce message a une citation, une mention, une pièce jointe ou un aperçu : "
+            if any(seen.get(k) for k in ("quote", "forward", "mentions", "files", "images", "cards")):
+                raise ActionError(409, "Ce message est transféré, ou a une citation, une mention, une pièce jointe ou un aperçu : "
                                        "modifie-le dans Teams.")
             if " ".join(seen.get("text", "").split()) == " ".join(new.split()):
                 return
@@ -3696,7 +3697,8 @@ class Watcher:
         reflection.check_cancelled()
         def said(m: dict) -> str:
             return brain_text(m["text"], [LinkRef(**x) for x in m.get("links") or []], [CardRef(**x) for x in m.get("cards") or []],
-                              QuoteRef(**m["quote"]) if m.get("quote") else None)
+                              QuoteRef(**m["quote"]) if m.get("quote") else None,
+                              ForwardRef(**m["forward"]) if m.get("forward") else None)
         lines = [f"[{m['at']}] {m['sender']}: {said(m)}" if m.get("at") else f"{m['sender']}: {said(m)}" for m in msgs]
         if target is not None:
             when = f" ({target.at})" if target.at else ""
@@ -3786,7 +3788,7 @@ class Watcher:
         numbers = numbers or []
         extra = [f"[fichier joint : {f.name}]" for f in m.files] + \
             [f"[image {numbers[j]}]" if j < len(numbers) and numbers[j] else "[image]" for j in range(len(m.images))]
-        if not extra and not m.links and not m.cards and not m.quote:
+        if not extra and not m.links and not m.cards and not m.quote and not m.forward:
             return m
         return m.model_copy(update={"text": "\n".join([m.brain_text(), *extra]).strip(), "images": []})
 
