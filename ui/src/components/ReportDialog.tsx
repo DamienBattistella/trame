@@ -3,7 +3,6 @@ import { AlertTriangle, Ban, Brain, Check, ChevronDown, ChevronRight, Copy, Exte
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { StepLine } from "@/components/ReflectionPanel";
 import { GithubLogo } from "@/brands";
@@ -355,7 +354,7 @@ function ReportPane({ trame, s, onChange }: { trame: Trame; s: ReportSession; on
 }
 
 /**
- * Publier le compte-rendu sur GitHub : ouvrir une pull request (brouillon par défaut) qui
+ * Publier le compte-rendu sur GitHub : ouvrir une pull request prête pour revue qui
  * ajoute le fichier Markdown au dépôt lié à la réunion. L'utilisateur voit le dépôt cible,
  * la branche, le chemin et un aperçu, puis confirme. Jamais de publication automatique,
  * jamais de push sur la branche protégée, jamais d'écrasement, jamais de fusion.
@@ -364,7 +363,6 @@ function PublishDialog({ trame, s, onPublished, onClose }: { trame: Trame; s: Re
   const [plan, setPlan] = useState<PublishPlan | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [repo, setRepo] = useState("");
-  const [draft, setDraft] = useState(true);
   const [publishing, setPublishing] = useState(false);
   const [result, setResult] = useState<PublishedRef | null>(null);
 
@@ -375,7 +373,6 @@ function PublishDialog({ trame, s, onPublished, onClose }: { trame: Trame; s: Re
       if (!res.ok) return setLoadError(res.error);
       setPlan(res.plan);
       setRepo(res.plan.repo ?? res.plan.repos[0] ?? "");
-      setDraft(res.plan.draft);
     });
     return () => {
       live = false;
@@ -390,7 +387,7 @@ function PublishDialog({ trame, s, onPublished, onClose }: { trame: Trame; s: Re
   const publish = async () => {
     if (!repo) return;
     setPublishing(true);
-    const res = await trame.githubPublish(s.id, repo, { path: plan?.path, draft });
+    const res = await trame.githubPublish(s.id, repo, { path: plan?.path, draft: false });
     setPublishing(false);
     if (!res.ok) return toast.error("Publication impossible", { description: res.error });
     setResult(res.published);
@@ -407,14 +404,14 @@ function PublishDialog({ trame, s, onPublished, onClose }: { trame: Trame; s: Re
           </span>
           <div className="min-w-0">
             <DialogTitle className="text-base">Publier sur GitHub</DialogTitle>
-            <DialogDescription className="text-xs">Ouvre une pull request brouillon qui ajoute le compte-rendu au dépôt lié. Rien n'est fusionné.</DialogDescription>
+            <DialogDescription className="text-xs">Ouvre une pull request prête pour revue dans le dépôt lié. Rien n'est fusionné.</DialogDescription>
           </div>
         </header>
 
         {result ? (
           <div className="flex flex-col gap-4 px-5 py-6">
             <div className="flex items-center gap-2 text-sm">
-              <Check className="size-4 text-success" /> Pull request ouverte{result.draft ? " (brouillon)" : ""}.
+              <Check className="size-4 text-success" /> Pull request prête pour revue.
             </div>
             <div className="rounded-xl border bg-muted/40 px-3 py-2 text-sm">
               <div className="truncate font-medium">{result.repo} · #{result.number}</div>
@@ -505,11 +502,6 @@ function PublishDialog({ trame, s, onPublished, onClose }: { trame: Trame; s: Re
                 </div>
                 {plan.pathReason && <p className="text-xs text-muted-foreground">{plan.pathReason}.</p>}
               </Field>
-
-              <label className="flex items-center justify-between gap-3">
-                <span className="text-sm">Ouvrir en brouillon (draft)</span>
-                <Switch checked={draft} onCheckedChange={setDraft} disabled={publishing} />
-              </label>
 
               <details className="rounded-xl border">
                 <summary className="cursor-pointer px-3 py-2 text-sm text-muted-foreground">Aperçu du compte-rendu</summary>
