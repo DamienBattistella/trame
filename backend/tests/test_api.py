@@ -171,7 +171,7 @@ def test_settings_get(make_client):
         "telemetry": {"enabled": False, "endpoint": "", "include_content": False},
         "mcp": {"enabled": False, "token": "", "allow_send": False, "lan": False},
         "teams_web": {"enabled": True},
-        "ui": {"conversation_sort": "recent", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "teams", "activity_unread_only": False, "mail_watch": False,
+        "ui": {"conversation_sort": "recent", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False,
             "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00"},
     }
 
@@ -277,6 +277,25 @@ def test_settings_save_keeps_keys_it_does_not_know(make_client, fresh_home):
     assert saved["ui"]["design_system"] == "shadcn"
 
 
+def test_mail_source_defaults_to_outlook_without_rewriting_a_saved_choice(make_client, fresh_home):
+    """La voie B (Outlook web) devient la source par défaut : elle ne vaut que si rien n'est
+    enregistré, un « teams » déjà choisi survit au changement de défaut et aux enregistrements."""
+    from settings import from_config
+
+    assert from_config({}).ui.mail_source == "outlook"
+    assert from_config({"ui": {"mail_source": "n'importe quoi"}}).ui.mail_source == "outlook"
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("ui", {}).update({"mail_source": "teams", "future_option": 1})
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    client, watcher, _driver = make_client()
+    assert client.get("/api/settings").json()["settings"]["ui"]["mail_source"] == "teams"
+    assert watcher._mail_source() == "teams"
+    assert client.put("/api/settings", json={"ui": {"theme": "light"}}).status_code == 200
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert saved["mail_source"] == "teams" and saved["future_option"] == 1
+
+
 def test_mail_focus_is_added_without_rewriting_saved_preferences(make_client, fresh_home):
     """L'onglet de la boîte mail s'ajoute aux préférences sans rien réécrire."""
     path = fresh_home / "config.json"
@@ -351,7 +370,7 @@ def test_update_check_minutes_defaults_to_15_and_persists(make_client, fresh_hom
     r = client.put("/api/settings", json={"ui": {"update_check_minutes": 60}})
     assert r.status_code == 200
     ui = r.json()["settings"]["ui"]
-    assert ui == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "teams", "activity_unread_only": False, "mail_watch": False,
+    assert ui == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False,
             "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["update_check_minutes"] == 60
@@ -374,7 +393,7 @@ def test_theme_defaults_to_dark_and_persists_without_losing_other_ui_keys(make_c
     client.put("/api/settings", json={"ui": {"update_check_minutes": 60}})
     r = client.put("/api/settings", json={"ui": {"theme": "light", "notification_sound": "off"}})
     assert r.status_code == 200
-    assert r.json()["settings"]["ui"] == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "light", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "teams", "activity_unread_only": False, "mail_watch": False,
+    assert r.json()["settings"]["ui"] == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "light", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False,
             "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["theme"] == "light"
@@ -850,6 +869,62 @@ def test_notification_prefs_persist_and_keep_other_ui_keys(make_client, fresh_ho
         assert client.put("/api/settings", json={"ui": bad}).status_code == 422
     saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
     assert {k: saved[k] for k in legacy} == legacy
+
+
+@pytest.mark.parametrize("ui_value", [None, [], "invalide"] )
+def test_notification_ui_section_not_object_does_not_crash(make_client, fresh_home, ui_value):
+    """Une section ui malformée ne doit ni casser le démarrage ni être réécrite silencieusement."""
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg["ui"] = ui_value
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    client, _watcher, _driver = make_client()
+    assert client.get("/api/settings").status_code == 200
+    assert json.loads(path.read_text(encoding="utf-8"))["ui"] == ui_value
+
+
+def test_notification_prefs_invalid_values_are_preserved_but_display_defaults(make_client, fresh_home):
+    """Au démarrage, une valeur déjà enregistrée reste sur disque ; l'API continue d'utiliser un repli sûr."""
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("ui", {}).update({
+        "theme": "light",
+        "future_option": 1,
+        "notifications": "oui",
+        "notify_scope": "tout",
+        "notify_quiet": "oui",
+        "notify_quiet_from": "25:00",
+        "notify_quiet_to": "8h",
+    })
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    client, _watcher, _driver = make_client()
+    ui = client.get("/api/settings").json()["settings"]["ui"]
+    assert (ui["notifications"], ui["notify_scope"], ui["notify_quiet"]) == (True, "all", False)
+    assert (ui["notify_quiet_from"], ui["notify_quiet_to"]) == ("19:00", "08:00")
+
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert saved["notifications"] == "oui"
+    assert saved["notify_scope"] == "tout"
+    assert saved["notify_quiet"] == "oui"
+    assert saved["notify_quiet_from"] == "25:00"
+    assert saved["notify_quiet_to"] == "8h"
+    assert saved["theme"] == "light" and saved["future_option"] == 1
+
+
+def test_notification_prefs_missing_keys_are_filled_at_engine_start(make_client, fresh_home):
+    """Les clés absentes sont complétées une seule fois avec les valeurs sûres."""
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("ui", {}).update({"theme": "light", "future_option": 1})
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    client, _watcher, _driver = make_client()
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert (saved["notifications"], saved["notify_scope"], saved["notify_quiet"]) == (True, "all", False)
+    assert (saved["notify_quiet_from"], saved["notify_quiet_to"]) == ("19:00", "08:00")
+    assert saved["theme"] == "light" and saved["future_option"] == 1
 
 
 def test_notification_prefs_hand_edited_fall_back_to_defaults():

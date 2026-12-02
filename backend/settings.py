@@ -227,7 +227,7 @@ class UiSettings(BaseModel):
     entourage_view: EntourageView = "list"
     org_depth: OrgDepth = 3
     mail_focus: MailFocus = "focused"
-    mail_source: MailSource = "teams"
+    mail_source: MailSource = "outlook"
     # Veille des mails : relire la boîte toutes les 3 min et prévenir des nouveaux Prioritaire.
     mail_watch: bool = False
     # Volet « Activité Teams » : ne montrer que ce que Teams tient pour non lu.
@@ -436,6 +436,27 @@ def from_config(cfg: dict) -> Settings:
     )
 
 
+def normalize_notification_prefs(cfg: dict) -> tuple[dict, bool]:
+    """Fill notification keys only when they are absent; never overwrite saved values."""
+    out = copy.deepcopy(cfg)
+    ui_value = out.get("ui")
+    if not isinstance(ui_value, dict):
+        return out, False
+    ui = ui_value
+    defaults = {
+        "notifications": True,
+        "notify_scope": "all",
+        "notify_quiet": False,
+        "notify_quiet_from": "19:00",
+        "notify_quiet_to": "08:00",
+    }
+    changed = False
+    for key, value in defaults.items():
+        if key not in ui:
+            ui[key] = value
+            changed = True
+    return out, changed
+
 def _saved_repo(v) -> str:
     """A hand-edited default repo that is not owner/name is dropped, not fatal."""
     v = str(v or "").strip() if isinstance(v, str) else ""
@@ -473,7 +494,7 @@ def _ui(u: dict) -> UiSettings:
         entourage_view="org" if u.get("entourage_view") == "org" else "list",
         org_depth=depth if type(depth := u.get("org_depth")) is int and 1 <= depth <= 6 else 3,
         mail_focus=focus if (focus := u.get("mail_focus")) in MAIL_FOCUS else "focused",
-        mail_source=src if (src := u.get("mail_source")) in MAIL_SOURCES else "teams",
+        mail_source=src if (src := u.get("mail_source")) in MAIL_SOURCES else "outlook",
         mail_watch=u.get("mail_watch") is True,
         activity_unread_only=u.get("activity_unread_only") is True,
         notifications=u.get("notifications") is not False,

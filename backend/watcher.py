@@ -109,6 +109,9 @@ class Watcher:
         self.brain = brain
         self.brain_factory = brain_factory
         self.cfg = cfgmod.load()
+        self.cfg, notification_prefs_repaired = settingsmod.normalize_notification_prefs(self.cfg)
+        if notification_prefs_repaired:
+            cfgmod.save(self.cfg)
         self.soul = cfgmod.load_soul()
         # Versions du SOUL.md et ce que Trame apprend de tes réponses (sur ce poste).
         self.soul_history = personamod.History()
@@ -777,9 +780,9 @@ class Watcher:
                 "shape": self._outlook_shape, "selftest": self._outlook_selftest}
 
     def _mail_driver(self):
-        """Le pilote qui lit les mails : Outlook web (voie B) si c'est la source choisie, sinon
-        la fenêtre Teams (voie A)."""
-        if (self.cfg.get("ui") or {}).get("mail_source") == "outlook" and self.outlook_mail is not None:
+        """Le pilote qui lit les mails : Outlook web (voie B) par défaut, la fenêtre Teams (voie A)
+        seulement si elle est choisie explicitement."""
+        if (self.cfg.get("ui") or {}).get("mail_source") != "teams" and self.outlook_mail is not None:
             return self.outlook_mail
         return self.driver
 
@@ -1067,7 +1070,7 @@ class Watcher:
         elif action == "archive":
             self.log("info", f"Mail archivé : {label}")
         elif action == "delete":
-            self.log("info", f"Mail supprimé (Éléments supprimés) : {label}")
+            self.log("info", f"Mail mis dans Éléments supprimés : {label}")
         elif action == "respond":
             said = {"accept": "acceptée", "tentative": "acceptée provisoirement", "decline": "refusée"}[response]
             self.log("info", f"Invitation {said}{'' if send_response else ' (sans prévenir l organisateur)'} : {label}")
@@ -1784,15 +1787,14 @@ class Watcher:
             try:
                 with telemetry.span("teams.type", conversation=thread_id, send=send, auto=auto,
                                     reply=reply_to is not None, mentions=len(mentions), files=len(files)) as sp:
+                    options: dict[str, Any] = {}
+                    if reply_to is not None or files or mentions:
+                        options["reply_to"] = reply_to
+                    if mentions:
+                        options["mentions"] = list(mentions)
                     if files:
-                        focus = self.driver.type_focused(thread_id, text, send, restore, reply_to=reply_to, files=files)
-                    elif mentions:
-                        focus = self.driver.type_focused(thread_id, text, send, restore, reply_to=reply_to,
-                                                         mentions=list(mentions))
-                    elif reply_to is None:
-                        focus = self.driver.type_focused(thread_id, text, send, restore)
-                    else:
-                        focus = self.driver.type_focused(thread_id, text, send, restore, reply_to=reply_to)
+                        options["files"] = files
+                    focus = self.driver.type_focused(thread_id, text, send, restore, **options)
                     telemetry.set_attrs(sp, confirmed=focus.ok, restored=focus.restored)
             except SendUncertain as e:
                 # Never report "nothing was sent" here: a resend could duplicate it.
@@ -2159,7 +2161,6 @@ class Watcher:
             typed = text.strip() if text and text.strip() else ""
             body = typed or ("" if files else d.proposal)
             names = self._mentions_in(body, mentions)
-            self._attach_allowed(files, names)
             # Teams pas prêt : le message part plus tard, par la file d'envoi.
             why = self._not_ready(d.thread_id)
             queued = None
@@ -2443,12 +2444,9 @@ class Watcher:
                          f"{'s' if len(results) > 1 else ''}")
         return {"results": results, "scope": scope}
 
-    def _attach_allowed(self, files: Sequence[Attachment], mentions: Optional[Sequence[str]] = None) -> None:
+    def _attach_allowed(self, files: Sequence[Attachment]) -> None:
         if files and not self.driver.can_attach:
             raise ActionError(501, f"Pièce jointe impossible : {self.driver.attach_unsupported}.")
-        if files and mentions:
-            raise ActionError(422, "Pièce jointe et mention dans le même message : pas encore pris en charge. "
-                                   "Envoie le fichier dans un message sans mention.")
 
     @staticmethod
     def _joined(files: Sequence[Attachment]) -> str:
@@ -2504,7 +2502,7 @@ class Watcher:
         if reply_to is not None:
             self._require("reply")
         names = self._mentions_in(body, mentions)
-        self._attach_allowed(files, names)
+        self._attach_allowed(files)
         # Teams pas prêt : le message part plus tard, par la file d'envoi.
         why = self._not_ready(thread_id)
         if why:

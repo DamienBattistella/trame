@@ -82,7 +82,9 @@ def test_engine_picks_outlook_source(make_client):
     from tests.test_mail import full_driver, raw, CONV, MID
     driver = full_driver([raw()])
     client, w, _d = make_client(driver=driver)
-    # Par défaut : voie A (Teams).
+    # Par défaut : voie B (Outlook web) ; la voie A (Teams) seulement si elle est choisie.
+    assert w._mail_source() == "outlook" and w._mail_driver() is w.outlook_mail
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
     assert w._mail_source() == "teams" and w._mail_driver() is w.driver
     client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
     assert w._mail_source() == "outlook" and w._mail_driver() is w.outlook_mail
@@ -137,6 +139,7 @@ def test_engine_archives_and_marks_read_through_outlook(make_client):
     b = w.outlook_mail
     _ready(b)
     for action, extra, reply in (("archive", {}, {"ok": True, "moved_to": "AAMkMOVED1"}),
+                                 ("delete", {}, {"ok": True, "moved_to": "AAMkMOVED2"}),
                                  ("read", {"read": True}, {"ok": True, "read": True})):
         served = {}
         t = threading.Thread(target=lambda: served.update(cmd=_serve(b, lambda c: reply, wait=5.0)))
@@ -260,12 +263,21 @@ def test_op_poll_and_reply_routes_round_trip(make_client):
     assert out[0]["subject"] == "Hi"
 
 
+def test_delete_refused_with_teams_source(make_client):
+    """Supprimer n'existe que par Outlook web : avec la source Teams, refus net, rien ne part."""
+    from tests.test_mail import full_driver, raw, CONV, MID
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
+    r = client.post("/api/mail/gesture", json={"action": "delete", "message_id": MID, "conversation_id": CONV})
+    assert r.status_code == 501 and driver.gestures == []
 def test_engine_deletes_and_flags_through_outlook(make_client):
     """Voie B : supprimer (Éléments supprimés) et l'indicateur de suivi passent par Outlook web ;
     avec la source Teams, ces gestes sont refusés avant tout appel."""
     from tests.test_mail import full_driver, raw, CONV, MID
     driver = full_driver([raw()])
     client, w, _d = make_client(driver=driver)
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
     for action in ("delete", "flag"):
         r = client.post("/api/mail/gesture", json={"action": action, "message_id": MID, "conversation_id": CONV})
         assert r.status_code == 501 and r.json()["code"] == "voie_b_only", r.text
@@ -317,6 +329,7 @@ def test_engine_reads_mail_photos_through_outlook_and_caches_them(make_client):
     from tests.test_mail import full_driver, raw
     driver = full_driver([raw()])
     client, w, _d = make_client(driver=driver)
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
     r = client.post("/api/mail/photos", json={"addresses": ["ana@ex.fr"]})
     assert r.status_code == 200 and r.json()["available"] is False and r.json()["photos"] == {}
     client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
@@ -377,6 +390,7 @@ def test_engine_responds_to_an_invite_through_outlook_only(make_client):
     driver = full_driver([raw()])
     client, w, _d = make_client(driver=driver)
     body = {"action": "respond", "message_id": MID, "conversation_id": CONV, "response": "accept"}
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
     r = client.post("/api/mail/gesture", json=body)
     assert r.status_code == 501 and r.json()["code"] == "voie_b_only", r.text
     client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})

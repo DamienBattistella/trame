@@ -435,7 +435,7 @@ function mapSettings(s: any): Settings {
       entourageView: s?.ui?.entourage_view === "org" ? "org" : "list",
       orgDepth: orgDepthOf(s?.ui?.org_depth),
       mailFocus: toMailFocus(s?.ui?.mail_focus),
-      mailSource: s?.ui?.mail_source === "outlook" ? "outlook" : "teams",
+      mailSource: s?.ui?.mail_source === "teams" ? "teams" : "outlook",
       activityUnreadOnly: s?.ui?.activity_unread_only === true,
       mailWatch: s?.ui?.mail_watch === true,
       notifications: s?.ui?.notifications !== false,
@@ -813,7 +813,7 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false, lan: false },
   teamsWeb: { enabled: false },
-  ui: { conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused", mailSource: "teams", activityUnreadOnly: false, mailWatch: false, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
+  ui: { conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
 };
 const localBriefs = new Map<string, Brief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).
@@ -1088,9 +1088,12 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
   const today = iso(now);
   const tomorrow = iso(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
   const base = { allDay: false, showAs: "busy", private: false, recurring: false, location: "", organizer: "Sofia Marino" };
+  // Comme le moteur : commencée et terminée se lisent à l'horloge, pour qu'une réunion du jour puisse être en cours.
+  const at = (date: string, hm: string | null) => new Date(`${date}T${hm ?? "00:00"}:00`).getTime();
   const out: CalendarEvent[] = meetings.map((m) => ({
     ...base, id: `ev-${m.meetingId}`, eventId: `ev-${m.meetingId}`, title: m.title, date: m.date ?? today, start: m.start, end: m.end,
-    online: true, chatId: m.threadId, threadId: `title-${m.threadId}`, joinUrl: "", started: true, ended: true,
+    online: true, chatId: m.threadId, threadId: `title-${m.threadId}`, joinUrl: "",
+    started: at(m.date ?? today, m.start) <= now.getTime(), ended: at(m.date ?? today, m.end) <= now.getTime(),
   }));
   out.push({ ...base, id: "ev-next", eventId: "ev-next", title: "Revue de sprint", date: tomorrow, start: "10:00", end: "11:00",
     online: true, chatId: "19:meeting_demo_next@thread.v2", threadId: "title-19:meeting_demo_next@thread.v2",

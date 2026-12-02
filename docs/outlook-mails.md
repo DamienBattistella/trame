@@ -176,8 +176,10 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
   expéditeur, aperçu ; chaque mot, sans casse ni accents ; Échap efface). Rien n'est demandé à
   Outlook, et la recherche n'est pas enregistrée (ce n'est pas une préférence).
 - Fil en texte ; barre d'actions du fil : « Répondre », « Répondre à tous », « Transférer »,
-  « Indicateur », « Marquer comme lu / non lu », « Archiver », « Supprimer », « Ouvrir dans
-  Outlook » (transférer, indicateur et supprimer : source Outlook web). Ouvrir la boîte ne marque rien.
+  « Indicateur », « Marquer comme lu / non lu », « Archiver », « Supprimer » (le fil va dans
+  Éléments supprimés, récupérable depuis Outlook), « Ouvrir dans Outlook » (transférer, indicateur
+  et supprimer : source Outlook web). Ouvrir la boîte ne marque rien.
+- ↑ / ↓ dans la liste : passer au fil voisin et l'ouvrir.
 - Avatars : la photo Outlook de l'expéditeur (par son adresse), la mienne sur mes mails, sinon
   la photo Teams de la personne, sinon ses initiales.
 - Transférer : champ « À » (virgule, point-virgule, « Nom <adresse> ») ; rien ne part tant

@@ -262,6 +262,8 @@ def test_settings_screen_lists_every_tool():
 def test_set_mail_source_switches_the_reading_path(make_client):
     client, w, _d = make_client()
     token = _enable(client)
+    assert w._mail_source() == "outlook"
+    _tool(client, token, "set_mail_source", source="teams")
     assert w._mail_source() == "teams"
     err, out = _tool(client, token, "set_mail_source", source="outlook")
     assert not err and out["mail_source"] == "outlook"

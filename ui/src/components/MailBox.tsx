@@ -366,20 +366,26 @@ export function MailBox({ trame }: { trame: Trame }) {
       setActing(null);
     }
   };
-  // Archiver ou supprimer (Éléments supprimés) : tous les mails de la boîte de ce fil, un à un.
+  // Archiver ou supprimer : chaque mail du fil est déplacé (Archive, ou Éléments supprimés,
+  // récupérable depuis Outlook), vérifié puis prouvé par la page.
+  const MOVES = {
+    archive: { failed: "Pas archivé", moved: "archivé", done: "Archivé dans Outlook" },
+    delete: { failed: "Pas supprimé", moved: "supprimé", done: "Mis dans Éléments supprimés" },
+  } as const;
   const move = async (conv: string, action: "archive" | "delete") => {
     if (actingRef.current) return;
     actingRef.current = true;
     setActing(action);
+    const words = MOVES[action];
     const done = new Set<string>();
     let failed = false;
-    const verb = action === "archive" ? "archivé" : "supprimé";
     try {
       for (const m of liveOf(conv)) {
         const res = await trame.mailGesture({ action, messageId: m.id, conversationId: conv, subject: m.subject });
         if (!res.ok) {
-          const already = done.size ? ` ${done.size} mail${done.size > 1 ? "s" : ""} du fil ${done.size > 1 ? "sont" : "est"} déjà ${verb}${done.size > 1 ? "s" : ""}.` : "";
-          toast.error(`Pas ${verb}`, { description: `${res.error} ${mailHint(res)}${already}` });
+          const n = done.size;
+          const already = n ? ` ${n} mail${n > 1 ? "s" : ""} du fil ${n > 1 ? "sont" : "est"} déjà ${words.moved}${n > 1 ? "s" : ""}.` : "";
+          toast.error(words.failed, { description: `${res.error} ${mailHint(res)}${already}` });
           failed = true;
           break;
         }
@@ -393,9 +399,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     }
     if (failed) return;
     if (wanted.current === conv) setOpen(null);
-    toast.success(action === "archive" ? "Archivé dans Outlook" : "Supprimé", {
-      description: action === "delete" ? "Dans Éléments supprimés d'Outlook : il se récupère depuis Outlook." : undefined,
-    });
+    toast.success(words.done, action === "delete" ? { description: "Il se récupère depuis Outlook." } : undefined);
   };
 
   // Répondre à une invitation (accepter, provisoire, refuser) : une seule réponse à la fois, jamais
@@ -563,6 +567,17 @@ export function MailBox({ trame }: { trame: Trame }) {
                   <button
                     type="button"
                     onClick={() => openThread(conv)}
+                    onKeyDown={(e) => {
+                      // ↑ / ↓ : passer au fil voisin et l'ouvrir, comme dans Outlook.
+                      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+                      const li = e.currentTarget.closest("li");
+                      const next = (e.key === "ArrowDown" ? li?.nextElementSibling : li?.previousElementSibling)?.querySelector<HTMLButtonElement>("button[data-conv]");
+                      if (!next) return;
+                      e.preventDefault();
+                      next.focus();
+                      next.click();
+                    }}
+                    data-conv={conv}
                     aria-current={open === conv ? "true" : undefined}
                     className="flex w-full gap-3 px-4 pt-3 pb-3 text-left outline-none"
                   >
