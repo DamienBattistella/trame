@@ -228,6 +228,14 @@ class ReportStateBody(BaseModel):
     path: Optional[str] = Field(default=None, max_length=600)
 
 
+class ReportTargetsBody(BaseModel):
+    meetings: list[ReportStateBody] = Field(max_length=600)
+
+
+class ReportLaunchBody(ReportStateBody):
+    repo: str = Field(max_length=200)
+
+
 class MeetingRef(BaseModel):
     meeting_id: str = Field(max_length=300)
     title: str = Field(default="", max_length=300)
@@ -902,6 +910,15 @@ def create_app(
     @app.get("/api/reports")
     def list_reports():
         return {"ok": True, "reports": watcher.reports.list()}
+
+    @app.post("/api/reports/targets")
+    def report_targets(body: ReportTargetsBody):
+        return {"ok": True, **watcher.meeting_report_targets([m.model_dump() for m in body.meetings], gh_auth.status())}
+
+    @app.post("/api/reports/launch", status_code=202)
+    def launch_report(body: ReportLaunchBody):
+        watcher.launch_meeting_report(body.model_dump(exclude={"repo"}), body.repo, gh_auth.status())
+        return {"ok": True}
 
     @app.get("/api/reports/{report_id}")
     def get_report(report_id: str):

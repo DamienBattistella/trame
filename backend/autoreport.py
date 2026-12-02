@@ -1,14 +1,8 @@
-"""Comptes-rendus automatiques : après une réunion dont la transcription est disponible,
-Trame la récupère, en fait un compte-rendu avec le skill `meeting-report`, le contrôle,
-puis ouvre une pull request brouillon dans le dépôt de la réunion.
-
-Coupé tant que l'utilisateur ne l'active pas (Réglages › GitHub, avec l'écriture). Même
-actif, il ne fait que ce que le bouton « Publier » ferait : une branche, un fichier neuf,
-une PR **brouillon** ; jamais de push sur la branche par défaut, jamais de fusion. Il
-s'arrête et laisse la main dès qu'un point n'est pas sûr : dépôt deviné sans certitude,
-compte-rendu qui ne passe pas le contrôle, skill qui pose une question. Chaque réunion
-n'est traitée qu'une fois (état gardé dans %APPDATA%\\Trame\\auto_reports.json) ; seules
-les réunions terminées après l'activation sont prises.
+"""Récupère la transcription, applique `meeting-report`, puis ouvre une PR si le rapport
+passe les contrôles. Le clic dans Réunions ou Calendrier fixe le dépôt et demande une PR
+prête pour revue. La boucle planifiée dans Réglages › GitHub traite les réunions terminées
+après son activation et ouvre des brouillons pour les dépôts identifiés avec certitude.
+L'état de chaque traitement est conservé dans %APPDATA%\\Trame\\auto_reports.json.
 """
 from __future__ import annotations
 
@@ -44,20 +38,22 @@ _TAGS = re.compile(r"</?(compte-rendu|question|options)>", re.IGNORECASE)
 _TO_CHECK = re.compile(r"à vérifier|a verifier", re.IGNORECASE)
 
 
-def quality_issues(report: str) -> list[str]:
+def quality_issues(report: str, *, strict: bool = True) -> list[str]:
     """Ce qui empêche de publier ce compte-rendu sans relecture ; vide s'il est publiable."""
     text = (report or "").strip()
     issues: list[str] = []
-    if len(text) < MIN_REPORT_CHARS:
+    if strict and len(text) < MIN_REPORT_CHARS:
         issues.append(f"compte-rendu trop court ({len(text)} caractères)")
     if not _HEADING.search(text):
         issues.append("aucun titre Markdown")
-    if not _OUTCOMES.search(text):
+    if not strict and not re.sub(r"^#{1,6} .*$", "", text, flags=re.MULTILINE).strip():
+        issues.append("aucun contenu sous les titres")
+    if strict and not _OUTCOMES.search(text):
         issues.append("ni décisions ni actions")
     if _TAGS.search(text):
         issues.append("balises du dialogue restées dans le texte")
     unsure = len(_TO_CHECK.findall(text))
-    if unsure > MAX_TO_CHECK:
+    if strict and unsure > MAX_TO_CHECK:
         issues.append(f"{unsure} points « à vérifier »")
     return issues
 
@@ -68,7 +64,8 @@ def notice_for(rec: dict) -> Optional[tuple[str, str]]:
     title, message = rec.get("title") or "Réunion", rec.get("message") or ""
     status = rec.get("status")
     if status == "published":
-        return "Compte-rendu publié", f"« {title} » : pull request brouillon sur {rec.get('repo') or 'GitHub'}, à relire."
+        publication = message or f"PR sur {rec.get('repo') or 'GitHub'}"
+        return "Compte-rendu publié", f"« {title} » : {publication}, à relire."
     if status == "confirm":
         return "Compte-rendu prêt", f"« {title} » : confirme le dépôt {rec.get('repo') or ''} dans Réunions pour publier.".replace("  ", " ")
     if status == "repo":
@@ -107,8 +104,7 @@ def due(meetings: list[dict], done: dict, now: datetime, since: datetime) -> lis
 
 
 class AutoReporter:
-    """La boucle qui enchaîne transcription → compte-rendu → contrôle → PR brouillon.
-    Tout passe par le watcher (mêmes garde-fous que les boutons de l'interface)."""
+    """Génération et publication à la demande ou depuis la boucle planifiée."""
 
     def __init__(self, watcher, home: Callable[[], Path], github_status: Callable[[], object] = lambda: None):
         self.w = watcher
@@ -116,6 +112,8 @@ class AutoReporter:
         self.github_status = github_status
         self._lock = threading.Lock()
         self._busy = False
+        self._active: set[str] = set()
+        self._publish_lock = threading.Lock()
 
     # --- état gardé sur le poste ---
     def _path(self) -> Path:
@@ -177,6 +175,12 @@ class AutoReporter:
         items = sorted(meetings.items(), key=lambda kv: str(kv[1].get("at", "")), reverse=True)
         return [{"meetingId": k, **v} for k, v in items[:limit]]
 
+    def jobs(self) -> dict:
+        with self._lock:
+            return {mid: rec if rec.get("status") != "running" or mid in self._active else
+                    {**rec, "status": "stopped", "message": "Trame a redémarré pendant la génération."}
+                    for mid, rec in self.load()["meetings"].items()}
+
     # --- la boucle ---
     def tick(self, now: Optional[datetime] = None) -> list[dict]:
         """Un passage : traite au plus MAX_PER_TICK réunions dues. Jamais deux passages à la fois."""
@@ -195,16 +199,46 @@ class AutoReporter:
                 self._busy = False
 
     def process(self, m: dict) -> dict:
-        title = str(m.get("title") or "Réunion")
-        self.record(m, "running", "compte-rendu en cours")
+        mid = str(m["meeting_id"])
+        with self._lock:
+            if mid in self._active or mid in self.load()["meetings"]:
+                return {}
+            self._active.add(mid)
+        return self._run(m)
+
+    def launch(self, m: dict, repo: str) -> None:
+        """Le dépôt montré avant le clic reste la cible pendant tout le traitement."""
+        mid = str(m["meeting_id"])
+        with self._lock:
+            if mid in self._active:
+                return
+            previous = self.load()["meetings"].get(mid, {})
+            if previous.get("status") in ("published", "already") and previous.get("repo") == repo:
+                return
+            self._active.add(mid)
         try:
-            return self._process(m, title)
+            self.record(m, "running", "Génération en cours", repo=repo)
+            threading.Thread(target=self._run, args=(m, repo), daemon=True, name="trame-report-pr").start()
+        except Exception:
+            with self._lock:
+                self._active.discard(mid)
+            raise
+
+    def _run(self, m: dict, repo: Optional[str] = None) -> dict:
+        title = str(m.get("title") or "Réunion")
+        try:
+            if repo is None:
+                self.record(m, "running", "compte-rendu en cours")
+            return self._process(m, title, repo)
         except Exception as e:
             message = getattr(e, "message", None) or str(e) or type(e).__name__
             self.w.log("warn", f"Compte-rendu automatique de « {title} » arrêté : {message}")
-            return self.record(m, "error", message[:300])
+            return self.record(m, "error", message[:300], repo=repo)
+        finally:
+            with self._lock:
+                self._active.discard(str(m["meeting_id"]))
 
-    def _process(self, m: dict, title: str) -> dict:
+    def _process(self, m: dict, title: str, repo: Optional[str]) -> dict:
         w = self.w
         skill = w.skills.find(SKILL)
         if skill is None:
@@ -227,31 +261,43 @@ class AutoReporter:
                 w.reports.cancel(s.id)
             w.log("warn", f"Compte-rendu automatique de « {title} » non publié : {why}")
             return self.record(m, "stopped", why, reportId=s.id)
-        issues = quality_issues(s.report)
+        issues = quality_issues(s.report, strict=repo is None)
         if issues:
             why = "contrôle qualité : " + ", ".join(issues)
             w.log("warn", f"Compte-rendu automatique de « {title} » à relire avant publication ({why})")
             return self.record(m, "review", why, reportId=s.id)
+        try:
+            with self._publish_lock:
+                return self._publish(m, s.id, title, repo)
+        except Exception as e:
+            message = getattr(e, "message", None) or str(e) or type(e).__name__
+            w.log("warn", f"Publication du compte-rendu de « {title} » arrêtée : {message}")
+            return self.record(m, "error", message[:300], reportId=s.id, repo=repo)
+
+    def _publish(self, m: dict, report_id: str, title: str, repo: Optional[str]) -> dict:
+        w = self.w
         status = self.github_status()
-        plan = w.github_publish_plan(s.id, status)
+        plan = (w.github_publish_plan(report_id, status, target_repo=repo) if repo else
+                w.github_publish_plan(report_id, status))
         state = plan.get("state") or {}
         if plan.get("blocked"):
-            return self.record(m, "blocked", plan["blocked"], reportId=s.id)
+            return self.record(m, "blocked", plan["blocked"], reportId=report_id)
         if state.get("exists") or state.get("prUrl"):
             return self.record(m, "already", state.get("reason") or "déjà publié",
-                               reportId=s.id, url=state.get("prUrl") or state.get("url") or "")
+                               reportId=report_id, repo=plan["repo"], url=state.get("prUrl") or state.get("url") or "")
         if not plan.get("repo"):
             w.log("info", f"Compte-rendu automatique de « {title} » prêt : choisis son dépôt (Réunions › Compte-rendu)")
-            return self.record(m, "repo", "aucun dépôt trouvé pour cette réunion", reportId=s.id)
+            return self.record(m, "repo", "aucun dépôt trouvé pour cette réunion", reportId=report_id)
         if not plan.get("repoConfident"):
             w.log("info", f"Compte-rendu automatique de « {title} » prêt pour {plan['repo']} : à confirmer "
                           "(Réunions › Compte-rendu)")
             return self.record(m, "confirm", f"dépôt deviné, à confirmer : {plan['repo']}",
-                               reportId=s.id, repo=plan["repo"])
-        out = w.github_publish(s.id, plan["repo"], plan.get("path"), True, status, reviewed_by_user=False)
+                               reportId=report_id, repo=plan["repo"])
+        out = w.github_publish(report_id, plan["repo"], plan.get("path"), repo is None, status,
+                               reviewed_by_user=False)
         pub = out["published"]
-        w.log("info", f"Compte-rendu automatique de « {title} » : pull request brouillon ouverte sur {pub['repo']}")
-        return self.record(m, "published", f"PR brouillon sur {pub['repo']}", reportId=s.id,
+        kind = "PR brouillon" if pub.get("draft", repo is None) else "PR prête pour revue"
+        return self.record(m, "published", f"{kind} sur {pub['repo']}", reportId=report_id,
                            repo=pub["repo"], url=pub["url"])
 
     def _wait(self, sid: str):

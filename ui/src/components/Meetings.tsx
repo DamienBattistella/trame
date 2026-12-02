@@ -19,7 +19,6 @@ import {
   Loader2,
   Lock,
   MoreHorizontal,
-  NotebookPen,
   RefreshCw,
   Repeat,
   Search,
@@ -47,8 +46,8 @@ import { cn } from "@/lib/utils";
 import { useMedia } from "@/lib/useMedia";
 import { dedupeMeetings } from "@/lib/calendar";
 import { dayOf, durationLabel, durationMinutes, fold, groupByPeriod, matches, occurrences, shortDate, shortPath, slotOf } from "@/lib/meetings";
-import { Meeting, ReportSession, SavedTranscript } from "@/types";
-import { ReportDialog } from "@/components/ReportDialog";
+import { Meeting, SavedTranscript } from "@/types";
+import { MeetingReportAction, useMeetingReportTargets } from "@/components/MeetingReportAction";
 
 export type Fetch =
   | { state: "queued" }
@@ -94,15 +93,13 @@ export function Meetings({ trame }: { trame: Trame }) {
   const [batch, setBatch] = useState<{ done: number; total: number } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const stopBatch = useRef(false);
-  // Compte-rendu (skill meeting-report) ouvert dans le dialogue, et la réunion qui le prépare.
-  const [report, setReport] = useState<ReportSession | null>(null);
-  const [starting, setStarting] = useState<string | null>(null);
   // « Déjà publié ? » : pour chaque réunion dont le compte-rendu est déjà sur son dépôt lié
   // (fichier fusionné ou PR ouverte), de quoi l'afficher sans relancer le skill.
   const [reportStates, setReportStates] = useState<Record<string, GithubReportState>>({});
   // Comptes-rendus déjà dans les dépôts, quel qu'en soit l'auteur (skill dans un terminal,
   // collègue, deck) : une seule demande pour toute la liste, rapprochée par jour et titre.
   const [crIndex, setCrIndex] = useState<MeetingReportsIndex | null>(memory.crIndex);
+  const reportNotice = trame.state.reportNotices[0]?.id;
   const [crTick, setCrTick] = useState(0);
   // Fenêtre moyenne ou large : la liste et, à côté, le détail de la réunion choisie.
   const split = useMedia("(min-width: 80rem)");
@@ -250,41 +247,38 @@ export function Meetings({ trame }: { trame: Trame }) {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [crKey, githubReady, crTick]);
+  }, [crKey, githubReady, reportNotice, crTick]);
   const crOf = (m: Meeting): MeetingReports | undefined => crIndex?.results[m.meetingId];
   const withReport = (meetings ?? []).filter((m) => crOf(m)?.match).length;
-  // Après une publication, réinterroger l'état de la réunion concernée.
-  const forgetState = (meetingId?: string) => {
-    if (!meetingId) return;
-    setReportStates((p) => { const n = { ...p }; delete n[meetingId]; return n; });
-    setCrTick((t) => t + 1);
-  };
+  const reports = useMeetingReportTargets(trame, visible
+    .filter((m) => m.transcript || savedOf(m))
+    .map((meeting) => ({ meeting, path: savedOf(meeting)?.path })));
   const groups = useMemo(() => groupByPeriod(visible, new Date()), [visible]);
   const savedCount = (meetings ?? []).filter((m) => savedOf(m)).length;
   const searchable = (meetings?.length ?? 0) > 6;
   // Sans choix, la plus récente de la liste affichée ; un filtre qui la cache passe à la suivante visible.
   const selected = split ? (visible.find((m) => m.meetingId === selectedId) ?? groups[0]?.items[0] ?? null) : null;
 
-  const startReport = async (m: Meeting) => {
-    setStarting(m.meetingId);
-    const res = await trame.startReport(m, savedOf(m)?.path);
-    setStarting(null);
-    if (res.ok) setReport(res.report);
-    else toast.error("Compte-rendu impossible", { description: res.error });
+  const reportAction = (meeting: Meeting, compact = false) => {
+    const match = crOf(meeting)?.match;
+    const state = reportStates[meeting.meetingId];
+    const url = state?.prUrl || state?.url || (match?.sure !== false ? match?.url : undefined);
+    const existing = url ? { url, pr: Boolean(state?.prUrl || (!state?.url && match?.prNumber)) } : undefined;
+    return (
+      <MeetingReportAction key={meeting.meetingId} trame={trame} meeting={meeting} path={savedOf(meeting)?.path}
+        target={reports.targets[meeting.meetingId]} blocked={reports.blocked}
+        refresh={(detailsClosed) => {
+          reports.refresh();
+          if (detailsClosed) {
+            setReportStates((states) => Object.fromEntries(Object.entries(states).filter(([id]) => id !== meeting.meetingId)));
+            setCrTick((tick) => tick + 1);
+          }
+        }} disabled={Boolean(batch)} compact={compact} existing={existing} />
+    );
   };
 
   return (
     <div className="flex flex-col gap-5 pb-6">
-      {report && (
-        <ReportDialog
-          trame={trame}
-          session={report}
-          onClose={() => {
-            forgetState(report.meetingId);
-            setReport(null);
-          }}
-        />
-      )}
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
         <div className="min-w-0">
           <h1 className="text-lg font-semibold">Réunions</h1>
@@ -415,8 +409,7 @@ export function Meetings({ trame }: { trame: Trame }) {
                     onReveal={(p) => void openFile(p, true)}
                     onCopy={(p) => void copyPath(p)}
                     onSeries={() => setQuery(m.title)}
-                    reporting={starting === m.meetingId}
-                    onReport={() => void startReport(m)}
+                    reportAction={reportAction(m, true)}
                     published={reportStates[m.meetingId]}
                     cr={crOf(m)}
                     selected={selected?.meetingId === m.meetingId}
@@ -442,8 +435,7 @@ export function Meetings({ trame }: { trame: Trame }) {
           onReveal={(p) => void openFile(p, true)}
           onCopy={(p) => void copyPath(p)}
           onSeries={() => setQuery(selected.title)}
-          reporting={starting === selected.meetingId}
-          onReport={() => void startReport(selected)}
+          reportAction={reportAction(selected)}
           published={reportStates[selected.meetingId]}
           cr={crOf(selected)}
           crRepos={crIndex?.repos}
@@ -548,8 +540,7 @@ type RowProps = {
   onReveal: (path: string) => void;
   onCopy: (path: string) => void;
   onSeries: () => void;
-  reporting: boolean;
-  onReport: () => void;
+  reportAction: React.ReactNode;
   /** État « déjà publié ? » du compte-rendu sur le dépôt lié (absent si non vérifié / pas de dépôt sûr). */
   published?: GithubReportState;
   /** Compte-rendu trouvé dans les dépôts (quel qu'en soit l'auteur), et ceux du même jour. */
@@ -583,7 +574,7 @@ const STATE_ICON: Record<RowState, { icon: React.ReactNode; label: string }> = {
   error: { icon: <AlertTriangle className="size-4 text-destructive" />, label: "Transcription non récupérée" },
 };
 
-function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, batching, onFetch, onOpen, onReveal, onCopy, onSeries, reporting, onReport, published, cr, selected, onSelect }: RowProps) {
+function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, batching, onFetch, onOpen, onReveal, onCopy, onSeries, reportAction, published, cr, selected, onSelect }: RowProps) {
   const state = rowState(m, fetch, saved);
   const { start, end } = slotOf(m);
   const duration = durationLabel(durationMinutes(start, end));
@@ -604,7 +595,7 @@ function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, bat
   const tone = state === "denied" || state === "error" ? "text-destructive" : "text-muted-foreground";
   const path = got?.path ?? saved?.path ?? "";
   // Ce qui reste visible au repos : la reprise d'une erreur ; le reste paraît au survol ou au focus.
-  const reveal = "opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 has-[[data-state=open]]:opacity-100";
+  const reveal = "sm:opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 has-[[data-state=open]]:opacity-100";
 
   return (
     <div
@@ -612,7 +603,7 @@ function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, bat
       data-state={state}
       aria-busy={state === "run" || undefined}
       className={cn(
-        "group relative flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-accent/40 focus-within:bg-accent/40",
+        "group relative flex flex-wrap items-center gap-3 px-4 py-2.5 transition-colors hover:bg-accent/40 focus-within:bg-accent/40 sm:flex-nowrap",
         selected && "bg-accent/70 hover:bg-accent/70 focus-within:bg-accent/70"
       )}
     >
@@ -667,20 +658,9 @@ function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, bat
         )}
       </div>
 
-      <div className="relative flex shrink-0 items-center gap-1">
+      <div className="relative flex w-full flex-wrap items-center gap-1 pl-11 empty:hidden sm:w-auto sm:max-w-[60%] sm:shrink-0 sm:justify-end sm:pl-0">
         {(state === "available" || state === "saved" || state === "partial") && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className={cn("rounded-full", !reporting && reveal)}
-            onClick={onReport}
-            disabled={batching || reporting}
-            aria-label={`Compte-rendu de ${m.title}`}
-            title="Appliquer le skill de compte-rendu à la transcription (récupérée d'abord si besoin)"
-          >
-            {reporting ? <Loader2 className="size-4 animate-spin" /> : <NotebookPen className="size-4" />}
-            {reporting ? "Préparation…" : "Compte-rendu"}
-          </Button>
+          <div className={cn("min-w-0", !selected && reveal)}>{reportAction}</div>
         )}
         {state === "available" && (
           <Button variant="ghost" size="sm" className={cn("rounded-full", reveal)} onClick={onFetch} disabled={batching} aria-label={`Récupérer la transcription de ${m.title}`}>
@@ -729,19 +709,13 @@ const longDate = (m: Meeting) => {
 };
 
 /** Fenêtre moyenne ou large : la réunion choisie en entier, titre non tronqué, et ses actions à découvert. */
-function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, onFetch, onOpen, onReveal, onCopy, onSeries, reporting, onReport, published, cr, crRepos, crReason }: Omit<RowProps, "relative" | "selected" | "onSelect">) {
+function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, onFetch, onOpen, onReveal, onCopy, onSeries, reportAction, published, cr, crRepos, crReason }: Omit<RowProps, "relative" | "selected" | "onSelect">) {
   const state = rowState(m, fetch, saved);
   const { start, end } = slotOf(m);
   const duration = durationLabel(durationMinutes(start, end));
   const got = fetch?.state === "ok" ? fetch.saved : null;
   const path = got?.path ?? saved?.path ?? "";
   const name = got?.name ?? saved?.name ?? "";
-  const reportButton = (variant: "default" | "outline") => (
-    <Button variant={variant} size="sm" className="rounded-full" onClick={onReport} disabled={batching || reporting} title="Appliquer le skill de compte-rendu à la transcription (récupérée d'abord si besoin)">
-      {reporting ? <Loader2 className="size-4 animate-spin" /> : <NotebookPen className="size-4" />}
-      {reporting ? "Préparation…" : "Compte-rendu"}
-    </Button>
-  );
   const facts: [string, React.ReactNode][] = [
     ["Date", <span className="first-letter:uppercase">{longDate(m)}</span>],
     ...(start && end ? [["Horaire", `${start}–${end}${duration ? ` · ${duration}` : ""}`] as [string, string]] : []),
@@ -785,6 +759,7 @@ function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, 
       </dl>
 
       <RepoReportSection cr={cr} repos={crRepos} reason={crReason} />
+      {(state === "available" || state === "saved" || state === "partial") && reportAction}
 
       <div className="flex flex-col gap-3 border-t pt-4">
         <h3 className="text-sm font-medium text-muted-foreground">Transcription</h3>
@@ -811,7 +786,6 @@ function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, 
               </ul>
             )}
             <div className="flex flex-wrap gap-1.5">
-              {reportButton("default")}
               <Button variant="outline" size="sm" className="rounded-full" onClick={() => onOpen(path)}>
                 <FileText className="size-4" /> Ouvrir
               </Button>
@@ -835,7 +809,6 @@ function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, 
               <Button size="sm" className="rounded-full" onClick={onFetch} disabled={batching}>
                 <Download className="size-4" /> Récupérer la transcription
               </Button>
-              {reportButton("outline")}
             </div>
           </>
         ) : state === "run" || state === "queued" ? (

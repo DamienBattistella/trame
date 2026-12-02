@@ -1,5 +1,5 @@
 import { demoHistory } from "@/demoThread";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Brain,
   Brief,
@@ -49,6 +49,7 @@ import {
   PublishPlan,
   RepoAnswer,
   AutoReportRecord,
+  MeetingReportTarget,
   PublishedRef,
   GithubReportState,
   MeetingReportsIndex,
@@ -2346,6 +2347,7 @@ export function useTrame() {
   };
   /** Compte-rendu de réunion : un skill appliqué au .vtt (récupéré d'abord s'il manque), en plusieurs tours. */
   const demoReports = useRef(new Map<string, ReportSession>());
+  const demoReportJobs = useRef<Record<string, MeetingReportTarget["job"]>>({});
   const demoReportTurn = async (s: ReportSession) => {
     const prompt = demoPrompt(s);
     s.pendingPrompt = prompt;
@@ -2397,6 +2399,44 @@ export function useTrame() {
       return { ok: true, report: { ...s } };
     }
     return reportCall("POST", "/api/reports", { thread_id: m.threadId, mid: m.mid, title: m.title, date: m.date, path: path || null });
+  };
+  const meetingReportBody = (m: Meeting, path?: string) => ({
+    meeting_id: m.meetingId, title: m.title.slice(0, 300), date: m.date, path: path || null,
+  });
+  const meetingReportTargets = useCallback(async (meetings: ReturnType<typeof meetingReportBody>[]): Promise<Result<{
+    targets: Record<string, MeetingReportTarget>; blocked: string;
+  }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      const { blocked } = demoPublishPlan("", "", "", null);
+      return { ok: true, blocked, targets: Object.fromEntries(meetings.map((m) => [
+        m.meeting_id, { repo: localSettings.github.write.defaultRepo || DEMO_WRITE_REPO, job: demoReportJobs.current[m.meeting_id] ?? null },
+      ])) };
+    }
+    return request("POST", "/api/reports/targets", { meetings });
+  }, []);
+  const launchMeetingReport = async (m: Meeting, repo: string, path?: string): Promise<Result> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      const s = demoSession(m, DEMO_TRANSCRIPTS_DIR);
+      demoReports.current.set(s.id, s);
+      const job = { title: m.title, date: m.date, status: "running", message: "Génération en cours", repo,
+        at: new Date().toISOString(), reportId: s.id };
+      demoReportJobs.current[m.meetingId] = job;
+      void (async () => {
+        await demoReportTurn(s);
+        const plan = demoPublishPlan(s.id, m.meetingId, m.title, m.date);
+        s.status = "done";
+        s.turns = s.turns.map((turn) => ({ ...turn, question: "", options: [] }));
+        s.published = { repo, url: `https://github.com/${repo}/pull/216`, number: 216,
+          path: plan.path, branch: plan.branch, draft: false };
+        demoPublishedReports[s.id] = s.published;
+        demoReportJobs.current[m.meetingId] = { ...job, status: "published", message: `PR prête pour revue sur ${repo}`,
+          url: s.published.url };
+      })();
+      return { ok: true };
+    }
+    return request("POST", "/api/reports/launch", { ...meetingReportBody(m, path), repo });
   };
   const getReport = async (id: string): Promise<Result<{ report: ReportSession }>> => {
     if (!connectedRef.current) {
@@ -3066,6 +3106,9 @@ export function useTrame() {
     getSkills,
     reloadSkills,
     startReport,
+    meetingReportBody,
+    meetingReportTargets,
+    launchMeetingReport,
     getReport,
     answerReport,
     cancelReport,
