@@ -10,7 +10,7 @@ import { Emoji, EmojiCatalogData, SKIN_TONES, SkinTone, canvasCanDraw, decodeCat
 const catalog = decodeCatalog(raw as unknown as EmojiCatalogData);
 const FLAGS = catalog.groups.length - 1;
 let shown: Emoji[] | null = null;
-/** Le catalogue moins ce que la police du système ne sait pas dessiner (calculé une fois). */
+/** Le catalogue des glyphes dessinables avec les polices disponibles (calculé une fois). */
 const visible = () => (shown ??= drawable(catalog.emoji, FLAGS, canvasCanDraw()));
 
 export interface EmojiPick {
@@ -143,7 +143,7 @@ export default function EmojiPicker({
                     onTone(t.tone);
                     setTones(false);
                   }}
-                  className={cn("grid size-8 place-items-center rounded-md text-lg leading-none hover:bg-muted", t.tone === tone && "bg-primary/15")}
+                  className={cn("grid size-8 place-items-center rounded-md font-emoji text-lg leading-none hover:bg-muted", t.tone === tone && "bg-primary/15")}
                 >
                   {t.swatch}
                 </button>
@@ -163,7 +163,7 @@ export default function EmojiPicker({
               aria-label={mine.includes(r.key) ? `Retirer la réaction : ${r.label}` : `Réagir : ${r.label}`}
               aria-pressed={mine.includes(r.key)}
               onClick={() => onPick({ emoji: r.emoji, key: r.key })}
-              className={cn("grid size-9 place-items-center rounded-full text-xl leading-none transition-transform hover:scale-125 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring", mine.includes(r.key) && "bg-primary/10")}
+              className={cn("grid size-9 place-items-center rounded-full font-emoji text-xl leading-none transition-transform hover:scale-125 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring", mine.includes(r.key) && "bg-primary/10")}
             >
               {r.emoji}
             </button>
@@ -183,7 +183,7 @@ export default function EmojiPicker({
                 aria-label={mine.includes(r.key) ? `Retirer la réaction ${r.emoji || r.key}` : `Réagir ${r.emoji || r.key}`}
                 aria-pressed={mine.includes(r.key)}
                 onClick={() => onPick({ emoji: r.emoji, key: r.key })}
-                className={cn("grid size-9 place-items-center rounded-md text-xl leading-none hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring", mine.includes(r.key) && "bg-primary/10")}
+                className={cn("grid size-9 place-items-center rounded-md font-emoji text-xl leading-none hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring", mine.includes(r.key) && "bg-primary/10")}
               >
                 {r.image ? (
                   <img src={teamsEmoticonUrl(r.key)} alt={r.key} draggable={false} className="size-6" onError={(e) => (e.currentTarget.style.visibility = "hidden")} />
@@ -220,7 +220,7 @@ export default function EmojiPicker({
                     aria-label={e.name}
                     onClick={() => pick(e)}
                     className={cn(
-                      "grid size-9 place-items-center rounded-md text-[1.35rem] leading-none focus-visible:outline-2 focus-visible:outline-ring",
+                      "grid size-9 place-items-center rounded-md font-emoji text-[1.35rem] leading-none focus-visible:outline-2 focus-visible:outline-ring",
                       off ? "cursor-not-allowed opacity-25 grayscale" : "hover:bg-muted",
                       on && "bg-primary/15"
                     )}
@@ -245,7 +245,7 @@ export default function EmojiPicker({
               aria-label={title}
               aria-current={g === active || undefined}
               onClick={() => jump(g)}
-              className={cn("grid size-8 place-items-center rounded-md text-base leading-none hover:bg-muted", g === active ? "bg-muted" : "opacity-60 grayscale-[.6]")}
+              className={cn("grid size-8 place-items-center rounded-md font-emoji text-base leading-none hover:bg-muted", g === active ? "bg-muted" : "opacity-60 grayscale-[.6]")}
             >
               {all.find((e) => e.group === g)?.emoji}
             </button>

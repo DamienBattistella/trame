@@ -3,7 +3,21 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Noto Emoji v2026-09-24-unicode18_0, Noto-COLRv1 convertie en WOFF2. */
+@font-face {
+  font-family: "Trame Emoji";
+  src: url("/fonts/Noto-COLRv1.woff2") format("woff2") tech(color-COLRv1);
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+@utility font-emoji {
+  font-family: var(--font-emoji), sans-serif;
+}
+
 :root {
+  --font-emoji: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", "Trame Emoji";
   --radius: 0.65rem;
   --background: oklch(1 0 0);
   --foreground: oklch(0.141 0.005 285.823);
@@ -189,6 +203,6 @@
   body {
     background-color: var(--background);
     color: var(--foreground);
-    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-family: "Segoe UI", system-ui, -apple-system, var(--font-emoji), sans-serif;
   }
 }
