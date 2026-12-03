@@ -390,6 +390,15 @@ class MailGestureBody(BaseModel):
     send_response: bool = True
 
 
+class CalendarRespondBody(BaseModel):
+    event_id: str = Field(max_length=600)
+    response: Literal["accept", "tentative", "decline"]
+    send_response: bool = True
+    # Un mot pour l'organisateur, quand il est prévenu.
+    text: Optional[str] = Field(default=None, max_length=2000)
+    subject: Optional[str] = Field(default=None, max_length=300)
+
+
 class MailPhotosBody(BaseModel):
     addresses: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=40)
 
@@ -739,6 +748,12 @@ def create_app(
         """L'agenda Teams du jour `start` au jour `end` (AAAA-MM-JJ), lu sur Graph dans la page,
         et les réunions connues (transcriptions) : rien n'est ouvert dans la fenêtre Teams."""
         return {"ok": True, **watcher.calendar(start, end)}
+
+    @app.post("/api/calendar/respond")
+    def calendar_respond(body: CalendarRespondBody):
+        """Accepter, provisoire ou refuser une invitation depuis le calendrier, par Outlook web, vérifié puis prouvé."""
+        return {"ok": True, **watcher.calendar_respond(body.event_id, body.response, body.send_response,
+                                                       body.text or "", body.subject or "")}
 
     @app.get("/api/mail")
     def mail_inbox():

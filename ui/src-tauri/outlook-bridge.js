@@ -973,10 +973,30 @@
   // retire l'événement de l'agenda : un 404 le prouve aussi).
   const OWA_RSVP = { accept: ["accept", "accepted"], tentative: ["tentativelyaccept", "tentative"], decline: ["decline", "declined"] };
   const owaRespond = async (mid, { response = "", send = true, comment = "" } = {}) => {
-    const rsvp = OWA_RSVP[response];
-    if (!rsvp) return { ok: false, reason: "error", error: "réponse à l'invitation inconnue" };
+    if (!OWA_RSVP[response]) return { ok: false, reason: "error", error: "réponse à l'invitation inconnue" };
     const event = await owaEventOf(mid, true);
     if (!event) return { ok: false, reason: "error", error: "Outlook ne relie ce mail à aucun événement de l'agenda : réponds depuis Outlook" };
+    const out = await owaRespondEvent(event, { response, send, comment });
+    if (out.ok) owaEvents.delete(mid);
+    return out;
+  };
+  // Répondre depuis le calendrier de Trame : l'événement par son id (celui de l'agenda que la page
+  // Teams lit sur Graph, le même format qu'ici), relu avant la réponse comme depuis un mail.
+  const OWA_EVENT_ID = /^[A-Za-z0-9+/=_-]{8,600}$/;
+  const owaCalendarRespond = async ({ eventId = "", response = "", sendResponse = true, text = "" } = {}) => {
+    const id = String(eventId || "");
+    if (!OWA_EVENT_ID.test(id)) return { ok: false, reason: "error", error: "événement illisible" };
+    if (!OWA_RSVP[response]) return { ok: false, reason: "error", error: "réponse à l'invitation inconnue" };
+    const target = `${OWA_REST}/events/${encodeURIComponent(id)}`;
+    if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
+    const r = await signedGet(`${target}?$select=${OWA_EVENT_FIELDS}`, { readBody: true, headers: OWA_UTC });
+    if (r && r.status === 404) return { ok: false, reason: "error", error: "Outlook ne trouve pas cet événement dans ton agenda : réponds depuis Outlook" };
+    if (!r || r.status !== 200 || !r.json || !owaMid.test(String(r.json.Id || ""))) return owaFailure(r, "événement introuvable");
+    return owaRespondEvent(r.json, { response, send: sendResponse !== false, comment: text });
+  };
+  const owaRespondEvent = async (event, { response = "", send = true, comment = "" } = {}) => {
+    const rsvp = OWA_RSVP[response];
+    if (!rsvp) return { ok: false, reason: "error", error: "réponse à l'invitation inconnue" };
     const info = owaEventInfo(event);
     if (info.response === "organizer") return { ok: false, reason: "error", error: "tu organises cette réunion : rien à accepter" };
     if (info.cancelled) return { ok: false, reason: "error", error: "cette réunion est annulée" };
@@ -992,7 +1012,6 @@
       r = await signedWrite(action, "POST", { Comment: "", SendResponse: false });
     }
     if (!owaOk(r)) return owaFailure(r, "réponse à l'invitation refusée");
-    owaEvents.delete(mid);
     const confirmed = { ok: true, response: rsvp[1], response_requested: responseRequested };
     for (let i = 0; i < 3; i++) {
       const back = await signedGet(`${target}?$select=Id,ResponseStatus`, { readBody: true });
@@ -1217,7 +1236,7 @@
     return out;
   };
   // Les ops de la voie B, pour le moteur : lecture, pièces jointes reçues, photos des personnes, et les gestes (lu / non lu, indicateur, archiver, supprimer, brouillon, envoi, transfert).
-  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, mailattachment: owaAttachment, mailphotos: owaPhotos };
+  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarrespond: owaCalendarRespond, mailattachment: owaAttachment, mailphotos: owaPhotos };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {
