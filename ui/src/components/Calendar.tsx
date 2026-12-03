@@ -17,6 +17,7 @@ import {
   Loader2,
   Lock,
   MapPin,
+  MessageSquarePlus,
   MessagesSquare,
   RefreshCw,
   Repeat,
@@ -29,6 +30,7 @@ import type { CalendarEvent, Meeting, MeetingAnswer } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { JoinMeeting } from "@/components/JoinMeeting";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -310,11 +312,13 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   // Répondre à une invitation depuis le volet : une réponse à la fois, jamais renvoyée si le
   // résultat est incertain. Réussie, la réponse est reportée sur l'événement (bloc, volet).
   const [answering, setAnswering] = useState<{ eventId: string; answer: MeetingAnswer } | null>(null);
-  const respond = async (e: CalendarEvent, answer: MeetingAnswer, send: boolean) => {
+  const respond = async (e: CalendarEvent, answer: MeetingAnswer, send: boolean, note: string) => {
     if (answering) return;
     setAnswering({ eventId: e.eventId, answer });
     const said = ANSWERS.find((x) => x.answer === answer)!;
-    const res = await trame.calendarRespond({ eventId: e.eventId, response: answer, sendResponse: send, subject: e.title });
+    // Le mot ne part qu'avec la notification : sans prévenir l'organisateur, il n'a nulle part où aller.
+    const text = send ? note.trim() : "";
+    const res = await trame.calendarRespond({ eventId: e.eventId, response: answer, sendResponse: send, text: text || undefined, subject: e.title });
     setAnswering(null);
     if (!res.ok) {
       toast.error(res.code === "uncertain" ? "Réponse non confirmée" : "Pas de réponse à l'invitation", { description: res.error });
@@ -342,7 +346,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
     ) : null;
     const join = e?.online && e.joinUrl && !e.ended && !e.cancelled ? <JoinMeeting meeting={{ url: e.joinUrl, live: e.started }} /> : null;
     const rsvp = e && canAnswer(e) ? (
-      <Rsvp event={e} busy={answering?.eventId === e.eventId ? answering.answer : answering ? "other" : null} onAnswer={(a, send) => void respond(e, a, send)} />
+      <Rsvp event={e} busy={answering?.eventId === e.eventId ? answering.answer : answering ? "other" : null} onAnswer={(a, send, note) => void respond(e, a, send, note)} />
     ) : null;
     if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} rsvp={rsvp} onClose={() => setSelectedId(null)} />;
     const raw = it.meeting;
@@ -993,9 +997,10 @@ const ANSWER_ICON: Record<MeetingAnswer, React.ReactNode> = {
   decline: <X className="size-4 text-destructive" aria-hidden />,
 };
 
-/** Accepter, provisoire ou refuser, comme dans Teams, et prévenir ou non l'organisateur. */
-function Rsvp({ event: e, busy, onAnswer }: { event: CalendarEvent; busy: MeetingAnswer | "other" | null; onAnswer: (a: MeetingAnswer, send: boolean) => void }) {
+/** Accepter, provisoire ou refuser, comme dans Teams, prévenir ou non l'organisateur, avec un mot facultatif. */
+function Rsvp({ event: e, busy, onAnswer }: { event: CalendarEvent; busy: MeetingAnswer | "other" | null; onAnswer: (a: MeetingAnswer, send: boolean, note: string) => void }) {
   const [send, setSend] = useState(true);
+  const [note, setNote] = useState<string | null>(null);
   return (
     <div className="flex flex-col gap-2 rounded-xl border p-3" role="group" aria-label="Répondre à l'invitation">
       <div className="flex flex-wrap items-center gap-2">
@@ -1003,17 +1008,28 @@ function Rsvp({ event: e, busy, onAnswer }: { event: CalendarEvent; busy: Meetin
           const current = e.response === a.response;
           return (
             <Button key={a.answer} size="sm" className="h-8 rounded-full" variant={current ? "secondary" : a.answer === "accept" && e.response === "pending" ? "default" : "outline"}
-              disabled={busy !== null || current} aria-pressed={current} onClick={() => onAnswer(a.answer, send)}>
+              disabled={busy !== null || current} aria-pressed={current} onClick={() => onAnswer(a.answer, send, note ?? "")}>
               {busy === a.answer ? <Loader2 className="size-4 animate-spin" /> : ANSWER_ICON[a.answer]}
               {a.label}
             </Button>
           );
         })}
       </div>
-      <label className="flex items-center gap-2 text-xs text-muted-foreground">
-        <Switch size="sm" checked={send} onCheckedChange={setSend} disabled={busy !== null} aria-label="Prévenir l'organisateur de ma réponse" />
-        Prévenir {e.organizer || "l'organisateur"}
-      </label>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <label className="flex items-center gap-2">
+          <Switch size="sm" checked={send} onCheckedChange={setSend} disabled={busy !== null} aria-label="Prévenir l'organisateur de ma réponse" />
+          Prévenir {e.organizer || "l'organisateur"}
+        </label>
+        {send && note === null && (
+          <button type="button" className="inline-flex items-center gap-1 hover:text-foreground" onClick={() => setNote("")} disabled={busy !== null}>
+            <MessageSquarePlus className="size-3.5" aria-hidden /> Ajouter un mot
+          </button>
+        )}
+      </div>
+      {send && note !== null && (
+        <Textarea value={note} onChange={(ev) => setNote(ev.target.value.slice(0, 2000))} rows={2} autoFocus disabled={busy !== null}
+          placeholder="Un mot pour l'organisateur (facultatif)" aria-label="Un mot pour l'organisateur" className="min-h-0 text-sm" />
+      )}
     </div>
   );
 }
