@@ -25,6 +25,8 @@ export interface WatchEntity {
   presence?: Presence | null;
   /** Notifications coupées dans Teams. */
   muted?: boolean;
+  /** Aperçu du dernier message, comme la liste de Teams (« Toi : … », « Marion : … »). */
+  lastPreview?: string | null;
 }
 
 export interface DraftItem {
@@ -409,6 +411,8 @@ export interface ThreadMessage {
   mentions?: string[];
   /** Modifié par son auteur après l'envoi (« Modifié » dans Teams). */
   edited?: boolean;
+  /** Marqué « Important » ou « Urgent » par son auteur dans Teams. */
+  importance?: "high" | "urgent" | null;
   /** Canal : id de la publication à laquelle ce message répond (absent pour une publication). */
   thread_root?: string | null;
   /** Ajouté par l'interface à l'envoi, en attendant que Teams rende le message. */

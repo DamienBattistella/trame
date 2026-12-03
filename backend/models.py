@@ -38,6 +38,8 @@ class WatchEntity(BaseModel):
     presence: Optional[Presence] = None
     # Notifications coupées dans Teams (« Désactiver les notifications »), quand le service le dit.
     muted: bool = False
+    # Aperçu du dernier message, comme la liste de Teams (« Toi : … », « Marion : … »).
+    last_preview: Optional[str] = None
 
     @field_validator("watch", mode="before")
     @classmethod
@@ -164,6 +166,8 @@ class IncomingMessage(BaseModel):
     thread_root: Optional[str] = None
     # Modifié par son auteur après l'envoi (« Modifié » dans Teams).
     edited: bool = False
+    # Marqué « Important » (high) ou « Urgent » par son auteur dans Teams ; None sinon.
+    importance: Optional[Literal["high", "urgent"]] = None
 
     def brain_text(self) -> str:
         return brain_text(self.text, self.links, self.cards, self.quote, self.forward)

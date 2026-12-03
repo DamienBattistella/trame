@@ -35,6 +35,21 @@ from models import IncomingMessage, MessageRef, Surface, WatchEntity
 _OWN = {"_inner", "_routes", "_routes_lock", "_chat", "_health_cache"}
 
 
+def _live_note(note: object, now: Optional[datetime] = None) -> str:
+    """Note de statut d'une personne, tant qu'elle n'a pas expiré ; vide sinon."""
+    if not isinstance(note, dict):
+        return ""
+    text = " ".join(str(note.get("message") or "").split())[:280]
+    expiry = str(note.get("expiry") or "")
+    if text and expiry:
+        try:
+            end = datetime.fromisoformat(expiry.replace("Z", "+00:00"))
+            if end <= (now or datetime.now(timezone.utc)):
+                return ""
+        except ValueError:
+            pass
+    return text
+
 def _norm(text: Optional[str]) -> str:
     t = " ".join(str(text or "").replace("…", " ").replace("...", " ").split()).casefold()
     return t.strip(" .,;:!?")
@@ -645,12 +660,37 @@ class WebApiDriver:
         return self._with_muted(page + self._service_entities(page, len(page)))
 
     def _with_muted(self, entities: list[WatchEntity]) -> list[WatchEntity]:
-        """Sourdine de Teams sur chaque conversation reliée au service (lue dans la liste)."""
-        st = self._chat
+        """Sourdine de Teams sur chaque conversation reliée au service (lue dans la liste), et
+        aperçu de son dernier message."""
         for e in entities:
             if isinstance(e, WatchEntity):
-                e.muted = bool(self._row_of(e.thread_id).get("muted"))
+                row = self._row_of(e.thread_id)
+                e.muted = bool(row.get("muted"))
+                e.last_preview = self._preview_of(row, e.surface) or e.last_preview
         return entities
+
+    PREVIEW_MAX = 140
+
+    def _preview_of(self, row: dict, surface: Surface) -> Optional[str]:
+        """Aperçu du dernier message, comme la liste de Teams : « Toi : … » pour les tiens,
+        « Prénom : … » dans un groupe, le texte seul dans un tête-à-tête. None sans dernier
+        message lisible (la page garde alors son aperçu)."""
+        last = row.get("last") or {}
+        if not last.get("id") or not last.get("user"):
+            return None
+        text = " ".join(str(last.get("text") or "").split())
+        if not text:
+            files, images = int(last.get("files") or 0), int(last.get("images") or 0)
+            text = "Image" if images and not files else "Fichier joint" if files else ""
+        if not text:
+            return None
+        text = text if len(text) <= self.PREVIEW_MAX else text[: self.PREVIEW_MAX - 1].rstrip() + "…"
+        if self._chat.me and last.get("from") == self._chat.me:
+            return f"Toi : {text}"
+        sender = str(last.get("sender") or "").split()
+        if surface != Surface.dm and sender:
+            return f"{sender[0]} : {text}"
+        return text
 
     def list_conversations(self, deep: bool = False) -> list[WatchEntity]:
         page = self._inner.list_conversations(deep)
@@ -691,6 +731,8 @@ class WebApiDriver:
         # La personne de chaque tête-à-tête, pour sa photo.
         st.dm_others = {e.thread_id: m for e in entities if e.surface == Surface.dm and not e.is_self
                         and (m := self._dm_other(e.thread_id, mapped))}
+        if api:
+            self._with_muted(entities)
         hook = getattr(inner, "on_conversations", None)
         if hook is not None and entities:
             try:
@@ -908,7 +950,9 @@ class WebApiDriver:
     def _row_of(self, thread_id: str) -> dict:
         """Ligne du service de chat d'une conversation de Trame (reliée, ou id dans son thread_id)."""
         st = self._chat
-        cid = st.mapped.get(thread_id) or (thread_id[len("title-"):] if thread_id.startswith("title-") else thread_id)
+        # Ajoutée depuis le service (« extra ») : reliée avant même la correspondance suivante.
+        cid = (st.mapped.get(thread_id) or st.extra.get(thread_id)
+               or (thread_id[len("title-"):] if thread_id.startswith("title-") else thread_id))
         return st.rows.get(cid) or {}
 
     def hide_chat(self, thread_id: str, hide: bool) -> bool:
@@ -1198,7 +1242,9 @@ class WebApiDriver:
             p = people.get(m["mri"]) if isinstance(people.get(m["mri"]), dict) else {}
             members.append({"name": m["name"] or "Personne inconnue", "me": m["me"], "admin": m["admin"],
                             "presence": presencemod.from_service(p.get("availability"), p.get("activity"), bool(p.get("ooo"))),
-                            "photo": (cache.get(m["mri"]) or (0, None))[1]})
+                            "photo": (cache.get(m["mri"]) or (0, None))[1],
+                            # Absence du bureau (calendrier) et note de statut : le bandeau « absent » de Teams.
+                            "ooo": bool(p.get("ooo")), "note": _live_note(p.get("note"))})
         members.sort(key=lambda x: (not x["me"], x["name"] == "Personne inconnue", _norm(x["name"])))
         return {"members": members, "total": len(members)}
 

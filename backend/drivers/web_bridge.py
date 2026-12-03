@@ -163,6 +163,11 @@ def _mentions(raw: Any) -> list[str]:
 _DELETED = re.compile(r"^(ce message a été supprimé|this message has been deleted)\.?\s*(annuler|undo)?$", re.I)
 
 
+def _importance(raw: Any) -> Optional[str]:
+    """« Important » (high) ou « Urgent » posé par l'auteur dans Teams ; rien d'autre."""
+    return raw if raw in ("high", "urgent") else None
+
+
 def _seen(status: Any) -> Optional[bool]:
     """Read receipt of one of your messages: True « Vu », False « Envoyé », None unknown."""
     return {"seen": True, "sent": False}.get(status) if isinstance(status, str) else None
@@ -378,7 +383,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
             own = label.preview if label.preview_sender == "You" else None
             out.append(WatchEntity(thread_id=it["thread_id"], display_name=label.name, surface=label.surface,
                                    rank=rank, last_activity=label.last_time, unread=label.unread,
-                                   is_self=label.is_self, own_preview=own, presence=label.presence))
+                                   is_self=label.is_self, own_preview=own, presence=label.presence,
+                                   last_preview=label.list_preview()))
         return out
 
     def is_screen_sharing(self) -> bool:
@@ -976,6 +982,7 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                                         forward=None if deleted else _forward(m.get("forward")),
                                         mentions=[] if deleted else _mentions(m.get("mentions")),
                                         edited=not deleted and m.get("edited") is True,
+                                        importance=None if deleted else _importance(m.get("importance")),
                                         thread_root=str(m["threadRoot"]) if re.fullmatch(r"\d{10,20}", str(m.get("threadRoot") or "")) else None,
                                         from_me=m.get("fromMe") if isinstance(m.get("fromMe"), bool) else None))
         return msgs

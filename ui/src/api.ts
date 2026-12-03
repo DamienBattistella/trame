@@ -274,6 +274,7 @@ function mapWatch(w: any): WatchEntity {
     unread: Boolean(w.unread),
     presence: w.presence ?? null,
     muted: Boolean(w.muted),
+    lastPreview: typeof w.last_preview === "string" && w.last_preview.trim() ? w.last_preview : null,
   };
 }
 function mapDraft(d: any): DraftItem {
@@ -974,7 +975,7 @@ export function demoTeamsActivity(now = Date.now()): { activity: TeamsActivityIt
 }
 /** Un message enregistré dans Teams. */
 /** Une personne d'une conversation de groupe (panneau « Personnes »). */
-export type GroupMember = { name: string; me: boolean; admin: boolean; presence: Presence | null; photo: string | null; unknown: boolean };
+export type GroupMember = { name: string; me: boolean; admin: boolean; presence: Presence | null; photo: string | null; unknown: boolean; ooo: boolean; note: string };
 
 export type SavedMessage = { sender: string; text: string; at: string | null; conversation: string; threadId: string | null };
 /** Un appel de l'historique Teams. */
@@ -2196,9 +2197,11 @@ export function useTrame() {
       await wait(250);
       const demo: [string, boolean, boolean, Presence | null][] = [
         ["Camille Martin", true, true, "dnd"], ["Sofia Marino", false, false, "available"], ["Lucas Bernard", false, false, "in_meeting"],
-        ["Nora Haddad", false, true, "busy"], ["Marc Petit", false, false, "away"], ["Léa Roux", false, false, "available"], ["Ana Lima", false, false, "offline"],
+        ["Nora Haddad", false, true, "busy"], ["Marc Petit", false, false, "ooo"], ["Léa Roux", false, false, "available"], ["Ana Lima", false, false, "offline"],
       ];
-      return { ok: true, supported: true, members: demo.map(([name, me, admin, presence]) => ({ name, me, admin, presence, photo: null, unknown: false })) };
+      return { ok: true, supported: true, members: demo.map(([name, me, admin, presence]) => ({
+        name, me, admin, presence, photo: null, unknown: false, ooo: presence === "ooo", note: presence === "ooo" ? "En congés jusqu'au 8 décembre" : "",
+      })) };
     }
     const res = await request<{ supported: boolean; members: any[] }>(
       "GET",
@@ -2212,6 +2215,8 @@ export function useTrame() {
       presence: (m.presence as Presence) ?? null,
       photo: typeof m.photo === "string" && /^data:image\/(png|jpeg);base64,/.test(m.photo) ? m.photo : null,
       unknown: m.name === "Personne inconnue",
+      ooo: m.ooo === true,
+      note: typeof m.note === "string" ? m.note : "",
     }));
     return { ok: true, supported: Boolean(res.supported), members };
   };

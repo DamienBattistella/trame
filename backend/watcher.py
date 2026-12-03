@@ -2344,7 +2344,7 @@ class Watcher:
                 "links": [link.model_dump() for link in m.links], "cards": [c.model_dump() for c in m.cards],
                 "quote": m.quote.model_dump() if m.quote else None,
                 "forward": m.forward.model_dump() if m.forward else None, "mentions": list(m.mentions), "edited": m.edited,
-                "thread_root": m.thread_root}
+                "importance": m.importance, "thread_root": m.thread_root}
                for m in msgs]
         if self._shows_last_send(thread_id, out):
             self._thread_cache[thread_id] = (time.monotonic(), out, last_n, top)
@@ -3166,6 +3166,7 @@ class Watcher:
                     continue
                 w.rank, w.last_activity, w.unread = e.rank, e.last_activity, e.unread
                 w.is_self, w.own_preview = e.is_self, e.own_preview
+                w.last_preview = e.last_preview or w.last_preview
             rest = sorted((w for w in self.state.watchlist if w.thread_id not in seen and w.rank is not None),
                           key=lambda w: w.rank or 0)
             for i, w in enumerate(rest, start=len(shown)):
@@ -3514,7 +3515,7 @@ class Watcher:
     def _persist_watchlist(self) -> None:
         with self._lock:
             cfg = dict(self.cfg)
-            cfg["watchlist"] = [json.loads(w.model_dump_json(exclude={"rank", "last_activity", "unread", "is_self", "own_preview", "presence", "muted"}))
+            cfg["watchlist"] = [json.loads(w.model_dump_json(exclude={"rank", "last_activity", "unread", "is_self", "own_preview", "presence", "muted", "last_preview"}))
                                 for w in self.state.watchlist]
             listed = {w.thread_id for w in self.state.watchlist}
             cfg["opened"] = sorted(t for t in self._started if t in listed)[:500]

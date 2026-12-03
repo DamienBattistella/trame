@@ -67,6 +67,16 @@ class RailLabel:
     last_time: Optional[str] = None
     presence: Optional[str] = None
 
+    def list_preview(self) -> Optional[str]:
+        """Aperçu du dernier message tel que la liste de Teams le montre : « Toi : … » pour
+        les tiens, « Prénom : … » dans un groupe."""
+        if not self.preview:
+            return None
+        if self.preview_sender == "You":
+            return f"Toi : {self.preview}"
+        first = (self.preview_sender or "").split()
+        return f"{first[0]} : {self.preview}" if first and self.surface != Surface.dm else self.preview
+
 
 def parse(label: str) -> RailLabel:
     text = " ".join((label or "").split())

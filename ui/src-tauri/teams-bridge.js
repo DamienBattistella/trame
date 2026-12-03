@@ -2726,6 +2726,8 @@
         mentions: deleted ? [] : p.mentions || [],
         // Modifié par son auteur : Teams affiche « Modifié » à côté de l'heure.
         edited: !deleted && Boolean(props.edittime || raw.skypeeditedid),
+        // Marqué « Important » (high) ou « Urgent » par son auteur : Teams l'annonce en tête.
+        importance: !deleted && /^(high|urgent)$/i.test(String(props.importance || "")) ? String(props.importance).toLowerCase() : "",
         // Canal : la publication à laquelle ce message répond (« …;messageid=<publication> »
         // dans son lien de conversation) ; null pour une publication ou hors canal.
         threadRoot: threadRootOf(raw),
