@@ -33,8 +33,12 @@ function mailStyle(element: HTMLElement): CSSProperties {
   if (decoration === "underline" || decoration === "line-through") css.textDecorationLine = decoration;
 
   const color = style.backgroundColor || element.getAttribute("bgcolor") || "";
-  if (TABLE_COLORS.has(localName) && /^(?:#[\da-f]{3,8}|[a-z]+|rgba?\([\d.,%\s]+\))$/i.test(color)) {
-    css.backgroundColor = `color-mix(in srgb, ${color} 28%, transparent)`;
+  if (
+    TABLE_COLORS.has(localName) && color.toLowerCase() !== "transparent" &&
+    /^(?:#[\da-f]{3,8}|[a-z]+|rgba?\([\d.,%\s]+\))$/i.test(color)
+  ) {
+    // Mélanger avec le fond de la carte empêche les teintes des tableaux imbriqués de s'additionner.
+    css.backgroundColor = `color-mix(in srgb, ${color} 6%, var(--card))`;
   }
   return css;
 }
