@@ -406,6 +406,8 @@ def test_engine_responds_to_an_invite_through_outlook_only(make_client):
     assert r.status_code == 200 and r.json()["response"] == "tentative", r.text
     assert cmd["args"]["action"] == "respond" and cmd["args"]["response"] == "tentative"
     assert cmd["args"]["sendResponse"] is False and cmd["args"]["text"] == "Je confirme lundi"
+    r, _cmd = _gesture_via_outlook(client, b, body, {"ok": True, "response": "accepted", "response_requested": False})
+    assert r.status_code == 200 and r.json()["response_requested"] is False, r.text
     # Outlook ne montre pas la réponse : « non confirmée », jamais rejouée.
     r, _cmd = _gesture_via_outlook(client, b, body, {"ok": False, "reason": "uncertain", "error": "Outlook ne montre pas encore la réponse"})
     assert r.status_code == 409 and r.json()["code"] == "uncertain" and "non confirmée" in r.json()["error"], r.text

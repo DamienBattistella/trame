@@ -54,17 +54,21 @@ export function RsvpMenu({ meeting, busy, onAnswer }: { meeting: MailMeeting; bu
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         {ANSWERS.map((a) => (
-          <DropdownMenuItem key={a.answer} disabled={meeting.response === a.response} onSelect={() => onAnswer({ answer: a.answer, send: true, comment: "" })}>
+          <DropdownMenuItem key={a.answer} disabled={meeting.response === a.response} onSelect={() => onAnswer({ answer: a.answer, send: meeting.responseRequested, comment: "" })}>
             {ANSWER_ICON[a.answer]} {a.label}
           </DropdownMenuItem>
         ))}
-        <DropdownMenuSeparator />
-        {ANSWERS.map((a) => (
-          <DropdownMenuItem key={`${a.answer}-quiet`} disabled={meeting.response === a.response} onSelect={() => onAnswer({ answer: a.answer, send: false, comment: "" })}
-            className="text-xs text-muted-foreground">
-            {a.label} sans prévenir l'organisateur
-          </DropdownMenuItem>
-        ))}
+        {meeting.responseRequested && (
+          <>
+            <DropdownMenuSeparator />
+            {ANSWERS.map((a) => (
+              <DropdownMenuItem key={`${a.answer}-quiet`} disabled={meeting.response === a.response} onSelect={() => onAnswer({ answer: a.answer, send: false, comment: "" })}
+                className="text-xs text-muted-foreground">
+                {a.label} sans prévenir l'organisateur
+              </DropdownMenuItem>
+            ))}
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -164,7 +168,8 @@ export function MeetingCard({ message, meeting, busy, now, onAnswer }: { message
     && e.start < meeting.end && e.end > meeting.start);
   const open = answerable(meeting) && (meeting.response === "none" || changing);
   const answer = (a: MeetingAnswer) => {
-    onAnswer({ answer: a, send, comment: send ? (note ?? "").trim() : "" });
+    const notify = send && meeting.responseRequested;
+    onAnswer({ answer: a, send: notify, comment: notify ? (note ?? "").trim() : "" });
     setChanging(false);
   };
   const organizer = meeting.organizer ?? message.from;
@@ -207,7 +212,10 @@ export function MeetingCard({ message, meeting, busy, now, onAnswer }: { message
         )}
       </div>
 
-      {open && (
+      {open && !meeting.responseRequested && (
+        <p className="pl-7 text-xs text-muted-foreground">L’organisateur ne demande pas de réponse.</p>
+      )}
+      {open && meeting.responseRequested && (
         <div className="flex flex-col gap-2 pl-7">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <label className="flex items-center gap-2">

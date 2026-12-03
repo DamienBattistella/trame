@@ -2309,7 +2309,7 @@ export function useTrame() {
     return res.ok ? { ok: true, text: res.text, messageId: String(res.message_id || "") } : res;
   };
   /** Un geste sur un mail dans Outlook (lu / non lu, archive, brouillon de réponse, envoi), vérifié puis prouvé. */
-  const mailGesture = async (g: MailGesture): Promise<Result<{ webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string }>> => {
+  const mailGesture = async (g: MailGesture): Promise<Result<{ webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string; responseRequested?: boolean }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       await wait(700);
@@ -2320,7 +2320,7 @@ export function useTrame() {
       }
       return { ok: true };
     }
-    const res = await request<{ web_link?: string; to?: any[]; cc?: any[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string }>("POST", "/api/mail/gesture", {
+    const res = await request<{ web_link?: string; to?: any[]; cc?: any[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string; response_requested?: boolean }>("POST", "/api/mail/gesture", {
       action: g.action, message_id: g.messageId, conversation_id: g.conversationId, text: g.text ?? null,
       reply_all: Boolean(g.replyAll), read: g.read ?? true, subject: g.subject ?? null,
       ...(g.expect ? { expect: g.expect } : {}),
@@ -2331,7 +2331,8 @@ export function useTrame() {
     });
     return res.ok
       ? { ok: true, webLink: res.web_link || undefined, to: (res.to || []).map(mailPerson), cc: (res.cc || []).map(mailPerson), sent: res.sent,
-          files: Array.isArray(res.files) ? res.files.map(String) : [], flagged: res.flagged === true, response: typeof res.response === "string" ? res.response : undefined }
+          files: Array.isArray(res.files) ? res.files.map(String) : [], flagged: res.flagged === true, response: typeof res.response === "string" ? res.response : undefined,
+          responseRequested: res.response_requested }
       : lostAnswer(g.action, res);
   };
   /**

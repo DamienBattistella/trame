@@ -583,7 +583,7 @@
   //   delete  : déplacer dans Éléments supprimés (récupérable, comme dans Outlook) ;
   //   flag    : poser (flagged=true) ou retirer l'indicateur de suivi, relu après.
   //   respond : répondre à une invitation (response = accept, tentative, decline ; sendResponse :
-  //             prévenir l'organisateur ; text : un mot facultatif), relu sur l'événement.
+  //             prévenir l'organisateur s'il demande une réponse ; text : un mot facultatif), relu sur l'événement.
   const owaMid = /^[A-Za-z0-9+/=_-]{8,400}$/;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const owaOk = (r) => Boolean(r && r.status >= 200 && r.status < 300);
@@ -951,7 +951,7 @@
   };
   // Répondre à une invitation : accepter, provisoire ou refuser, avec ou sans réponse envoyée à
   // l'organisateur, et un mot facultatif. Prouvé en relisant ma réponse sur l'événement (un refus
-  // retire l'événement de l'agenda : un 404 le prouve aussi). Jamais rejoué.
+  // retire l'événement de l'agenda : un 404 le prouve aussi).
   const OWA_RSVP = { accept: ["accept", "accepted"], tentative: ["tentativelyaccept", "tentative"], decline: ["decline", "declined"] };
   const owaRespond = async (mid, { response = "", send = true, comment = "" } = {}) => {
     const rsvp = OWA_RSVP[response];
@@ -962,14 +962,24 @@
     if (info.response === "organizer") return { ok: false, reason: "error", error: "tu organises cette réunion : rien à accepter" };
     if (info.cancelled) return { ok: false, reason: "error", error: "cette réunion est annulée" };
     const target = `${OWA_REST}/events/${encodeURIComponent(String(event.Id))}`;
-    const r = await signedWrite(`${target}/${rsvp[0]}`, "POST", { Comment: owaCut(comment, 2000), SendResponse: send !== false });
+    const action = `${target}/${rsvp[0]}`;
+    let responseRequested = info.response_requested;
+    const notify = send && responseRequested;
+    let r = await signedWrite(action, "POST", { Comment: notify ? owaCut(comment, 2000) : "", SendResponse: notify });
+    // L'événement peut contredire le refus explicite d'Exchange. Seul ce refus autorise
+    // un deuxième POST, pour appliquer le même choix dans l'agenda sans notification.
+    if (notify && r?.status >= 400 && /the meeting organizer hasn['’]t requested a response\./i.test(r.json?.error?.message || "")) {
+      responseRequested = false;
+      r = await signedWrite(action, "POST", { Comment: "", SendResponse: false });
+    }
     if (!owaOk(r)) return owaFailure(r, "réponse à l'invitation refusée");
     owaEvents.delete(mid);
+    const confirmed = { ok: true, response: rsvp[1], response_requested: responseRequested };
     for (let i = 0; i < 3; i++) {
       const back = await signedGet(`${target}?$select=Id,ResponseStatus`, { readBody: true });
-      if (back && back.status === 404 && response === "decline") return { ok: true, response: rsvp[1] };
+      if (back && back.status === 404 && response === "decline") return confirmed;
       const now = OWA_RESPONSES[String((back && back.json && back.json.ResponseStatus && back.json.ResponseStatus.Response) || "").toLowerCase()];
-      if (back && back.status === 200 && now === rsvp[1]) return { ok: true, response: rsvp[1] };
+      if (back && back.status === 200 && now === rsvp[1]) return confirmed;
       await sleep(1000);
     }
     return { ok: false, reason: "uncertain", error: "Outlook ne montre pas encore la réponse : vérifie l'agenda avant de répondre à nouveau" };

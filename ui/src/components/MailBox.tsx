@@ -403,22 +403,25 @@ export function MailBox({ trame }: { trame: Trame }) {
   };
 
   // Répondre à une invitation (accepter, provisoire, refuser) : une seule réponse à la fois, jamais
-  // rejouée. Réussie, ma réponse est reportée sur le mail dans la boîte et dans le fil lu.
+  // renvoyée si le résultat est incertain. Réussie, ma réponse est reportée dans la boîte et le fil.
   const [answering, setAnswering] = useState<{ conv: string; answer: MeetingAnswer } | null>(null);
   const respond = async (conv: string, m: MailMessage, a: Answer) => {
     if (actingRef.current) return;
     actingRef.current = true;
     setAnswering({ conv, answer: a.answer });
     const said = ANSWERS.find((x) => x.answer === a.answer)!;
+    const notify = a.send && m.meeting?.responseRequested !== false;
     try {
-      const res = await trame.mailGesture({ action: "respond", messageId: m.id, conversationId: conv, response: a.answer, sendResponse: a.send,
-        text: a.comment || undefined, subject: m.subject });
+      const res = await trame.mailGesture({ action: "respond", messageId: m.id, conversationId: conv, response: a.answer, sendResponse: notify,
+        text: notify && a.comment ? a.comment : undefined, subject: m.subject });
       if (!res.ok) {
         toast.error(res.code === "uncertain" ? "Réponse non confirmée" : "Pas de réponse à l'invitation", { description: `${res.error} ${mailHint(res)}` });
         return;
       }
       const showAs = a.answer === "accept" ? "busy" : a.answer === "tentative" ? "tentative" : "free";
-      const patch = (x: MailMessage): MailMessage => (x.id === m.id && x.meeting ? { ...x, meeting: { ...x.meeting, response: said.response, showAs } } : x);
+      const patch = (x: MailMessage): MailMessage => (x.id === m.id && x.meeting ? {
+        ...x, meeting: { ...x.meeting, response: said.response, showAs, responseRequested: res.responseRequested ?? x.meeting.responseRequested },
+      } : x);
       changeMailInbox((list) => list.map(patch));
       const known = memory.threads.get(conv);
       if (known) {
@@ -427,8 +430,11 @@ export function MailBox({ trame }: { trame: Trame }) {
         if (wanted.current === conv) setLoaded(next);
       }
       const organizer = m.meeting?.organizer ?? m.from;
+      const responseRequested = res.responseRequested ?? m.meeting?.responseRequested;
       toast.success(said.done, {
-        description: a.send ? `${who(organizer)} est prévenu${a.comment ? ", avec ton mot" : ""}.` : "Sans prévenir l'organisateur.",
+        description: responseRequested === false
+          ? "L’organisateur ne demande pas de réponse."
+          : notify ? `${who(organizer)} est prévenu${a.comment ? ", avec ton mot" : ""}.` : "Sans prévenir l'organisateur.",
       });
     } finally {
       actingRef.current = false;
@@ -612,7 +618,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                     <>
                       {ANSWERS.map((a) => (
                         <ContextMenuItem key={a.answer} disabled={busy || invite.meeting!.response === a.response}
-                          onSelect={() => void respond(conv, invite, { answer: a.answer, send: true, comment: "" })}>
+                          onSelect={() => void respond(conv, invite, { answer: a.answer, send: invite.meeting!.responseRequested, comment: "" })}>
                           {a.answer === "accept" ? <Check className="text-success" /> : a.answer === "tentative" ? <CircleHelp className="text-warning" /> : <X className="text-destructive" />}
                           {a.label}
                         </ContextMenuItem>

@@ -1073,7 +1073,9 @@ class Watcher:
             self.log("info", f"Mail mis dans Éléments supprimés : {label}")
         elif action == "respond":
             said = {"accept": "acceptée", "tentative": "acceptée provisoirement", "decline": "refusée"}[response]
-            self.log("info", f"Invitation {said}{'' if send_response else ' (sans prévenir l organisateur)'} : {label}")
+            notify = send_response and out.get("response_requested") is not False
+            quiet = "" if notify else " (sans prévenir l'organisateur)"
+            self.log("info", f"Invitation {said}{quiet} : {label}")
         return out
 
     MAIL_ATTACHMENT_ID = re.compile(r"[A-Za-z0-9+/=_-]{8,600}")
