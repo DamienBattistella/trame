@@ -4786,6 +4786,52 @@
     return { ok: true, vtt };
   };
 
+  // --- Messages épinglés d'une conversation, lus sur Graph (lecture seule) ---
+  // GET /chats/{id}/pinnedMessages?$expand=message (droit délégué Chat.Read), signé dans la page
+  // avec le jeton Graph que Teams a posé. Seuls l'id, l'auteur, la date et le texte sortent.
+  const graphPins = async ({ chat = "" } = {}) => {
+    const id = String(chat || "");
+    if (!/^19:[A-Za-z0-9_.:=-]{1,200}@(thread\.(v2|skype)|unq\.gbl\.spaces)$/.test(id))
+      return { ok: false, reason: "not_found", error: "pas une conversation Teams" };
+    const url = `https://graph.microsoft.com/v1.0/chats/${encodeURIComponent(id)}/pinnedMessages?$expand=message`;
+    if (!apiCapture.signable(url))
+      return { ok: false, reason: "error", error: "Teams n'a pas encore appelé Graph dans cette session : réessaie dans un instant" };
+    const r = await ops.webfetch({ url, method: "GET", sign: true, json: true, cookies: false });
+    if (!r || !r.ok) {
+      const st = (r && r.status) || 0;
+      if (st === 401) {
+        apiCapture.reject(url);
+        return { ok: false, reason: "error", error: "le jeton Graph de Teams a expiré : réessaie dans un instant" };
+      }
+      if (st === 403) return { ok: false, reason: "denied", error: `Graph refuse la lecture des messages épinglés (HTTP ${st})` };
+      if (st === 404) return { ok: false, reason: "not_found", error: "conversation introuvable sur Graph" };
+      return { ok: false, reason: "error", error: (r && r.error) || `Graph ${st || "injoignable"}` };
+    }
+    const pinned = [];
+    for (const it of (r.json && r.json.value) || []) {
+      const m = it && it.message;
+      if (!m || m.deletedDateTime) continue;
+      const body = m.body || {};
+      let text = "";
+      try {
+        text = String(body.contentType).toLowerCase() === "html" ? messageParts(chatMessage.parseHtml(String(body.content || ""))).text : String(body.content || "");
+      } catch {
+        text = "";
+      }
+      text = String(text || "").replace(/\s+/g, " ").trim().slice(0, 500);
+      const files = Array.isArray(m.attachments) ? m.attachments.length : 0;
+      if (!text && !files) continue;
+      pinned.push({
+        id: String(m.id || it.id || ""),
+        sender: String(((m.from || {}).user || {}).displayName || "").trim().slice(0, 200),
+        at: String(m.createdDateTime || "").slice(0, 40),
+        text,
+        files,
+      });
+    }
+    return { ok: true, pinned: pinned.slice(0, 20) };
+  };
+
   // --- Sonde des conversations de réunion (découverte, lecture seule) ---
   // Pour câbler les réunions sur le service de chat, il faut savoir quel message porte la carte
   // « La réunion est terminée » de la page. La sonde ne rend que de la STRUCTURE : id et type de
@@ -5608,6 +5654,7 @@
     calendarevents: (args) => calendarEvents(args || {}),
     // La transcription d'une réunion (de canal) lue sur Graph, sans rien ouvrir dans la page.
     graphtranscript: (args) => graphTranscript(args || {}),
+    graphpins: (args) => graphPins(args || {}),
     // La boîte de réception et un fil de mails, lus sur Graph (jeton que Teams a posé), en lecture seule.
     maillist: (args) => mailList(args || {}),
     mailthread: (args) => mailThread(args || {}),

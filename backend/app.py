@@ -693,6 +693,11 @@ def create_app(
         # meeting: a meeting chat's join link and whether it is in progress (else null).
         return {"ok": True, "messages": messages, "top": top, "meeting": watcher.thread_meeting(thread_id)}
 
+    @app.get("/api/threads/{thread_id:path}/pinned")
+    def thread_pinned(thread_id: str):
+        """Messages épinglés de la conversation dans Teams (Graph, lecture seule)."""
+        return {"ok": True, **watcher.pinned_messages(thread_id)}
+
     @app.get("/api/threads/{thread_id:path}/members")
     def thread_members(thread_id: str, fresh: bool = False):
         """Membres d'une conversation de groupe, leur présence et leur photo (lecture seule)."""

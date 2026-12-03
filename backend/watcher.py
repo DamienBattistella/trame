@@ -2955,6 +2955,17 @@ class Watcher:
             raise ActionError(503, f"Membres indisponibles : {e}")
         return {"supported": True, "members": out["members"], "total": out.get("total", len(out["members"]))}
 
+    def pinned_messages(self, thread_id: str) -> dict:
+        """Messages épinglés en haut d'une conversation dans Teams, lus sur Graph (lecture seule).
+        Refus ou droit absent : rien d'épinglé à montrer, la raison en clair."""
+        read = getattr(self.driver, "pinned_graph", None)
+        if not callable(read):
+            return {"supported": False, "pinned": [], "error": None}
+        res = read(thread_id)
+        if not res.get("ok"):
+            return {"supported": res.get("reason") != "not_found", "pinned": [], "error": res.get("error")}
+        return {"supported": True, "pinned": res["pinned"], "error": None}
+
     def saved_messages(self, limit: int = 50) -> dict:
         """Messages enregistrés dans Teams (« Enregistrés »), lus sur le service de chat."""
         read = getattr(self.driver, "saved_messages", None)

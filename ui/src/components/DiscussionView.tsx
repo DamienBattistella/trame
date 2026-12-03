@@ -24,6 +24,7 @@ import { UndoAutoBar } from "@/components/UndoAuto";
 import { FollowUpCards } from "@/components/FollowUpCard";
 import { JoinMeeting } from "@/components/JoinMeeting";
 import { GroupMembers } from "@/components/GroupMembers";
+import { PinnedBar } from "@/components/PinnedMessages";
 import { AwayBanner, ImportanceTag, useThreadPeople } from "@/components/ThreadPresence";
 import { PersonAvatar, usePeopleIndex } from "@/components/PersonCard";
 import { findFolded, fold } from "@/lib/textSearch";
@@ -1464,6 +1465,17 @@ export function DiscussionView({
         </div>
       )}
 
+      {/* Message épinglé dans Teams : un clic l'amène au centre quand il est dans le fil chargé. */}
+      <PinnedBar
+        trame={trame}
+        threadId={c.threadId}
+        onJump={(id) => {
+          const i = shown.findIndex((m) => m.id === id);
+          if (i < 0) return false;
+          jump(keys[i]);
+          return true;
+        }}
+      />
       <StickToBottom contextRef={scroller} className="relative min-h-0 flex-1" resize="smooth" initial={found ? false : "instant"}>
         {messages !== null && <ScrollTimeline items={timeline} scrollEl={scrollEl} onJump={jump} className="max-sm:hidden" />}
         <StickToBottom.Content className="mx-auto flex w-full max-w-3xl flex-col px-5 py-5 sm:px-12">

@@ -977,6 +977,9 @@ export function demoTeamsActivity(now = Date.now()): { activity: TeamsActivityIt
 /** Une personne d'une conversation de groupe (panneau « Personnes »). */
 export type GroupMember = { name: string; me: boolean; admin: boolean; presence: Presence | null; photo: string | null; unknown: boolean; ooo: boolean; note: string };
 
+/** Message épinglé en haut d'une conversation dans Teams (lu sur Graph). */
+export type PinnedMessage = { id: string; sender: string; at: string; text: string; files: number };
+
 export type SavedMessage = { sender: string; text: string; at: string | null; conversation: string; threadId: string | null };
 /** Un appel de l'historique Teams. */
 export type TeamsCall = { direction: "incoming" | "outgoing"; missed: boolean; at: string | null; durationS: number; with: string; threadId: string | null; callType: string };
@@ -2190,6 +2193,24 @@ export function useTrame() {
   };
   /** Quelqu'un écrit, ton dernier message est vu : ce que montre la liste que le moteur
    *  interroge déjà (rien n'est ouvert dans Teams). Démo : rien à signaler. */
+  /** Messages épinglés en haut d'une conversation dans Teams (Graph, lecture seule). */
+  const threadPinned = async (threadId: string): Promise<Result<{ supported: boolean; pinned: PinnedMessage[] }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(200);
+      const pinned: PinnedMessage[] = threadId === "19:bb22@thread.v2"
+        ? [{ id: "h26c", sender: "Lucas Bernard", at: new Date().toISOString(), text: "Le comité avance à 14 h : merci d'envoyer vos points avant midi.", files: 0 },
+           { id: "old", sender: "Lucas Bernard", at: "2026-11-24T09:03:00Z", text: "Le ticket de cadrage : https://example.atlassian.net/browse/HL7-9", files: 0 }]
+        : [];
+      return { ok: true, supported: true, pinned };
+    }
+    const res = await request<{ supported: boolean; pinned: any[] }>("GET", `/api/threads/${encodeURIComponent(threadId)}/pinned`);
+    if (!res.ok) return res;
+    const pinned: PinnedMessage[] = (res.pinned ?? [])
+      .filter((p) => p && typeof p.id === "string")
+      .map((p) => ({ id: p.id, sender: String(p.sender ?? ""), at: String(p.at ?? ""), text: String(p.text ?? ""), files: Number(p.files) || 0 }));
+    return { ok: true, supported: Boolean(res.supported), pinned };
+  };
   /** Membres d'une conversation de groupe, avec présence et photo (lecture seule). */
   const threadMembers = async (threadId: string, fresh = false): Promise<Result<{ supported: boolean; members: GroupMember[] }>> => {
     if (!connectedRef.current) {
@@ -3285,6 +3306,7 @@ export function useTrame() {
     threadMessages,
     threadActivity,
     threadMembers,
+    threadPinned,
     githubLink,
     searchMessages,
     searchTeams,

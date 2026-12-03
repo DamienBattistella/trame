@@ -95,3 +95,54 @@ def test_importance_is_read_and_checked():
            {"id": "4", "sender": "Céline", "text": "<b>", "at": "10:44", "importance": "<script>"}]
     got = [m.importance for m in d._messages("title-19:grp@thread.v2", raw)]
     assert got == ["high", "urgent", None, None]
+
+
+def test_pinned_messages_are_read_on_graph_and_checked():
+    d = WebBridgeDriver()
+    asked = []
+
+    def rpc(op, **args):
+        asked.append((op, args.get("chat")))
+        return {"ok": True, "pinned": [
+            {"id": "1764000000000", "sender": "Damien Battistella", "at": "2026-11-24T09:00:00Z",
+             "text": "Pour info :\nhttps://ls004482.dedalus.lan/core/admin/feature-flags"},
+            {"id": "pas-un-id", "sender": "X", "text": "écarté"},
+            {"id": "1764000000001", "sender": "Ana", "text": "", "files": 2},
+            {"id": "1764000000002", "sender": "Ana", "text": "", "files": 0},
+            "pas un objet"]}
+
+    d._rpc = rpc
+    out = d.pinned_graph("title-19:h10@thread.v2")
+    assert asked == [("graphpins", "19:h10@thread.v2")]
+    assert out["ok"] and [p["id"] for p in out["pinned"]] == ["1764000000000", "1764000000001"]
+    assert out["pinned"][0]["text"] == "Pour info : https://ls004482.dedalus.lan/core/admin/feature-flags"
+    assert out["pinned"][1]["files"] == 2
+    # Sans id Teams (tête-à-tête repéré par son nom, tes notes) : rien n'est demandé à la page.
+    assert d.pinned_graph("name:Ana Lima")["reason"] == "not_found"
+    assert d.pinned_graph("48:notes")["reason"] == "not_found"
+    assert len(asked) == 1
+
+
+def test_pinned_endpoint_reports_refusals_plainly(make_client):
+    client, watcher, _ = make_client()
+
+    class Driver:
+        def __init__(self, res):
+            self.res = res
+
+        def pinned_graph(self, thread_id):
+            return self.res
+
+    real = watcher.driver
+    try:
+        watcher.driver = Driver({"ok": True, "pinned": [{"id": "1764000000000", "sender": "A", "at": "", "text": "t", "files": 0}]})
+        r = client.get("/api/threads/title-19:h10@thread.v2/pinned").json()
+        assert r["ok"] and r["supported"] and r["pinned"][0]["text"] == "t"
+        watcher.driver = Driver({"ok": False, "reason": "denied", "error": "Graph refuse (HTTP 403)"})
+        r = client.get("/api/threads/title-19:h10@thread.v2/pinned").json()
+        assert r["ok"] and r["pinned"] == [] and r["error"] == "Graph refuse (HTTP 403)"
+    finally:
+        watcher.driver = real
+    # Pilote sans Graph (démo, page seule) : pas pris en charge, sans erreur.
+    r = client.get("/api/threads/title-19:h10@thread.v2/pinned").json()
+    assert r["ok"] and r["supported"] is False and r["pinned"] == []
