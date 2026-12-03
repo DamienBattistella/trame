@@ -148,7 +148,9 @@ export function MailBox({ trame }: { trame: Trame }) {
   const [open, setOpenState] = useState<string | null>(null);
   // Le fil voulu maintenant : une lecture lente qui aboutit après un changement de fil ne s'affiche pas.
   const wanted = useRef<string | null>(null);
+  const selection = useRef(0);
   const setOpen = (conversationId: string | null) => {
+    selection.current += 1;
     wanted.current = conversationId;
     setOpenState(conversationId);
   };
@@ -166,6 +168,8 @@ export function MailBox({ trame }: { trame: Trame }) {
     setFocusKey((k) => k + 1);
   };
   const actingRef = useRef(false);
+  // Le fil suivant peut finir de charger pendant que le précédent attend encore Outlook.
+  const automaticRead = useRef(Promise.resolve());
   // Recherche dans la boîte déjà lue (objet, expéditeur, aperçu) : rien n'est demandé à Outlook.
   const [query, setQuery] = useState("");
   const wide = useMedia("(min-width: 64rem)");
@@ -223,6 +227,7 @@ export function MailBox({ trame }: { trame: Trame }) {
   useEffect(() => {
     const s = mailWatchState();
     if (!s.inbox || Date.now() - s.readAt >= READ_MS) void load();
+    return () => { selection.current += 1; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // Changer de source (Teams / Outlook web) relit la boîte par la nouvelle voie et efface
   // lerreur de lancienne : sans ça, le message « pas de jeton » resterait affiché à tort.
@@ -230,6 +235,7 @@ export function MailBox({ trame }: { trame: Trame }) {
   useEffect(() => {
     if (sourceSeen.current === trame.mailSource) return;
     sourceSeen.current = trame.mailSource;
+    selection.current += 1;
     setFailure(null);
     void load();
   }, [trame.mailSource]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -283,11 +289,6 @@ export function MailBox({ trame }: { trame: Trame }) {
     setThreadState("idle");
     return res.messages;
   };
-  const openThread = (conversationId: string) => {
-    if (conversationId !== wanted.current) setMode("reply");
-    setOpen(conversationId);
-    void readThread(conversationId);
-  };
   // La boîte a changé (ma lecture, celle de la veille) : seuls les fils où elle montre un mail
   // qu'ils n'ont pas sont oubliés ; le fil ouvert est relu sans toucher à la réponse en cours.
   useEffect(() => {
@@ -322,13 +323,16 @@ export function MailBox({ trame }: { trame: Trame }) {
   const liveOf = (conv: string) => (mailWatchState().inbox ?? []).filter((m) => m.conversationId === conv);
   // Un mail à la fois, chacun vérifié puis prouvé par la page. Ce qui a réussi est reporté dans la
   // boîte même si un mail suivant échoue : liste, rail et Outlook restent d'accord.
-  const setRead = async (conv: string, read: boolean) => {
+  const setRead = async (conv: string, read: boolean, opened?: { selection: number; ids: Set<string> }) => {
     if (actingRef.current) return;
+    const targets = liveOf(conv).filter((m) => m.read !== read && (!opened || (!m.draft && opened.ids.has(m.id))));
+    if (!targets.length) return;
     actingRef.current = true;
     setActing("read");
     const done = new Set<string>();
     try {
-      for (const m of liveOf(conv).filter((m) => m.read !== read)) {
+      for (const m of targets) {
+        if (opened && selection.current !== opened.selection) break;
         const res = await trame.mailGesture({ action: "read", messageId: m.id, conversationId: conv, read, subject: m.subject });
         if (!res.ok) {
           toast.error(read ? "Pas marqué comme lu" : "Pas marqué comme non lu", { description: `${res.error} ${mailHint(res)}` });
@@ -341,6 +345,19 @@ export function MailBox({ trame }: { trame: Trame }) {
       actingRef.current = false;
       setActing(null);
     }
+  };
+  const openThread = (conversationId: string) => {
+    if (conversationId !== wanted.current) setMode("reply");
+    setOpen(conversationId);
+    const opened = selection.current;
+    const unreadIds = new Set(liveOf(conversationId).filter((m) => !m.read && !m.draft).map((m) => m.id));
+    void readThread(conversationId).then((messages) => {
+      if (!messages || !unreadIds.size || selection.current !== opened) return;
+      const ids = new Set(messages.filter((m) => !m.draft && unreadIds.has(m.id)).map((m) => m.id));
+      automaticRead.current = automaticRead.current.then(() => {
+        if (selection.current === opened) return setRead(conversationId, true, { selection: opened, ids });
+      });
+    });
   };
   // L'indicateur de suivi du fil : posé sur son dernier mail reçu, retiré de tous ceux qui l'ont.
   const setFlag = async (conv: string, flagged: boolean) => {

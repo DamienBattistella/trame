@@ -178,7 +178,9 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 - Fil en texte ; barre d'actions du fil : « Répondre », « Répondre à tous », « Transférer »,
   « Indicateur », « Marquer comme lu / non lu », « Archiver », « Supprimer » (le fil va dans
   Éléments supprimés, récupérable depuis Outlook), « Ouvrir dans Outlook » (transférer, indicateur
-  et supprimer : source Outlook web). Ouvrir la boîte ne marque rien.
+  et supprimer : source Outlook web).
+- Ouvrir un fil marque comme lus les mails non lus de la boîte affichés dans le volet, une fois
+  le fil chargé. Le compteur se met à jour après confirmation d'Outlook.
 - ↑ / ↓ dans la liste : passer au fil voisin et l'ouvrir.
 - Avatars : la photo Outlook de l'expéditeur (par son adresse), la mienne sur mes mails, sinon
   la photo Teams de la personne, sinon ses initiales.
