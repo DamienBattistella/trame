@@ -814,7 +814,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                       </p>
                     )}
                     {m.bodyHtml
-                      ? <MailRichBody html={m.bodyHtml} meeting={Boolean(m.meeting)} fallback={<MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />} />
+                      ? <MailRichBody html={m.bodyHtml} images={m.inlineImages} meeting={Boolean(m.meeting)} fallback={<MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />} />
                       : <MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />}
                     {m.files && m.files.length > 0 ? (
                       <MailFiles trame={trame} message={m} conversationId={open} />

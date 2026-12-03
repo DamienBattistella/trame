@@ -75,7 +75,11 @@ Ce que l'exploration prévoyait et qui a changé à la livraison :
 aperçu ou corps borné, noms et tailles des pièces jointes, importance, sensibilité.
 Le volet de lecture demande le HTML (`rich=true`) sur les deux voies. Il reconstruit notamment
 les tableaux, listes et liens à partir d'éléments autorisés. Les images distantes HTTPS se chargent
-sur demande et les images référencées par `cid:` restent visibles dans Outlook. Au-delà de
+sur demande. Les images insérées par `cid:` (logos, captures, signatures) sont lues par la voie B
+pendant la lecture riche : pour les 20 derniers mails qui en montrent, PNG, JPEG, GIF ou WebP,
+1 Mo par image, 12 par mail, 6 Mo par fil, rendues en data URL (`images`, clé = le `cid` en
+minuscules) ; une image hors de ces bornes reste à voir dans Outlook, et une image affichée par
+`cid:` n'est pas listée parmi les fichiers joints. Au-delà de
 250 000 caractères HTML par message ou 2 000 000 par fil, le pont relit le texte des corps concernés.
 
 **Un fil long** : `mailthread` rend `{ ok, messages, me, truncated }`. Il suit

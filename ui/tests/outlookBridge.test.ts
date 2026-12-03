@@ -385,6 +385,53 @@ test("voie B : archiver et marquer lu, cible vérifiée puis résultat prouvé",
   assert.ok(!/OWA-T/.test(JSON.stringify([arch, rd, wrong])));
 });
 
+test("voie B : images insérées (cid:) lues en lecture riche, bornées, jamais listées comme fichiers", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:d@ex.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  const calls: string[] = [];
+  const PNG = "iVBORw0KGgo=";
+  p.ctx.fetch = async (url: string, init: any) => {
+    const u = decodeURIComponent(url);
+    calls.push(u);
+    const json = (o: any) => ({ status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (u.includes("/messages?$filter")) {
+      const html = /html/.test(String(init?.headers?.Prefer || ""));
+      // Un mail qui n'a que des images insérées : Outlook dit HasAttachments=false.
+      return json({ value: [{ Id: "AAMk00001", ConversationId: "AAQkCONV0001", HasAttachments: false, ReceivedDateTime: "2026-12-01T08:00:00Z",
+        From: { EmailAddress: { Name: "Ana", Address: "ana@x.fr" } },
+        UniqueBody: { ContentType: html ? "HTML" : "Text", Content: html
+          ? '<p>Bonjour</p><img src="cid:image001.png@01DB" alt="logo"><img src=cid:Image002.JPG@01DB><img src="cid:big.png@01DB"><img src="cid:doc.svg@01DB">'
+          : "Bonjour" } }] });
+    }
+    if (u.endsWith("/attachments?$select=Id,Name,ContentType,Size,IsInline,ContentId&$top=50"))
+      return json({ value: [
+        { Id: "AAMkATT00001", Name: "image001.png", ContentType: "image/png", Size: 8, IsInline: true, ContentId: "<image001.png@01DB>" },
+        { Id: "AAMkATT00002", Name: "image002.jpg", ContentType: "image/jpeg", Size: 8, IsInline: false, ContentId: "image002.jpg@01DB" },
+        { Id: "AAMkATT00003", Name: "big.png", ContentType: "image/png", Size: 9_000_000, IsInline: true, ContentId: "big.png@01DB" },
+        { Id: "AAMkATT00004", Name: "doc.svg", ContentType: "image/svg+xml", Size: 8, IsInline: true, ContentId: "doc.svg@01DB" },
+      ] });
+    if (/\/attachments\/AAMkATT0000[12]$/.test(u)) return json({ ContentBytes: PNG });
+    return json({ DisplayName: "D", EmailAddress: "d@x.fr" });
+  };
+  const ops = p.ctx.window.__trameOutlookOps;
+  // Lecture en texte : aucune pièce jointe lue.
+  await ops.mailthread({ conversationId: "AAQkCONV0001" });
+  assert.ok(!calls.some((c) => /\/attachments/.test(c)));
+  calls.length = 0;
+  const th = await ops.mailthread({ conversationId: "AAQkCONV0001", rich: true });
+  const m = th.messages[0];
+  assert.equal(JSON.stringify(m.images), JSON.stringify({
+    "image001.png@01db": `data:image/png;base64,${PNG}`,
+    "image002.jpg@01db": `data:image/jpeg;base64,${PNG}`,
+  }));
+  assert.equal(m.files, undefined); // HasAttachments=false : pas de liste de fichiers
+  // Trop lourde ou d'un format non affiché : jamais téléchargée.
+  assert.ok(!calls.some((c) => /\/attachments\/AAMkATT0000[34]$/.test(c)));
+});
+
 test("voie B : pièces jointes reçues, listées dans le fil puis ouvertes à la demande (mail vérifié, 10 Mo)", async () => {
   const p = outlookPage("outlook.cloud.microsoft");
   await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
@@ -400,7 +447,7 @@ test("voie B : pièces jointes reçues, listées dans le fil puis ouvertes à la
     if (u.includes("/messages?$filter"))
       return json({ value: [{ Id: "AAMk00001", ConversationId: "AAQkCONV0001", HasAttachments: true, ReceivedDateTime: "2026-12-01T08:00:00Z",
         From: { EmailAddress: { Name: "Ana", Address: "ana@x.fr" } }, UniqueBody: { Content: "Ci-joint" } }] });
-    if (u.endsWith("/attachments?$select=Id,Name,ContentType,Size,IsInline&$top=50"))
+    if (u.endsWith("/attachments?$select=Id,Name,ContentType,Size,IsInline,ContentId&$top=50"))
       return json({ value: [
         { "@odata.type": "#Microsoft.OutlookServices.FileAttachment", Id: "AAMkATT00001", Name: "Devis.pdf", ContentType: "application/pdf", Size: 14, IsInline: false },
         { "@odata.type": "#Microsoft.OutlookServices.FileAttachment", Id: "AAMkATT00002", Name: "logo.png", ContentType: "image/png", Size: 9, IsInline: true },
