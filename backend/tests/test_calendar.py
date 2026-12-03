@@ -47,8 +47,17 @@ def test_calendar_days_local_time_overnight_split_all_day_and_cancelled():
     assert [(e["date"], e["start"], e["end"]) for e in away] == [("2026-11-25", "19:00", "00:00"), ("2026-11-26", "00:00", "08:00")]
     day = next(e for e in out if e["event_id"] == "ad")
     assert day["all_day"] and day["date"] == "2026-11-25" and day["start"] is None and day["private"]
-    assert not any(e["event_id"] in ("x", "next") for e in out)  # annulée ; hors période
+    assert not any(e["event_id"] == "next" for e in out)  # hors période
+    cancelled = next(e for e in out if e["event_id"] == "x")  # gardée, barrée comme dans Teams
+    assert cancelled["cancelled"] and not weekly["cancelled"]
     assert next(e for e in out if e["event_id"] == "bad")["join_url"] == ""  # lien qui n'est pas Teams
+
+
+def test_calendar_days_normalises_my_response():
+    raw = [ev(id=f"r{i}", response=r) for i, r in enumerate(
+        ["accepted", "tentativelyAccepted", "declined", "notResponded", "organizer", "none", "", "Tentative", "weird"])]
+    out = {e["event_id"]: e["response"] for e in calendar_days(raw, date(2026, 11, 23), date(2026, 11, 29), NOW)}
+    assert [out[f"r{i}"] for i in range(9)] == ["accepted", "tentative", "declined", "pending", "organizer", "", "", "tentative", ""]
 
 
 class ChatPage:

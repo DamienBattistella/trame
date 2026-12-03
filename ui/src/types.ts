@@ -815,6 +815,10 @@ export interface CalendarEvent {
   organizer: string;
   location: string;
   recurring: boolean;
+  /** Ma réponse à l'invitation : accepted, tentative, declined, pending (sans réponse), organizer, ou "". */
+  response: string;
+  /** Annulée par l'organisateur : gardée, barrée, comme dans Teams. */
+  cancelled: boolean;
   started: boolean;
   ended: boolean;
 }
