@@ -243,6 +243,32 @@ export interface AgendaEvent {
   private: boolean;
   online: boolean;
   threadId: string;
+  response?: string;
+  cancelled?: boolean;
+}
+
+/** Ce que Teams montre en plus de la couleur : annulée, refusée, sans réponse, provisoire,
+ * disponible ou travail ailleurs ; null pour un rendez-vous accepté ordinaire. */
+export type EventMark = "cancelled" | "declined" | "pending" | "tentative" | "free" | "elsewhere";
+
+export const MARK_LABEL: Record<EventMark, string> = {
+  cancelled: "Annulée",
+  declined: "Refusée",
+  pending: "Sans réponse",
+  tentative: "Provisoire",
+  free: "Disponible",
+  elsewhere: "Travail ailleurs",
+};
+
+export function eventMark(e: Pick<AgendaEvent, "showAs" | "response" | "cancelled"> | null | undefined): EventMark | null {
+  if (!e) return null;
+  if (e.cancelled) return "cancelled";
+  if (e.response === "declined") return "declined";
+  if (e.response === "pending") return "pending";
+  if (e.response === "tentative" || e.showAs === "tentative") return "tentative";
+  if (e.showAs === "free") return "free";
+  if (e.showAs === "workingElsewhere") return "elsewhere";
+  return null;
 }
 
 /** Un bloc du calendrier : un événement de l'agenda, sa réunion lue s'il en a une, ou une réunion seule. */
@@ -306,6 +332,8 @@ export function joinCalendar<E extends AgendaEvent, M extends ReadMeeting>(
   const alone: M[] = [];
   const perDay = new Map<string, E[]>();
   for (const e of events) {
+    // Une réunion annulée n'a pas eu lieu : elle ne prend pas la transcription d'une autre.
+    if (e.cancelled) continue;
     const list = perDay.get(e.date);
     if (list) list.push(e);
     else perDay.set(e.date, [e]);

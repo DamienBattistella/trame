@@ -4165,6 +4165,8 @@
   // Agenda par le middletier de Teams (`beta/me/calendarEvents`, l'appel de Teams lui-même),
   // signé avec le jeton middletier. Les champs sont ramenés au vocabulaire de Graph.
   const MT_SHOW_AS = ["free", "tentative", "busy", "oof", "workingElsewhere"];
+  // Ma réponse à l'invitation, dans l'ordre de l'énumération ResponseType (Graph, Exchange).
+  const MT_RESPONSE = ["none", "organizer", "tentativelyAccepted", "accepted", "declined", "notResponded"];
   const mtCalendar = async (from, to) => {
     const base = apiCapture.mtBase();
     const bearer = apiCapture.mtBearer();
@@ -4213,7 +4215,7 @@
         organizer: e.organizerName,
         location: typeof e.location === "string" ? e.location : e.location && (e.location.displayName || e.location.DisplayName),
         recurring: kind === "occurrence" || kind === "exception",
-        response: showAs(e.myResponseType),
+        response: typeof e.myResponseType === "number" ? MT_RESPONSE[e.myResponseType] || "" : showAs(e.myResponseType),
       }));
     }
     events.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));

@@ -19,6 +19,7 @@ import {
   joinCalendar,
   isPersonal,
   meetingChatId,
+  eventMark,
 } from "../src/lib/calendar.ts";
 
 const m = (title: string, date: string | null, start: string | null = null, end: string | null = null, when = "") =>
@@ -197,4 +198,23 @@ test("la conversation d'une réunion : celle de l'agenda, sinon celle de la réu
   assert.equal(meetingChatId({ event: null, meeting: { threadId: chat } }), chat);
   assert.equal(meetingChatId({ event: { chatId: "" }, meeting: null }), "");
   assert.equal(meetingChatId({ event: { chatId: "19:c@thread.tacv2;messageid=17" }, meeting: { threadId: "chan:19:c@thread.tacv2;messageid=17" } }), "");
+});
+
+test("ce que Teams montre en plus de la couleur : annulée, refusée, sans réponse, provisoire, disponible, ailleurs", () => {
+  const mark = (o: Record<string, unknown>) => eventMark({ showAs: "busy", response: "accepted", cancelled: false, ...o });
+  assert.equal(mark({}), null);
+  assert.equal(mark({ response: "organizer" }), null);
+  assert.equal(mark({ cancelled: true, response: "declined" }), "cancelled");
+  assert.equal(mark({ response: "declined" }), "declined");
+  assert.equal(mark({ response: "pending" }), "pending");
+  assert.equal(mark({ response: "tentative" }), "tentative");
+  assert.equal(mark({ showAs: "tentative", response: "" }), "tentative");
+  assert.equal(mark({ showAs: "free" }), "free");
+  assert.equal(mark({ showAs: "workingElsewhere" }), "elsewhere");
+  assert.equal(eventMark(null), null);
+});
+
+test("une réunion annulée reste affichée mais ne prend pas la transcription d'une réunion tenue", () => {
+  const items = joinCalendar([event({ cancelled: true })], [meeting({ transcript: true })], false);
+  assert.deepEqual(items.map((i) => [i.key, Boolean(i.event), Boolean(i.meeting)]), [["ev:e1|2026-11-25", true, false], ["m:m1", false, true]]);
 });

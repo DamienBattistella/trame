@@ -1184,7 +1184,7 @@ class Watcher:
         for e in events:
             cid = e.get("chat_id") or ""
             tid = e.get("thread_id") or ""
-            if not tid or not e.get("started"):
+            if not tid or not e.get("started") or e.get("cancelled"):
                 continue
             if (tid, e["date"]) in have or any(c == cid for c, _, _ in out):
                 continue
@@ -4993,14 +4993,28 @@ def _archived(raw) -> dict:
     return out
 
 
+# Ma réponse à une invitation, telle que Graph (responseStatus) ou l'agenda de Teams la donne.
+_RESPONSES = {
+    "accepted": "accepted", "accept": "accepted",
+    "tentativelyaccepted": "tentative", "tentative": "tentative",
+    "declined": "declined", "decline": "declined",
+    "notresponded": "pending", "noresponsereceived": "pending",
+    "organizer": "organizer",
+}
+
+
+def calendar_response(value: Any) -> str:
+    """accepted, tentative, declined, pending (pas encore répondu), organizer, ou "" (pas une invitation)."""
+    return _RESPONSES.get(str(value or "").strip().lower(), "")
+
+
 def calendar_days(raw: Iterable[dict], first: date, last: date, now: datetime) -> list[dict]:
     """Les événements de l'agenda (horaires UTC) en heure locale, découpés par jour entre
     `first` et `last` : un événement qui passe minuit (absence du soir au matin) apparaît sur
-    chaque jour qu'il couvre, comme dans Teams. Les événements annulés sont écartés."""
+    chaque jour qu'il couvre, comme dans Teams. Les événements annulés restent, marqués
+    `cancelled`, comme Teams les garde barrés."""
     out: list[dict] = []
     for e in raw:
-        if e.get("cancelled"):
-            continue
         cid = str(e.get("thread") or "")
         root = str(e.get("root") or "")
         # Réunion de canal : son fil est la publication qui l'annonce dans le canal.
@@ -5018,7 +5032,8 @@ def calendar_days(raw: Iterable[dict], first: date, last: date, now: datetime) -
             "organizer": str(e.get("organizer") or ""),
             "location": str(e.get("location") or ""),
             "recurring": bool(e.get("recurring")),
-            "response": str(e.get("response") or ""),
+            "response": calendar_response(e.get("response")),
+            "cancelled": bool(e.get("cancelled")),
         }
         if e.get("all_day"):
             try:

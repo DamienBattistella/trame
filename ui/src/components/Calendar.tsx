@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CalendarClock,
+  CalendarX,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -9,6 +10,7 @@ import {
   Download,
   FileText,
   FolderOpen,
+  House,
   Info,
   Loader2,
   Lock,
@@ -39,12 +41,14 @@ import {
   addDays,
   byDay,
   dayLabel,
+  eventMark,
   hourRange,
   isoDay,
   isoWeek,
   joinCalendar,
   meetingChatId,
   layoutDay,
+  MARK_LABEL,
   monthGrid,
   monthLabel,
   parseDay,
@@ -57,6 +61,7 @@ import {
   weekSpan,
   WEEKDAY_SHORT,
   type CalItem,
+  type EventMark,
   type Placed,
 } from "@/lib/calendar";
 import type { ReportSession } from "@/types";
@@ -311,7 +316,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
         Ouvrir la conversation
       </Chip>
     ) : null;
-    const join = e?.online && e.joinUrl && !e.ended ? <JoinMeeting meeting={{ url: e.joinUrl, live: e.started }} /> : null;
+    const join = e?.online && e.joinUrl && !e.ended && !e.cancelled ? <JoinMeeting meeting={{ url: e.joinUrl, live: e.started }} /> : null;
     if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} onClose={() => setSelectedId(null)} />;
     const raw = it.meeting;
     // Le titre et le créneau de l'agenda quand il y en a un ; l'organisateur de l'agenda à défaut.
@@ -565,9 +570,17 @@ function Grid({
                   <EventPopover key={m.key} open={selectedId === m.key} onOpen={(o) => onSelect(o ? m.key : null)} detail={detail(m)}>
                     <button
                       type="button"
-                      className={cn("truncate rounded-md border px-2 py-1 text-left text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/60", TONE[toneOf(m)].block, TONE[toneOf(m)].title)}
+                      aria-label={markedLabel(m.title, eventMark(m.event))}
+                      className={cn(
+                        "relative flex min-w-0 items-center gap-1 overflow-hidden rounded-md border px-2 py-1 text-left text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+                        TONE[toneOf(m)].block,
+                        TONE[toneOf(m)].title,
+                        MARK_BLOCK[eventMark(m.event) ?? "none"]
+                      )}
                     >
-                      {m.title}
+                      <MarkDecor mark={eventMark(m.event)} />
+                      <MarkIcon mark={eventMark(m.event)} />
+                      <span className={cn("truncate", MARK_TITLE[eventMark(m.event) ?? "none"])}>{m.title}</span>
                     </button>
                   </EventPopover>
                 ))}
@@ -581,7 +594,8 @@ function Grid({
         <div className="relative">
           {hours.map((h, i) => (
             <span key={h} className="absolute right-2 -translate-y-1/2 text-2xs text-muted-foreground tabular-nums 3xl:text-xs" style={{ top: i * hour }}>
-              {i === 0 ? "" : `${pad(h)}:00`}
+              {/* L'heure pleine que l'étiquette de l'heure actuelle recouvrirait est tue. */}
+              {i === 0 || (nowVisible && Math.abs(h * 60 - nowMinutes) < 15) ? "" : `${pad(h)}:00`}
             </span>
           ))}
           {nowVisible && (
@@ -664,6 +678,7 @@ function EventBlock({
   detail: React.ReactNode;
 }) {
   const m = p.item;
+  const mark = eventMark(m.event);
   const top = ((p.start - from * 60) / 60) * hour;
   const height = Math.max(((p.end - p.start) / 60) * hour - 3, 20);
   const short = height < 44;
@@ -681,17 +696,20 @@ function EventBlock({
       <button
         type="button"
         style={style}
-        aria-label={`${m.title}, ${start} à ${end}, ${TONE[tone].label.toLowerCase()}`}
+        aria-label={markedLabel(`${m.title}, ${start} à ${end}, ${TONE[tone].label.toLowerCase()}`, mark)}
         className={cn(
           "@container absolute z-[1] flex min-w-0 overflow-hidden rounded-lg border px-2 text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60",
           short ? "items-center gap-1.5 py-0" : "flex-col py-1.5",
           TONE[tone].block,
+          MARK_BLOCK[mark ?? "none"],
           selected && "z-[2] border-2 shadow-md"
         )}
       >
+        <MarkDecor mark={mark} />
         <span className={cn("flex min-w-0 items-center gap-1 truncate text-compact leading-tight font-medium @min-[10rem]:text-sm", TONE[tone].title)}>
           {m.event?.private && <Lock className="size-3 shrink-0" aria-label="Privé" />}
-          <span className="truncate">{m.title}</span>
+          <MarkIcon mark={mark} />
+          <span className={cn("truncate", MARK_TITLE[mark ?? "none"])}>{m.title}</span>
         </span>
         <span className="truncate text-xs leading-tight text-muted-foreground tabular-nums">
           {short ? start : `${start} à ${end}`}
@@ -877,13 +895,75 @@ function MeetingCard({
   );
 }
 
+// Ce que Teams montre en plus de la couleur (voir eventMark) : barré et estompé pour une
+// réunion annulée ou refusée, liseré hachuré pour une invitation sans réponse ou provisoire.
+const MARK_BLOCK: Record<EventMark | "none", string> = {
+  cancelled: "opacity-60",
+  declined: "opacity-60",
+  pending: "pl-3",
+  tentative: "pl-3",
+  free: "bg-transparent",
+  elsewhere: "",
+  none: "",
+};
+const MARK_TITLE: Record<EventMark | "none", string> = {
+  cancelled: "line-through",
+  declined: "line-through",
+  pending: "",
+  tentative: "",
+  free: "",
+  elsewhere: "",
+  none: "",
+};
+const HATCH: React.CSSProperties = {
+  backgroundImage: "repeating-linear-gradient(135deg, var(--teams) 0 2px, transparent 2px 5px)",
+};
+const RESPONSE_NOTE: Record<string, string> = {
+  pending: "Tu n'as pas encore répondu à l'invitation.",
+  tentative: "Tu as répondu « provisoire ».",
+  declined: "Tu as refusé l'invitation.",
+};
+
+const markedLabel = (label: string, mark: EventMark | null) => (mark ? `${label}, ${MARK_LABEL[mark].toLowerCase()}` : label);
+
+/** Le liseré hachuré d'un bloc, pour une invitation sans réponse ou provisoire. */
+function MarkDecor({ mark }: { mark: EventMark | null }) {
+  if (mark !== "pending" && mark !== "tentative") return null;
+  return <span aria-hidden className="absolute inset-y-0 left-0 w-1.5 opacity-70" style={HATCH} />;
+}
+
+/** L'icône devant le titre : réunion annulée, travail ailleurs. */
+function MarkIcon({ mark }: { mark: EventMark | null }) {
+  if (mark === "cancelled") return <CalendarX aria-hidden className="size-3 shrink-0" />;
+  if (mark === "elsewhere") return <House aria-hidden className="size-3 shrink-0" />;
+  return null;
+}
+
+function MarkChip({ mark }: { mark: EventMark }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-md bg-secondary px-2 py-0.5 text-xs font-medium">
+      {mark === "pending" || mark === "tentative" ? (
+        <span aria-hidden className="size-2 rounded-sm" style={HATCH} />
+      ) : mark === "cancelled" ? (
+        <CalendarX aria-hidden className="size-3" />
+      ) : mark === "elsewhere" ? (
+        <House aria-hidden className="size-3" />
+      ) : null}
+      {MARK_LABEL[mark]}
+    </span>
+  );
+}
+
 /** Le volet d'un événement de l'agenda sans réunion lue : à venir, jamais lancé, ou perso. */
 function EventCard({ item, event: e, now, tone, join, chat, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; onClose: () => void }) {
   const day = parseDay(item.date);
   const duration = e.allDay ? "" : durationLabel(durationMinutes(e.start, e.end));
   const relative = e.allDay ? null : relativeLabel(item, now);
   const when = [day ? dayLabel(day) : "", e.allDay ? "toute la journée" : `${e.start} à ${e.end}`].filter(Boolean).join(", ");
-  const status = e.showAs === "oof"
+  const mark = eventMark(e);
+  const status = e.cancelled
+    ? "Réunion annulée par l'organisateur."
+    : e.showAs === "oof"
     ? "Absence dans ton agenda."
     : !e.online
       ? "Événement de ton agenda, sans réunion Teams."
@@ -898,13 +978,14 @@ function EventCard({ item, event: e, now, tone, join, chat, onClose }: { item: I
         <span className="inline-flex items-center gap-1.5 rounded-md bg-secondary px-2 py-0.5 text-xs font-medium">
           <span className={cn("size-2 rounded-full", TONE[tone].dot)} /> {TONE[tone].label}
         </span>
-        {relative && <span className="rounded-md bg-secondary px-2 py-0.5 text-xs text-muted-foreground">{relative}</span>}
+        {mark && <MarkChip mark={mark} />}
+        {relative && !e.cancelled && <span className="rounded-md bg-secondary px-2 py-0.5 text-xs text-muted-foreground">{relative}</span>}
         <div className="flex-1" />
         <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Fermer" onClick={onClose}>
           <X className="size-4" />
         </Button>
       </div>
-      <h2 className="flex items-center gap-2 text-xl leading-snug font-semibold text-balance">
+      <h2 className={cn("flex items-center gap-2 text-xl leading-snug font-semibold text-balance", MARK_TITLE[mark ?? "none"])}>
         {e.private && <Lock className="size-4 shrink-0 text-muted-foreground" aria-label="Privé" />}
         {item.title}
       </h2>
@@ -934,6 +1015,7 @@ function EventCard({ item, event: e, now, tone, join, chat, onClose }: { item: I
       <p className="rounded-xl border bg-muted/40 p-3 text-sm text-pretty text-muted-foreground">
         {status}
         {e.recurring && " Réunion récurrente."}
+        {!e.cancelled && RESPONSE_NOTE[e.response] && ` ${RESPONSE_NOTE[e.response]}`}
       </p>
       {chat && <div className="flex flex-wrap items-center gap-2">{chat}</div>}
     </div>
@@ -1045,6 +1127,12 @@ function Legend({ personal }: { personal: boolean }) {
           <span className={cn("size-2.5 rounded-sm", TONE[t].dot)} /> {TONE[t].label}
         </li>
       ))}
+      <li className="flex items-center gap-2">
+        <span aria-hidden className="size-2.5 rounded-sm opacity-70" style={HATCH} /> Sans réponse ou provisoire
+      </li>
+      <li className="flex items-center gap-2">
+        <span aria-hidden className="w-2.5 text-center leading-none line-through">a</span> Annulée ou refusée
+      </li>
     </ul>
   );
 }

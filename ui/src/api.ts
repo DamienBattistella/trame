@@ -1079,7 +1079,8 @@ const mapEvent = (e: any): CalendarEvent => ({
   start: e.start ?? null, end: e.end ?? null, allDay: Boolean(e.all_day), showAs: String(e.show_as || ""),
   private: Boolean(e.private), online: Boolean(e.online), chatId: String(e.chat_id || ""), threadId: String(e.thread_id || ""),
   joinUrl: String(e.join_url || ""), organizer: String(e.organizer || ""), location: String(e.location || ""),
-  recurring: Boolean(e.recurring), started: Boolean(e.started), ended: Boolean(e.ended),
+  recurring: Boolean(e.recurring), response: String(e.response || ""), cancelled: Boolean(e.cancelled),
+  started: Boolean(e.started), ended: Boolean(e.ended),
 });
 /** L'agenda de démo : chaque réunion de démo, une réunion à venir et une absence. */
 function demoCalendar(start: string, end: string, meetings: Meeting[]): CalendarEvent[] {
@@ -1087,7 +1088,7 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
   const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const today = iso(now);
   const tomorrow = iso(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
-  const base = { allDay: false, showAs: "busy", private: false, recurring: false, location: "", organizer: "Sofia Marino" };
+  const base = { allDay: false, showAs: "busy", private: false, recurring: false, location: "", organizer: "Sofia Marino", response: "accepted", cancelled: false };
   // Comme le moteur : commencée et terminée se lisent à l'horloge, pour qu'une réunion du jour puisse être en cours.
   const at = (date: string, hm: string | null) => new Date(`${date}T${hm ?? "00:00"}:00`).getTime();
   const out: CalendarEvent[] = meetings.map((m) => ({
@@ -1100,6 +1101,14 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
     joinUrl: "https://teams.microsoft.com/l/meetup-join/19%3ameeting_demo_next%40thread.v2/0", started: false, ended: false });
   out.push({ ...base, id: "ev-oof", eventId: "ev-oof", title: "Absent", date: tomorrow, start: "14:00", end: "18:00", showAs: "oof",
     online: false, chatId: "", threadId: "", joinUrl: "", organizer: "", started: false, ended: false });
+  // Ce que Teams montre en plus de la couleur : une invitation sans réponse, une réponse provisoire, une réunion annulée.
+  const invite = { online: true, chatId: "", threadId: "", joinUrl: "", started: false, ended: false };
+  out.push({ ...base, ...invite, id: "ev-pending", eventId: "ev-pending", title: "Atelier parcours patient", date: tomorrow,
+    start: "11:00", end: "12:00", response: "pending", organizer: "Hugo Lefèvre" });
+  out.push({ ...base, ...invite, id: "ev-tentative", eventId: "ev-tentative", title: "Point budget", date: tomorrow,
+    start: "12:30", end: "13:00", response: "tentative", showAs: "tentative" });
+  out.push({ ...base, ...invite, id: "ev-cancelled", eventId: "ev-cancelled", title: "Comité produit", date: tomorrow,
+    start: "09:00", end: "09:45", cancelled: true });
   return out.filter((e) => e.date >= start && e.date <= end);
 }
 const mailPerson = (p: any): MailPerson => ({ name: String(p?.name || ""), address: String(p?.address || "") });
