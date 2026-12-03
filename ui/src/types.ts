@@ -27,6 +27,8 @@ export interface WatchEntity {
   muted?: boolean;
   /** Aperçu du dernier message, comme la liste de Teams (« Toi : … », « Marion : … »). */
   lastPreview?: string | null;
+  /** Groupe : quelques membres, pour l'avatar en mosaïque (vide : les initiales). */
+  faces?: string[];
 }
 
 export interface DraftItem {

@@ -12,6 +12,13 @@ const PREVIEWS: Record<string, string> = {
   "19:ff66@thread.v2": "Toi : https://github.com/Wifsimster/passerelle/pull/214",
 };
 
+/** Démo : membres montrés dans la mosaïque de quelques groupes (sans photo : initiales). */
+const FACES: Record<string, string[]> = {
+  "19:cc33@thread.v2": ["Sofia Marino", "Lucas Bernard", "Nora Haddad", "Marc Petit"],
+  "19:ff66@thread.v2": ["Lucas Bernard", "Chiara Rossi", "Léa Roux"],
+  "19:dd44@thread.v2": ["Nora Haddad", "Ana Lima"],
+};
+
 const FILLER = ["Merci, je regarde ça", "Toi : ok pour demain", "Tu as vu le ticket ?", "Toi : https://example.atlassian.net/browse/HL7-12", "Fichier joint", "À tout à l'heure"];
 
 export const mockConversations: WatchEntity[] = withRecency([
@@ -22,7 +29,7 @@ export const mockConversations: WatchEntity[] = withRecency([
   { threadId: "19:ee55@thread.v2", displayName: "Chiara Rossi", surface: "dm", watch: true, mode: "draft", namedPeople: [] },
   { threadId: "19:ff66@thread.v2", displayName: "Projet FHIR Passerelle", surface: "group", watch: true, mode: "draft", namedPeople: ["Lucas Bernard"] },
   ...extraConversations(),
-]).map(withPresence).map((c, i) => ({ ...c, lastPreview: PREVIEWS[c.threadId] ?? FILLER[i % FILLER.length] }));
+]).map(withPresence).map((c, i) => ({ ...c, lastPreview: PREVIEWS[c.threadId] ?? FILLER[i % FILLER.length], faces: FACES[c.threadId] ?? [] }));
 
 /** Démo : trois favoris, avec leurs indicateurs (réponse à relire, relance, envoi auto),
  *  toutes suivies, comme dans Trame. */

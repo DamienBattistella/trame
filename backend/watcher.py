@@ -136,6 +136,10 @@ class Watcher:
         self._proposed: dict[str, str] = {}
         # Thread id of a 1:1 chat -> the person's photo (data URL), kept out of the state.
         self.people_photos: dict[str, str] = {}
+        # Mosaïque des groupes : membres montrés (thread_id -> noms), photos par nom, dernière lecture.
+        self.group_faces: dict[str, list[str]] = {}
+        self.member_photos: dict[str, str] = {}
+        self._group_faces_at: dict[str, float] = {}
         self._suggested: dict[str, tuple[float, str, str]] = {}
         self._learning = False
         self.people = peoplemod.Directory.load()
@@ -414,6 +418,7 @@ class Watcher:
             self.apply_presence()
             self.apply_my_photo()
             self.apply_people_photos()
+            self.apply_group_faces()
             if self._stop.wait(self.PRESENCE_REFRESH):
                 return
 
@@ -466,11 +471,48 @@ class Watcher:
                 self.people_photos.update(changed)
                 self.state.photos_rev += 1
 
+    # Mosaïque des groupes : les plus récents de la liste, quelques-uns par tour, relus après
+    # GROUP_FACES_TTL (les membres d'un groupe changent peu).
+    GROUP_FACES_MAX = 40
+    GROUP_FACES_PER_ROUND = 4
+    GROUP_FACES_TTL = 6 * 3600.0
+
+    def apply_group_faces(self) -> None:
+        """Members (and their photos) of the most recent groups, for the mosaic avatar."""
+        read = getattr(self.driver, "group_faces", None)
+        if not callable(read) or not getattr(self.driver, "can_read_group_faces", False):
+            return
+        now = time.monotonic()
+        with self._lock:
+            groups = sorted((w for w in self.state.watchlist if w.surface == Surface.group and w.rank is not None),
+                            key=lambda w: w.rank or 0)[: self.GROUP_FACES_MAX]
+            due = [w.thread_id for w in groups
+                   if now - self._group_faces_at.get(w.thread_id, -self.GROUP_FACES_TTL) >= self.GROUP_FACES_TTL]
+        for tid in due[: self.GROUP_FACES_PER_ROUND]:
+            self._group_faces_at[tid] = now
+            try:
+                faces = read(tid)
+            except Exception:
+                continue  # refusé ou pas un groupe du service : les initiales, réessayé plus tard
+            with self._lock:
+                names = [f["name"] for f in faces if f.get("name")]
+                photos = {f["name"]: f["photo"] for f in faces if f.get("name") and f.get("photo")}
+                changed = {n: p for n, p in photos.items() if self.member_photos.get(n) != p}
+                if changed:
+                    self.member_photos.update(changed)
+                    self.state.photos_rev += 1
+                self.group_faces[tid] = names
+                for w in self.state.watchlist:
+                    if w.thread_id == tid:
+                        w.faces = names
+
     def photos_by_name(self) -> dict[str, str]:
         """Display name -> photo, for every avatar of that person (list, thread, senders)."""
         with self._lock:
             names = {w.thread_id: w.display_name for w in self.state.watchlist}
-            out = {names[t]: p for t, p in self.people_photos.items() if names.get(t)}
+            # Membres des groupes d'abord : la photo d'un tête-à-tête l'emporte pour la même personne.
+            out = dict(self.member_photos)
+            out.update({names[t]: p for t, p in self.people_photos.items() if names.get(t)})
             # One's own photo under one's own name: the chat with oneself, one's own messages.
             if self.state.my_photo:
                 for w in self.state.watchlist:
@@ -3178,6 +3220,7 @@ class Watcher:
                 w.rank, w.last_activity, w.unread = e.rank, e.last_activity, e.unread
                 w.is_self, w.own_preview = e.is_self, e.own_preview
                 w.last_preview = e.last_preview or w.last_preview
+                w.faces = self.group_faces.get(w.thread_id, w.faces)
             rest = sorted((w for w in self.state.watchlist if w.thread_id not in seen and w.rank is not None),
                           key=lambda w: w.rank or 0)
             for i, w in enumerate(rest, start=len(shown)):
@@ -3526,7 +3569,7 @@ class Watcher:
     def _persist_watchlist(self) -> None:
         with self._lock:
             cfg = dict(self.cfg)
-            cfg["watchlist"] = [json.loads(w.model_dump_json(exclude={"rank", "last_activity", "unread", "is_self", "own_preview", "presence", "muted", "last_preview"}))
+            cfg["watchlist"] = [json.loads(w.model_dump_json(exclude={"rank", "last_activity", "unread", "is_self", "own_preview", "presence", "muted", "last_preview", "faces"}))
                                 for w in self.state.watchlist]
             listed = {w.thread_id for w in self.state.watchlist}
             cfg["opened"] = sorted(t for t in self._started if t in listed)[:500]

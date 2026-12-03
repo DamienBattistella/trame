@@ -146,3 +146,59 @@ def test_pinned_endpoint_reports_refusals_plainly(make_client):
     # Pilote sans Graph (démo, page seule) : pas pris en charge, sans erreur.
     r = client.get("/api/threads/title-19:h10@thread.v2/pinned").json()
     assert r["ok"] and r["supported"] is False and r["pinned"] == []
+
+
+class FacesPage(RosterPage):
+    def teams_people(self, kind, timeout=15.0, **args):
+        if kind == "photos":
+            self.photo_asks.append(list(args["mris"]))
+            return {"ok": True, "photos": {MARC: "data:image/jpeg;base64,BBBB"}}
+        return {"ok": True, "people": {}}
+
+
+def test_group_faces_put_photos_first_and_skip_me():
+    page = FacesPage([SHOWN], [])
+    d = WebApiDriver(page)
+    assert d.can_read_group_faces
+    faces = d.group_faces("title-19:grp@thread.v2")
+    # Toi et le membre sans nom écartés ; la photo d'abord, puis par nom.
+    assert faces == [{"name": "Marc Petit", "photo": "data:image/jpeg;base64,BBBB"}, {"name": "Ana Lima", "photo": None}]
+    d.group_faces("title-19:grp@thread.v2")
+    assert len(page.photo_asks) == 1  # photos gardées une heure
+
+
+def test_engine_fills_group_mosaics_a_few_at_a_time(make_client):
+    _c, watcher, _d = make_client()
+    groups = [WatchEntity(thread_id=f"title-19:g{i}@thread.v2", display_name=f"G{i}", surface=Surface.group, rank=i) for i in range(6)]
+    watcher.state.watchlist = groups + [WatchEntity(thread_id="name:Ana", display_name="Ana", surface=Surface.dm, rank=6)]
+    read: list[str] = []
+
+    class Driver:
+        can_read_group_faces = True
+
+        def group_faces(self, tid):
+            read.append(tid)
+            if tid.endswith("g1@thread.v2"):
+                raise RuntimeError("refusé")
+            return [{"name": "Marc Petit", "photo": "data:image/jpeg;base64,BBBB"}, {"name": "Ana Lima", "photo": None}]
+
+    real = watcher.driver
+    try:
+        watcher.driver = Driver()
+        rev = watcher.state.photos_rev
+        watcher.apply_group_faces()
+        assert read == [g.thread_id for g in groups[: watcher.GROUP_FACES_PER_ROUND]]
+        by = {w.thread_id: w for w in watcher.state.watchlist}
+        assert by[groups[0].thread_id].faces == ["Marc Petit", "Ana Lima"]
+        assert by[groups[1].thread_id].faces == []  # refusé : les initiales
+        assert watcher.photos_by_name()["Marc Petit"] == "data:image/jpeg;base64,BBBB"
+        assert watcher.state.photos_rev == rev + 1
+        watcher.apply_group_faces()  # tour suivant : les groupes restants, pas les mêmes
+        assert read[4:] == [groups[4].thread_id, groups[5].thread_id]
+        # Un coup d'œil à la liste garde la mosaïque ; jamais enregistrée.
+        watcher._apply_live_list([WatchEntity(thread_id=groups[0].thread_id, display_name="G0", surface=Surface.group, rank=0)])
+        assert by[groups[0].thread_id].faces == ["Marc Petit", "Ana Lima"]
+        watcher._persist_watchlist()
+        assert all("faces" not in w for w in watcher.cfg["watchlist"])
+    finally:
+        watcher.driver = real

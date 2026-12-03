@@ -275,6 +275,7 @@ function mapWatch(w: any): WatchEntity {
     presence: w.presence ?? null,
     muted: Boolean(w.muted),
     lastPreview: typeof w.last_preview === "string" && w.last_preview.trim() ? w.last_preview : null,
+    faces: Array.isArray(w.faces) ? w.faces.filter((n: unknown): n is string => typeof n === "string" && n.trim() !== "").slice(0, 4) : [],
   };
 }
 function mapDraft(d: any): DraftItem {

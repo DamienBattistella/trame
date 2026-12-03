@@ -40,6 +40,9 @@ class WatchEntity(BaseModel):
     muted: bool = False
     # Aperçu du dernier message, comme la liste de Teams (« Toi : … », « Marion : … »).
     last_preview: Optional[str] = None
+    # Groupe : quelques membres (noms), pour l'avatar en mosaïque ; leurs photos passent par
+    # les photos par nom. Vide : les initiales du groupe.
+    faces: list[str] = Field(default_factory=list)
 
     @field_validator("watch", mode="before")
     @classmethod

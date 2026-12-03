@@ -6,6 +6,7 @@ import { Bot, Check, Loader2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { usePhoto } from "@/lib/photos";
+import { mosaicTiles } from "@/lib/mosaic";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Presence } from "@/types";
 
@@ -167,6 +168,39 @@ export function BadgedAvatar({ name, presence, photo, className, ...rest }: Reac
       {presence && PRESENCE[presence] && (
         <PresenceBadge presence={presence} size={small ? "sm" : "md"} className="absolute -right-0.5 -bottom-0.5" />
       )}
+    </span>
+  );
+}
+
+/** Avatar d'un groupe en mosaïque de ses membres (photos, sinon initiale teintée), comme dans
+ *  la liste de Teams. Moins de deux membres connus : les initiales du groupe. */
+export function GroupAvatar({ name, faces, className }: { name: string; faces?: string[]; className?: string }) {
+  const shown = (faces ?? []).slice(0, 4);
+  const tiles = mosaicTiles(shown.length);
+  if (!tiles.length) return <PlainAvatar name={name} className={className} />;
+  return (
+    <span
+      aria-hidden
+      title={shown.join(", ")}
+      className={cn("relative grid size-9 shrink-0 grid-cols-2 grid-rows-2 gap-px overflow-hidden rounded-full bg-background", className)}
+    >
+      {tiles.map(([col, row, w, h], i) => (
+        <MosaicTile key={shown[i]} name={shown[i]} style={{ gridColumn: `${col} / span ${w}`, gridRow: `${row} / span ${h}` }} />
+      ))}
+    </span>
+  );
+}
+
+function MosaicTile({ name, style }: { name: string; style: React.CSSProperties }) {
+  const photo = usePhoto(name);
+  return photo ? (
+    <img src={photo} alt="" className="size-full object-cover" style={style} />
+  ) : (
+    <span
+      className="flex size-full items-center justify-center bg-[oklch(0.93_0.045_var(--avatar-h))] text-[0.55rem] font-semibold text-[oklch(0.4_0.12_var(--avatar-h))] dark:bg-[oklch(0.33_0.07_var(--avatar-h))] dark:text-[oklch(0.9_0.06_var(--avatar-h))]"
+      style={{ ...style, "--avatar-h": avatarHue(name) } as React.CSSProperties}
+    >
+      {initials(name).slice(0, 1)}
     </span>
   );
 }

@@ -1248,6 +1248,32 @@ class WebApiDriver:
         members.sort(key=lambda x: (not x["me"], x["name"] == "Personne inconnue", _norm(x["name"])))
         return {"members": members, "total": len(members)}
 
+    # --- Mosaïque des groupes : quelques membres et leur photo -------------------------------
+    FACES = 4
+
+    @property
+    def can_read_group_faces(self) -> bool:
+        return self.can_read_members
+
+    def group_faces(self, thread_id: str) -> list[dict]:
+        """Jusqu'à FACES membres d'un groupe (hors toi), pour l'avatar en mosaïque de la liste,
+        comme Teams : ceux qui ont une photo d'abord, puis par nom. [{name, photo|None}].
+        Lève si le service refuse. Les photos partagent le cache du panneau « Personnes »."""
+        raw = self._inner.chat_roster_api(thread_id, False)
+        others = [m for m in raw if not m["me"] and m["name"]]
+        cache = self.__dict__.setdefault("_member_photos", {})  # mri -> (at, photo|None)
+        now = time.time()
+        # Assez de candidats pour trouver des visages, sans lire les photos d'un grand groupe.
+        pool = others[: self.FACES * 3]
+        want = [m["mri"] for m in pool if not (m["mri"] in cache and now - cache[m["mri"]][0] < self.MEMBER_PHOTO_TTL)]
+        got = self._photos(want, 48) if want else {}
+        if got is not None:
+            for m in want:
+                cache[m] = (now, got.get(m))
+        faces = [{"name": m["name"], "photo": (cache.get(m["mri"]) or (0, None))[1]} for m in pool]
+        faces.sort(key=lambda f: (f["photo"] is None, _norm(f["name"])))
+        return faces[: self.FACES]
+
     def teams_activity(self, limit: int = 50, calls: bool = True) -> dict:
         """Mentions, réponses et réactions du flux « Activité » de Teams, et derniers appels,
         chacun avec le thread_id de Trame de sa conversation quand il se déduit. Lève si le

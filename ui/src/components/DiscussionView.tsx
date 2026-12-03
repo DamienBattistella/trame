@@ -11,7 +11,7 @@ import type { SkinTone } from "@/lib/emoji";
 import type { EmojiPick } from "@/components/EmojiPicker";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { AutoToggle, Dotted, InitialsAvatar, PRESENCE, PresenceLabel, shake } from "@/components/kit";
+import { AutoToggle, Dotted, GroupAvatar, InitialsAvatar, PRESENCE, PresenceLabel, shake } from "@/components/kit";
 import { Highlight } from "@/components/MessageSearchResults";
 import { LinkCards } from "@/components/LinkCards";
 import { MessageText } from "@/components/MessageText";
@@ -1412,7 +1412,11 @@ export function DiscussionView({
         {c.surface === "dm" ? (
           <PersonAvatar name={c.displayName} presence={c.presence} className="size-9" people={peopleIndex} />
         ) : (
-          <InitialsAvatar name={c.displayName} presence={c.presence} className="size-9" />
+          c.surface === "group" && (c.faces?.length ?? 0) >= 2 ? (
+            <GroupAvatar name={c.displayName} faces={c.faces} className="size-9" />
+          ) : (
+            <InitialsAvatar name={c.displayName} presence={c.presence} className="size-9" />
+          )
         )}
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="truncate font-semibold">{c.displayName}</span>
