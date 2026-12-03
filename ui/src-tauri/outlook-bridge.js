@@ -553,14 +553,33 @@
     all.sort((a, b) => (a.received < b.received ? -1 : a.received > b.received ? 1 : 0));
     // Les pièces jointes des 20 mails les plus récents qui en ont, quatre lectures à la fois. Une
     // liste qu'Outlook refuse laisse le mail sans `files` (l'interface renvoie alors à Outlook).
-    const withFiles = all.filter((m) => m.attachments && owaMid.test(m.id)).slice(-20);
+    // En lecture riche, les mails dont le corps affiche des images `cid:` sont lus aussi (Outlook
+    // dit HasAttachments=false quand un mail n'a que des images insérées), puis ces images.
+    const cidsOf = new Map();
+    if (rich) for (const m of all) if (m.body_html) {
+      const cids = owaCidsIn(m.body_html);
+      if (cids.size) cidsOf.set(m, cids);
+    }
+    const withFiles = all.filter((m) => (m.attachments || cidsOf.has(m)) && owaMid.test(m.id)).slice(-20);
+    const raws = new Map();
     for (let i = 0; i < withFiles.length; i += 4)
       await Promise.all(
         withFiles.slice(i, i + 4).map(async (m) => {
-          const list = await owaAttachmentList(m.id);
-          if (list) m.files = list;
+          const raw = await owaRawAttachments(m.id);
+          if (!raw) return;
+          raws.set(m, raw);
+          if (m.attachments) m.files = owaFileList(raw, cidsOf.get(m));
         })
       );
+    // Les images insérées, du mail le plus récent au plus ancien, tant que le budget du fil le permet.
+    const budget = { left: OWA_INLINE_PER_THREAD };
+    for (const m of withFiles.slice().reverse()) {
+      const raw = raws.get(m);
+      const cids = cidsOf.get(m);
+      if (!raw || !cids || budget.left <= 0) continue;
+      const images = await owaInlineImages(m.id, raw, cids, budget);
+      if (Object.keys(images).length) m.images = images;
+    }
     // Les invitations du fil : l'événement lié, les conflits et l'agenda du jour autour.
     await owaMeetings(all, { agenda: true });
     return { ok: true, messages: all, me: await owaMe(), truncated };
@@ -1010,15 +1029,63 @@
     };
   };
   const owaAttachmentsUrl = (mid) => `${OWA_REST}/messages/${encodeURIComponent(mid)}/attachments`;
-  // La liste des pièces jointes d'un mail ; null si Outlook ne l'a pas donnée (le fil reste lisible).
-  const owaAttachmentList = async (mid) => {
+  // Les pièces jointes d'un mail telles qu'Outlook les décrit (sans contenu) ; null si Outlook ne
+  // les a pas données (le fil reste lisible).
+  const owaRawAttachments = async (mid) => {
     if (!owaMid.test(String(mid || ""))) return null;
-    const r = await signedGet(`${owaAttachmentsUrl(mid)}?$select=Id,Name,ContentType,Size,IsInline&$top=50`, { readBody: true });
+    const r = await signedGet(`${owaAttachmentsUrl(mid)}?$select=Id,Name,ContentType,Size,IsInline,ContentId&$top=50`, { readBody: true });
     if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return null;
-    return r.json.value
-      .filter((a) => a && typeof a === "object" && a.IsInline !== true && OWA_ATTACHMENT_ID.test(String(a.Id || "")))
-      .slice(0, 50)
-      .map(owaAttachmentItem);
+    return r.json.value.filter((a) => a && typeof a === "object" && OWA_ATTACHMENT_ID.test(String(a.Id || ""))).slice(0, 50);
+  };
+  // La liste des fichiers d'un mail : ni les images insérées (IsInline), ni celles que le corps
+  // affiche par `cid:` (une signature n'est pas un fichier joint).
+  const owaFileList = (raw, cids = new Set()) =>
+    raw.filter((a) => a.IsInline !== true && !cids.has(owaCid(a.ContentId))).map(owaAttachmentItem);
+  // --- Images insérées (`cid:`) -------------------------------------------------------------------
+  // Le volet de lecture affiche les images qu'un mail HTML référence par `cid:` (logos, captures,
+  // signatures). Lues seulement en lecture riche, pour les 20 derniers mails qui en montrent, et
+  // rendues en data URL : PNG, JPEG, GIF ou WebP, 1 Mo par image, 12 par mail, 6 Mo par fil.
+  const OWA_INLINE_TYPES = /^image\/(png|jpeg|gif|webp)$/;
+  const OWA_INLINE_MAX = 1024 * 1024;
+  const OWA_INLINE_PER_MAIL = 12;
+  const OWA_INLINE_PER_THREAD = 6 * 1024 * 1024;
+  const owaCid = (v) => {
+    let s = String(v || "").trim().replace(/^cid:/i, "").replace(/^<|>$/g, "");
+    try {
+      s = decodeURIComponent(s);
+    } catch {}
+    return s.toLowerCase().slice(0, 300);
+  };
+  // Les `cid:` que le corps affiche dans une balise <img>, dans leur ordre d'apparition.
+  const owaCidsIn = (html) => {
+    const out = new Set();
+    const re = /<img\b[^>]*?\bsrc\s*=\s*["']?\s*cid:([^"'\s>]+)/gi;
+    for (let m = re.exec(String(html || "")); m && out.size < 50; m = re.exec(String(html || ""))) {
+      const cid = owaCid(m[1]);
+      if (cid) out.add(cid);
+    }
+    return out;
+  };
+  const owaInlineImages = async (mid, raw, cids, budget) => {
+    const images = {};
+    const wanted = raw.filter((a) => {
+      const cid = owaCid(a.ContentId);
+      const size = Number(a.Size) || 0;
+      return cid && cids.has(cid) && OWA_INLINE_TYPES.test(String(a.ContentType || "").toLowerCase()) && size <= OWA_INLINE_MAX * 1.4;
+    });
+    const read = await Promise.all(
+      wanted.slice(0, OWA_INLINE_PER_MAIL).map((a) => signedGet(`${owaAttachmentsUrl(mid)}/${encodeURIComponent(String(a.Id))}`, { readBody: true }))
+    );
+    read.forEach((r, i) => {
+      const a = wanted[i];
+      const data = String((r && r.status === 200 && r.json && r.json.ContentBytes) || "");
+      if (!data || !B64.test(data) || data.length % 4 !== 0) return;
+      const size = b64Size(data);
+      if (size > OWA_INLINE_MAX || size > budget.left) return;
+      budget.left -= size;
+      images[owaCid(a.ContentId)] = `data:${String(a.ContentType).toLowerCase()};base64,${data}`;
+    });
+    return images;
   };
   // Le contenu d'une pièce jointe, à la demande de l'utilisateur : le mail est vérifié (même
   // conversation), la taille lue avant le contenu (rien de plus de 10 Mo n'est téléchargé).

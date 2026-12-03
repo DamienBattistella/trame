@@ -730,6 +730,8 @@ export interface MailMessage {
   body: string;
   /** Corps HTML brut du même mail, réservé au volet de lecture. */
   bodyHtml?: string;
+  /** Les images que ce corps HTML insère par `cid:` (clé en minuscules, sans « cid: »), en data URL. */
+  inlineImages?: Record<string, string>;
   /**
    * Ses pièces jointes (noms et tailles, jamais le contenu) : seulement dans un fil, et seulement
    * quand Graph les a données. Absent avec `attachments` vrai : à ouvrir dans Outlook.

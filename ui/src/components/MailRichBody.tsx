@@ -43,7 +43,20 @@ function mailStyle(element: HTMLElement): CSSProperties {
   return css;
 }
 
-function MailImage({ source, alt }: { source: string; alt: string }) {
+/** Clé d'une image `cid:` : sans le préfixe ni les chevrons, décodée, en minuscules (comme le pont). */
+export function cidKey(source: string): string {
+  let key = source.trim().replace(/^cid:/i, "").replace(/^<|>$/g, "");
+  try {
+    key = decodeURIComponent(key);
+  } catch {
+    // un % isolé : la clé reste telle quelle
+  }
+  return key.toLowerCase().slice(0, 300);
+}
+
+type InlineImages = Readonly<Record<string, string>>;
+
+function MailImage({ source, alt, width, height }: { source: string; alt: string; width?: number; height?: number }) {
   const [requested, setRequested] = useState(false);
   const [failed, setFailed] = useState(false);
   const embedded = /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z\d+/\s]+=*$/i.test(source);
@@ -55,19 +68,33 @@ function MailImage({ source, alt }: { source: string; alt: string }) {
   if (remote && !requested) {
     return <button type="button" className="rounded border px-2 py-1 text-link" onClick={() => setRequested(true)}>Afficher l’image{alt ? ` · ${alt}` : ""}</button>;
   }
-  return <img src={embedded ? source : remote!} alt={alt} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
+  return (
+    <img src={embedded ? source : remote!} alt={alt} width={width} height={height} loading="lazy" decoding="async"
+      referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+  );
 }
 
-function renderMailNode(node: Node, key: number, depth: number): ReactNode {
+/** Largeur ou hauteur déclarée par le mail (attribut ou style en px), bornée ; sinon rien. */
+function dimension(element: HTMLElement, name: "width" | "height"): number | undefined {
+  const raw = element.getAttribute(name) || element.style[name] || "";
+  const px = /^\s*(\d{1,5})(?:\.\d+)?\s*(?:px)?\s*$/i.exec(raw);
+  const n = px ? Number(px[1]) : 0;
+  return n > 0 ? Math.min(n, 4000) : undefined;
+}
+
+function renderMailNode(node: Node, key: number, depth: number, images: InlineImages): ReactNode {
   if (node.nodeType === Node.TEXT_NODE) return node.nodeValue;
   if (!(node instanceof HTMLElement) || OMIT.has(node.localName) || depth > 80) return null;
   if (node.hidden || node.style.display === "none" || node.style.visibility === "hidden") return null;
   const tag = node.localName;
   if (tag === "img") {
-    const source = node.getAttribute("src") || "";
-    return <MailImage key={`${key}:${source}`} source={source} alt={node.getAttribute("alt") || ""} />;
+    const raw = node.getAttribute("src") || "";
+    // Une image insérée (`cid:`) prend le contenu que le pont a lu pour ce mail, s'il l'a lu.
+    const source = /^\s*cid:/i.test(raw) ? images[cidKey(raw)] || raw : raw;
+    return <MailImage key={`${key}:${raw}`} source={source} alt={node.getAttribute("alt") || ""}
+      width={dimension(node, "width")} height={dimension(node, "height")} />;
   }
-  const children = Array.from(node.childNodes, (child, index) => renderMailNode(child, index, depth + 1));
+  const children = Array.from(node.childNodes, (child, index) => renderMailNode(child, index, depth + 1, images));
   if (!ELEMENTS.has(tag)) return createElement(Fragment, { key }, children);
 
   const props: Record<string, unknown> = { key, style: mailStyle(node) };
@@ -127,15 +154,19 @@ const hasContent = (nodes: ReactNode[]) => nodes.some((node) => (typeof node ===
 /** Une balise template garde le document inerte pendant l'analyse. React reçoit uniquement
  * les éléments et attributs reconstruits ci-dessus. `meeting` : le pied d'invitation Teams est
  * replié sous un bouton (la carte de la réunion porte déjà « Rejoindre »). */
-export function MailRichBody({ html, fallback, meeting = false }: { html: string; fallback: ReactNode; meeting?: boolean }) {
+const NO_IMAGES: InlineImages = {};
+
+export function MailRichBody({ html, images = NO_IMAGES, fallback, meeting = false }: {
+  html: string; images?: InlineImages; fallback: ReactNode; meeting?: boolean;
+}) {
   const [details, setDetails] = useState(false);
   const { body, footer } = useMemo(() => {
     const template = document.createElement("template");
     template.innerHTML = html;
     const cut = meeting ? detachTeamsFooter(template.content) : null;
-    const render = (root: ParentNode) => Array.from(root.childNodes, (node, index) => renderMailNode(node, index, 0));
+    const render = (root: ParentNode) => Array.from(root.childNodes, (node, index) => renderMailNode(node, index, 0, images));
     return { body: render(template.content), footer: cut ? render(cut) : [] };
-  }, [html, meeting]);
+  }, [html, images, meeting]);
   if (!hasContent(body) && !hasContent(footer)) return fallback;
   return (
     <div className="mail-rich-body min-w-0 text-sm leading-relaxed 3xl:text-base">

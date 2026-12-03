@@ -274,17 +274,37 @@ class MailOps:
         que Teams a posé. Lève ApiError (avec `reason`) si Graph n'est pas joignable ou refuse."""
         return [self._mail_item(m) for m in self._mail_rpc("maillist", top=int(top))]
 
+    # Images insérées d'un mail HTML (`cid:`), rendues par la page en data URL : 12 par mail,
+    # 1 Mo chacune (en base64, un peu plus), seulement des formats que le volet affiche.
+    MAIL_INLINE_IMAGE = re.compile(r"data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}")
+    MAIL_INLINE_IMAGE_CHARS = 1_400_000
+
+    def _mail_inline_images(self, raw: Any) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for cid, data in (raw.items() if isinstance(raw, dict) else []):
+            if len(out) >= 12:
+                break
+            if (isinstance(cid, str) and 0 < len(cid) <= 300 and not any(c.isspace() for c in cid)
+                    and isinstance(data, str) and len(data) <= self.MAIL_INLINE_IMAGE_CHARS
+                    and self.MAIL_INLINE_IMAGE.fullmatch(data)):
+                out[cid.lower()] = data
+        return out
+
     def mail_thread_api(self, conversation_id: str, *, rich: bool = False) -> list[dict]:
         """Les mails d'une conversation, du plus ancien au plus récent, sans la citation
         des précédents. Le HTML est réservé aux lectures avec rich=True."""
         out = []
-        options = {"rich": True} if rich else {}
+        # En lecture riche, la page lit aussi les images insérées : un peu plus de temps.
+        options: dict[str, Any] = {"rich": True, "timeout": 60} if rich else {}
         for m in self._mail_rpc("mailthread", conversationId=str(conversation_id), **options):
             item = self._mail_item(m)
             item["body"] = str(m.get("body") or "")[:20000]
             html = m.get("body_html")
             if rich and isinstance(html, str) and 0 < len(html) <= 250_000:
                 item["body_html"] = html
+                images = self._mail_inline_images(m.get("images"))
+                if images:
+                    item["images"] = images
             files = self._mail_files(m.get("files"))
             if files is not None:
                 item["files"] = files

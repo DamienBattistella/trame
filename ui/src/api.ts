@@ -1135,6 +1135,14 @@ export const mapMailMeeting = (v: any): MailMeeting | undefined => {
       : {}),
   };
 };
+/** Les images insérées d'un mail (`cid:` → data URL), seulement des formats que le volet affiche. */
+const mapInlineImages = (v: any): Record<string, string> | undefined => {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [cid, data] of Object.entries(v).slice(0, 12))
+    if (cid && typeof data === "string" && /^data:image\/(?:png|jpeg|gif|webp);base64,/.test(data)) out[cid.toLowerCase()] = data;
+  return Object.keys(out).length ? out : undefined;
+};
 const mapMail = (m: any): MailMessage => {
   const at = m.received ? new Date(String(m.received)) : null;
   return {
@@ -1147,6 +1155,7 @@ const mapMail = (m: any): MailMessage => {
     flagged: m.flagged === true,
     webLink: typeof m.web_link === "string" && /^https:\/\/outlook\.(office365\.com|office\.com|cloud\.microsoft)\//.test(m.web_link) ? m.web_link : "",
     ...(typeof m.body_html === "string" && m.body_html ? { bodyHtml: m.body_html } : {}),
+    ...((images) => (images ? { inlineImages: images } : {}))(mapInlineImages(m.images)),
     ...(Array.isArray(m.files) ? { files: m.files.map(mapMailAttachment).filter((a: MailAttachment) => a.id) } : {}),
     ...((meeting) => (meeting ? { meeting } : {}))(mapMailMeeting(m.meeting)),
   };
