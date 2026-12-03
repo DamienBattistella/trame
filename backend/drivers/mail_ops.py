@@ -198,6 +198,8 @@ class MailOps:
             out["flagged"] = res.get("flagged") is True
         if action == "respond":
             out["response"] = r if (r := _one_line(res.get("response"), 20)) in ("accepted", "tentative", "declined") else ""
+            if isinstance(res.get("response_requested"), bool):
+                out["response_requested"] = res["response_requested"]
         if action in ("draft", "send"):
             out["to"] = [self._mail_who(p) for p in (res.get("to") if isinstance(res.get("to"), list) else [])[:30]]
             out["cc"] = [self._mail_who(p) for p in (res.get("cc") if isinstance(res.get("cc"), list) else [])[:30]]
