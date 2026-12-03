@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   CalendarClock,
   CalendarX,
+  Check,
+  CircleHelp,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -15,6 +17,7 @@ import {
   Loader2,
   Lock,
   MapPin,
+  MessageSquarePlus,
   MessagesSquare,
   RefreshCw,
   Repeat,
@@ -23,10 +26,11 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { Trame } from "@/api";
-import type { CalendarEvent, Meeting } from "@/types";
+import type { CalendarEvent, Meeting, MeetingAnswer } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { JoinMeeting } from "@/components/JoinMeeting";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -36,6 +40,7 @@ import { ReportDialog } from "@/components/ReportDialog";
 import { memory, type Fetch } from "@/components/Meetings";
 import { cn } from "@/lib/utils";
 import { useMedia } from "@/lib/useMedia";
+import { ANSWERS } from "@/lib/mailMeeting";
 import { durationLabel, durationMinutes, fold, occurrences, shortPath, slotOf } from "@/lib/meetings";
 import {
   addDays,
@@ -47,6 +52,7 @@ import {
   isoWeek,
   joinCalendar,
   meetingChatId,
+  foldDay,
   layoutDay,
   MARK_LABEL,
   monthGrid,
@@ -62,6 +68,7 @@ import {
   WEEKDAY_SHORT,
   type CalItem,
   type EventMark,
+  type Fold,
   type Placed,
 } from "@/lib/calendar";
 import type { ReportSession } from "@/types";
@@ -304,6 +311,29 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
     onOpenConversation(res.conversation.threadId);
   };
 
+  // Répondre à une invitation depuis le volet : une réponse à la fois, jamais renvoyée si le
+  // résultat est incertain. Réussie, la réponse est reportée sur l'événement (bloc, volet).
+  const [answering, setAnswering] = useState<{ eventId: string; answer: MeetingAnswer } | null>(null);
+  const respond = async (e: CalendarEvent, answer: MeetingAnswer, send: boolean, note: string) => {
+    if (answering) return;
+    setAnswering({ eventId: e.eventId, answer });
+    const said = ANSWERS.find((x) => x.answer === answer)!;
+    // Le mot ne part qu'avec la notification : sans prévenir l'organisateur, il n'a nulle part où aller.
+    const text = send ? note.trim() : "";
+    const res = await trame.calendarRespond({ eventId: e.eventId, response: answer, sendResponse: send, text: text || undefined, subject: e.title });
+    setAnswering(null);
+    if (!res.ok) {
+      toast.error(res.code === "uncertain" ? "Réponse non confirmée" : "Pas de réponse à l'invitation", { description: res.error });
+      return;
+    }
+    const response = res.response || said.response;
+    const showAs = answer === "accept" ? "busy" : answer === "tentative" ? "tentative" : "free";
+    setEvents((all) => Object.fromEntries(Object.entries(all).map(([week, list]) =>
+      [week, list.map((x) => (x.eventId === e.eventId ? { ...x, response, showAs } : x))])));
+    const quiet = !send || res.responseRequested === false;
+    toast.success(said.done, { description: quiet ? `${e.title} · sans prévenir l'organisateur` : e.title });
+  };
+
   const detail = (it: Item) => {
     const e = it.event;
     const chatId = meetingChatId(it);
@@ -317,7 +347,10 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
       </Chip>
     ) : null;
     const join = e?.online && e.joinUrl && !e.ended && !e.cancelled ? <JoinMeeting meeting={{ url: e.joinUrl, live: e.started }} /> : null;
-    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} onClose={() => setSelectedId(null)} />;
+    const rsvp = e && canAnswer(e) ? (
+      <Rsvp event={e} busy={answering?.eventId === e.eventId ? answering.answer : answering ? "other" : null} onAnswer={(a, send, note) => void respond(e, a, send, note)} />
+    ) : null;
+    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} rsvp={rsvp} onClose={() => setSelectedId(null)} />;
     const raw = it.meeting;
     // Le titre et le créneau de l'agenda quand il y en a un ; l'organisateur de l'agenda à défaut.
     const m: Meeting = { ...raw, title: it.title, date: it.date, start: it.start ?? raw.start, end: it.end ?? raw.end, organizer: raw.organizer || e?.organizer || "" };
@@ -513,6 +546,9 @@ function Grid({
   const nowTop = ((nowMinutes - range.from * 60) / 60) * hour;
   const nowVisible = days.some((d) => isoDay(d) === today) && nowMinutes >= range.from * 60 && nowMinutes <= range.to * 60;
   const cols = { gridTemplateColumns: `3.5rem repeat(${days.length}, minmax(0, 1fr))` };
+  // Plus de colonnes que ça dans un jour et les blocs ne se lisent plus : le reste se replie en « +N ».
+  const maxColumns = days.length === 1 ? 6 : 3;
+  const foldedByDay = useMemo(() => placedByDay.map((p) => foldDay(p, maxColumns)), [placedByDay, maxColumns]);
   const hasAllDay = allDay.some((a) => a.length > 0);
 
   // À l'ouverture et en changeant de période : l'heure actuelle, sinon la première réunion, un peu au-dessus.
@@ -615,7 +651,18 @@ function Grid({
               {hours.map((h, i) => (
                 <div key={h} aria-hidden className={cn("absolute inset-x-0 border-t border-border/60", i === 0 && "border-t-0")} style={{ top: i * hour }} />
               ))}
-              {placedByDay[di].map((p) => (
+              {foldedByDay[di].folds.map((f) => (
+                <FoldBlock
+                  key={`fold-${f.start}-${f.items[0].item.key}`}
+                  fold={f}
+                  from={range.from}
+                  hour={hour}
+                  selectedId={selectedId}
+                  onSelect={onSelect}
+                  detail={detail}
+                />
+              ))}
+              {foldedByDay[di].shown.map((p) => (
                 <EventBlock
                   key={p.item.key}
                   placed={p}
@@ -660,6 +707,102 @@ function EventPopover({ open, onOpen, detail, children }: { open: boolean; onOpe
   );
 }
 
+/** Position horizontale d'un bloc : sa colonne et les colonnes libres qu'il couvre à droite. */
+const columnStyle = (column: number, span: number, columns: number): React.CSSProperties => ({
+  left: `calc(${(column / columns) * 100}% + 3px)`,
+  width: `calc(${(span / columns) * 100}% - 6px)`,
+});
+
+/** « +N » : les réunions repliées d'un créneau trop chargé, listées dans le volet, puis le détail de celle choisie. */
+function FoldBlock({
+  fold: f,
+  from,
+  hour,
+  selectedId,
+  onSelect,
+  detail,
+}: {
+  fold: Fold<Item>;
+  from: number;
+  hour: number;
+  selectedId: string | null;
+  onSelect: (id: string | null) => void;
+  detail: (m: Item) => React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const picked = f.items.find((p) => p.item.key === selectedId)?.item;
+  const top = ((f.start - from * 60) / 60) * hour;
+  const height = Math.max(((f.end - f.start) / 60) * hour - 3, 20);
+  const n = f.items.length;
+  const label = `${n} autre${n > 1 ? "s" : ""} réunion${n > 1 ? "s" : ""}, ${hhmm(f.start)} à ${hhmm(f.end)}`;
+  return (
+    <Popover
+      open={open || !!picked}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (!o && picked) onSelect(null);
+      }}
+    >
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          style={{ top: top + 1, height, ...columnStyle(f.column, 1, f.columns) }}
+          aria-label={label}
+          title={label}
+          className={cn(
+            "absolute z-[1] flex items-start justify-center rounded-lg border border-dashed bg-muted/60 px-1 py-1 text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/60",
+            (open || picked) && "border-solid bg-muted text-foreground"
+          )}
+        >
+          +{n}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        side="right"
+        align="start"
+        sideOffset={10}
+        collisionPadding={16}
+        className="max-h-(--radix-popover-content-available-height) w-[min(26rem,calc(100vw-2rem))] overflow-y-auto rounded-2xl p-0"
+        onOpenAutoFocus={(e) => e.preventDefault()}
+      >
+        {picked ? (
+          <div className="flex flex-col">
+            <button
+              type="button"
+              onClick={() => onSelect(null)}
+              className="flex items-center gap-1 px-5 pt-3 text-xs text-muted-foreground hover:text-foreground"
+            >
+              <ChevronLeft className="size-3.5" /> {label}
+            </button>
+            {detail(picked)}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-1 p-2">
+            <p className="px-3 pt-2 pb-1 text-xs text-muted-foreground">{label}</p>
+            {f.items.map(({ item: m }) => {
+              const mark = eventMark(m.event);
+              const { start, end } = slotOf(m);
+              return (
+                <button
+                  key={m.key}
+                  type="button"
+                  onClick={() => onSelect(m.key)}
+                  aria-label={markedLabel(`${m.title}, ${start} à ${end}`, mark)}
+                  className="flex min-w-0 items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-muted"
+                >
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{start}</span>
+                  <MarkIcon mark={mark} />
+                  <span className={cn("truncate", MARK_TITLE[mark ?? "none"])}>{m.title}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function EventBlock({
   placed: p,
   from,
@@ -688,8 +831,7 @@ function EventBlock({
   const style: React.CSSProperties = {
     top: top + 1,
     height,
-    left: `calc(${(p.column / p.columns) * 100}% + 3px)`,
-    width: `calc(${100 / p.columns}% - 6px)`,
+    ...columnStyle(p.column, p.span, p.columns),
   };
   return (
     <EventPopover open={selected} onOpen={onSelect} detail={detail}>
@@ -922,6 +1064,7 @@ const RESPONSE_NOTE: Record<string, string> = {
   pending: "Tu n'as pas encore répondu à l'invitation.",
   tentative: "Tu as répondu « provisoire ».",
   declined: "Tu as refusé l'invitation.",
+  accepted: "Tu as accepté l'invitation.",
 };
 
 const markedLabel = (label: string, mark: EventMark | null) => (mark ? `${label}, ${MARK_LABEL[mark].toLowerCase()}` : label);
@@ -955,7 +1098,54 @@ function MarkChip({ mark }: { mark: EventMark }) {
 }
 
 /** Le volet d'un événement de l'agenda sans réunion lue : à venir, jamais lancé, ou perso. */
-function EventCard({ item, event: e, now, tone, join, chat, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; onClose: () => void }) {
+/** Une invitation à laquelle répondre : pas annulée, pas finie, et dont je ne suis pas l'organisateur. */
+const canAnswer = (e: CalendarEvent) =>
+  !e.cancelled && !e.ended && ["pending", "tentative", "accepted", "declined"].includes(e.response);
+
+const ANSWER_ICON: Record<MeetingAnswer, React.ReactNode> = {
+  accept: <Check className="size-4" aria-hidden />,
+  tentative: <CircleHelp className="size-4 text-warning" aria-hidden />,
+  decline: <X className="size-4 text-destructive" aria-hidden />,
+};
+
+/** Accepter, provisoire ou refuser, comme dans Teams, prévenir ou non l'organisateur, avec un mot facultatif. */
+function Rsvp({ event: e, busy, onAnswer }: { event: CalendarEvent; busy: MeetingAnswer | "other" | null; onAnswer: (a: MeetingAnswer, send: boolean, note: string) => void }) {
+  const [send, setSend] = useState(true);
+  const [note, setNote] = useState<string | null>(null);
+  return (
+    <div className="flex flex-col gap-2 rounded-xl border p-3" role="group" aria-label="Répondre à l'invitation">
+      <div className="flex flex-wrap items-center gap-2">
+        {ANSWERS.map((a) => {
+          const current = e.response === a.response;
+          return (
+            <Button key={a.answer} size="sm" className="h-8 rounded-full" variant={current ? "secondary" : a.answer === "accept" && e.response === "pending" ? "default" : "outline"}
+              disabled={busy !== null || current} aria-pressed={current} onClick={() => onAnswer(a.answer, send, note ?? "")}>
+              {busy === a.answer ? <Loader2 className="size-4 animate-spin" /> : ANSWER_ICON[a.answer]}
+              {a.label}
+            </Button>
+          );
+        })}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <label className="flex items-center gap-2">
+          <Switch size="sm" checked={send} onCheckedChange={setSend} disabled={busy !== null} aria-label="Prévenir l'organisateur de ma réponse" />
+          Prévenir {e.organizer || "l'organisateur"}
+        </label>
+        {send && note === null && (
+          <button type="button" className="inline-flex items-center gap-1 hover:text-foreground" onClick={() => setNote("")} disabled={busy !== null}>
+            <MessageSquarePlus className="size-3.5" aria-hidden /> Ajouter un mot
+          </button>
+        )}
+      </div>
+      {send && note !== null && (
+        <Textarea value={note} onChange={(ev) => setNote(ev.target.value.slice(0, 2000))} rows={2} autoFocus disabled={busy !== null}
+          placeholder="Un mot pour l'organisateur (facultatif)" aria-label="Un mot pour l'organisateur" className="min-h-0 text-sm" />
+      )}
+    </div>
+  );
+}
+
+function EventCard({ item, event: e, now, tone, join, chat, rsvp, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; rsvp: React.ReactNode; onClose: () => void }) {
   const day = parseDay(item.date);
   const duration = e.allDay ? "" : durationLabel(durationMinutes(e.start, e.end));
   const relative = e.allDay ? null : relativeLabel(item, now);
@@ -1017,6 +1207,7 @@ function EventCard({ item, event: e, now, tone, join, chat, onClose }: { item: I
         {e.recurring && " Réunion récurrente."}
         {!e.cancelled && RESPONSE_NOTE[e.response] && ` ${RESPONSE_NOTE[e.response]}`}
       </p>
+      {rsvp}
       {chat && <div className="flex flex-wrap items-center gap-2">{chat}</div>}
     </div>
   );

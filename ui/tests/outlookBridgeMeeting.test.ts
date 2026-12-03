@@ -85,6 +85,9 @@ const page = async (opts: { derived400?: boolean; expandStatus?: number; after?:
       return json(null, opts.status ?? 202);
     }
     if (u.includes(`/events/${EID}?$select=Id,ResponseStatus`)) return json({ Id: EID, ResponseStatus: { Response: response } });
+    if (u.includes(`/events/${EID}?$select=Id,Start`)) return json(event(response, opts.responseRequested));
+    if (u.includes("/events/AAMkMYMEETING?$select=")) return json({ ...event("Organizer"), Id: "AAMkMYMEETING" });
+    if (u.includes("/events/AAMkGONE00001?$select=")) return json({ error: { message: "not found" } }, 404);
     return json({ value: [] });
   };
   return { ops: ctx.window.__trameOutlookOps, calls };
@@ -192,4 +195,35 @@ test("répondre : provisoire sans prévenir, refuser ; une réponse non relue es
   r = await p.ops.mailgesture({ action: "respond", id: MID, conversationId: CONV, response: "maybe" });
   assert.equal(r.ok, false);
   assert.equal(p.calls.filter((c) => c.method === "POST").length, 0);
+});
+
+test("calendrier : répondre par l'id de l'événement, relu avant, prouvé après", async () => {
+  let p = await page();
+  let r = await p.ops.calendarrespond({ eventId: EID, response: "accept", text: "Avec plaisir" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.response, "accepted");
+  assert.ok(p.calls.findIndex((c) => c.url.includes(`/events/${EID}?$select=Id,Start`)) < p.calls.findIndex((c) => c.method === "POST"), "l'événement est relu avant la réponse");
+  const post = p.calls.filter((c) => c.method === "POST");
+  assert.equal(post.length, 1);
+  assert.match(post[0].url, /\/api\/beta\/me\/events\/AAMkEVENT0001\/accept$/);
+  assert.deepEqual(post[0].body, { Comment: "Avec plaisir", SendResponse: true });
+  p = await page();
+  r = await p.ops.calendarrespond({ eventId: EID, response: "decline", sendResponse: false, text: "ignoré" });
+  assert.equal(r.response, "declined");
+  assert.deepEqual(p.calls.find((c) => c.method === "POST")!.body, { Comment: "", SendResponse: false });
+});
+
+test("calendrier : rien ne part pour un id illisible, une réponse inconnue, un événement absent ou que j'organise", async () => {
+  for (const [args, error] of [
+    [{ eventId: "../me/messages", response: "accept" }, /illisible/],
+    [{ eventId: EID, response: "maybe" }, /inconnue/],
+    [{ eventId: "AAMkGONE00001", response: "accept" }, /ne trouve pas/],
+    [{ eventId: "AAMkMYMEETING", response: "accept" }, /organises/],
+  ] as const) {
+    const p = await page();
+    const r = await p.ops.calendarrespond(args);
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.match(r.error, error);
+    assert.equal(p.calls.filter((c) => c.method === "POST").length, 0);
+  }
 });

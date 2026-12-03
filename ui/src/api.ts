@@ -1114,6 +1114,17 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
     start: "12:30", end: "13:00", response: "tentative", showAs: "tentative" });
   out.push({ ...base, ...invite, id: "ev-cancelled", eventId: "ev-cancelled", title: "Comité produit", date: tomorrow,
     start: "09:00", end: "09:45", cancelled: true });
+  // Des chevauchements : une réunion qui s'étend sur une colonne libre, puis un créneau trop chargé replié en « +N ».
+  const busy = { online: true, chatId: "", threadId: "", joinUrl: "", started: false, ended: false };
+  ([
+    ["ev-support", "Point support", "10:00", "10:15"],
+    ["ev-vendor", "Appel fournisseur", "10:00", "10:30"],
+    ["ev-adr", "Relecture ADR", "10:30", "11:00"],
+    ["ev-security", "Revue sécurité", "14:00", "15:00"],
+    ["ev-hr", "Point RH", "14:00", "14:30"],
+    ["ev-demo", "Démo fournisseur", "14:15", "15:30"],
+    ["ev-data", "Atelier données", "14:30", "15:00"],
+  ] as const).forEach(([id, title, start, end]) => out.push({ ...base, ...busy, id, eventId: id, title, date: tomorrow, start, end }));
   return out.filter((e) => e.date >= start && e.date <= end);
 }
 const mailPerson = (p: any): MailPerson => ({ name: String(p?.name || ""), address: String(p?.address || "") });
@@ -2322,6 +2333,27 @@ export function useTrame() {
       "GET", `/api/calendar?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`);
     return res.ok ? { ok: true, events: res.events.map(mapEvent), meetings: res.meetings.map(mapMeeting), directory: res.directory } : res;
   };
+  /**
+   * Répondre à une invitation depuis le calendrier (accepter, provisoire, refuser), par Outlook web :
+   * l'événement est relu avant, la réponse prouvée après. Jamais rejouée : une réponse perdue est
+   * « uncertain », l'organisateur a peut-être déjà été prévenu.
+   */
+  const calendarRespond = async (r: { eventId: string; response: MeetingAnswer; sendResponse: boolean; text?: string; subject?: string }):
+    Promise<Result<{ response: string; responseRequested?: boolean }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(700);
+      return { ok: true, response: r.response === "accept" ? "accepted" : r.response === "tentative" ? "tentative" : "declined", responseRequested: true };
+    }
+    const res = await request<{ response?: string; response_requested?: boolean }>("POST", "/api/calendar/respond", {
+      event_id: r.eventId, response: r.response, send_response: r.sendResponse, text: r.text || null, subject: r.subject || null,
+    });
+    if (res.ok) return { ok: true, response: String(res.response || ""), responseRequested: res.response_requested };
+    // Le moteur n'a pas répondu : la réponse est peut-être partie.
+    if (res.status === undefined && !res.code)
+      return { ok: false, code: "uncertain", error: "Le moteur n'a pas répondu : vérifie l'agenda avant de répondre à nouveau." };
+    return res;
+  };
   /** La boîte de réception Outlook (au plus 50 mails), lue sur Graph dans la page Teams : lecture seule. */
   const mailInbox = async (): Promise<Result<{ messages: MailMessage[]; me: MailPerson; canSend: boolean }>> => {
     if (!connectedRef.current) {
@@ -3323,6 +3355,7 @@ export function useTrame() {
     listMeetings,
     knownMeetings,
     calendar,
+    calendarRespond,
     saveTranscript,
     fileLink,
     openTranscriptsFolder,

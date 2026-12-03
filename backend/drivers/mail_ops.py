@@ -106,6 +106,22 @@ class MailOps:
             ]
         return out
 
+    CALENDAR_EVENT_ID = re.compile(r"[A-Za-z0-9+/=_-]{8,600}")
+
+    def calendar_respond_api(self, event_id: str, response: str, send_response: bool = True, text: str = "") -> dict:
+        """Répondre à une invitation depuis le calendrier : l'événement par son id d'agenda, relu
+        dans la page avant la réponse, la réponse relue après. Lève ApiError comme mail_gesture_api."""
+        if not self.CALENDAR_EVENT_ID.fullmatch(str(event_id or "")):
+            raise ValueError("événement illisible : rien n'est fait")
+        if response not in self.MAIL_RESPONSES:
+            raise ValueError("réponse à l'invitation inconnue : rien n'est fait")
+        res = self._mail_call("calendarrespond", timeout=60, eventId=str(event_id), response=response,
+                              sendResponse=bool(send_response), text=str(text or "")[:2000])
+        out: dict = {"ok": True, "response": r if (r := _one_line(res.get("response"), 20)) in ("accepted", "tentative", "declined") else ""}
+        if isinstance(res.get("response_requested"), bool):
+            out["response_requested"] = res["response_requested"]
+        return out
+
     def _mail_call(self, op: str, timeout: float = 30, **args: Any) -> dict:
         res = self._rpc(op, timeout=timeout, **args)
         if not isinstance(res, dict) or not res.get("ok"):
