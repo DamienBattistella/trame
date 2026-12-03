@@ -1217,6 +1217,15 @@ export function DiscussionView({
     toast.success("Message supprimé dans Teams");
   };
 
+  // Les actions Teams attendent que le message ait été relu dans la conversation.
+  const isLiveMessage = (m: ThreadMessage) => messages !== null && !m.local && m.at !== "à l'instant" && !m.deleted;
+
+  const canEditMessage = (m: ThreadMessage) => {
+    // Réécrire le texte ferait perdre les citations, mentions ou pièces jointes.
+    const plain = !m.quote && !m.forward && !m.replyTo && !m.mentions?.length && !m.files?.length && !m.images?.length;
+    return isLiveMessage(m) && caps.edit && m.mine && Boolean(m.id) && Boolean(m.text.trim()) && plain && !editing;
+  };
+
   const startEdit = (m: ThreadMessage) => {
     if (saving) return;
     setEditing({ ref: refOf(m), text: m.text });
@@ -1495,19 +1504,15 @@ export function DiscussionView({
               )}
               {shown.map((m, i) => {
                 const row = rows[i];
-                // Pas de geste sur un message pas encore relu dans Teams, ni sur ce que tu viens d'envoyer.
-                const live = messages !== null && !m.local && m.at !== "à l'instant" && !m.deleted;
+                const live = isLiveMessage(m);
                 // Tes propres messages aussi, comme dans Teams.
                 const canReact = live && caps.react;
                 // Pas de citation d'une image ou d'un fichier seul : Teams n'aurait aucun extrait à citer.
                 const canReply = live && caps.reply && Boolean(m.text.trim());
                 // Seulement tes messages, connus de Teams par leur identifiant.
                 const canDelete = live && caps.delete && m.mine && Boolean(m.id);
-                // Texte, aperçus de lien compris (gardés tant que l'adresse reste) : citation,
-                // mention ou pièce jointe seraient perdues en le réécrivant (à modifier dans Teams).
-                const plain = !m.quote && !m.forward && !m.replyTo && !m.mentions?.length && !m.files?.length && !m.images?.length;
                 const isEditing = Boolean(editing && m.mine && sameRef(editing.ref, m));
-                const canEdit = live && caps.edit && m.mine && Boolean(m.id) && Boolean(m.text.trim()) && plain && !editing;
+                const canEdit = canEditMessage(m);
                 const canPropose = live && Boolean(m.text.trim() || m.files?.length || m.images?.length);
                 const targeted = sameRef(replyTo, m);
                 const isFound = i === foundIndex;
@@ -1883,6 +1888,18 @@ export function DiscussionView({
               }}
               onKeyDown={(e) => {
                 if (mentioning && suggestions.length && mentionKey(e)) return;
+                if (
+                  e.key === "ArrowUp" && !e.currentTarget.value &&
+                  !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey &&
+                  !e.nativeEvent.isComposing && busy !== "send" && !saving
+                ) {
+                  const last = messages?.slice().reverse().find(canEditMessage);
+                  if (last) {
+                    e.preventDefault();
+                    startEdit(last);
+                  }
+                  return;
+                }
                 // Entrée envoie, Maj+Entrée va à la ligne (pas pendant une saisie IME).
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
