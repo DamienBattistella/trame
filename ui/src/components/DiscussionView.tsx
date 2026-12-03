@@ -11,7 +11,7 @@ import type { SkinTone } from "@/lib/emoji";
 import type { EmojiPick } from "@/components/EmojiPicker";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { AutoToggle, Dotted, InitialsAvatar, PRESENCE, PresenceLabel, shake } from "@/components/kit";
+import { AutoToggle, Dotted, GroupAvatar, InitialsAvatar, PRESENCE, PresenceLabel, shake } from "@/components/kit";
 import { Highlight } from "@/components/MessageSearchResults";
 import { LinkCards } from "@/components/LinkCards";
 import { MessageText } from "@/components/MessageText";
@@ -24,6 +24,8 @@ import { UndoAutoBar } from "@/components/UndoAuto";
 import { FollowUpCards } from "@/components/FollowUpCard";
 import { JoinMeeting } from "@/components/JoinMeeting";
 import { GroupMembers } from "@/components/GroupMembers";
+import { PinnedBar } from "@/components/PinnedMessages";
+import { AwayBanner, ImportanceTag, useThreadPeople } from "@/components/ThreadPresence";
 import { PersonAvatar, usePeopleIndex } from "@/components/PersonCard";
 import { findFolded, fold } from "@/lib/textSearch";
 import { applyMention, matchPeople, mentionQuery, mentionsUsed } from "@/lib/mentions";
@@ -683,6 +685,7 @@ export function DiscussionView({
   const [chosen, setChosen] = useState<string[]>([]);
   const [mentioning, setMentioning] = useState<{ at: number; query: string; index: number } | null>(null);
   const { index: peopleIndex, list: entourageList } = usePeopleIndex(trame, c.threadId);
+  const threadPeople = useThreadPeople(trame, c);
   // `base` : la proposition acceptée telle quelle dans la zone (vide sinon) ;
   // `seen` : la dernière proposition du moteur déjà prise en compte.
   const base = useRef("");
@@ -1409,7 +1412,11 @@ export function DiscussionView({
         {c.surface === "dm" ? (
           <PersonAvatar name={c.displayName} presence={c.presence} className="size-9" people={peopleIndex} />
         ) : (
-          <InitialsAvatar name={c.displayName} presence={c.presence} className="size-9" />
+          c.surface === "group" && (c.faces?.length ?? 0) >= 2 ? (
+            <GroupAvatar name={c.displayName} faces={c.faces} className="size-9" />
+          ) : (
+            <InitialsAvatar name={c.displayName} presence={c.presence} className="size-9" />
+          )
         )}
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="truncate font-semibold">{c.displayName}</span>
@@ -1462,6 +1469,17 @@ export function DiscussionView({
         </div>
       )}
 
+      {/* Message épinglé dans Teams : un clic l'amène au centre quand il est dans le fil chargé. */}
+      <PinnedBar
+        trame={trame}
+        threadId={c.threadId}
+        onJump={(id) => {
+          const i = shown.findIndex((m) => m.id === id);
+          if (i < 0) return false;
+          jump(keys[i]);
+          return true;
+        }}
+      />
       <StickToBottom contextRef={scroller} className="relative min-h-0 flex-1" resize="smooth" initial={found ? false : "instant"}>
         {messages !== null && <ScrollTimeline items={timeline} scrollEl={scrollEl} onJump={jump} className="max-sm:hidden" />}
         <StickToBottom.Content className="mx-auto flex w-full max-w-3xl flex-col px-5 py-5 sm:px-12">
@@ -1537,6 +1555,7 @@ export function DiscussionView({
                   </span>
                 ) : (
                   <>
+                    {(m.mine || !row.head) && m.importance && <ImportanceTag importance={m.importance} />}
                     {(m.replyTo || m.quote) && <Quote target={(m.replyTo || m.quote)!} />}
                     {m.forward ? (
                       <Forwarded origin={m.forward}>
@@ -1635,6 +1654,7 @@ export function DiscussionView({
                               "flex max-w-full flex-col gap-1.5 rounded-2xl text-sm leading-5 whitespace-pre-wrap wrap-anywhere",
                               // Une image seule (GIF, capture) se montre sans bulle autour, comme dans Teams.
                               imageOnly ? "" : "bg-muted px-3.5 py-2",
+                              !m.deleted && m.importance && "border-l-2 border-destructive",
                               isEditing && "w-full",
                               isFound && "ring-2 ring-warning/70",
                               targeted && "ring-2 ring-link/50"
@@ -1655,7 +1675,10 @@ export function DiscussionView({
                       ) : (
                         <>
                           {row.head ? (
-                            <PersonAvatar name={m.sender} className="mt-0.5 size-8" people={peopleIndex} side="right" />
+                            // Calé en haut : étiré sur la hauteur du message, la pastille de présence tombait en bas.
+                            <div className="mt-0.5 self-start">
+                              <PersonAvatar name={m.sender} presence={threadPeople.presenceOf(m.sender)} className="size-8" people={peopleIndex} side="right" />
+                            </div>
                           ) : (
                             // Heure d'un message de la série : dans la marge, au survol.
                             <span className="pt-0.5 text-right text-2xs leading-6 text-muted-foreground tabular-nums opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
@@ -1667,10 +1690,11 @@ export function DiscussionView({
                               <div className="flex items-baseline gap-2 leading-tight">
                                 <span className="truncate text-sm font-semibold">{m.sender}</span>
                                 {m.at && <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{m.at}</span>}
+                                {!m.deleted && <ImportanceTag importance={m.importance} />}
                                 {edited && <span className="shrink-0 text-xs text-muted-foreground"><Edited /></span>}
                               </div>
                             )}
-                            <div className="flex flex-col gap-1.5 text-sm leading-5 whitespace-pre-wrap wrap-anywhere">
+                            <div className={cn("flex flex-col gap-1.5 text-sm leading-5 whitespace-pre-wrap wrap-anywhere", !m.deleted && m.importance && "border-l-2 border-destructive pl-2")}>
                               {body}
                               <MessageAttachments files={m.files} images={m.images} sender={m.sender} onOpenTeams={openInTeams} onFileLink={fileLink} sentPreview={m.mine ? sentPreviewFor(m) : undefined} />
                             </div>
@@ -1715,6 +1739,8 @@ export function DiscussionView({
         }}
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
+          {/* Absents du bureau, comme le bandeau de Teams au-dessus de sa zone de saisie. */}
+          <AwayBanner away={threadPeople.away} />
           {/* Le texte fantôme et sa touche Tab disent déjà qu'une réponse est proposée :
               cette ligne ne sert qu'à la source GitHub et à une proposition plus récente. */}
           {(draft?.usedGithub || showFresher) && (

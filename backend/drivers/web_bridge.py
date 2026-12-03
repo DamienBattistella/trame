@@ -163,6 +163,11 @@ def _mentions(raw: Any) -> list[str]:
 _DELETED = re.compile(r"^(ce message a été supprimé|this message has been deleted)\.?\s*(annuler|undo)?$", re.I)
 
 
+def _importance(raw: Any) -> Optional[str]:
+    """« Important » (high) ou « Urgent » posé par l'auteur dans Teams ; rien d'autre."""
+    return raw if raw in ("high", "urgent") else None
+
+
 def _seen(status: Any) -> Optional[bool]:
     """Read receipt of one of your messages: True « Vu », False « Envoyé », None unknown."""
     return {"seen": True, "sent": False}.get(status) if isinstance(status, str) else None
@@ -378,7 +383,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
             own = label.preview if label.preview_sender == "You" else None
             out.append(WatchEntity(thread_id=it["thread_id"], display_name=label.name, surface=label.surface,
                                    rank=rank, last_activity=label.last_time, unread=label.unread,
-                                   is_self=label.is_self, own_preview=own, presence=label.presence))
+                                   is_self=label.is_self, own_preview=own, presence=label.presence,
+                                   last_preview=label.list_preview()))
         return out
 
     def is_screen_sharing(self) -> bool:
@@ -899,6 +905,29 @@ class WebBridgeDriver(MailOps, TeamsDriver):
             return {"ok": True, "vtt": str(res.get("vtt") or "")}
         return {"ok": False, "reason": str(res.get("reason") or "error"), "error": _one_line(res.get("error"), 300)}
 
+    def pinned_graph(self, thread_id: str) -> dict:
+        """Messages épinglés d'une conversation, lus sur Graph DANS la page : {ok, pinned} ou
+        {ok: False, reason, error}. Une conversation sans id Teams connu : not_found."""
+        chat = self.chat_aliases.get(thread_id) or self.chat_id(thread_id)
+        if not chat or chat == "48:notes" or not CHAT_ID.fullmatch(chat):
+            return {"ok": False, "reason": "not_found", "error": "conversation sans id Teams"}
+        res = self._rpc("graphpins", chat=chat, timeout=30)
+        if not isinstance(res, dict):
+            return {"ok": False, "reason": "error", "error": "réponse illisible de la page"}
+        if not res.get("ok"):
+            return {"ok": False, "reason": _one_line(res.get("reason"), 20) or "error", "error": _one_line(res.get("error"), 300)}
+        out = []
+        for p in res.get("pinned") or []:
+            if not isinstance(p, dict):
+                continue
+            pid, text = str(p.get("id") or ""), _one_line(p.get("text"), 500)
+            files = p.get("files") if isinstance(p.get("files"), int) and p.get("files") > 0 else 0
+            if not re.fullmatch(r"\d{10,20}", pid) or not (text or files):
+                continue
+            out.append({"id": pid, "sender": _one_line(p.get("sender"), 200), "at": _one_line(p.get("at"), 40),
+                        "text": text, "files": files})
+        return {"ok": True, "pinned": out[:20]}
+
     def meeting_shapes(self, chats: int = 3, per: int = 60) -> dict:
         """Structure (jamais le contenu) des conversations de réunion récentes sur le service de
         chat, et ids des cartes de récapitulatif affichées : la découverte qui précède le câblage
@@ -976,6 +1005,7 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                                         forward=None if deleted else _forward(m.get("forward")),
                                         mentions=[] if deleted else _mentions(m.get("mentions")),
                                         edited=not deleted and m.get("edited") is True,
+                                        importance=None if deleted else _importance(m.get("importance")),
                                         thread_root=str(m["threadRoot"]) if re.fullmatch(r"\d{10,20}", str(m.get("threadRoot") or "")) else None,
                                         from_me=m.get("fromMe") if isinstance(m.get("fromMe"), bool) else None))
         return msgs

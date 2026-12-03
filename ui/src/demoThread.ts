@@ -48,6 +48,7 @@ export function demoHistory(who: string): ThreadMessage[] {
     me("h25", "Hier 18:05", "Bonne soirée !"),
     other("h26", "08:41", "Bonjour ! Lucas a relu, deux remarques mineures."),
     other("h26b", "08:44", "Lucas Bernard tu peux confirmer pour la seconde ?", { mentions: ["Lucas Bernard"], edited: true }),
+    other("h26c", "08:45", "Le comité avance à 14 h : merci d'envoyer vos points avant midi.", { importance: "high" }),
     other("h27", "08:42", "La maquette de l'écran de suivi est prête aussi : https://www.figma.com/design/AbC123/Suivi-des-resultats"),
     // Message transféré (« Transférer » dans Teams) : l'origine en tête, le contenu en dessous.
     me(

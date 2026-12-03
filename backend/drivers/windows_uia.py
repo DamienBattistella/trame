@@ -151,7 +151,8 @@ class WindowsUIADriver(TeamsDriver):
             self._note_presence(thread_id, label.presence)
             out.append(WatchEntity(thread_id=thread_id, display_name=label.name, surface=label.surface,
                                    rank=rank, last_activity=label.last_time, unread=label.unread,
-                                   is_self=label.is_self, own_preview=own, presence=label.presence))
+                                   is_self=label.is_self, own_preview=own, presence=label.presence,
+                                   last_preview=label.list_preview()))
         return out
 
     def _rail_item_for(self, rail, thread_id: str):

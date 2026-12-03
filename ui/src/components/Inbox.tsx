@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "@/components/ui/context-menu";
-import { AUTO_HINT, InitialsAvatar, spring } from "@/components/kit";
+import { AUTO_HINT, GroupAvatar, InitialsAvatar, spring } from "@/components/kit";
 import { DiscussionView } from "@/components/DiscussionView";
 import { NewConversation } from "@/components/NewConversation";
 import { OlderConversations } from "@/components/OlderConversations";
@@ -877,7 +877,8 @@ export function Inbox({
 }
 
 function SidebarItem({ c, draft, followUp, active, onClick }: { c: WatchEntity; draft: DraftItem | null; followUp: string | null; active: boolean; onClick: () => void }) {
-  const preview = draft ? draft.incoming : followUp ? `Toi : ${followUp}` : c.namedPeople.length ? `réagit à ${c.namedPeople.join(", ")}` : KIND[c.surface];
+  // Comme Teams : le dernier message ; à défaut, la règle de la conversation ou sa sorte.
+  const preview = draft ? draft.incoming : followUp ? `Toi : ${followUp}` : c.lastPreview || (c.namedPeople.length ? `réagit à ${c.namedPeople.join(", ")}` : KIND[c.surface]);
   // Ouverte au clavier (Alt+↓, Ctrl+K), la conversation peut être hors de vue : on l'y ramène.
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -904,7 +905,11 @@ function SidebarItem({ c, draft, followUp, active, onClick }: { c: WatchEntity; 
       )}
     >
       {active && <motion.span layoutId="inbox-active" transition={spring} className="absolute inset-0 rounded-xl bg-secondary" />}
-      <InitialsAvatar name={c.displayName} presence={c.presence} className="relative size-8" />
+      {c.surface === "group" && (c.faces?.length ?? 0) >= 2 ? (
+        <GroupAvatar name={c.displayName} faces={c.faces} className="relative size-8" />
+      ) : (
+        <InitialsAvatar name={c.displayName} presence={c.presence} className="relative size-8" />
+      )}
       <span className="relative flex min-w-0 flex-1 flex-col">
         <span className="flex items-center gap-2">
           <span className={cn("min-w-0 flex-1 truncate text-sm", (c.unread || draft || followUp) && "font-semibold")}>
