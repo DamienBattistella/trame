@@ -5,6 +5,7 @@ import {
   hourRange,
   isoDay,
   isoWeek,
+  foldDay,
   layoutDay,
   monthGrid,
   rangeLabel,
@@ -69,6 +70,54 @@ test("les réunions qui se chevauchent se partagent la largeur", () => {
   assert.deepEqual([of("B").column, of("B").columns], [1, 2]);
   assert.deepEqual([of("C").column, of("C").columns], [0, 2]);
   assert.deepEqual([of("D").column, of("D").columns], [0, 1]);
+});
+
+test("une réunion s'étend sur les colonnes libres à sa droite, comme dans Outlook", () => {
+  const placed = layoutDay([
+    m("Revue", "2026-11-24", "10:00", "11:00"),
+    m("Appel", "2026-11-24", "10:00", "10:30"),
+    m("Point", "2026-11-24", "10:00", "10:15"),
+    m("Relecture", "2026-11-24", "10:30", "11:00"),
+  ]);
+  const of = (t: string) => placed.find((p) => p.item.title === t)!;
+  assert.deepEqual([of("Revue").column, of("Revue").span, of("Revue").columns], [0, 1, 3]);
+  assert.deepEqual([of("Appel").column, of("Appel").span], [1, 1]);
+  assert.deepEqual([of("Point").column, of("Point").span], [2, 1]);
+  // La colonne 2 est libre dès 10:15 : la relecture de 10:30 la prend aussi.
+  assert.deepEqual([of("Relecture").column, of("Relecture").span], [1, 2]);
+});
+
+test("au-delà du maximum de colonnes, le reste se replie en un « +N » par créneau", () => {
+  const placed = layoutDay([
+    m("Absent", "2026-11-24", "14:00", "18:00"),
+    m("Sécurité", "2026-11-24", "14:00", "15:00"),
+    m("RH", "2026-11-24", "14:00", "14:30"),
+    m("Démo", "2026-11-24", "14:15", "15:30"),
+    m("Données", "2026-11-24", "14:30", "15:00"),
+    m("Seul", "2026-11-24", "09:00", "10:00"),
+  ]);
+  const { shown, folds } = foldDay(placed, 3);
+  assert.deepEqual(shown.map((p) => p.item.title).sort(), ["Absent", "Seul", "Sécurité"]);
+  assert.equal(folds.length, 1);
+  assert.deepEqual([folds[0].start, folds[0].end, folds[0].column, folds[0].columns], [840, 930, 2, 3]);
+  assert.deepEqual(folds[0].items.map((p) => p.item.title), ["RH", "Démo", "Données"]);
+  const of = (t: string) => shown.find((p) => p.item.title === t)!;
+  assert.deepEqual([of("Absent").columns, of("Sécurité").columns, of("Seul").columns], [3, 3, 1]);
+  // Rien n'est replié quand tout tient.
+  assert.deepEqual(foldDay(placed, 6), { shown: placed, folds: [] });
+});
+
+test("deux créneaux chargés séparés dans un même groupe donnent deux « +N »", () => {
+  const placed = layoutDay([
+    m("Long", "2026-11-24", "09:00", "12:00"),
+    m("A", "2026-11-24", "09:00", "10:00"),
+    m("B", "2026-11-24", "09:00", "09:30"),
+    m("C", "2026-11-24", "11:00", "12:00"),
+    m("D", "2026-11-24", "11:00", "11:30"),
+  ]);
+  const { shown, folds } = foldDay(placed, 2);
+  assert.deepEqual(shown.map((p) => p.item.title), ["Long"]);
+  assert.deepEqual(folds.map((f) => [f.start, f.end, f.items.length]), [[540, 600, 2], [660, 720, 2]]);
 });
 
 test("horaire relu dans le texte de Teams, minuit et créneau très court", () => {

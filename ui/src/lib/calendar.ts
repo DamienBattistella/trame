@@ -74,22 +74,40 @@ export function monthGrid(month: Date): Date[][] {
 
 export const toMinutes = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
 
-/** Une réunion placée dans la grille : minutes de début et de fin dans son jour, colonne parmi celles qui se chevauchent. */
+/**
+ * Une réunion placée dans la grille : minutes de début et de fin dans son jour, colonne parmi
+ * celles qui se chevauchent, et nombre de colonnes couvertes vers la droite (`span`).
+ */
 export interface Placed<T> {
   item: T;
   start: number;
   end: number;
   column: number;
   columns: number;
+  span: number;
 }
 
 /** Durée minimale affichée : un créneau de 5 minutes reste cliquable. */
 const MIN_SPAN = 15;
 
+type Slot = { column: number; start: number; end: number };
+const overlaps = (a: { start: number; end: number }, b: { start: number; end: number }) => a.start < b.end && b.start < a.end;
+
+/** Colonnes couvertes par `p` : la sienne, puis chaque colonne à droite tant qu'elle est libre sur tout son créneau. */
+function spanOf(p: Slot, columns: number, occupants: Slot[]): number {
+  let span = 1;
+  for (let c = p.column + 1; c < columns; c++) {
+    if (occupants.some((o) => o.column === c && overlaps(o, p))) break;
+    span++;
+  }
+  return span;
+}
+
 /**
  * Les réunions d'un jour avec un horaire lisible, réparties en colonnes quand elles se
  * chevauchent (comme Outlook ou Teams) : chaque groupe de réunions qui se touchent partage
- * la largeur en autant de colonnes que nécessaire. Une réunion qui passe minuit s'arrête à 24 h.
+ * la largeur en autant de colonnes que nécessaire, et une réunion s'étend vers la droite
+ * sur les colonnes libres pendant tout son créneau. Une réunion qui passe minuit s'arrête à 24 h.
  */
 export function layoutDay<T extends MeetingLike>(items: T[]): Placed<T>[] {
   const timed = items
@@ -99,7 +117,7 @@ export function layoutDay<T extends MeetingLike>(items: T[]): Placed<T>[] {
       const s = toMinutes(start);
       let e = toMinutes(end);
       if (e <= s) e = 24 * 60;
-      return { item, start: s, end: Math.max(e, s + MIN_SPAN), column: 0, columns: 1 };
+      return { item, start: s, end: Math.max(e, s + MIN_SPAN), column: 0, columns: 1, span: 1 };
     })
     .filter((x): x is Placed<T> => x !== null)
     .sort((a, b) => a.start - b.start || b.end - a.end);
@@ -108,7 +126,10 @@ export function layoutDay<T extends MeetingLike>(items: T[]): Placed<T>[] {
   let groupEnd = -1;
   const ends: number[] = [];
   const close = () => {
-    for (const p of group) p.columns = ends.length;
+    for (const p of group) {
+      p.columns = ends.length;
+      p.span = spanOf(p, p.columns, group);
+    }
     group = [];
     ends.length = 0;
   };
@@ -126,6 +147,54 @@ export function layoutDay<T extends MeetingLike>(items: T[]): Placed<T>[] {
   }
   close();
   return timed;
+}
+
+/** Les réunions repliées sous un « +N » : leur créneau commun et la colonne où il s'affiche. */
+export interface Fold<T> {
+  start: number;
+  end: number;
+  column: number;
+  columns: number;
+  items: Placed<T>[];
+}
+
+/**
+ * Au-delà de `max` colonnes, des blocs trop étroits ne se lisent plus : les `max - 1` premières
+ * colonnes restent, les réunions des suivantes se replient dans un bloc « +N » posé dans la
+ * dernière colonne, un par créneau. Les colonnes couvertes sont recalculées en conséquence.
+ */
+export function foldDay<T>(placed: Placed<T>[], max: number): { shown: Placed<T>[]; folds: Fold<T>[] } {
+  if (max < 2 || placed.every((p) => p.columns <= max)) return { shown: placed, folds: [] };
+  const shown: Placed<T>[] = [];
+  const folds: Fold<T>[] = [];
+  // Un groupe de chevauchement se reconnaît à ses membres consécutifs (layoutDay les trie par début).
+  const groups: Placed<T>[][] = [];
+  let groupEnd = -1;
+  for (const p of placed) {
+    if (p.start >= groupEnd || !groups.length) groups.push([]);
+    groups[groups.length - 1].push(p);
+    groupEnd = p.start >= groupEnd ? p.end : Math.max(groupEnd, p.end);
+  }
+  for (const group of groups) {
+    if (group[0].columns <= max) {
+      shown.push(...group);
+      continue;
+    }
+    const keep = group.filter((p) => p.column < max - 1);
+    const hidden = group.filter((p) => p.column >= max - 1).sort((a, b) => a.start - b.start);
+    const own: Fold<T>[] = [];
+    for (const p of hidden) {
+      const last = own[own.length - 1];
+      if (last && p.start < last.end) {
+        last.end = Math.max(last.end, p.end);
+        last.items.push(p);
+      } else own.push({ start: p.start, end: p.end, column: max - 1, columns: max, items: [p] });
+    }
+    const occupants: Slot[] = [...keep, ...own];
+    for (const p of keep) shown.push({ ...p, columns: max, span: spanOf(p, max, occupants) });
+    folds.push(...own);
+  }
+  return { shown, folds };
 }
 
 /** Réunions sans horaire lisible : affichées en tête du jour, comme un événement « toute la journée ». */

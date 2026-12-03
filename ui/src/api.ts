@@ -1114,6 +1114,17 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
     start: "12:30", end: "13:00", response: "tentative", showAs: "tentative" });
   out.push({ ...base, ...invite, id: "ev-cancelled", eventId: "ev-cancelled", title: "Comité produit", date: tomorrow,
     start: "09:00", end: "09:45", cancelled: true });
+  // Des chevauchements : une réunion qui s'étend sur une colonne libre, puis un créneau trop chargé replié en « +N ».
+  const busy = { online: true, chatId: "", threadId: "", joinUrl: "", started: false, ended: false };
+  ([
+    ["ev-support", "Point support", "10:00", "10:15"],
+    ["ev-vendor", "Appel fournisseur", "10:00", "10:30"],
+    ["ev-adr", "Relecture ADR", "10:30", "11:00"],
+    ["ev-security", "Revue sécurité", "14:00", "15:00"],
+    ["ev-hr", "Point RH", "14:00", "14:30"],
+    ["ev-demo", "Démo fournisseur", "14:15", "15:30"],
+    ["ev-data", "Atelier données", "14:30", "15:00"],
+  ] as const).forEach(([id, title, start, end]) => out.push({ ...base, ...busy, id, eventId: id, title, date: tomorrow, start, end }));
   return out.filter((e) => e.date >= start && e.date <= end);
 }
 const mailPerson = (p: any): MailPerson => ({ name: String(p?.name || ""), address: String(p?.address || "") });

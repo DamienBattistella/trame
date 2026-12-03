@@ -52,6 +52,7 @@ import {
   isoWeek,
   joinCalendar,
   meetingChatId,
+  foldDay,
   layoutDay,
   MARK_LABEL,
   monthGrid,
@@ -67,6 +68,7 @@ import {
   WEEKDAY_SHORT,
   type CalItem,
   type EventMark,
+  type Fold,
   type Placed,
 } from "@/lib/calendar";
 import type { ReportSession } from "@/types";
@@ -544,6 +546,9 @@ function Grid({
   const nowTop = ((nowMinutes - range.from * 60) / 60) * hour;
   const nowVisible = days.some((d) => isoDay(d) === today) && nowMinutes >= range.from * 60 && nowMinutes <= range.to * 60;
   const cols = { gridTemplateColumns: `3.5rem repeat(${days.length}, minmax(0, 1fr))` };
+  // Plus de colonnes que ça dans un jour et les blocs ne se lisent plus : le reste se replie en « +N ».
+  const maxColumns = days.length === 1 ? 6 : 3;
+  const foldedByDay = useMemo(() => placedByDay.map((p) => foldDay(p, maxColumns)), [placedByDay, maxColumns]);
   const hasAllDay = allDay.some((a) => a.length > 0);
 
   // À l'ouverture et en changeant de période : l'heure actuelle, sinon la première réunion, un peu au-dessus.
@@ -646,7 +651,18 @@ function Grid({
               {hours.map((h, i) => (
                 <div key={h} aria-hidden className={cn("absolute inset-x-0 border-t border-border/60", i === 0 && "border-t-0")} style={{ top: i * hour }} />
               ))}
-              {placedByDay[di].map((p) => (
+              {foldedByDay[di].folds.map((f) => (
+                <FoldBlock
+                  key={`fold-${f.start}-${f.items[0].item.key}`}
+                  fold={f}
+                  from={range.from}
+                  hour={hour}
+                  selectedId={selectedId}
+                  onSelect={onSelect}
+                  detail={detail}
+                />
+              ))}
+              {foldedByDay[di].shown.map((p) => (
                 <EventBlock
                   key={p.item.key}
                   placed={p}
@@ -691,6 +707,102 @@ function EventPopover({ open, onOpen, detail, children }: { open: boolean; onOpe
   );
 }
 
+/** Position horizontale d'un bloc : sa colonne et les colonnes libres qu'il couvre à droite. */
+const columnStyle = (column: number, span: number, columns: number): React.CSSProperties => ({
+  left: `calc(${(column / columns) * 100}% + 3px)`,
+  width: `calc(${(span / columns) * 100}% - 6px)`,
+});
+
+/** « +N » : les réunions repliées d'un créneau trop chargé, listées dans le volet, puis le détail de celle choisie. */
+function FoldBlock({
+  fold: f,
+  from,
+  hour,
+  selectedId,
+  onSelect,
+  detail,
+}: {
+  fold: Fold<Item>;
+  from: number;
+  hour: number;
+  selectedId: string | null;
+  onSelect: (id: string | null) => void;
+  detail: (m: Item) => React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const picked = f.items.find((p) => p.item.key === selectedId)?.item;
+  const top = ((f.start - from * 60) / 60) * hour;
+  const height = Math.max(((f.end - f.start) / 60) * hour - 3, 20);
+  const n = f.items.length;
+  const label = `${n} autre${n > 1 ? "s" : ""} réunion${n > 1 ? "s" : ""}, ${hhmm(f.start)} à ${hhmm(f.end)}`;
+  return (
+    <Popover
+      open={open || !!picked}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (!o && picked) onSelect(null);
+      }}
+    >
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          style={{ top: top + 1, height, ...columnStyle(f.column, 1, f.columns) }}
+          aria-label={label}
+          title={label}
+          className={cn(
+            "absolute z-[1] flex items-start justify-center rounded-lg border border-dashed bg-muted/60 px-1 py-1 text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/60",
+            (open || picked) && "border-solid bg-muted text-foreground"
+          )}
+        >
+          +{n}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        side="right"
+        align="start"
+        sideOffset={10}
+        collisionPadding={16}
+        className="max-h-(--radix-popover-content-available-height) w-[min(26rem,calc(100vw-2rem))] overflow-y-auto rounded-2xl p-0"
+        onOpenAutoFocus={(e) => e.preventDefault()}
+      >
+        {picked ? (
+          <div className="flex flex-col">
+            <button
+              type="button"
+              onClick={() => onSelect(null)}
+              className="flex items-center gap-1 px-5 pt-3 text-xs text-muted-foreground hover:text-foreground"
+            >
+              <ChevronLeft className="size-3.5" /> {label}
+            </button>
+            {detail(picked)}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-1 p-2">
+            <p className="px-3 pt-2 pb-1 text-xs text-muted-foreground">{label}</p>
+            {f.items.map(({ item: m }) => {
+              const mark = eventMark(m.event);
+              const { start, end } = slotOf(m);
+              return (
+                <button
+                  key={m.key}
+                  type="button"
+                  onClick={() => onSelect(m.key)}
+                  aria-label={markedLabel(`${m.title}, ${start} à ${end}`, mark)}
+                  className="flex min-w-0 items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-muted"
+                >
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{start}</span>
+                  <MarkIcon mark={mark} />
+                  <span className={cn("truncate", MARK_TITLE[mark ?? "none"])}>{m.title}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function EventBlock({
   placed: p,
   from,
@@ -719,8 +831,7 @@ function EventBlock({
   const style: React.CSSProperties = {
     top: top + 1,
     height,
-    left: `calc(${(p.column / p.columns) * 100}% + 3px)`,
-    width: `calc(${100 / p.columns}% - 6px)`,
+    ...columnStyle(p.column, p.span, p.columns),
   };
   return (
     <EventPopover open={selected} onOpen={onSelect} detail={detail}>
