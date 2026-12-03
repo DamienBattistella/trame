@@ -2322,6 +2322,27 @@ export function useTrame() {
       "GET", `/api/calendar?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`);
     return res.ok ? { ok: true, events: res.events.map(mapEvent), meetings: res.meetings.map(mapMeeting), directory: res.directory } : res;
   };
+  /**
+   * Répondre à une invitation depuis le calendrier (accepter, provisoire, refuser), par Outlook web :
+   * l'événement est relu avant, la réponse prouvée après. Jamais rejouée : une réponse perdue est
+   * « uncertain », l'organisateur a peut-être déjà été prévenu.
+   */
+  const calendarRespond = async (r: { eventId: string; response: MeetingAnswer; sendResponse: boolean; text?: string; subject?: string }):
+    Promise<Result<{ response: string; responseRequested?: boolean }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(700);
+      return { ok: true, response: r.response === "accept" ? "accepted" : r.response === "tentative" ? "tentative" : "declined", responseRequested: true };
+    }
+    const res = await request<{ response?: string; response_requested?: boolean }>("POST", "/api/calendar/respond", {
+      event_id: r.eventId, response: r.response, send_response: r.sendResponse, text: r.text || null, subject: r.subject || null,
+    });
+    if (res.ok) return { ok: true, response: String(res.response || ""), responseRequested: res.response_requested };
+    // Le moteur n'a pas répondu : la réponse est peut-être partie.
+    if (res.status === undefined && !res.code)
+      return { ok: false, code: "uncertain", error: "Le moteur n'a pas répondu : vérifie l'agenda avant de répondre à nouveau." };
+    return res;
+  };
   /** La boîte de réception Outlook (au plus 50 mails), lue sur Graph dans la page Teams : lecture seule. */
   const mailInbox = async (): Promise<Result<{ messages: MailMessage[]; me: MailPerson; canSend: boolean }>> => {
     if (!connectedRef.current) {
@@ -3323,6 +3344,7 @@ export function useTrame() {
     listMeetings,
     knownMeetings,
     calendar,
+    calendarRespond,
     saveTranscript,
     fileLink,
     openTranscriptsFolder,

@@ -1120,6 +1120,41 @@ class Watcher:
             self.log("info", f"Invitation {said}{quiet} : {label}")
         return out
 
+    CALENDAR_EVENT_ID = re.compile(r"[A-Za-z0-9+/=_-]{8,600}")
+
+    def calendar_respond(self, event_id: str, response: str, send_response: bool = True, text: str = "",
+                         subject: str = "") -> dict:
+        """Accepter, provisoire ou refuser une invitation depuis le calendrier, par Outlook web
+        (voie B), comme depuis le mail d'invitation : relue avant, prouvée après. Jamais rejouée :
+        une réponse perdue répond 409 « uncertain », l'organisateur a peut-être déjà été prévenu."""
+        if not self.CALENDAR_EVENT_ID.fullmatch(str(event_id or "")):
+            raise ActionError(422, "Événement illisible.")
+        if response not in ("accept", "tentative", "decline"):
+            raise ActionError(422, "Réponse à l'invitation manquante : accepter, provisoire ou refuser.")
+        if self._mail_source() != "outlook":
+            raise ActionError(501, "Répondre à une invitation passe par Outlook web : choisis la source Outlook web "
+                                   "dans les réglages des mails, ou réponds depuis Teams.", "voie_b_only")
+        d = self._mail_driver()
+        if not callable(getattr(d, "calendar_respond", None)):
+            raise ActionError(501, "Réponse aux invitations indisponible avec ce pilote.", "voie_b_read_only")
+        label = f"« {subject[:60]} »" if subject else "une réunion"
+        try:
+            with telemetry.span("outlook.calendar_respond", source="outlook"):
+                out = d.calendar_respond(event_id, response, bool(send_response), str(text or ""))
+        except ActionError:
+            raise
+        except Exception as e:
+            if getattr(e, "dispatched", False):
+                self.log("warn", f"Réponse à l'invitation {label} non confirmée : vérifie l'agenda avant de répondre à nouveau")
+                raise ActionError(409, "Réponse non confirmée : Outlook web n'a pas répondu à temps. Vérifie l'agenda "
+                                       "avant de répondre à nouveau.", "uncertain")
+            raise self._mail_failed(e, "Réponse non confirmée" if getattr(e, "reason", None) == "uncertain" else "Invitation sans réponse")
+        said = {"accept": "acceptée", "tentative": "acceptée provisoirement", "decline": "refusée"}[response]
+        notify = send_response and out.get("response_requested") is not False
+        quiet = "" if notify else " (sans prévenir l'organisateur)"
+        self.log("info", f"Invitation {said}{quiet} depuis le calendrier : {label}")
+        return out
+
     MAIL_ATTACHMENT_ID = re.compile(r"[A-Za-z0-9+/=_-]{8,600}")
     MAIL_ADDRESS = re.compile(r"[^@\s<>\"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+")
     # Photos des personnes des mails : gardées en mémoire (jamais sur le disque), relues après un jour ;

@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   CalendarClock,
   CalendarX,
+  Check,
+  CircleHelp,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -23,7 +25,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { Trame } from "@/api";
-import type { CalendarEvent, Meeting } from "@/types";
+import type { CalendarEvent, Meeting, MeetingAnswer } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
@@ -36,6 +38,7 @@ import { ReportDialog } from "@/components/ReportDialog";
 import { memory, type Fetch } from "@/components/Meetings";
 import { cn } from "@/lib/utils";
 import { useMedia } from "@/lib/useMedia";
+import { ANSWERS } from "@/lib/mailMeeting";
 import { durationLabel, durationMinutes, fold, occurrences, shortPath, slotOf } from "@/lib/meetings";
 import {
   addDays,
@@ -304,6 +307,27 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
     onOpenConversation(res.conversation.threadId);
   };
 
+  // Répondre à une invitation depuis le volet : une réponse à la fois, jamais renvoyée si le
+  // résultat est incertain. Réussie, la réponse est reportée sur l'événement (bloc, volet).
+  const [answering, setAnswering] = useState<{ eventId: string; answer: MeetingAnswer } | null>(null);
+  const respond = async (e: CalendarEvent, answer: MeetingAnswer, send: boolean) => {
+    if (answering) return;
+    setAnswering({ eventId: e.eventId, answer });
+    const said = ANSWERS.find((x) => x.answer === answer)!;
+    const res = await trame.calendarRespond({ eventId: e.eventId, response: answer, sendResponse: send, subject: e.title });
+    setAnswering(null);
+    if (!res.ok) {
+      toast.error(res.code === "uncertain" ? "Réponse non confirmée" : "Pas de réponse à l'invitation", { description: res.error });
+      return;
+    }
+    const response = res.response || said.response;
+    const showAs = answer === "accept" ? "busy" : answer === "tentative" ? "tentative" : "free";
+    setEvents((all) => Object.fromEntries(Object.entries(all).map(([week, list]) =>
+      [week, list.map((x) => (x.eventId === e.eventId ? { ...x, response, showAs } : x))])));
+    const quiet = !send || res.responseRequested === false;
+    toast.success(said.done, { description: quiet ? `${e.title} · sans prévenir l'organisateur` : e.title });
+  };
+
   const detail = (it: Item) => {
     const e = it.event;
     const chatId = meetingChatId(it);
@@ -317,7 +341,10 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
       </Chip>
     ) : null;
     const join = e?.online && e.joinUrl && !e.ended && !e.cancelled ? <JoinMeeting meeting={{ url: e.joinUrl, live: e.started }} /> : null;
-    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} onClose={() => setSelectedId(null)} />;
+    const rsvp = e && canAnswer(e) ? (
+      <Rsvp event={e} busy={answering?.eventId === e.eventId ? answering.answer : answering ? "other" : null} onAnswer={(a, send) => void respond(e, a, send)} />
+    ) : null;
+    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} rsvp={rsvp} onClose={() => setSelectedId(null)} />;
     const raw = it.meeting;
     // Le titre et le créneau de l'agenda quand il y en a un ; l'organisateur de l'agenda à défaut.
     const m: Meeting = { ...raw, title: it.title, date: it.date, start: it.start ?? raw.start, end: it.end ?? raw.end, organizer: raw.organizer || e?.organizer || "" };
@@ -922,6 +949,7 @@ const RESPONSE_NOTE: Record<string, string> = {
   pending: "Tu n'as pas encore répondu à l'invitation.",
   tentative: "Tu as répondu « provisoire ».",
   declined: "Tu as refusé l'invitation.",
+  accepted: "Tu as accepté l'invitation.",
 };
 
 const markedLabel = (label: string, mark: EventMark | null) => (mark ? `${label}, ${MARK_LABEL[mark].toLowerCase()}` : label);
@@ -955,7 +983,42 @@ function MarkChip({ mark }: { mark: EventMark }) {
 }
 
 /** Le volet d'un événement de l'agenda sans réunion lue : à venir, jamais lancé, ou perso. */
-function EventCard({ item, event: e, now, tone, join, chat, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; onClose: () => void }) {
+/** Une invitation à laquelle répondre : pas annulée, pas finie, et dont je ne suis pas l'organisateur. */
+const canAnswer = (e: CalendarEvent) =>
+  !e.cancelled && !e.ended && ["pending", "tentative", "accepted", "declined"].includes(e.response);
+
+const ANSWER_ICON: Record<MeetingAnswer, React.ReactNode> = {
+  accept: <Check className="size-4" aria-hidden />,
+  tentative: <CircleHelp className="size-4 text-warning" aria-hidden />,
+  decline: <X className="size-4 text-destructive" aria-hidden />,
+};
+
+/** Accepter, provisoire ou refuser, comme dans Teams, et prévenir ou non l'organisateur. */
+function Rsvp({ event: e, busy, onAnswer }: { event: CalendarEvent; busy: MeetingAnswer | "other" | null; onAnswer: (a: MeetingAnswer, send: boolean) => void }) {
+  const [send, setSend] = useState(true);
+  return (
+    <div className="flex flex-col gap-2 rounded-xl border p-3" role="group" aria-label="Répondre à l'invitation">
+      <div className="flex flex-wrap items-center gap-2">
+        {ANSWERS.map((a) => {
+          const current = e.response === a.response;
+          return (
+            <Button key={a.answer} size="sm" className="h-8 rounded-full" variant={current ? "secondary" : a.answer === "accept" && e.response === "pending" ? "default" : "outline"}
+              disabled={busy !== null || current} aria-pressed={current} onClick={() => onAnswer(a.answer, send)}>
+              {busy === a.answer ? <Loader2 className="size-4 animate-spin" /> : ANSWER_ICON[a.answer]}
+              {a.label}
+            </Button>
+          );
+        })}
+      </div>
+      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+        <Switch size="sm" checked={send} onCheckedChange={setSend} disabled={busy !== null} aria-label="Prévenir l'organisateur de ma réponse" />
+        Prévenir {e.organizer || "l'organisateur"}
+      </label>
+    </div>
+  );
+}
+
+function EventCard({ item, event: e, now, tone, join, chat, rsvp, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; rsvp: React.ReactNode; onClose: () => void }) {
   const day = parseDay(item.date);
   const duration = e.allDay ? "" : durationLabel(durationMinutes(e.start, e.end));
   const relative = e.allDay ? null : relativeLabel(item, now);
@@ -1017,6 +1080,7 @@ function EventCard({ item, event: e, now, tone, join, chat, onClose }: { item: I
         {e.recurring && " Réunion récurrente."}
         {!e.cancelled && RESPONSE_NOTE[e.response] && ` ${RESPONSE_NOTE[e.response]}`}
       </p>
+      {rsvp}
       {chat && <div className="flex flex-wrap items-center gap-2">{chat}</div>}
     </div>
   );

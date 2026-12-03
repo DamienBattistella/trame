@@ -441,3 +441,53 @@ def test_engine_responds_to_an_invite_through_outlook_only(make_client):
     assert r.status_code == 409 and r.json()["code"] == "uncertain" and "agenda" in r.json()["error"], r.text
     b._mail_call = orig
     assert driver.gestures == []
+
+
+def test_engine_responds_to_an_invite_from_the_calendar_through_outlook_only(make_client):
+    """Répondre depuis le calendrier : par l'id de l'événement, voie B seulement, réponse et
+    « prévenir l'organisateur » transmis ; id ou réponse illisible, rien ne part ; une réponse
+    perdue est « non confirmée », jamais rejouée."""
+    from tests.test_mail import full_driver, raw
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    eid = "AAMkADEvent-occurrence_123="
+    body = {"event_id": eid, "response": "accept", "subject": "Atelier parcours patient"}
+
+    def via(body, reply):
+        served = {}
+        t = threading.Thread(target=lambda: served.update(cmd=_serve(b, lambda c: reply, wait=5.0)))
+        t.start()
+        r = client.post("/api/calendar/respond", json=body)
+        t.join()
+        return r, served.get("cmd")
+
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
+    r = client.post("/api/calendar/respond", json=body)
+    assert r.status_code == 501 and r.json()["code"] == "voie_b_only", r.text
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    assert client.post("/api/calendar/respond", json={**body, "response": "maybe"}).status_code == 422
+    assert client.post("/api/calendar/respond", json={**body, "event_id": "../events"}).status_code == 422
+    assert b.next_command(0.1) is None
+    r, cmd = via({**body, "response": "tentative", "send_response": False, "text": "Je confirme lundi"},
+                 {"ok": True, "response": "tentative", "response_requested": True})
+    assert r.status_code == 200 and r.json()["response"] == "tentative", r.text
+    assert cmd["op"] == "calendarrespond"
+    assert cmd["args"] == {"eventId": eid, "response": "tentative", "sendResponse": False, "text": "Je confirme lundi"}
+    r, _cmd = via(body, {"ok": True, "response": "accepted", "response_requested": False})
+    assert r.status_code == 200 and r.json() == {"ok": True, "response": "accepted", "response_requested": False}, r.text
+    r, _cmd = via(body, {"ok": False, "reason": "error", "error": "tu organises cette réunion : rien à accepter"})
+    assert r.status_code >= 400 and "organises" in r.json()["error"], r.text
+    r, _cmd = via(body, {"ok": False, "reason": "uncertain", "error": "Outlook ne montre pas encore la réponse"})
+    assert r.status_code == 409 and r.json()["code"] == "uncertain" and "non confirmée" in r.json()["error"], r.text
+    # La page ne répond pas : l'organisateur a peut-être été prévenu.
+    orig = b._mail_call
+    b._mail_call = lambda op, timeout=30, **a: orig(op, timeout=0.3, **a)
+    t = threading.Thread(target=lambda: b.next_command(5.0))
+    t.start()
+    r = client.post("/api/calendar/respond", json=body)
+    t.join()
+    assert r.status_code == 409 and r.json()["code"] == "uncertain" and "agenda" in r.json()["error"], r.text
+    b._mail_call = orig
+    assert driver.gestures == []
