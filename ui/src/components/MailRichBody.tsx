@@ -1,7 +1,8 @@
 import { createElement, Fragment, useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, ImageOff } from "lucide-react";
 import { openExternal } from "@/desktop";
 import { isTeamsRule } from "@/lib/mailMeeting";
+import { backgroundColor, cssBorder, cssLength, cssPadding, fontSize, fontTagSize, textColor } from "@/lib/mailCss";
 import { cn } from "@/lib/utils";
 
 const ELEMENTS = new Set([
@@ -10,7 +11,18 @@ const ELEMENTS = new Set([
   "span", "strong", "sub", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "u", "ul",
 ]);
 const OMIT = new Set(["button", "head", "iframe", "input", "noscript", "object", "script", "select", "style", "template", "textarea", "title"]);
-const TABLE_COLORS = new Set(["table", "tr", "th", "td"]);
+/** Les éléments dont le fond déclaré est montré : tableaux, cellules, blocs, liens-boutons. */
+const BACKGROUNDS = new Set(["table", "tr", "th", "td", "div", "p", "a", "span"]);
+/** Les éléments dont la marge intérieure et les traits déclarés sont gardés. */
+const BOXES = new Set(["table", "th", "td", "div", "p", "a", "span", "h1", "h2", "h3", "h4", "h5", "h6"]);
+const SIDES = ["Top", "Right", "Bottom", "Left"] as const;
+
+/** Ce qu'un tableau transmet à ses cellules : marge intérieure (cellpadding), cadre (border="1"). */
+interface TableContext {
+  padding?: string;
+  bordered: boolean;
+}
+const NO_TABLE: TableContext = { bordered: false };
 
 function urlFor(value: string | null, protocols: string[]): string | null {
   if (!value) return null;
@@ -22,24 +34,47 @@ function urlFor(value: string | null, protocols: string[]): string | null {
   }
 }
 
-function mailStyle(element: HTMLElement): CSSProperties {
+function mailStyle(element: HTMLElement, table: TableContext): CSSProperties {
   const { style, localName } = element;
   const css: CSSProperties = {};
-  const align = style.textAlign || element.getAttribute("align") || "";
+  const align = style.textAlign || (localName === "table" ? "" : element.getAttribute("align")) || "";
   if (align === "left" || align === "right" || align === "center" || align === "justify") css.textAlign = align;
   if (style.fontWeight === "bold" || /^[6-9]00$/.test(style.fontWeight)) css.fontWeight = "bold";
   if (style.fontStyle === "italic") css.fontStyle = "italic";
   const decoration = style.textDecorationLine || style.textDecoration;
-  if (decoration === "underline" || decoration === "line-through") css.textDecorationLine = decoration;
+  if (decoration === "underline" || decoration === "line-through" || decoration === "none") css.textDecorationLine = decoration;
+  // Couleur et taille du texte : un titre bleu en grand, un pied de mail gris en petit, comme
+  // dans Outlook. Les liens gardent la couleur des liens du thème.
+  if (localName !== "a") css.color = textColor(style.color || (localName === "font" ? element.getAttribute("color") : ""));
+  css.fontSize = fontSize(style.fontSize) ?? (localName === "font" ? fontTagSize(element.getAttribute("size")) : undefined);
 
-  const color = style.backgroundColor || element.getAttribute("bgcolor") || "";
-  if (
-    TABLE_COLORS.has(localName) && color.toLowerCase() !== "transparent" &&
-    /^(?:#[\da-f]{3,8}|[a-z]+|rgba?\([\d.,%\s]+\))$/i.test(color)
-  ) {
-    // Mélanger avec le fond de la carte empêche les teintes des tableaux imbriqués de s'additionner.
-    css.backgroundColor = `color-mix(in srgb, ${color} 6%, var(--card))`;
+  if (BACKGROUNDS.has(localName)) css.backgroundColor = backgroundColor(style.backgroundColor || element.getAttribute("bgcolor"));
+  if (BOXES.has(localName)) {
+    for (const side of SIDES) {
+      const border = cssBorder(style[`border${side}Width`], style[`border${side}Style`], style[`border${side}Color`]);
+      if (border) css[`border${side}`] = border;
+    }
+    const padding = cssPadding(style.padding) ?? (localName === "td" || localName === "th" ? table.padding : undefined);
+    if (padding) css.padding = padding;
   }
+  if (localName === "table") {
+    const width = cssLength(style.width || element.getAttribute("width"));
+    if (width) css.inlineSize = width;
+    // Un tableau centré (align="center" ou marges automatiques) : le gabarit d'un mail mis en page.
+    const centred = element.getAttribute("align")?.toLowerCase() === "center" ||
+      (style.marginLeft === "auto" && style.marginRight === "auto");
+    if (centred) css.marginInline = "auto";
+  }
+  if (localName === "td" || localName === "th") {
+    const width = cssLength(style.width || element.getAttribute("width"));
+    if (width) css.inlineSize = width;
+    const height = cssLength(style.height || element.getAttribute("height"), 200);
+    if (height && !height.endsWith("%")) css.blockSize = height;
+    const valign = (style.verticalAlign || element.getAttribute("valign") || "").toLowerCase();
+    if (valign === "top" || valign === "middle" || valign === "bottom") css.verticalAlign = valign;
+  }
+  if (localName === "a" && css.backgroundColor) css.display = "inline-block";
+  for (const k of Object.keys(css) as (keyof CSSProperties)[]) if (css[k] === undefined) delete css[k];
   return css;
 }
 
@@ -63,7 +98,18 @@ function MailImage({ source, alt, width, height }: { source: string; alt: string
   const remote = urlFor(source, ["https:"]);
   const label = alt || "Image du message";
   if (failed || (!embedded && !remote)) {
-    return <span className="text-muted-foreground">{failed ? `${label} (indisponible)` : `${label} (Outlook)`}</span>;
+    const text = failed ? `${label} (indisponible)` : `${label} (Outlook)`;
+    // Une petite image de taille connue (logo, icône) : un emplacement à sa taille, comme une
+    // image absente dans Outlook, plutôt qu'un texte qui casserait la mise en page.
+    if (width && height && width <= 160 && height <= 160) {
+      return (
+        <span role="img" aria-label={text} title={text} style={{ width, height }}
+          className="inline-flex items-center justify-center rounded border border-dashed text-muted-foreground align-middle">
+          <ImageOff className="size-4" aria-hidden />
+        </span>
+      );
+    }
+    return <span className="text-muted-foreground">{text}</span>;
   }
   if (remote && !requested) {
     return <button type="button" className="rounded border px-2 py-1 text-link" onClick={() => setRequested(true)}>Afficher l’image{alt ? ` · ${alt}` : ""}</button>;
@@ -82,7 +128,7 @@ function dimension(element: HTMLElement, name: "width" | "height"): number | und
   return n > 0 ? Math.min(n, 4000) : undefined;
 }
 
-function renderMailNode(node: Node, key: number, depth: number, images: InlineImages): ReactNode {
+function renderMailNode(node: Node, key: number, depth: number, images: InlineImages, table: TableContext = NO_TABLE): ReactNode {
   if (node.nodeType === Node.TEXT_NODE) return node.nodeValue;
   if (!(node instanceof HTMLElement) || OMIT.has(node.localName) || depth > 80) return null;
   if (node.hidden || node.style.display === "none" || node.style.visibility === "hidden") return null;
@@ -94,10 +140,20 @@ function renderMailNode(node: Node, key: number, depth: number, images: InlineIm
     return <MailImage key={`${key}:${raw}`} source={source} alt={node.getAttribute("alt") || ""}
       width={dimension(node, "width")} height={dimension(node, "height")} />;
   }
-  const children = Array.from(node.childNodes, (child, index) => renderMailNode(child, index, depth + 1, images));
+  // Un tableau donne à ses cellules sa marge intérieure et son cadre ; un tableau imbriqué repart de zéro.
+  const inner: TableContext = tag === "table"
+    ? { padding: cssPadding(node.getAttribute("cellpadding")), bordered: Number(node.getAttribute("border")) > 0 }
+    : table;
+  const children = Array.from(node.childNodes, (child, index) => renderMailNode(child, index, depth + 1, images, inner));
+  // `<font>` et `<center>`, encore écrits par les gabarits de mails : leur couleur, leur taille, leur centrage.
+  if (tag === "font") {
+    const style = mailStyle(node, table);
+    return Object.keys(style).length ? createElement("span", { key, style }, children) : createElement(Fragment, { key }, children);
+  }
+  if (tag === "center") return createElement("div", { key, style: { ...mailStyle(node, table), textAlign: "center" } }, children);
   if (!ELEMENTS.has(tag)) return createElement(Fragment, { key }, children);
 
-  const props: Record<string, unknown> = { key, style: mailStyle(node) };
+  const props: Record<string, unknown> = { key, style: mailStyle(node, table) };
   if (node.dir === "ltr" || node.dir === "rtl" || node.dir === "auto") props.dir = node.dir;
   if (tag === "a") {
     const href = urlFor(node.getAttribute("href"), ["https:", "http:", "mailto:", "tel:"]);
@@ -122,6 +178,7 @@ function renderMailNode(node: Node, key: number, depth: number, images: InlineIm
   if (tag === "col" || tag === "colgroup") props.span = Math.min((node as HTMLTableColElement).span, 100);
   if (tag === "ol" && node.hasAttribute("start")) props.start = (node as HTMLOListElement).start;
   if (tag === "br" || tag === "hr" || tag === "col") return createElement(tag, props);
+  if (tag === "table" && inner.bordered) props.className = "mail-table-bordered";
   const element = createElement(tag, props, children);
   if (tag !== "table") return element;
   return <div key={key} className="mail-table-scroll" tabIndex={0} role="region" aria-label="Tableau du message">{element}</div>;
