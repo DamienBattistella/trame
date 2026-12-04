@@ -1241,7 +1241,7 @@ const chatServer = (p: any, messages: Record<string, any>, conv: any = {}) => {
     }
     if (method === "PUT" && m && !url.includes("?")) {
       if (!conv.ignoreEdits) {
-        messages[m[1]].content = body.content;
+        messages[m[1]].content = conv.dropEditQuote ? body.content.replace(/<blockquote[\s\S]*?<\/blockquote>/i, "") : body.content;
         messages[m[1]].properties.edittime = String(Date.now());
       }
       return fakeResponse("", { status: 200 });
@@ -1390,6 +1390,34 @@ test("chatgesture edit : message avec aperçu de lien modifiable, l'aperçu gard
   const gone = (await p.run("chatgesture", { kind: "edit", thread: GROUP_ID, message: { ...ref, text: `Panne en cours : ${url}` }, text: "C'est réglé" })).result;
   assert.equal(gone.ok, true);
   assert.equal(writes[1].body.properties.links, undefined);
+});
+
+test("chatgesture edit : conserve le bloc de citation d'origine, même si le message cité est absent", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const id = "1795777000002";
+  const quote = [
+    '<blockquote itemscope itemid="1795777000001" itemtype="http://schema.skype.com/Reply">',
+    '<strong itemprop="mri" itemid="8:orgid:ana">Ana &amp; Luc</strong>',
+    '<span itemprop="time" itemid="1795777000001"></span>',
+    '<p itemprop="preview">Tu confirmes ? &gt; 2</p></blockquote>',
+  ].join("\r\n");
+  const messages = { [id]: msgRaw(id, { from: MY_MRI, imdisplayname: "Alex Moreau", content: `<div>${quote}<p>Desole</p></div>` }) };
+  const service = { dropEditQuote: false };
+  const writes = chatServer(p, messages, service);
+  const message = { id, sender: "Alex Moreau", text: "Desole" };
+  const edit = (text: string) => p.run("chatgesture", { kind: "edit", thread: GROUP_ID, message, text });
+  assert.equal((await edit("Désolé")).result.ok, true);
+  assert.equal(writes[0].body.content, `${quote}<p>Désolé</p>`);
+  assert.equal(messages[id].content, writes[0].body.content);
+
+  // Si la relecture voit uniquement le nouveau texte, le service n'a pas confirmé la citation.
+  service.dropEditQuote = true;
+  message.text = "Désolé";
+  const lost = (await edit("Je confirme")).result;
+  assert.equal(lost.ok, false);
+  assert.equal(lost.uncertain, true);
+  assert.equal(writes.length, 2);
 });
 
 test("chatgesture edit : message riche ou texte vide refusés pour de bon, sans repli sur la page", async () => {

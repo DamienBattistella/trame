@@ -182,6 +182,7 @@ function MessageEditor({
   onChange,
   onCancel,
   onSave,
+  quote,
   cards,
 }: {
   value: string;
@@ -189,6 +190,7 @@ function MessageEditor({
   onChange: (text: string) => void;
   onCancel: () => void;
   onSave: () => void;
+  quote?: MessageRef | null;
   /** Aperçus de lien du message : montrés sous le texte, comme dans Teams. */
   cards?: LinkCard[];
 }) {
@@ -201,6 +203,7 @@ function MessageEditor({
   }, []);
   return (
     <div className="flex flex-col gap-2 whitespace-normal" data-testid="message-editor">
+      {quote && <Quote target={quote} />}
       <Textarea
         ref={box}
         aria-label="Nouveau texte du message"
@@ -1369,9 +1372,8 @@ export function DiscussionView({
   const isLiveMessage = (m: ThreadMessage) => messages !== null && !m.local && m.at !== "à l'instant" && !m.deleted;
 
   const canEditMessage = (m: ThreadMessage) => {
-    // Réécrire le texte ferait perdre les citations, mentions ou pièces jointes.
-    const plain = !m.quote && !m.forward && !m.replyTo && !m.mentions?.length && !m.files?.length && !m.images?.length;
-    return isLiveMessage(m) && caps.edit && m.mine && Boolean(m.id) && Boolean(m.text.trim()) && plain && !editing;
+    const textEditable = !m.forward && !m.mentions?.length && !m.files?.length && !m.images?.length;
+    return isLiveMessage(m) && caps.edit && m.mine && Boolean(m.id) && Boolean(m.text.trim()) && textEditable && !editing;
   };
 
   const startEdit = (m: ThreadMessage) => {
@@ -1732,6 +1734,7 @@ export function DiscussionView({
                     onChange={(text) => setEditing((e) => (e ? { ...e, text } : e))}
                     onCancel={() => !saving && setEditing(null)}
                     onSave={saveEdit}
+                    quote={m.replyTo || m.quote}
                     cards={m.cards}
                   />
                 ) : m.deleted ? (
