@@ -64,6 +64,9 @@ import {
   hourRange,
   isoDay,
   isoWeek,
+  splitAbsences,
+  workPlace,
+  type DayAbsence,
   joinState,
   joinCalendar,
   meetingChatId,
@@ -348,7 +351,12 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   const items = useMemo(() => joinCalendar(weekEvents ?? [], meetings ?? [], personal), [weekEvents, meetings, personal]);
   const perDay = useMemo(() => byDay(items), [items]);
   const counts = useMemo(() => occurrences(meetings ?? []), [meetings]);
-  const placedByDay = useMemo(() => days.map((d) => layoutDay(perDay.get(isoDay(d)) ?? [])), [days, perDay]);
+  // Les absences horaires passent en fond de colonne ; le lieu de travail se lit dans l'agenda
+  // complet (même quand les événements perso sont masqués), comme l'icône de Teams.
+  const splitByDay = useMemo(() => days.map((d) => splitAbsences(perDay.get(isoDay(d)) ?? [])), [days, perDay]);
+  const placedByDay = useMemo(() => splitByDay.map((x) => layoutDay(x.rest)), [splitByDay]);
+  const absences = splitByDay.map((x) => x.absence);
+  const places = days.map((d) => workPlace((weekEvents ?? []).filter((e) => e.date === isoDay(d))));
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
   const todayShown = days.some((d) => isoDay(d) === isoDay(now));
   // L'heure actuelle reste dans la grille quand aujourd'hui est affiché, même tôt le matin ou le soir.
@@ -356,7 +364,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
     () => hourRange([...placedByDay.flat(), ...(todayShown ? [{ start: nowMinutes, end: nowMinutes + 30 }] : [])]),
     [placedByDay, todayShown, Math.floor(nowMinutes / 30)] // eslint-disable-line react-hooks/exhaustive-deps
   );
-  const allDay = days.map((d) => untimed(perDay.get(isoDay(d)) ?? []));
+  const allDay = splitByDay.map((x) => untimed(x.rest));
   const shownCount = placedByDay.reduce((n, p) => n + p.length, 0) + allDay.reduce((n, a) => n + a.length, 0);
   const latest = useMemo(
     () => (meetings ?? []).map((m) => m.date).filter((d): d is string => !!d).sort().pop() ?? null,
@@ -576,6 +584,8 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
             toneOf={toneOf}
             crOf={crOf}
             onSelect={setSelectedId}
+            absences={absences}
+            places={places}
             onPickDay={(d) => {
               // Comme Teams : un clic sur un jour de la semaine l'ouvre en vue Jour.
               setSelectedId(null);
@@ -611,6 +621,8 @@ function Grid({
   crOf,
   onSelect,
   onPickDay,
+  absences,
+  places,
   detail,
 }: {
   days: Date[];
@@ -624,6 +636,8 @@ function Grid({
   crOf: (m: Item) => CrState | null;
   onSelect: (id: string | null) => void;
   onPickDay: (d: Date) => void;
+  absences: DayAbsence[];
+  places: ({ kind: "elsewhere"; title: string } | null)[];
   detail: (m: Item) => React.ReactNode;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -681,7 +695,7 @@ function Grid({
       <div ref={header} className="sticky top-0 z-20 border-b bg-card">
         <div className="grid" style={cols}>
           <div className="flex items-end justify-end pr-2 pb-2 text-2xs text-muted-foreground 3xl:text-xs">{timeZone}</div>
-          {days.map((d) => {
+          {days.map((d, i) => {
             const iso = isoDay(d);
             const isToday = iso === today;
             const weekend = d.getDay() === 0 || d.getDay() === 6;
@@ -737,6 +751,16 @@ function Grid({
                   </>
                 )}
               </div>
+                )}
+                {places[i] && (
+                  <span
+                    role="img"
+                    aria-label={`À distance : ${places[i]!.title}`}
+                    title={`À distance : ${places[i]!.title}`}
+                    className="flex shrink-0 items-center pr-2 text-muted-foreground lg:pr-3"
+                  >
+                    <House className="size-4" />
+                  </span>
                 )}
               </div>
             );
@@ -797,6 +821,28 @@ function Grid({
               {hours.map((h, i) => (
                 <div key={h} aria-hidden className={cn("absolute inset-x-0 border-t border-border/60", i === 0 && "border-t-0")} style={{ top: i * hour }} />
               ))}
+              {absences[di].allDay && (
+                <div
+                  className="pointer-events-none absolute inset-0 bg-muted/60"
+                  style={ABSENCE_HATCH}
+                  title={`Absent : ${absences[di].allDay}`}
+                />
+              )}
+              {absences[di].ranges.map((r) => {
+                const top = Math.max(0, ((r.start - range.from * 60) / 60) * hour);
+                const bottom = Math.min(hours.length * hour, ((r.end - range.from * 60) / 60) * hour);
+                if (bottom <= top) return null;
+                return (
+                  <div
+                    key={`oof-${r.start}`}
+                    title={`Absent ${minutesLabel(r.start)}–${minutesLabel(r.end)} : ${r.title}`}
+                    className="absolute inset-x-0 overflow-hidden border-y border-muted-foreground/20 px-1.5 pt-0.5 text-[10px] text-muted-foreground"
+                    style={{ ...ABSENCE_HATCH, top, height: bottom - top }}
+                  >
+                    <span className="rounded-sm bg-background/80 px-1">{r.title}</span>
+                  </div>
+                );
+              })}
               {foldedByDay[di].folds.map((f) => (
                 <FoldBlock
                   key={`fold-${f.start}-${f.items[0].item.key}`}
@@ -1251,6 +1297,12 @@ const MARK_TITLE: Record<EventMark | "none", string> = {
   elsewhere: "",
   none: "",
 };
+// Absences en fond de colonne : hachures neutres, sous les réunions, comme Teams.
+const ABSENCE_HATCH: React.CSSProperties = {
+  backgroundImage:
+    "repeating-linear-gradient(135deg, color-mix(in oklab, var(--muted-foreground) 18%, transparent) 0 1px, transparent 1px 7px)",
+};
+const minutesLabel = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 const HATCH: React.CSSProperties = {
   backgroundImage: "repeating-linear-gradient(135deg, var(--teams) 0 2px, transparent 2px 5px)",
 };
@@ -1676,6 +1728,14 @@ function Legend({ personal, crLegend }: { personal: boolean; crLegend: boolean }
       </li>
       <li className="flex items-center gap-2">
         <span aria-hidden className="w-2.5 text-center leading-none line-through">a</span> Annulée ou refusée
+      </li>
+      {personal && (
+        <li className="flex items-center gap-2">
+          <span aria-hidden className="size-2.5 rounded-sm bg-muted" style={ABSENCE_HATCH} /> Absence
+        </li>
+      )}
+      <li className="flex items-center gap-2">
+        <House aria-hidden className="size-2.5 shrink-0" /> Travail à distance
       </li>
       {crLegend &&
         (["merged", "todo"] as const).map((k) => {

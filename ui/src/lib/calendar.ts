@@ -555,3 +555,60 @@ export function joinState(
   const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, toMinutes(e.start));
   return start.getTime() - now.getTime() <= JOIN_LEAD * 60_000 ? "soon" : null;
 }
+
+/** Les absences d'un jour (« Absent du bureau ») : la journée entière, ou des plages en minutes. */
+export interface DayAbsence {
+  /** Titre de l'absence qui couvre toute la journée, null s'il n'y en a pas. */
+  allDay: string | null;
+  ranges: { start: number; end: number; title: string }[];
+}
+
+const isAbsence = (e: { showAs: string; cancelled?: boolean } | null | undefined) => Boolean(e && e.showAs === "oof" && !e.cancelled);
+
+/**
+ * Comme Teams, une absence se lit dans le fond de la colonne plutôt qu'en bloc : une absence sur
+ * toute la journée grise la colonne (et garde sa pastille en tête du jour, pour son volet), une
+ * absence horaire devient une bande hachurée et quitte la grille des réunions (`rest`).
+ */
+export function splitAbsences<
+  T extends { title: string; start?: string | null; end?: string | null; event: { showAs: string; cancelled?: boolean; allDay: boolean } | null; meeting: unknown },
+>(items: T[]): { rest: T[]; absence: DayAbsence } {
+  const absence: DayAbsence = { allDay: null, ranges: [] };
+  const rest: T[] = [];
+  for (const it of items) {
+    if (it.meeting || !isAbsence(it.event)) {
+      rest.push(it);
+      continue;
+    }
+    if (it.event!.allDay || !it.start || !it.end) {
+      absence.allDay ??= it.title;
+      rest.push(it);
+      continue;
+    }
+    const start = toMinutes(it.start);
+    let end = toMinutes(it.end);
+    if (end <= start) end = 24 * 60;
+    if (start === 0 && end === 24 * 60) absence.allDay ??= it.title;
+    else absence.ranges.push({ start, end, title: it.title });
+  }
+  absence.ranges.sort((a, b) => a.start - b.start);
+  return { rest, absence };
+}
+
+/**
+ * Où tu travailles ce jour-là, d'après l'agenda (« Travail à distance » / workingElsewhere), comme
+ * l'icône maison de Teams dans l'en-tête du jour : un événement sur toute la journée ou d'au moins
+ * 4 h. null : rien de dit (Teams n'indique pas « au bureau » dans l'agenda).
+ */
+export function workPlace(
+  events: { showAs: string; cancelled?: boolean; allDay: boolean; start: string | null; end: string | null; title: string }[]
+): { kind: "elsewhere"; title: string } | null {
+  for (const e of events) {
+    if (e.showAs !== "workingElsewhere" || e.cancelled) continue;
+    if (e.allDay || !e.start || !e.end) return { kind: "elsewhere", title: e.title };
+    let span = toMinutes(e.end) - toMinutes(e.start);
+    if (span <= 0) span += 24 * 60;
+    if (span >= 240) return { kind: "elsewhere", title: e.title };
+  }
+  return null;
+}
