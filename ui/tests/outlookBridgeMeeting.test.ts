@@ -344,7 +344,7 @@ test("disponibilités : moi d'abord, l'état et les horaires seulement, agenda i
 test("disponibilités : rien ne part pour une plage ou une adresse illisible ; un refus remonte", async () => {
   for (const [args, error] of [
     [{ ...DAY, start: "x" }, /illisible/],
-    [{ ...DAY, end: "2099-12-13T08:00:00Z" }, /36 h/],
+    [{ ...DAY, end: "2099-12-26T08:00:00Z" }, /14 jours/],
     [{ ...DAY, addresses: ["pas une adresse"] }, /adresse/],
     [{ ...DAY, addresses: Array.from({ length: 21 }, (_, i) => `p${i}@ex.fr`) }, /20/],
   ] as const) {
@@ -357,4 +357,13 @@ test("disponibilités : rien ne part pour une plage ou une adresse illisible ; u
   const p = await page({ schedule: 403 });
   const r = await p.ops.calendarschedule({ ...DAY, addresses: ["hugo@ex.fr"] });
   assert.equal(r.reason, "forbidden");
+});
+
+test("disponibilités : deux semaines lues d'un coup pour la recherche sur plusieurs jours", async () => {
+  const p = await page();
+  const r = await p.ops.calendarschedule({ start: "2099-12-11T06:00:00Z", end: "2099-12-24T19:00:00Z", addresses: ["hugo@ex.fr"] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const post = p.calls.filter((c) => c.method === "POST");
+  assert.equal(post.length, 1);
+  assert.deepEqual(post[0].body.EndTime, { DateTime: "2099-12-24T19:00:00", TimeZone: "UTC" });
 });
