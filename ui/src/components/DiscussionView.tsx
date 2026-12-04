@@ -40,7 +40,7 @@ import { threadOrder } from "@/lib/channelThreads";
 import { CANCELLED, DELETED_TEXT, Trame } from "@/api";
 import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageForward, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionPeople, teamsEmoticonUrl } from "@/types";
 import { acceptOf, filledData, isImageFile, knownLimits, limitsShort, limitsText, pastedFiles, rememberLimits, rememberSentPreviews, sentMessage, sentPreview, stageFiles } from "@/lib/attachments";
-import { addSent, keepSent, lastRead, onSentChange, queueSend, sentById, sentIn, trailingRun, updateSent, waitHold, withSent, type SendJob } from "@/lib/sentMessages";
+import { addSent, keepSent, lastRead, onSentChange, queueSend, retouchable, retouchSent, sentById, sentIn, trailingRun, updateSent, waitHold, withSent, type SendJob } from "@/lib/sentMessages";
 import { refusePastedFiles } from "@/lib/pasteRefusal";
 import { composeOf, keepCompose, quoteKey, quoteToAdopt, sameQuote } from "@/lib/composeDrafts";
 import { ensureReaction, reactOn, sameMessage } from "@/lib/reactions";
@@ -726,7 +726,11 @@ export function DiscussionView({
   const [toDelete, setToDelete] = useState<ThreadMessage | null>(null);
   const [deleting, setDeleting] = useState(false);
   // Message en cours de modification (édité en place) et texte en cours.
-  const [editing, setEditing] = useState<{ ref: MessageRef; text: string } | null>(null);
+  // `sendId` : retouche d'un message envoyé d'ici que Teams n'a pas encore rendu (↑ juste après l'envoi).
+  const [editing, setEditing] = useState<{ ref: MessageRef; text: string; sendId?: string } | null>(null);
+  // Retouches parties vers Teams (message rendu entre-temps) : montrées jusqu'à leur issue.
+  const editsInFlight = useRef(new Map<string, string>());
+  const editsStarted = useRef(new Set<string>());
   const [saving, setSaving] = useState(false);
   const caps = trame.state.capabilities;
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -779,6 +783,23 @@ export function DiscussionView({
   const withMine = (read: ThreadMessage[]) => {
     const res = withSent(read, sentIn(c.threadId), Date.now());
     keepSent(c.threadId, res.waiting);
+    // Coyote time (↑ juste après l'envoi) : la retouche faite avant que Teams rende le message
+    // part maintenant, comme une modification, sur le message rendu.
+    for (const { sent, real } of res.matched) {
+      if (!sent.pendingEdit || !sent.id || !real.id || editsStarted.current.has(sent.id)) continue;
+      editsStarted.current.add(sent.id);
+      const text = sent.pendingEdit;
+      if (real.text.trim() === text.trim()) continue;
+      editsInFlight.current.set(real.id, text);
+      const threadId = c.threadId;
+      window.setTimeout(async () => {
+        const r = await trame.editInThread(threadId, refOf(real), text);
+        editsInFlight.current.delete(real.id!);
+        if (!r.ok) toast.error("Retouche non envoyée", { description: `${r.error} Le message est parti avec son premier texte.` });
+        if (mounted.current && threadNow.current === threadId)
+          setMessages((list) => (list ?? []).map((x) => (x.id === real.id ? (r.ok ? { ...x, text, edited: true } : { ...x, text: real.text, edited: real.edited }) : x)));
+      }, 0);
+    }
     // Teams tarde à rendre l'envoi : deux relectures de plus, puis on attend le prochain message.
     const r = recheck.current;
     // Seulement pour un message parti : un envoi en cours ou refusé n'a rien à relire.
@@ -792,9 +813,11 @@ export function DiscussionView({
         setMessages((m) => (again.ok ? withMine(again.messages) : m ? withMine(m) : m));
       }, r.tries ? 20000 : 5000);
     }
+    const edits = editsInFlight.current;
+    const shownMessages = edits.size ? res.messages.map((m) => (m.id && edits.has(m.id) ? { ...m, text: edits.get(m.id)!, edited: true } : m)) : res.messages;
     return inFlight.current
       .filter((r) => r.threadId === c.threadId)
-      .reduce((list, r) => ensureReaction(list, r.m, r.reaction, r.remove, r.glyph), res.messages);
+      .reduce((list, r) => ensureReaction(list, r.m, r.reaction, r.remove, r.glyph), shownMessages);
   };
   useEffect(() => {
     mounted.current = true;
@@ -1207,6 +1230,10 @@ export function DiscussionView({
       if (sentById(threadId, id)?.holdUntil) updateSent(threadId, id, { holdUntil: undefined });
       const job = sentById(threadId, id)?.job;
       if (!job) return;
+      // Le texte part : une retouche (↑) se fera désormais par modification dans Teams.
+      // Le message cherché à la relecture porte ce texte-là (une retouche avant un renvoi compris).
+      const before = sentById(threadId, id)!;
+      updateSent(threadId, id, { sentText: job.text, pendingEdit: undefined, message: { ...before.message, text: job.text } });
       let files: PendingFile[];
       try {
         files = await Promise.all(job.files.map(filledData));
@@ -1227,7 +1254,8 @@ export function DiscussionView({
           return void toast.info("Message en file d'envoi", { description: `${res.queued.reason}. Il partira dès que Teams est prêt.` });
         }
         // Parti : il reste montré jusqu'à ce que Teams rende le sien (jamais les deux).
-        updateSent(threadId, id, { state: undefined, error: undefined, job: undefined, at: Date.now() });
+        // Le job reste (sans rien renvoyer) : une retouche (↑) juste après sait encore quel texte est parti.
+        updateSent(threadId, id, { state: undefined, error: undefined, at: Date.now() });
         return;
       }
       const kept = "Il reste dans le fil : Réessayer, ou le remettre dans la zone de saisie.";
@@ -1359,6 +1387,17 @@ export function DiscussionView({
     const text = e.text.trim();
     if (!text) return void toast.error("Message non modifié", { description: "Le nouveau texte est vide : pour retirer le message, supprime-le." });
     if (text === e.ref.text.trim()) return setEditing(null);
+    if (e.sendId) {
+      setEditing(null);
+      if (retouchSent(c.threadId, e.sendId, text)) return;
+      // Teams l'a rendu entre-temps : la modification part sur le message rendu.
+      const real = (messages ?? []).slice().reverse().find((m) => m.mine && !m.local && m.id && m.text.trim() === e.ref.text.trim());
+      if (!real) return void toast.error("Message non modifié", { description: "Le message n'est plus dans le fil." });
+      return void trame.editInThread(c.threadId, refOf(real), text).then((r) => {
+        if (!r.ok) return void toast.error("Message non modifié", { description: r.error });
+        setMessages((list) => (list ?? []).map((x) => (x.id === real.id ? { ...x, text, edited: true } : x)));
+      });
+    }
     setSaving(true);
     const res = await trame.editInThread(c.threadId, e.ref, text);
     setSaving(false);
@@ -1676,7 +1715,7 @@ export function DiscussionView({
                 const canReply = live && caps.reply && Boolean(m.text.trim());
                 // Seulement tes messages, connus de Teams par leur identifiant.
                 const canDelete = live && caps.delete && m.mine && Boolean(m.id);
-                const isEditing = Boolean(editing && m.mine && sameRef(editing.ref, m));
+                const isEditing = Boolean(editing && m.mine && (editing.sendId ? m.sendId === editing.sendId : !m.sendId && sameRef(editing.ref, m)));
                 const canEdit = canEditMessage(m);
                 const canPropose = live && Boolean(m.text.trim() || m.files?.length || m.images?.length);
                 const targeted = sameRef(replyTo, m);
@@ -2078,6 +2117,14 @@ export function DiscussionView({
                   !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey &&
                   !e.nativeEvent.isComposing && !saving
                 ) {
+                  // Coyote time : le message tout juste envoyé (pas encore rendu par Teams) se
+                  // retouche aussi ; la retouche part avec lui, ou comme modification dès qu'il est rendu.
+                  const fresh = caps.edit && !editing ? retouchable(c.threadId) : null;
+                  if (fresh?.id && fresh.job) {
+                    e.preventDefault();
+                    setEditing({ ref: { id: null, sender: fresh.message.sender, text: fresh.pendingEdit ?? fresh.job.text, at: fresh.message.at }, text: fresh.pendingEdit ?? fresh.job.text, sendId: fresh.id });
+                    return;
+                  }
                   const last = messages?.slice().reverse().find(canEditMessage);
                   if (last) {
                     e.preventDefault();

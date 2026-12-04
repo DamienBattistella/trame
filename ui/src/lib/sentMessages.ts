@@ -23,6 +23,11 @@ export interface SentLocally {
   job?: SendJob;
   /** Pas encore parti : il part à cette heure (ms) et s'annule jusque-là (« Annuler l'envoi »). */
   holdUntil?: number;
+  /** Le texte remis à Teams, dès que l'envoi l'a pris : avant, une retouche change le message lui-même. */
+  sentText?: string;
+  /** Retouche faite (↑) après que le texte est parti : montrée tout de suite, envoyée comme
+   *  modification dès que Teams rend le message. */
+  pendingEdit?: string;
   message: ThreadMessage;
   /** Noms des fichiers partis avec lui. */
   names: string[];
@@ -81,10 +86,15 @@ function same(real: ThreadMessage, sent: SentLocally): boolean {
  *  décidé : il ne s'efface pas avec le temps. Parti, il cède la place après SENT_TTL_MS. */
 const expired = (s: SentLocally, now: number) => !s.state && now - s.at > SENT_TTL_MS;
 
-export function withSent(read: ThreadMessage[], sent: SentLocally[], now: number): { messages: ThreadMessage[]; waiting: SentLocally[] } {
+export function withSent(
+  read: ThreadMessage[],
+  sent: SentLocally[],
+  now: number
+): { messages: ThreadMessage[]; waiting: SentLocally[]; matched: { sent: SentLocally; real: ThreadMessage }[] } {
   const real = read.filter((m) => !m.local);
   const taken = new Set<number>();
   const waiting: SentLocally[] = [];
+  const matched: { sent: SentLocally; real: ThreadMessage }[] = [];
   for (const s of sent) {
     if (expired(s, now)) continue;
     // Refusé : rien n'est parti, aucun message du fil ne peut être celui-ci.
@@ -114,15 +124,18 @@ export function withSent(read: ThreadMessage[], sent: SentLocally[], now: number
     // le repère et que rien d'autre n'explique est celui-ci, s'il porte autant de pièces
     // jointes. Un autre de tes messages (mode Auto, tapé dans Teams) ne passe pas pour la capture.
     if (hit < 0 && known) hit = real.findIndex((m, i) => free(i) && pieces(m) >= s.names.length && (s.names.length > 0 || pieces(m) === 0));
-    if (hit >= 0) taken.add(hit);
+    if (hit >= 0) {
+      taken.add(hit);
+      matched.push({ sent: s, real: real[hit] });
+    }
     else waiting.push(s);
   }
-  return { messages: [...real, ...waiting.map(shown)], waiting };
+  return { messages: [...real, ...waiting.map(shown)], waiting, matched };
 }
 
 const shown = (s: SentLocally): ThreadMessage =>
   s.state || s.id
-    ? { ...s.message, ...(s.id ? { sendId: s.id } : {}), ...(s.state ? { sendState: s.state } : {}), ...(s.error ? { sendError: s.error } : {}), ...(s.holdUntil ? { sendHoldUntil: s.holdUntil } : {}) }
+    ? { ...s.message, ...(s.id ? { sendId: s.id } : {}), ...(s.state ? { sendState: s.state } : {}), ...(s.error ? { sendError: s.error } : {}), ...(s.holdUntil ? { sendHoldUntil: s.holdUntil } : {}), ...(s.pendingEdit ? { text: s.pendingEdit, edited: true } : {}) }
     : s.message;
 
 /** Attend l'heure de départ d'un envoi retenu (« Annuler l'envoi »), sans dépasser : rend
@@ -193,4 +206,30 @@ export function queueSend(threadId: string, run: () => Promise<void>): Promise<v
     if (chains.get(threadId) === next) chains.delete(threadId);
   });
   return next;
+}
+
+/** Retouche (↑) d'un message envoyé d'ici, encore dans le fil en local. Pas encore remis à
+ *  Teams : le message lui-même change (texte envoyé, texte cherché à la relecture). Déjà remis :
+ *  la retouche est gardée (`pendingEdit`), montrée tout de suite et envoyée comme modification
+ *  dès que Teams rend le message ; un renvoi (Réessayer) part avec le nouveau texte. Rend
+ *  `false` si l'envoi n'est plus là (Teams l'a déjà rendu). */
+export function retouchSent(threadId: string, id: string, text: string): "changed" | "pending" | false {
+  const s = sentById(threadId, id);
+  if (!s?.job) return false;
+  if (s.sentText === undefined) {
+    updateSent(threadId, id, { job: { ...s.job, text }, message: { ...s.message, text } });
+    return "changed";
+  }
+  updateSent(threadId, id, { pendingEdit: text, job: { ...s.job, text } });
+  return "pending";
+}
+
+/** Le message à retoucher par ↑ : ton dernier envoi d'ici, s'il est seul en fin de fil,
+ *  du texte simple (sans fichier, citation ni mention) et pas refusé. */
+export function retouchable(threadId: string): SentLocally | null {
+  const list = sentIn(threadId);
+  const last = list[list.length - 1];
+  if (!last?.id || !last.job || last.state === "failed") return null;
+  const j = last.job;
+  return j.text.trim() && !j.files.length && !j.replyTo && !j.mentions.length ? last : null;
 }
