@@ -151,6 +151,47 @@ class MailOps:
                 "join_url": join[:2000] if join.startswith("https://") else "",
                 "invited": len(people)}
 
+    def calendar_update_api(self, event_id: str, subject=None, start=None, end=None, place=None,
+                            add_attendees=None, remove_attendees=None) -> dict:
+        """Modifier une réunion que j'organise (titre, créneau, lieu, participants) par Outlook web :
+        seuls les champs qui changent partent, en une écriture prouvée par relecture. Lève ApiError."""
+        if not self.CALENDAR_EVENT_ID.fullmatch(str(event_id or "")):
+            raise ValueError("événement illisible : rien n'est modifié")
+        args: dict = {"eventId": str(event_id)}
+        if subject is not None:
+            if not (title := _one_line(subject, 255)):
+                raise ValueError("titre manquant : rien n'est modifié")
+            args["subject"] = title
+        for key, v in (("start", start), ("end", end)):
+            if v is not None:
+                if not self.CALENDAR_AT.fullmatch(str(v)):
+                    raise ValueError("créneau illisible : rien n'est modifié")
+                args[key] = str(v)
+        if place is not None:
+            args["place"] = _one_line(place, 200)
+        people = []
+        for a in add_attendees or []:
+            address = str((a or {}).get("address") or "").strip()
+            if not self.CALENDAR_ADDRESS.fullmatch(address):
+                raise ValueError(f"adresse illisible : {address[:80]}")
+            people.append({"address": address, "name": _one_line((a or {}).get("name"), 120),
+                           "optional": (a or {}).get("optional") is True})
+        if len(people) > 50:
+            raise ValueError("50 participants au plus")
+        args["addAttendees"] = people
+        args["removeAttendees"] = [n for n in (_one_line(x, 120) for x in (remove_attendees or [])[:50]) if n]
+        res = self._mail_call("calendarupdate", timeout=60, **args)
+        changed = [c for c in (res.get("changed") or []) if c in ("subject", "start", "end", "location", "attendees")]
+        return {"ok": True, "changed": changed, "notified": max(0, int(res.get("notified") or 0))}
+
+    def calendar_cancel_api(self, event_id: str, text: str = "") -> dict:
+        """Annuler une réunion que j'organise : les participants reçoivent l'annulation (avec un mot),
+        un événement sans participant est supprimé. Une écriture, prouvée par relecture. Lève ApiError."""
+        if not self.CALENDAR_EVENT_ID.fullmatch(str(event_id or "")):
+            raise ValueError("événement illisible : rien n'est annulé")
+        res = self._mail_call("calendarcancel", timeout=60, eventId=str(event_id), text=str(text or "")[:2000])
+        return {"ok": True, "notified": max(0, int(res.get("notified") or 0)), "deleted": res.get("deleted") is True}
+
     SCHEDULE_STATUS = ("free", "tentative", "busy", "oof", "workingElsewhere")
     WEEKDAYS = ("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday")
 

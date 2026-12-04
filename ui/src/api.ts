@@ -67,6 +67,7 @@ import {
   type EntourageView,
   type CalendarEvent,
   type NewCalendarEvent,
+  type CalendarEventUpdate,
   type FileLink,
 } from "@/types";
 import { demoSoulDetails, mapSoulDetails, SoulDetails } from "@/lib/persona";
@@ -1144,6 +1145,9 @@ function demoSchedule(addresses: string[], start: string, end: string, interval:
 
 /** Les événements créés en démo (« Nouvelle réunion ») : gardés le temps de la session. */
 const demoCreated: CalendarEvent[] = [];
+/** Les réunions de démo modifiées (champs changés) ou annulées, le temps de la session. */
+const demoEdits = new Map<string, Partial<CalendarEvent>>();
+const demoGone = new Set<string>();
 /** L'agenda de démo : chaque réunion de démo, une réunion à venir et une absence. */
 function demoCalendar(start: string, end: string, meetings: Meeting[]): CalendarEvent[] {
   const now = new Date();
@@ -1199,8 +1203,17 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
     ["ev-demo", "Démo fournisseur", "14:15", "15:30"],
     ["ev-data", "Atelier données", "14:30", "15:00"],
   ] as const).forEach(([id, title, start, end]) => out.push({ ...base, ...busy, id, eventId: id, title, date: tomorrow, start, end }));
+  // Une réunion que j'organise : modifiable et annulable.
+  const mine = people([["Hugo Lefèvre", "accepted"], ["Camille Dubois", "tentative"], ["Nora Petit", "pending"]]);
+  out.push({ ...base, ...busy, id: "ev-mine", eventId: "ev-mine", title: "Point d'équipe", date: tomorrow, start: "16:00", end: "16:30",
+    organizer: DEMO_ME.name, response: "organizer", location: "Salle Volta", attendees: mine, attendeesTotal: mine.length,
+    chatId: "19:meeting_demo_mine@thread.v2", threadId: "title-19:meeting_demo_mine@thread.v2",
+    joinUrl: "https://teams.microsoft.com/l/meetup-join/19%3ameeting_demo_mine%40thread.v2/0" });
   out.push(...demoCreated);
-  return out.filter((e) => e.date >= start && e.date <= end);
+  return out
+    .filter((e) => !demoGone.has(e.eventId))
+    .map((e) => (demoEdits.has(e.eventId) ? { ...e, ...demoEdits.get(e.eventId)!, id: e.id } : e))
+    .filter((e) => e.date >= start && e.date <= end);
 }
 const mailPerson = (p: any): MailPerson => ({ name: String(p?.name || ""), address: String(p?.address || "") });
 const MAIL_ATTACHMENT_KINDS = ["file", "item", "reference"] as const;
@@ -2512,6 +2525,69 @@ export function useTrame() {
       return { ok: false, code: "uncertain", error: "Le moteur n'a pas répondu : vérifie l'agenda avant de recommencer." };
     return res;
   };
+  /**
+   * Modifier une réunion que j'organise (titre, créneau, lieu, participants), par Outlook web :
+   * seuls les champs changés partent, Outlook envoie la mise à jour. Jamais rejouée.
+   */
+  const calendarUpdate = async (r: CalendarEventUpdate, demoEvent?: CalendarEvent): Promise<Result<{ changed: string[]; notified: number }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(700);
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const local = (iso: string) => {
+        const d = new Date(iso);
+        return { date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, hm: `${pad(d.getHours())}:${pad(d.getMinutes())}` };
+      };
+      const edit: Partial<CalendarEvent> = { ...(demoEdits.get(r.eventId) ?? {}) };
+      if (r.subject !== undefined) edit.title = r.subject;
+      if (r.location !== undefined) edit.location = r.location;
+      if (r.start) Object.assign(edit, { date: local(r.start).date, start: local(r.start).hm });
+      if (r.end) edit.end = local(r.end).hm;
+      if (demoEvent && (r.addAttendees.length || r.removeAttendees.length)) {
+        const drop = new Set(r.removeAttendees.map((n) => n.toLowerCase()));
+        const kept = (edit.attendees ?? demoEvent.attendees).filter((a) => !drop.has(a.name.toLowerCase()));
+        edit.attendees = [...kept, ...r.addAttendees.map((x) => ({ name: x.name || x.address, response: "pending", optional: Boolean(x.optional) }))];
+        edit.attendeesTotal = edit.attendees.length;
+      }
+      demoEdits.set(r.eventId, edit);
+      const created = demoCreated.findIndex((e) => e.eventId === r.eventId);
+      if (created >= 0) demoCreated[created] = { ...demoCreated[created], ...edit };
+      const changed = [r.subject !== undefined && "subject", r.start && "start", r.end && "end", r.location !== undefined && "location",
+        (r.addAttendees.length || r.removeAttendees.length) && "attendees"].filter(Boolean) as string[];
+      return { ok: true, changed, notified: (edit.attendees ?? demoEvent?.attendees ?? []).filter((a) => a.response !== "organizer").length };
+    }
+    const res = await request<{ changed?: string[]; notified?: number }>("POST", "/api/calendar/update", {
+      event_id: r.eventId, subject: r.subject ?? null, start: r.start ?? null, end: r.end ?? null, location: r.location ?? null,
+      add_attendees: r.addAttendees.map((x) => ({ address: x.address, name: x.name || null, optional: Boolean(x.optional) })),
+      remove_attendees: r.removeAttendees, label: r.label || null,
+    });
+    if (res.ok) return { ok: true, changed: Array.isArray(res.changed) ? res.changed.map(String) : [], notified: Number(res.notified) || 0 };
+    // Le moteur n'a pas répondu : la mise à jour est peut-être partie.
+    if (res.status === undefined && !res.code)
+      return { ok: false, code: "uncertain", error: "Le moteur n'a pas répondu : vérifie l'agenda avant de recommencer." };
+    return res;
+  };
+  /**
+   * Annuler une réunion que j'organise : les participants reçoivent l'annulation (avec un mot) ;
+   * sans participant, l'événement est supprimé. Jamais rejouée.
+   */
+  const calendarCancel = async (r: { eventId: string; text?: string; label?: string }, demoEvent?: CalendarEvent):
+    Promise<Result<{ notified: number; deleted: boolean }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(700);
+      demoGone.add(r.eventId);
+      const notified = (demoEdits.get(r.eventId)?.attendees ?? demoEvent?.attendees ?? []).filter((a) => a.response !== "organizer").length;
+      return { ok: true, notified, deleted: notified === 0 };
+    }
+    const res = await request<{ notified?: number; deleted?: boolean }>("POST", "/api/calendar/cancel", {
+      event_id: r.eventId, text: r.text || null, label: r.label || null,
+    });
+    if (res.ok) return { ok: true, notified: Number(res.notified) || 0, deleted: res.deleted === true };
+    if (res.status === undefined && !res.code)
+      return { ok: false, code: "uncertain", error: "Le moteur n'a pas répondu : vérifie l'agenda avant de recommencer." };
+    return res;
+  };
   /** La boîte de réception Outlook (au plus 50 mails), lue sur Graph dans la page Teams : lecture seule. */
   const mailInbox = async (): Promise<Result<{ messages: MailMessage[]; me: MailPerson; canSend: boolean }>> => {
     if (!connectedRef.current) {
@@ -3568,6 +3644,8 @@ export function useTrame() {
     calendar,
     calendarRespond,
     calendarCreate,
+    calendarUpdate,
+    calendarCancel,
     calendarSchedule,
     saveTranscript,
     fileLink,

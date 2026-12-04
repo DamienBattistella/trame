@@ -453,6 +453,25 @@ class CalendarCreateBody(BaseModel):
     text: Optional[str] = Field(default=None, max_length=4000)
 
 
+class CalendarUpdateBody(BaseModel):
+    event_id: str = Field(min_length=8, max_length=600)
+    # Seuls les champs présents sont modifiés. Instants UTC, « AAAA-MM-JJTHH:MM:SSZ ».
+    subject: Optional[str] = Field(default=None, max_length=255)
+    start: Optional[str] = Field(default=None, max_length=25)
+    end: Optional[str] = Field(default=None, max_length=25)
+    location: Optional[str] = Field(default=None, max_length=200)
+    add_attendees: list[CalendarAttendeeBody] = Field(default_factory=list, max_length=50)
+    # Par nom (affiché) ou adresse, tels que l'agenda les montre.
+    remove_attendees: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=50)
+    label: Optional[str] = Field(default=None, max_length=255)
+
+
+class CalendarCancelBody(BaseModel):
+    event_id: str = Field(min_length=8, max_length=600)
+    text: Optional[str] = Field(default=None, max_length=2000)
+    label: Optional[str] = Field(default=None, max_length=255)
+
+
 class CalendarScheduleBody(BaseModel):
     addresses: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=20)
     # Instants UTC, « AAAA-MM-JJTHH:MM:SSZ ».
@@ -828,6 +847,18 @@ def create_app(
         return {"ok": True, **watcher.calendar_create(body.subject, body.start, body.end,
                                                       [a.model_dump() for a in body.attendees], body.online,
                                                       body.location or "", body.text or "")}
+
+    @app.post("/api/calendar/update")
+    def calendar_update(body: CalendarUpdateBody):
+        """Modifier une réunion que j'organise, par Outlook web : seuls les champs changés, une écriture prouvée."""
+        return {"ok": True, **watcher.calendar_update(body.event_id, body.subject, body.start, body.end, body.location,
+                                                      [a.model_dump() for a in body.add_attendees],
+                                                      body.remove_attendees, body.label or "")}
+
+    @app.post("/api/calendar/cancel")
+    def calendar_cancel(body: CalendarCancelBody):
+        """Annuler une réunion que j'organise (prévient les participants) ou supprimer un événement sans participant."""
+        return {"ok": True, **watcher.calendar_cancel(body.event_id, body.text or "", body.label or "")}
 
     @app.post("/api/calendar/schedule")
     def calendar_schedule(body: CalendarScheduleBody):

@@ -545,6 +545,63 @@ def test_engine_creates_an_event_from_the_calendar_through_outlook_only(make_cli
     b._mail_call = orig
 
 
+def test_engine_updates_and_cancels_my_meeting_through_outlook_only(make_client):
+    """Modifier ou annuler une réunion que j'organise : voie B seulement ; seuls les champs
+    présents partent ; id, créneau ou adresse illisible, rien ne part ; jamais rejouée."""
+    from tests.test_mail import full_driver, raw
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    update = {"event_id": "AAMkMINE00001", "start": "2099-12-11T15:00:00Z", "end": "2099-12-11T15:30:00Z",
+              "add_attendees": [{"address": "nora@ex.fr", "name": "Nora Petit"}], "remove_attendees": ["Léa Roux"],
+              "label": "Point projet"}
+    cancel = {"event_id": "AAMkMINE00001", "text": "Reporté à janvier", "label": "Point projet"}
+
+    def via(path, body, reply):
+        served = {}
+        t = threading.Thread(target=lambda: served.update(cmd=_serve(b, lambda c: reply, wait=5.0)))
+        t.start()
+        r = client.post(path, json=body)
+        t.join()
+        return r, served.get("cmd")
+
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
+    for path, body in (("/api/calendar/update", update), ("/api/calendar/cancel", cancel)):
+        r = client.post(path, json=body)
+        assert r.status_code == 501 and r.json()["code"] == "voie_b_only", r.text
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    assert client.post("/api/calendar/update", json={**update, "event_id": "../me/x"}).status_code == 422
+    assert client.post("/api/calendar/update", json={**update, "start": "demain"}).status_code == 422
+    assert client.post("/api/calendar/update", json={**update, "subject": " "}).status_code == 422
+    assert client.post("/api/calendar/update", json={**update, "add_attendees": [{"address": "Nora"}]}).status_code == 422
+    assert client.post("/api/calendar/cancel", json={**cancel, "event_id": "../me/x"}).status_code == 422
+    assert b.next_command(0.1) is None
+    r, cmd = via("/api/calendar/update", update, {"ok": True, "changed": ["start", "end", "attendees", "<b>"], "notified": 2})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "changed": ["start", "end", "attendees"], "notified": 2}
+    assert cmd["op"] == "calendarupdate"
+    assert cmd["args"] == {"eventId": "AAMkMINE00001", "start": "2099-12-11T15:00:00Z", "end": "2099-12-11T15:30:00Z",
+                           "addAttendees": [{"address": "nora@ex.fr", "name": "Nora Petit", "optional": False}],
+                           "removeAttendees": ["Léa Roux"]}
+    r, cmd = via("/api/calendar/cancel", cancel, {"ok": True, "notified": 2, "deleted": False})
+    assert r.status_code == 200 and r.json() == {"ok": True, "notified": 2, "deleted": False}, r.text
+    assert cmd["op"] == "calendarcancel" and cmd["args"] == {"eventId": "AAMkMINE00001", "text": "Reporté à janvier"}
+    r, _cmd = via("/api/calendar/cancel", cancel, {"ok": False, "reason": "error", "error": "seul l'organisateur peut modifier ou annuler cette réunion"})
+    assert r.status_code >= 400 and "organisateur" in r.json()["error"], r.text
+    r, _cmd = via("/api/calendar/update", update, {"ok": False, "reason": "uncertain", "error": "Outlook ne montre pas encore la modification"})
+    assert r.status_code == 409 and r.json()["code"] == "uncertain", r.text
+    # La page ne répond pas : l'annulation est peut-être partie.
+    orig = b._mail_call
+    b._mail_call = lambda op, timeout=30, **a: orig(op, timeout=0.3, **a)
+    t = threading.Thread(target=lambda: b.next_command(5.0))
+    t.start()
+    r = client.post("/api/calendar/cancel", json=cancel)
+    t.join()
+    assert r.status_code == 409 and r.json()["code"] == "uncertain" and "agenda" in r.json()["error"], r.text
+    b._mail_call = orig
+
+
 def test_engine_reads_availability_through_outlook_only(make_client):
     """Assistant de planification : voie B seulement, plage et adresses vérifiées avant l'appel,
     seuls l'état et les horaires reviennent."""

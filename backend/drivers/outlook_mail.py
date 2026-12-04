@@ -21,7 +21,7 @@ class OutlookMailBridge(MailOps):
     can_read_mail = True
     RPC_TIMEOUT = 30.0
     # Toutes les ops mail sont « quiet » : un échec ne dit rien de repères à recontrôler.
-    _QUIET_OPS = frozenset({"maillist", "mailthread", "mailready", "mailme", "mailgesture", "mailattachment", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule"})
+    _QUIET_OPS = frozenset({"maillist", "mailthread", "mailready", "mailme", "mailgesture", "mailattachment", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel"})
     # Gestes faits en voie B, ouvrir une pièce jointe reçue, transférer et répondre à une invitation compris.
     GESTURES = ("read", "archive", "delete", "flag", "draft", "send", "forward", "attachment", "respond")
     # L'API REST d'Outlook prend un fichier joint en un seul POST : 3 Mo au plus par fichier.
@@ -119,6 +119,12 @@ class OutlookMailBridge(MailOps):
     def calendar_create(self, subject: str, start: str, end: str, attendees: list, online: bool = True,
                         place: str = "", text: str = "") -> dict:
         return self.calendar_create_api(subject, start, end, attendees, online, place, text)
+
+    def calendar_update(self, event_id: str, **changes) -> dict:
+        return self.calendar_update_api(event_id, **changes)
+
+    def calendar_cancel(self, event_id: str, text: str = "") -> dict:
+        return self.calendar_cancel_api(event_id, text)
 
     def calendar_schedule(self, addresses: list, start: str, end: str, interval: int = 30) -> dict:
         return self.calendar_schedule_api(addresses, start, end, interval)

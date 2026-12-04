@@ -1047,6 +1047,101 @@
     }
     return { ok: false, reason: "uncertain", error: "Outlook n'a pas confirmé la création : vérifie l'agenda avant de recommencer" };
   };
+  // Modifier ou annuler une réunion que j'organise, depuis le calendrier de Trame. L'événement est
+  // relu avant (je dois en être l'organisateur), la modification prouvée après par une relecture.
+  // Avec des participants, Outlook leur envoie la mise à jour ou l'annulation : jamais rejouée.
+  const OWA_MINE_FIELDS = "Id,Subject,Start,End,IsOrganizer,ResponseStatus,Attendees,IsCancelled,Location,Type";
+  const owaMine = async (id) => {
+    if (!OWA_EVENT_ID.test(String(id || ""))) return { error: { ok: false, reason: "error", error: "événement illisible" } };
+    const target = `${OWA_REST}/events/${encodeURIComponent(id)}`;
+    if (!credsFor(location.origin + target)) return { error: OWA_NO_TOKEN };
+    const r = await signedGet(`${target}?$select=${OWA_MINE_FIELDS}`, { readBody: true, headers: OWA_UTC });
+    if (r && r.status === 404) return { error: { ok: false, reason: "error", error: "Outlook ne trouve pas cet événement dans ton agenda" } };
+    if (!r || r.status !== 200 || !r.json || !owaMid.test(String(r.json.Id || ""))) return { error: owaFailure(r, "événement illisible") };
+    const e = r.json;
+    const organizer = e.IsOrganizer === true || String((e.ResponseStatus && e.ResponseStatus.Response) || "").toLowerCase() === "organizer";
+    if (!organizer) return { error: { ok: false, reason: "error", error: "seul l'organisateur peut modifier ou annuler cette réunion" } };
+    if (e.IsCancelled === true) return { error: { ok: false, reason: "error", error: "cette réunion est déjà annulée" } };
+    return { target, event: e };
+  };
+  const owaGuests = (e) => (Array.isArray(e.Attendees) ? e.Attendees : []).filter((a) => a && String(a.Type || "").toLowerCase() !== "resource");
+  const owaCalendarUpdate = async ({ eventId = "", subject, start, end, place, addAttendees = [], removeAttendees = [] } = {}) => {
+    const mine = await owaMine(eventId);
+    if (mine.error) return mine.error;
+    const { target, event } = mine;
+    const patch = {};
+    if (subject !== undefined) {
+      const title = owaCut(subject, 255);
+      if (!title) return { ok: false, reason: "error", error: "titre manquant" };
+      if (title !== owaCut(event.Subject, 255)) patch.Subject = title;
+    }
+    if (start !== undefined || end !== undefined) {
+      const a = start ?? owaUtc(event.Start), b = end ?? owaUtc(event.End);
+      if (!OWA_NEW_AT.test(String(a)) || !OWA_NEW_AT.test(String(b))) return { ok: false, reason: "error", error: "créneau illisible" };
+      const t0 = Date.parse(a), t1 = Date.parse(b);
+      if (!(t1 > t0) || t1 - t0 > 24 * 3600_000) return { ok: false, reason: "error", error: "créneau invalide (fin avant le début, ou plus de 24 h)" };
+      const utc = (iso) => ({ DateTime: String(iso).slice(0, 19).replace(/Z$/, ""), TimeZone: "UTC" });
+      if (t0 !== Date.parse(owaUtc(event.Start))) patch.Start = utc(a);
+      if (t1 !== Date.parse(owaUtc(event.End))) patch.End = utc(b);
+    }
+    if (place !== undefined && owaCut(place, 200) !== owaCut(event.Location && event.Location.DisplayName, 200)) patch.Location = { DisplayName: owaCut(place, 200) };
+    const add = Array.isArray(addAttendees) ? addAttendees : [];
+    const drop = new Set((Array.isArray(removeAttendees) ? removeAttendees : []).map((n) => owaCut(n, 120).toLowerCase()).filter(Boolean));
+    if (add.length > 50) return { ok: false, reason: "error", error: "50 participants au plus" };
+    for (const x of add) if (!OWA_NEW_ADDRESS.test(String((x && x.address) || "").trim())) return { ok: false, reason: "error", error: `adresse illisible : ${owaCut(x && x.address, 80)}` };
+    if (add.length || drop.size) {
+      const all = Array.isArray(event.Attendees) ? event.Attendees : [];
+      const nameOf = (a) => owaCut(a && a.EmailAddress && (a.EmailAddress.Name || a.EmailAddress.Address), 120).toLowerCase();
+      const kept = all.filter((a) => !drop.has(nameOf(a)) && !drop.has(String((a.EmailAddress && a.EmailAddress.Address) || "").toLowerCase()));
+      const known = new Set(kept.map((a) => String((a.EmailAddress && a.EmailAddress.Address) || "").toLowerCase()));
+      for (const x of add) {
+        const address = String(x.address).trim();
+        if (known.has(address.toLowerCase())) continue;
+        known.add(address.toLowerCase());
+        kept.push({ EmailAddress: { Address: address, Name: owaCut(x.name, 120) || address }, Type: x.optional === true ? "Optional" : "Required" });
+      }
+      if (kept.length !== all.length || add.length) patch.Attendees = kept;
+    }
+    if (!Object.keys(patch).length) return { ok: true, changed: [], notified: 0 };
+    const notified = owaGuests({ Attendees: patch.Attendees || event.Attendees }).length;
+    const r = await signedWrite(target, "PATCH", patch);
+    if (r && r.status >= 400 && r.status < 500) return owaFailure(r, "réunion non modifiée");
+    // Prouvée par une relecture, que la réponse soit arrivée ou non.
+    for (let i = 0; i < 3; i++) {
+      const back = await signedGet(`${target}?$select=${OWA_MINE_FIELDS}`, { readBody: true, headers: OWA_UTC });
+      const b = back && back.status === 200 && back.json;
+      if (b) {
+        const same =
+          (!patch.Subject || owaCut(b.Subject, 255) === patch.Subject) &&
+          (!patch.Start || Date.parse(owaUtc(b.Start)) === Date.parse(`${patch.Start.DateTime}Z`)) &&
+          (!patch.End || Date.parse(owaUtc(b.End)) === Date.parse(`${patch.End.DateTime}Z`)) &&
+          (!patch.Location || owaCut(b.Location && b.Location.DisplayName, 200) === patch.Location.DisplayName) &&
+          (!patch.Attendees || owaGuests(b).length === owaGuests(patch).length);
+        if (same) return { ok: true, changed: Object.keys(patch).map((k) => k.toLowerCase()), notified };
+      }
+      await sleep(1000);
+    }
+    return { ok: false, reason: "uncertain", error: "Outlook ne montre pas encore la modification : vérifie l'agenda avant de recommencer" };
+  };
+  // Annuler : avec des participants, l'annulation leur est envoyée (POST /cancel, avec un mot) ;
+  // sans participant, l'événement est supprimé. Prouvé par une relecture (404 ou annulé).
+  const owaCalendarCancel = async ({ eventId = "", text = "" } = {}) => {
+    const mine = await owaMine(eventId);
+    if (mine.error) return mine.error;
+    const { target, event } = mine;
+    const notified = owaGuests(event).length;
+    const r = notified
+      ? await signedWrite(`${target}/cancel`, "POST", { Comment: String(text || "").slice(0, 2000) })
+      : await signedWrite(target, "DELETE", null);
+    if (r && r.status >= 400 && r.status < 500 && r.status !== 404) return owaFailure(r, "réunion non annulée");
+    for (let i = 0; i < 3; i++) {
+      const back = await signedGet(`${target}?$select=Id,IsCancelled`, { readBody: true });
+      if (back && (back.status === 404 || (back.status === 200 && back.json && back.json.IsCancelled === true)))
+        return { ok: true, notified, deleted: !notified };
+      await sleep(1000);
+    }
+    return { ok: false, reason: "uncertain", error: "Outlook ne montre pas encore l'annulation : vérifie l'agenda avant de recommencer" };
+  };
   // Disponibilités (assistant de planification) : l'occupation de chaque personne sur une plage,
   // par getSchedule (lecture, même si c'est un POST). Seuls l'état et les horaires sortent : ni
   // sujet, ni lieu, même quand l'agenda de la personne les partage. Moi en premier.
@@ -1368,7 +1463,7 @@
     return out;
   };
   // Les ops de la voie B, pour le moteur : lecture, pièces jointes reçues, photos des personnes, et les gestes (lu / non lu, indicateur, archiver, supprimer, brouillon, envoi, transfert).
-  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarschedule: owaCalendarSchedule, mailattachment: owaAttachment, mailphotos: owaPhotos };
+  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailphotos: owaPhotos };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {

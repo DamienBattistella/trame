@@ -772,6 +772,21 @@ export interface NewCalendarEvent {
   text: string;
 }
 
+/** Modifier une réunion que j'organise : seuls les champs présents changent. */
+export interface CalendarEventUpdate {
+  eventId: string;
+  subject?: string;
+  /** Instants UTC, « AAAA-MM-JJTHH:MM:SSZ ». */
+  start?: string;
+  end?: string;
+  location?: string;
+  addAttendees: { address: string; name?: string; optional?: boolean }[];
+  /** Par nom affiché : l'agenda ne montre jamais les adresses. */
+  removeAttendees: string[];
+  /** Le titre actuel, pour le journal. */
+  label?: string;
+}
+
 /** Une réunion vue dans un mail (voie B, Outlook web), d'après l'événement lié de l'agenda. */
 export interface MailMeeting {
   /** request : invitation (ou mise à jour) ; cancelled : annulation ; accepted, tentative, declined : réponse reçue. */

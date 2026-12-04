@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { CalendarRange, CalendarSearch, Clock, PartyPopper, Loader2, MapPin, Send, Sparkles, Users, Video, X } from "lucide-react";
+import { CalendarRange, CalendarSearch, Clock, Info, PartyPopper, Loader2, MapPin, Send, Sparkles, Users, Video, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -9,7 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { InitialsAvatar } from "@/components/kit";
 import { cn } from "@/lib/utils";
 import { Trame } from "@/api";
-import { MailPerson } from "@/types";
+import { MailPerson, type CalendarAttendee, type CalendarEvent, type CalendarEventUpdate } from "@/types";
 import {
   frenchHoliday,
   planRow,
@@ -30,7 +30,12 @@ export interface NewEventSlot {
   date: string;
   start: string;
   end: string;
+  /** Une réunion que j'organise, à modifier : le dialogue s'ouvre rempli (créneau déplacé compris). */
+  event?: CalendarEvent;
 }
+
+/** Les participants d'une réunion, sans l'organisateur (moi). */
+export const guestsOf = (e: CalendarEvent): CalendarAttendee[] => e.attendees.filter((a) => a.response !== "organizer");
 
 const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
@@ -73,6 +78,9 @@ export function NewEvent({
   const [place, setPlace] = useState("");
   const [text, setText] = useState("");
   const [people, setPeople] = useState<MailPerson[]>([]);
+  // En modification : les participants déjà invités, par nom (l'agenda ne montre pas leur adresse).
+  const [kept, setKept] = useState<CalendarAttendee[]>([]);
+  const editing = slot?.event ?? null;
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,14 +88,15 @@ export function NewEvent({
 
   useEffect(() => {
     if (!slot) return;
-    setSubject("");
+    setSubject(slot.event?.title ?? "");
     setDate(slot.date);
     setStart(slot.start);
     setEnd(slot.end);
     setOnline(true);
-    setPlace("");
+    setPlace(slot.event?.location ?? "");
     setText("");
     setPeople([]);
+    setKept(slot.event ? guestsOf(slot.event) : []);
     setQuery("");
     setError(null);
   }, [slot]);
@@ -125,6 +134,8 @@ export function NewEvent({
       else if (isMailAddress(typed)) add({ name: typed, address: typed });
     } else if (e.key === "Backspace" && !query && people.length) {
       setPeople((list) => list.slice(0, -1));
+    } else if (e.key === "Backspace" && !query && kept.length) {
+      setKept((list) => list.slice(0, -1));
     }
   };
 
@@ -134,7 +145,49 @@ export function NewEvent({
   const pending = typed && !isMailAddress(typed) && suggestions.length === 0 ? "Adresse incomplète : choisis une personne ou tape son adresse." : null;
   const ready = Boolean(subject.trim()) && !slotError && !busy;
 
+  // Modifier : seuls les champs qui changent partent ; un créneau déplacé envoie début et fin.
+  const save = async (ev: CalendarEvent) => {
+    if (!ready || !from || !to) return;
+    const all = typed && isMailAddress(typed) && !chosen.has(typed.toLowerCase()) ? [...people, { name: typed, address: typed }] : people;
+    const was = { from: utcInstant(ev.date, ev.start ?? ""), to: utcInstant(ev.date, ev.end ?? "") };
+    const update: CalendarEventUpdate = {
+      eventId: ev.eventId,
+      label: ev.title,
+      addAttendees: all.map((p) => ({ address: p.address, name: p.name !== p.address ? p.name : undefined })),
+      removeAttendees: guestsOf(ev).filter((a) => !kept.includes(a)).map((a) => a.name),
+    };
+    if (subject.trim() !== ev.title) update.subject = subject.trim();
+    if (from !== was.from || to !== was.to) Object.assign(update, { start: from, end: to });
+    if (place.trim() !== ev.location) update.location = place.trim();
+    if (!update.subject && !update.start && update.location === undefined && !update.addAttendees.length && !update.removeAttendees.length) {
+      toast.info("Rien n'a changé", { description: ev.title });
+      onClose();
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const res = await trame.calendarUpdate(update, ev);
+    setBusy(false);
+    if (!res.ok) {
+      if (res.code === "uncertain") {
+        toast.warning("Modification non confirmée", { description: res.error });
+        onCreated();
+        onClose();
+        return;
+      }
+      setError(res.error);
+      return;
+    }
+    const title = subject.trim();
+    toast.success(res.notified ? "Mise à jour envoyée" : "Réunion modifiée", {
+      description: res.notified ? `${title} · ${res.notified} participant${res.notified > 1 ? "s" : ""}` : title,
+    });
+    onCreated();
+    onClose();
+  };
+
   const create = async () => {
+    if (editing) return save(editing);
     if (!ready || !from || !to) return;
     // Une adresse tapée mais pas encore validée par Entrée part avec les autres.
     const all = typed && isMailAddress(typed) && !chosen.has(typed.toLowerCase()) ? [...people, { name: typed, address: typed }] : people;
@@ -171,8 +224,12 @@ export function NewEvent({
     <Dialog open={slot !== null} onOpenChange={(o) => !o && !busy && onClose()}>
       <DialogContent className="flex max-h-[min(44rem,calc(100dvh-4rem))] flex-col gap-0 p-0 sm:max-w-2xl">
         <DialogHeader className="px-5 pt-5 pb-3">
-          <DialogTitle>Nouvelle réunion</DialogTitle>
-          <DialogDescription>Créée dans ton agenda Outlook. Avec des participants, l'invitation leur est envoyée.</DialogDescription>
+          <DialogTitle>{editing ? "Modifier la réunion" : "Nouvelle réunion"}</DialogTitle>
+          <DialogDescription>
+            {editing
+              ? "Seul ce que tu changes est envoyé. Les participants reçoivent la mise à jour d'Outlook."
+              : "Créée dans ton agenda Outlook. Avec des participants, l'invitation leur est envoyée."}
+          </DialogDescription>
         </DialogHeader>
         <form
           className="flex min-h-0 flex-col gap-3 overflow-y-auto px-5 pb-4"
@@ -193,6 +250,20 @@ export function NewEvent({
           <div className="flex flex-col gap-1.5">
             <div className="flex min-h-9 flex-wrap items-center gap-1.5 rounded-md border px-2 py-1 focus-within:ring-2 focus-within:ring-ring/60">
               <Users className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+              {kept.map((a) => (
+                <span key={`kept-${a.name}`} title={`${a.name} (déjà invité${a.optional ? ", facultatif" : ""})`} className="inline-flex items-center gap-1 rounded-full bg-secondary py-0.5 pr-1 pl-0.5 text-xs">
+                  <InitialsAvatar name={a.name} className="size-5" />
+                  {a.name}
+                  <button
+                    type="button"
+                    aria-label={`Retirer ${a.name}`}
+                    onClick={() => setKept((list) => list.filter((x) => x !== a))}
+                    className="rounded-full p-0.5 hover:bg-accent"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </span>
+              ))}
               {people.map((p) => (
                 <span key={p.address} title={p.address} className="inline-flex items-center gap-1 rounded-full bg-secondary py-0.5 pr-1 pl-0.5 text-xs">
                   <InitialsAvatar name={p.name} className="size-5" />
@@ -209,7 +280,7 @@ export function NewEvent({
               ))}
               <input
                 aria-label="Participants"
-                placeholder={people.length ? "" : "Participants : nom ou adresse"}
+                placeholder={people.length || kept.length ? "" : "Participants : nom ou adresse"}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={onKey}
@@ -249,24 +320,38 @@ export function NewEvent({
               setEnd(b);
             }}
           />
-          <label className="flex items-center gap-2 text-sm">
-            <Video className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <span className="flex-1">Réunion Teams</span>
-            <Switch size="sm" checked={online} onCheckedChange={setOnline} aria-label="Réunion Teams" />
-          </label>
+          {!editing && (
+            <label className="flex items-center gap-2 text-sm">
+              <Video className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+              <span className="flex-1">Réunion Teams</span>
+              <Switch size="sm" checked={online} onCheckedChange={setOnline} aria-label="Réunion Teams" />
+            </label>
+          )}
           <div className="flex items-center gap-2">
             <MapPin className="size-4 shrink-0 text-muted-foreground" aria-hidden />
             <Input aria-label="Lieu" placeholder="Lieu" value={place} maxLength={200} onChange={(e) => setPlace(e.target.value)} />
           </div>
-          <Textarea aria-label="Détails" placeholder="Détails pour les participants" value={text} maxLength={4000} rows={3} onChange={(e) => setText(e.target.value)} />
+          {editing ? (
+            <p className="flex items-start gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+              <Info className="mt-px size-3.5 shrink-0" aria-hidden />
+              <span>
+                Le texte de l'invitation{editing.online ? " et le lien Teams restent" : " reste"} tel{editing.online ? "s" : ""} quel{editing.online ? "s" : ""}.
+                {editing.recurring && " Seule cette occurrence est modifiée."}
+              </span>
+            </p>
+          ) : (
+            <Textarea aria-label="Détails" placeholder="Détails pour les participants" value={text} maxLength={4000} rows={3} onChange={(e) => setText(e.target.value)} />
+          )}
           {error && <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
           <DialogFooter className="sticky bottom-0 -mx-5 -mb-4 border-t bg-background px-5 py-3">
             <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>
               Annuler
             </Button>
             <Button type="submit" disabled={!ready}>
-              {busy ? <Loader2 className="size-4 animate-spin" /> : people.length ? <Send className="size-4" /> : null}
-              {people.length ? `Envoyer à ${people.length} participant${people.length > 1 ? "s" : ""}` : "Enregistrer"}
+              {busy ? <Loader2 className="size-4 animate-spin" /> : people.length || kept.length ? <Send className="size-4" /> : null}
+              {editing
+                ? people.length || kept.length ? "Envoyer la mise à jour" : "Enregistrer"
+                : people.length ? `Envoyer à ${people.length} participant${people.length > 1 ? "s" : ""}` : "Enregistrer"}
             </Button>
           </DialogFooter>
         </form>
