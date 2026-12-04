@@ -1110,7 +1110,8 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
   // Ce que Teams montre en plus de la couleur : une invitation sans réponse, une réponse provisoire, une réunion annulée.
   const invite = { online: true, chatId: "", threadId: "", joinUrl: "", started: false, ended: false };
   out.push({ ...base, ...invite, id: "ev-pending", eventId: "ev-pending", title: "Atelier parcours patient", date: tomorrow,
-    start: "11:00", end: "12:00", response: "pending", organizer: "Hugo Lefèvre" });
+    start: "11:00", end: "12:00", response: "pending", organizer: "Hugo Lefèvre",
+    chatId: "19:meeting_demo_atelier@thread.v2", threadId: "title-19:meeting_demo_atelier@thread.v2" });
   out.push({ ...base, ...invite, id: "ev-tentative", eventId: "ev-tentative", title: "Point budget", date: tomorrow,
     start: "12:30", end: "13:00", response: "tentative", showAs: "tentative" });
   out.push({ ...base, ...invite, id: "ev-cancelled", eventId: "ev-cancelled", title: "Comité produit", date: tomorrow,

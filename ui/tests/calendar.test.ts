@@ -11,6 +11,7 @@ import {
   previousOccurrence,
   relatedMails,
   subjectMatches,
+  threadDigest,
   monthGrid,
   rangeLabel,
   relativeLabel,
@@ -336,4 +337,18 @@ test("préparer : mails liés, récents, un par conversation, trois au plus", ()
   ];
   assert.deepEqual(relatedMails("Atelier parcours patient", mails, now).map((m) => m.id), ["b", "c"]);
   assert.deepEqual(relatedMails("Atelier parcours patient", mails, now, 1).map((m) => m.id), ["b"]);
+});
+
+test("préparer : le fil, sans supprimés ni vides, les derniers dans l'ordre", () => {
+  const msgs = [
+    { text: "un", sender: "A" },
+    { text: "deux\n  lignes", sender: "B" },
+    { text: "Ce message a été supprimé.", sender: "A", deleted: true },
+    { text: "   ", sender: "B" },
+    { text: "", sender: "C", files: [{ name: "support.pdf" }] },
+    { text: "trois", sender: "A" },
+  ];
+  assert.deepEqual(threadDigest(msgs).map((m) => m.line), ["un", "deux lignes", "📎 support.pdf", "trois"]);
+  assert.deepEqual(threadDigest(msgs, 2).map((m) => m.line), ["📎 support.pdf", "trois"]);
+  assert.deepEqual(threadDigest([]), []);
 });

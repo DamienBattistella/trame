@@ -32,7 +32,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { Trame } from "@/api";
-import type { CalendarEvent, MailMessage, Meeting, MeetingAnswer } from "@/types";
+import type { CalendarEvent, MailMessage, Meeting, MeetingAnswer, ThreadMessage } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
@@ -56,6 +56,7 @@ import {
   crState,
   previousOccurrence,
   relatedMails,
+  threadDigest,
   dayLabel,
   eventMark,
   hourRange,
@@ -286,8 +287,22 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   useEffect(() => {
     if (preparing(items.find((x) => x.key === selectedId))) void readInbox();
   }, [selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Le fil Teams de la réunion, lu seulement à la demande : le lire ouvre la conversation dans
+  // la fenêtre Teams (sans rien y écrire). Gardé par réunion le temps de la session.
+  const [threads, setThreads] = useState<Record<string, ThreadRead>>(() => Object.fromEntries(threadReads));
+  const readThread = async (chatId: string) => {
+    const put = (r: ThreadRead) => {
+      threadReads.set(chatId, r);
+      setThreads((all) => ({ ...all, [chatId]: r }));
+    };
+    put({ state: "loading" });
+    const res = await trame.threadMessages(`title-${chatId}`, true, 15);
+    if (res.ok) put({ state: "ok", messages: res.messages });
+    else put({ state: "error", error: res.status === 404 ? "Teams ne montre pas encore ce fil : ouvre la conversation." : res.error });
+  };
   const prepareOf = (it: Item) => {
     if (!preparing(it)) return null;
+    const chatId = meetingChatId(it);
     const previous = previousOccurrence(it, meetings ?? [], now);
     const saved = previous ? savedOf(previous) : null;
     return (
@@ -299,6 +314,8 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
         onOpenFile={(path) => void openFile(path)}
         mails={inbox ? relatedMails(it.title, inbox, now) : null}
         mailState={mailState}
+        thread={chatId ? threads[chatId] ?? { state: "idle" } : null}
+        onReadThread={() => chatId && void readThread(chatId)}
       />
     );
   };
@@ -1168,6 +1185,11 @@ const RESPONSE_NOTE: Record<string, string> = {
   accepted: "Tu as accepté l'invitation.",
 };
 
+/** Lecture à la demande du fil Teams d'une réunion (bloc « Préparer »). */
+type ThreadRead = { state: "idle" | "loading" | "ok" | "error"; messages?: ThreadMessage[]; error?: string };
+/** Fils déjà lus pendant la session, par id Teams de la réunion : rouvrir le volet ne relit pas. */
+const threadReads = new Map<string, ThreadRead>();
+
 /** Badge compte-rendu d'une réunion terminée : icône du bloc, libellé et couleurs (comme Réunions). */
 const CR: Record<CrState, { icon: typeof BookCheck; label: string; short: string; tone: string }> = {
   merged: { icon: BookCheck, label: "Compte-rendu rédigé", short: "CR", tone: "text-success" },
@@ -1339,6 +1361,8 @@ function Prepare({
   onOpenFile,
   mails,
   mailState,
+  thread,
+  onReadThread,
 }: {
   previous: Meeting | null;
   cr: CrState | null;
@@ -1347,6 +1371,8 @@ function Prepare({
   onOpenFile: (path: string) => void;
   mails: MailMessage[] | null;
   mailState: "idle" | "loading" | "unavailable";
+  thread: ThreadRead | null;
+  onReadThread: () => void;
 }) {
   const prevDay = parseDay(previous?.date ?? null);
   return (
@@ -1416,6 +1442,50 @@ function Prepare({
           </ul>
         )}
       </div>
+      {thread && (
+        <div className="flex flex-col gap-1.5">
+          <span className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span className="flex-1">Fil de la réunion</span>
+            {(thread.state === "ok" || thread.state === "error") && (
+              <button type="button" onClick={onReadThread} className="rounded-sm text-xs text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
+                {thread.state === "error" ? "Réessayer" : "Relire"}
+              </button>
+            )}
+          </span>
+          {thread.state === "idle" ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Chip icon={<MessagesSquare className="size-3.5" />} onClick={onReadThread}>
+                Lire le fil
+              </Chip>
+              <span className="text-xs text-pretty text-muted-foreground">Trame l'ouvre dans sa fenêtre Teams, sans rien y écrire.</span>
+            </div>
+          ) : thread.state === "loading" ? (
+            <span className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="size-3.5 animate-spin" /> Lecture du fil dans Teams…
+            </span>
+          ) : thread.state === "error" ? (
+            <span role="alert" className="text-sm text-pretty text-destructive">{thread.error}</span>
+          ) : (
+            (() => {
+              const lines = threadDigest(thread.messages ?? []);
+              return lines.length === 0 ? (
+                <span className="text-sm text-muted-foreground">Aucun message dans le fil.</span>
+              ) : (
+                <ul aria-label="Derniers messages du fil" className="flex flex-col gap-1.5">
+                  {lines.map((m, k) => (
+                    <li key={m.id ?? k} className="flex flex-col text-sm">
+                      <span className="text-xs text-muted-foreground">
+                        <span className="font-medium text-foreground">{m.mine ? "Toi" : m.sender}</span> · {m.at}
+                      </span>
+                      <span className="line-clamp-2 text-pretty">{m.line}</span>
+                    </li>
+                  ))}
+                </ul>
+              );
+            })()
+          )}
+        </div>
+      )}
     </section>
   );
 }
