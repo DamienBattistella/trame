@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  BookCheck,
+  BookDashed,
   CalendarClock,
   CalendarX,
   Check,
@@ -12,6 +14,7 @@ import {
   Download,
   FileText,
   FolderOpen,
+  GitPullRequest,
   House,
   Info,
   Loader2,
@@ -19,6 +22,7 @@ import {
   MapPin,
   MessageSquarePlus,
   MessagesSquare,
+  NotebookPen,
   RefreshCw,
   Repeat,
   Users,
@@ -37,7 +41,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { InitialsAvatar, Segment } from "@/components/kit";
 import { MeetingReportAction, useMeetingReportTargets } from "@/components/MeetingReportAction";
 import { ReportDialog } from "@/components/ReportDialog";
-import { memory, type Fetch } from "@/components/Meetings";
+import { memory, RepoReportBadge, type Fetch } from "@/components/Meetings";
 import { cn } from "@/lib/utils";
 import { useMedia } from "@/lib/useMedia";
 import { ANSWERS } from "@/lib/mailMeeting";
@@ -45,6 +49,7 @@ import { durationLabel, durationMinutes, fold, occurrences, shortPath, slotOf } 
 import {
   addDays,
   byDay,
+  crState,
   dayLabel,
   eventMark,
   hourRange,
@@ -67,11 +72,12 @@ import {
   weekSpan,
   WEEKDAY_SHORT,
   type CalItem,
+  type CrState,
   type EventMark,
   type Fold,
   type Placed,
 } from "@/lib/calendar";
-import type { ReportSession } from "@/types";
+import type { MeetingReportsIndex, RepoReport, ReportSession } from "@/types";
 
 /** Hauteur d'une heure dans la grille : 64 px au moins, plus sur un écran haut, pour que la
  *  journée de travail tienne sans défiler (11 h visibles, 120 px par heure au plus). */
@@ -226,6 +232,31 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
     setLoading(false);
   };
 
+  // Les comptes-rendus des dépôts GitHub, comme dans Réunions : relus à chaque nouvelle liste
+  // et après chaque compte-rendu généré.
+  const [crIndex, setCrIndex] = useState<MeetingReportsIndex | null>(memory.crIndex);
+  const githubReady = trame.githubStatus?.loggedIn;
+  const reportNotice = trame.state.reportNotices[0]?.id;
+  const crKey = useMemo(() => (meetings ?? []).map((m) => `${m.meetingId}@${m.date ?? ""}`).join("|"), [meetings]);
+  useEffect(() => {
+    if (!githubReady || !meetings?.length) return;
+    let live = true;
+    void trame.githubMeetingReports(meetings.map((m) => ({ meetingId: m.meetingId, title: m.title, date: m.date }))).then((res) => {
+      if (!live || !res.ok) return;
+      const index = { repos: res.repos, results: res.results, reason: res.reason };
+      memory.crIndex = index;
+      setCrIndex(index);
+    });
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [crKey, githubReady, reportNotice]);
+  // Dépôts réellement fouillés : sinon, on ne prétend pas qu'un compte-rendu manque.
+  const crSearched = Boolean(githubReady && crIndex && !crIndex.reason && crIndex.repos.length);
+  const crOf = (it: Item): CrState | null =>
+    crState(it, it.meeting ? crIndex?.results[it.meeting.meetingId] : undefined, crSearched, Boolean(it.meeting && savedOf(it.meeting)), now);
+
   const savedOf = (m: Meeting) => {
     const f = fetches[m.meetingId];
     return f?.state === "ok" ? { path: f.saved.path, name: f.saved.name } : m.saved;
@@ -370,6 +401,8 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
         onOpen={(p) => void openFile(p)}
         onReveal={(p) => void openFile(p, true)}
         onCopy={(p) => void copyPath(p)}
+        cr={crOf(it)}
+        crReport={crIndex?.results[raw.meetingId]?.match ?? null}
         reportAction={(savedOf(raw) || transcriptOffer(m, now) === "fetch") && (
           <MeetingReportAction key={raw.meetingId} trame={trame} meeting={raw} path={savedOf(raw)?.path}
             target={reports.targets[raw.meetingId]} blocked={reports.blocked} refresh={reports.refresh}
@@ -443,7 +476,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
         {wide && (
           <aside aria-label="Navigation du calendrier" className="flex w-60 shrink-0 flex-col gap-5 3xl:w-72">
             <MiniMonth anchor={anchor} days={days} today={today} busy={perDay} onPick={setAnchor} />
-            <Legend personal={personal} />
+            <Legend personal={personal} crLegend={crSearched} />
             {agendaState !== "unavailable" && (
               <label className="flex items-center justify-between gap-3 px-1 text-xs text-muted-foreground">
                 <span>Absences et événements perso</span>
@@ -472,6 +505,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
             allDay={allDay}
             selectedId={selectedId}
             toneOf={toneOf}
+            crOf={crOf}
             onSelect={setSelectedId}
             detail={detail}
           />
@@ -499,6 +533,7 @@ function Grid({
   allDay,
   selectedId,
   toneOf,
+  crOf,
   onSelect,
   detail,
 }: {
@@ -510,6 +545,7 @@ function Grid({
   allDay: Item[][];
   selectedId: string | null;
   toneOf: (m: Item) => Tone;
+  crOf: (m: Item) => CrState | null;
   onSelect: (id: string | null) => void;
   detail: (m: Item) => React.ReactNode;
 }) {
@@ -669,6 +705,7 @@ function Grid({
                   from={range.from}
                   hour={hour}
                   tone={toneOf(p.item)}
+                  cr={crOf(p.item)}
                   selected={selectedId === p.item.key}
                   onSelect={(open) => onSelect(open ? p.item.key : null)}
                   detail={detail(p.item)}
@@ -811,11 +848,13 @@ function EventBlock({
   selected,
   onSelect,
   detail,
+  cr,
 }: {
   placed: Placed<Item>;
   from: number;
   hour: number;
   tone: Tone;
+  cr?: CrState | null;
   selected: boolean;
   onSelect: (open: boolean) => void;
   detail: React.ReactNode;
@@ -838,7 +877,7 @@ function EventBlock({
       <button
         type="button"
         style={style}
-        aria-label={markedLabel(`${m.title}, ${start} à ${end}, ${TONE[tone].label.toLowerCase()}`, mark)}
+        aria-label={markedLabel(`${m.title}, ${start} à ${end}, ${TONE[tone].label.toLowerCase()}${cr ? `, ${CR[cr].label.toLowerCase()}` : ""}`, mark)}
         className={cn(
           "@container absolute z-[1] flex min-w-0 overflow-hidden rounded-lg border px-2 text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60",
           short ? "items-center gap-1.5 py-0" : "flex-col py-1.5",
@@ -852,8 +891,10 @@ function EventBlock({
           {m.event?.private && <Lock className="size-3 shrink-0" aria-label="Privé" />}
           <MarkIcon mark={mark} />
           <span className={cn("truncate", MARK_TITLE[mark ?? "none"])}>{m.title}</span>
+          {short && <CrIcon cr={cr} />}
         </span>
-        <span className="truncate text-xs leading-tight text-muted-foreground tabular-nums">
+        <span className={cn("truncate text-xs leading-tight text-muted-foreground tabular-nums", !short && cr && "flex items-center gap-1")}>
+          {!short && <CrIcon cr={cr} />}
           {short ? start : `${start} à ${end}`}
         </span>
         {!short && height >= 60 && where && (
@@ -893,6 +934,8 @@ function MeetingCard({
   onReveal,
   onCopy,
   reportAction,
+  cr,
+  crReport,
 }: {
   meeting: Meeting;
   now: Date;
@@ -909,6 +952,8 @@ function MeetingCard({
   onReveal: (path: string) => void;
   onCopy: (path: string) => void;
   reportAction: React.ReactNode;
+  cr: CrState | null;
+  crReport: RepoReport | null;
 }) {
   const { start, end } = slotOf(m);
   const day = parseDay(m.date);
@@ -932,6 +977,13 @@ function MeetingCard({
             <span className={cn("size-2 rounded-full", TONE[tone].dot)} /> {TONE[tone].label}
           </span>
           {relative && <span className="rounded-md bg-secondary px-2 py-0.5 text-xs text-muted-foreground">{relative}</span>}
+          {crReport ? (
+            <RepoReportBadge report={crReport} />
+          ) : cr === "todo" ? (
+            <span className={cn("inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-2xs font-medium ring-1 ring-border ring-inset", CR.todo.tone)}>
+              <NotebookPen className="size-3" /> {CR.todo.short}
+            </span>
+          ) : null}
           <div className="flex-1" />
           <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Fermer" onClick={onClose}>
             <X className="size-4" />
@@ -1066,6 +1118,19 @@ const RESPONSE_NOTE: Record<string, string> = {
   declined: "Tu as refusé l'invitation.",
   accepted: "Tu as accepté l'invitation.",
 };
+
+/** Badge compte-rendu d'une réunion terminée : icône du bloc, libellé et couleurs (comme Réunions). */
+const CR: Record<CrState, { icon: typeof BookCheck; label: string; short: string; tone: string }> = {
+  merged: { icon: BookCheck, label: "Compte-rendu rédigé", short: "CR", tone: "text-success" },
+  pr: { icon: GitPullRequest, label: "Compte-rendu en pull request", short: "CR en PR", tone: "text-warning" },
+  probable: { icon: BookDashed, label: "Compte-rendu probable", short: "CR ?", tone: "text-muted-foreground" },
+  todo: { icon: NotebookPen, label: "Compte-rendu à faire", short: "CR à faire", tone: "text-link" },
+};
+function CrIcon({ cr }: { cr: CrState | null | undefined }) {
+  if (!cr) return null;
+  const { icon: Icon, label, tone } = CR[cr];
+  return <Icon className={cn("size-3 shrink-0", tone)} aria-label={label} />;
+}
 
 const markedLabel = (label: string, mark: EventMark | null) => (mark ? `${label}, ${MARK_LABEL[mark].toLowerCase()}` : label);
 
@@ -1310,7 +1375,7 @@ function MiniMonth({
   );
 }
 
-function Legend({ personal }: { personal: boolean }) {
+function Legend({ personal, crLegend }: { personal: boolean; crLegend: boolean }) {
   return (
     <ul className="flex flex-col gap-2 px-1 text-xs text-muted-foreground" aria-label="Légende">
       {(Object.keys(TONE) as Tone[]).filter((t) => personal || t !== "personal").map((t) => (
@@ -1324,6 +1389,15 @@ function Legend({ personal }: { personal: boolean }) {
       <li className="flex items-center gap-2">
         <span aria-hidden className="w-2.5 text-center leading-none line-through">a</span> Annulée ou refusée
       </li>
+      {crLegend &&
+        (["merged", "todo"] as const).map((k) => {
+          const Icon = CR[k].icon;
+          return (
+            <li key={k} className="flex items-center gap-2">
+              <Icon aria-hidden className={cn("size-2.5 shrink-0", CR[k].tone)} /> {CR[k].label}
+            </li>
+          );
+        })}
     </ul>
   );
 }
