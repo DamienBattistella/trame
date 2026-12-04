@@ -643,7 +643,9 @@ export function MailBox({ trame }: { trame: Trame }) {
                       role="toolbar"
                       aria-label={`Actions rapides sur « ${m.subject || "(sans objet)"} »`}
                       className={cn(
-                        "absolute top-2 right-3 hidden items-center gap-0.5 rounded-md bg-accent pl-2 group-focus-within/row:flex group-hover/row:flex",
+                        // linger : restent 300 ms après la sortie de la souris (coyote time, index.css).
+                        "absolute top-2 right-3 hidden items-center gap-0.5 rounded-md bg-accent pl-2 opacity-0 linger",
+                        "group-focus-within/row:flex group-focus-within/row:opacity-100 group-focus-within/row:delay-0 group-hover/row:flex group-hover/row:opacity-100 group-hover/row:delay-0",
                       )}
                     >
                       <RowAction label="Archiver" disabled={busy} onClick={() => void move(conv, "archive")}

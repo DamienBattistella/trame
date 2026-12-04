@@ -527,8 +527,9 @@ function MessageActions({
       role="toolbar"
       aria-label={`Gestes sur le message de ${message.sender}`}
       className={cn(
-        "absolute -top-4 right-2 z-10 flex items-center gap-0.5 rounded-full border bg-popover p-0.5 shadow-sm transition-opacity",
-        pending || propose?.busy ? "opacity-100" : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
+        // linger : reste affichée 300 ms après la sortie de la souris (coyote time, index.css).
+        "absolute -top-4 right-2 z-10 flex items-center gap-0.5 rounded-full border bg-popover p-0.5 shadow-sm linger",
+        pending || propose?.busy ? "opacity-100" : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-hover:delay-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-focus-within:delay-0"
       )}
     >
       {canReact &&
