@@ -2330,7 +2330,13 @@ test("calendarevents : l'agenda de la période, signé avec le jeton Graph de Te
     value: [
       { id: "e1", subject: "Weekly Hexaflux", start: { dateTime: "2026-11-25T08:45:00.0000000" }, end: { dateTime: "2026-11-25T09:15:00.0000000" },
         isOnlineMeeting: true, onlineMeeting: { joinUrl: `https://teams.microsoft.com/l/meetup-join/${encodeURIComponent(MEET)}/0?context=%7b%7d` },
-        organizer: { emailAddress: { name: "Ana Martin", address: "ana@x.test" } }, showAs: "busy", sensitivity: "normal", type: "occurrence", body: { content: "secret" } },
+        organizer: { emailAddress: { name: "Ana Martin", address: "ana@x.test" } }, showAs: "busy", sensitivity: "normal", type: "occurrence", body: { content: "secret" },
+        attendees: [
+          { type: "required", status: { response: "accepted" }, emailAddress: { name: "Hugo Lefèvre", address: "hugo@x.test" } },
+          { type: "optional", status: { response: "none" }, emailAddress: { name: "Léa Roux", address: "lea@x.test" } },
+          { type: "resource", status: { response: "accepted" }, emailAddress: { name: "Salle 3", address: "salle3@x.test" } },
+          { type: "required", status: { response: "declined" }, emailAddress: { name: "", address: "sans-nom@x.test" } },
+        ] },
       { id: "e2", subject: "Out of the office", start: { dateTime: "2026-11-25T18:00:00.0000000" }, end: { dateTime: "2026-11-26T07:00:00.0000000" }, showAs: "oof", sensitivity: "normal" },
     ],
     "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/calendarView?$skip=2",
@@ -2355,16 +2361,23 @@ test("calendarevents : l'agenda de la période, signé avec le jeton Graph de Te
   const r = (await p.run("calendarevents", { start: "2026-11-23", end: "2026-11-29" })).result;
   assert.equal(r.ok, true, r.error);
   assert.equal(urls.length, 2);
-  assert.ok(urls[0].includes("isAllDay") && urls[0].includes("onlineMeeting"));
+  assert.ok(urls[0].includes("isAllDay") && urls[0].includes("onlineMeeting") && urls[0].includes("attendees"));
   assert.equal(auth[0], "Bearer GRAPH-SECRET");
   const text = JSON.stringify(r);
-  assert.ok(!/GRAPH-SECRET|secret|ana@x\.test/.test(text), "ni jeton, ni corps, ni adresse");
+  assert.ok(!/GRAPH-SECRET|secret|@x\.test/.test(text), "ni jeton, ni corps, ni adresse");
   const [weekly, away, channel, allDay] = r.events;
   assert.equal(weekly.thread, MEET);
   assert.equal(weekly.start, "2026-11-25T08:45:00Z");
   assert.equal(weekly.organizer, "Ana Martin");
   assert.equal(weekly.online, true);
   assert.equal(weekly.recurring, true);
+  // Les participants : nom, réponse, facultatif ; ni la salle (c'est le lieu) ni une adresse sans nom.
+  assert.deepEqual(JSON.parse(JSON.stringify(weekly.attendees)), [
+    { name: "Hugo Lefèvre", response: "accepted", optional: false },
+    { name: "Léa Roux", response: "none", optional: true },
+  ]);
+  assert.equal(weekly.attendees_total, 2);
+  assert.equal(away.attendees.length, 0);
   assert.equal(away.show_as, "oof");
   assert.equal(away.online, false);
   assert.equal(channel.thread, CHANNEL);

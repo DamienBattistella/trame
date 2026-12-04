@@ -827,6 +827,17 @@ export interface CalendarEvent {
   cancelled: boolean;
   started: boolean;
   ended: boolean;
+  /** Les participants (sans salle), bornés ; `attendeesTotal` dit combien il y en a en tout. */
+  attendees: CalendarAttendee[];
+  attendeesTotal: number;
+}
+
+/** Un participant d'une réunion de l'agenda : son nom et sa réponse, jamais son adresse. */
+export interface CalendarAttendee {
+  name: string;
+  /** accepted, tentative, declined, pending (pas de réponse), organizer. */
+  response: string;
+  optional: boolean;
 }
 
 /** Une transcription enregistrée en .vtt sur le poste. */

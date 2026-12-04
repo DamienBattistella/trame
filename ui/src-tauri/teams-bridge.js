@@ -4140,7 +4140,34 @@
   };
   const GRAPH_CALENDAR = "https://graph.microsoft.com/v1.0/me/calendarView";
   const oneLine = (v, n) => String(v == null ? "" : v).replace(/\s+/g, " ").trim().slice(0, n);
+  // Les participants d'une réunion : le nom, la réponse et obligatoire/facultatif, comme la
+  // liste de Teams. Jamais l'adresse. Les salles (ressources) sont déjà le lieu ; bornés à 80.
+  const ATTENDEES_MAX = 80;
+  const attendeesOf = (list) => {
+    const out = [];
+    let total = 0;
+    for (const a of Array.isArray(list) ? list.slice(0, 1000) : []) {
+      if (!a || typeof a !== "object") continue;
+      const type = String(a.type ?? a.Type ?? "").toLowerCase();
+      if (type === "resource" || type === "2") continue;
+      const mail = a.emailAddress || a.EmailAddress || {};
+      const name = oneLine(mail.name || mail.Name || a.name || a.Name || a.displayName || "", 120);
+      if (!name || name.includes("@")) continue;
+      const status = a.status || a.Status || {};
+      const raw = status.response ?? status.Response ?? a.response ?? a.responseType ?? "";
+      total++;
+      if (out.length < ATTENDEES_MAX) {
+        out.push({
+          name,
+          response: oneLine(typeof raw === "number" ? MT_RESPONSE[raw] || "" : raw, 30),
+          optional: type === "optional" || type === "1",
+        });
+      }
+    }
+    return { attendees: out, total };
+  };
   const calendarEvent = (e, more) => {
+    const people = attendeesOf(more.attendees);
     const join = String(more.join || "");
     const link = meetingLinkOf(join);
     return {
@@ -4162,6 +4189,8 @@
       location: oneLine(more.location, 160),
       recurring: more.recurring === true,
       response: oneLine(more.response, 30),
+      attendees: people.attendees,
+      attendees_total: people.total,
     };
   };
   // Agenda par le middletier de Teams (`beta/me/calendarEvents`, l'appel de Teams lui-même),
@@ -4218,13 +4247,14 @@
         location: typeof e.location === "string" ? e.location : e.location && (e.location.displayName || e.location.DisplayName),
         recurring: kind === "occurrence" || kind === "exception",
         response: typeof e.myResponseType === "number" ? MT_RESPONSE[e.myResponseType] || "" : showAs(e.myResponseType),
+        attendees: e.attendees,
       }));
     }
     events.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
     return { ok: true, events };
   };
   const graphCalendar = async (from, to) => {
-    const select = "subject,start,end,isAllDay,showAs,sensitivity,isCancelled,isOnlineMeeting,onlineMeeting,organizer,location,type,responseStatus";
+    const select = "subject,start,end,isAllDay,showAs,sensitivity,isCancelled,isOnlineMeeting,onlineMeeting,organizer,location,type,responseStatus,attendees";
     let url = `${GRAPH_CALENDAR}?startDateTime=${encodeURIComponent(from.toISOString())}&endDateTime=${encodeURIComponent(to.toISOString())}&$select=${select}&$top=100&$orderby=start/dateTime`;
     const utc = (x) => {
       const v = String((x && x.dateTime) || "").replace(/Z$/, "");
@@ -4264,6 +4294,7 @@
           location: e.location && e.location.displayName,
           recurring: e.type === "occurrence" || e.type === "exception",
           response: e.responseStatus && e.responseStatus.response,
+          attendees: e.attendees,
         }));
       }
       const next = String(r.json["@odata.nextLink"] || "");

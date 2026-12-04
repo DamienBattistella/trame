@@ -892,6 +892,13 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                 "location": _one_line(e.get("location"), 160),
                 "recurring": e.get("recurring") is True,
                 "response": _one_line(e.get("response"), 30),
+                "attendees": [
+                    {"name": _one_line(a.get("name"), 120), "response": _one_line(a.get("response"), 30),
+                     "optional": a.get("optional") is True}
+                    for a in (e.get("attendees") if isinstance(e.get("attendees"), list) else [])[:80]
+                    if isinstance(a, dict) and _one_line(a.get("name"), 120)
+                ],
+                "attendees_total": t if isinstance(t := e.get("attendees_total"), int) and 0 <= t <= 10000 else 0,
             })
         return out
 

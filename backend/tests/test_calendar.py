@@ -244,3 +244,17 @@ def test_meetings_list_also_brings_channel_meetings_from_the_calendar(make_clien
     client, _w, _d = make_client(driver=driver)
     listed = client.get("/api/meetings").json()["meetings"]
     assert any(x["thread_id"] == "chan:" + CHAN_THREAD for x in listed)
+
+
+def test_calendar_days_keeps_attendees_and_their_response():
+    people = [{"name": "Ana Martin", "response": "organizer"}, {"name": "Hugo Lefèvre", "response": "tentativelyAccepted"},
+              {"name": "Léa Roux", "response": "none", "optional": True}, {"name": "", "response": "accepted"}, "x"]
+    out = calendar_days([ev(attendees=people, attendees_total=4)], date(2026, 11, 23), date(2026, 11, 29), NOW)
+    assert out[0]["attendees"] == [
+        {"name": "Ana Martin", "response": "organizer", "optional": False},
+        {"name": "Hugo Lefèvre", "response": "tentative", "optional": False},
+        {"name": "Léa Roux", "response": "pending", "optional": True},
+    ]
+    assert out[0]["attendees_total"] == 4
+    bare = calendar_days([ev()], date(2026, 11, 23), date(2026, 11, 29), NOW)[0]
+    assert bare["attendees"] == [] and bare["attendees_total"] == 0

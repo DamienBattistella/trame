@@ -352,7 +352,10 @@ semaine affichée, signé dans la page avec le jeton que Teams a posé (jamais r
 plus 5 pages de 100 événements. Seul ce qu'affiche un agenda est rendu : sujet, horaires (UTC),
 journée entière, disponibilité (`showAs`, `oof` pour une absence), privé, annulé, lien de réunion
 et conversation Teams qu'il porte (`19:meeting_…@thread.v2`, ou `@thread.tacv2` pour un canal),
-organisateur (nom seul), lieu, récurrence. Ni corps, ni participants, ni adresse.
+organisateur (nom seul), lieu, récurrence, ma réponse, et les participants (`attendees` : nom,
+réponse, facultatif ; au plus 80, `attendees_total` pour le compte ; salles écartées, c'est le lieu).
+Ni corps, ni adresse. Sur le middletier, la forme des participants n'est pas vérifiée : un champ
+`attendees` absent ou d'une autre forme donne une liste vide, et le volet n'affiche rien.
 
 Le moteur découpe chaque événement par jour en heure locale (une absence du soir au matin apparaît
 sur les deux jours) et écarte les annulés. Les réunions Teams commencées de la semaine dont la
