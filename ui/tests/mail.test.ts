@@ -2,7 +2,7 @@
 // annoncée, mail secret, cible d'une proposition, issue d'un brouillon ou d'un envoi.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailMatches, mailPreview, unwrapSafeLink, mailHint, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget } from "../src/lib/mail.ts";
+import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailMatches, mailPreview, unwrapSafeLink, mailHint, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget, emlFileName } from "../src/lib/mail.ts";
 import type { MailMessage } from "../src/types.ts";
 
 const me = { name: "Damien", address: "damien@dedalus.fr" };
@@ -220,4 +220,14 @@ test("transfert : le dernier mail du fil qui n'est pas un brouillon, le mien com
   const thread = [mail({ id: "a" }), mail({ id: "b", from: me }), mail({ id: "c", draft: true })];
   assert.equal(forwardTarget(thread)?.id, "b");
   assert.equal(forwardTarget([mail({ id: "d", draft: true })]), null);
+});
+
+test("emlFileName : date du mail, objet sans caractères interdits, borné, jamais vide", () => {
+  const d = new Date(2026, 11, 4, 18, 0);
+  assert.equal(emlFileName("Récapitulatif quotidien de votre activité - Portail des utilisateurs", d),
+    "2026-12-04 Récapitulatif quotidien de votre activité - Portail des utilisateurs.eml");
+  assert.equal(emlFileName('RE: devis "lot 2" <final>/v3?', d), "2026-12-04 RE devis lot 2 final v3.eml");
+  assert.equal(emlFileName("  ...  ", null), "mail.eml");
+  assert.equal(emlFileName("Fin.", null), "Fin.eml");
+  assert.ok(emlFileName("x".repeat(400), d).length <= 11 + 120 + 4);
 });

@@ -646,3 +646,35 @@ def test_engine_reads_availability_through_outlook_only(make_client):
     ]}
     r, _cmd = via(body, {"ok": False, "reason": "forbidden", "error": "disponibilités illisibles : Outlook refuse (403)"})
     assert r.status_code == 403 and "403" in r.json()["error"], r.text
+
+
+def test_engine_downloads_whole_mail_as_eml_through_outlook(make_client):
+    """Voie B : le mail entier (MIME) se lit par la fenêtre Outlook web, à la demande ; refusé
+    net par la voie A, et un contenu illisible ou vide n'atteint jamais l'interface."""
+    import base64
+    from tests.test_mail import full_driver, raw, CONV, MID
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    data = base64.b64encode(b"Subject: Caf\xe9\r\n\r\nbonjour").decode()
+    for reply, status in (({"ok": True, "subject": " Récap ", "size": 1, "data": data}, 200),
+                          ({"ok": True, "subject": "x", "data": "pas du base64 !"}, 502),
+                          ({"ok": True, "subject": "x", "data": ""}, 502)):
+        served = {}
+        t = threading.Thread(target=lambda: served.update(cmd=_serve(b, lambda c: reply, wait=5.0)))
+        t.start()
+        r = client.get("/api/mail/mime", params={"message_id": MID, "conversation_id": CONV})
+        t.join()
+        assert served["cmd"]["op"] == "mailmime" and served["cmd"]["args"] == {"id": MID, "conversationId": CONV}
+        if status == 200:
+            assert r.status_code == 200, r.text
+            assert r.json()["data"] == data and r.json()["subject"] == "Récap" and r.json()["size"] == 24
+        else:
+            assert r.status_code >= 400 and "data" not in r.json()
+    r = client.get("/api/mail/mime", params={"message_id": "x'", "conversation_id": CONV})
+    assert r.status_code == 422
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
+    r = client.get("/api/mail/mime", params={"message_id": MID, "conversation_id": CONV})
+    assert r.status_code == 501 and r.json()["code"] == "voie_b_only" and driver.gestures == []

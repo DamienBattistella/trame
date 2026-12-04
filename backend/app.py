@@ -931,6 +931,11 @@ def create_app(
         """Le contenu d'une pièce jointe d'un mail (base64, 10 Mo au plus), pour l'ouvrir ou l'enregistrer."""
         return {"ok": True, **watcher.mail_attachment(message_id, conversation_id, attachment_id)}
 
+    @app.get("/api/mail/mime")
+    def mail_mime(message_id: str, conversation_id: str):
+        """Le mail entier (MIME, base64, 25 Mo au plus), pour l'enregistrer en .eml."""
+        return {"ok": True, **watcher.mail_mime(message_id, conversation_id)}
+
     @app.get("/api/meetings/known")
     def meetings_known():
         """The meetings of the last reading, kept on this computer: Teams is not read."""

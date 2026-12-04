@@ -1278,7 +1278,26 @@ const mapMail = (m: any): MailMessage => {
   };
 };
 /** La boîte de démo : quelques mails plausibles, Prioritaire et Autres, sur les dernières heures. */
-const DEMO_MAIL: { conv: string; from: MailPerson; subject: string; body: string; hoursAgo: number; read: boolean; focused: boolean; attachments?: boolean; importance?: "high"; invite?: boolean }[] = [
+// Un récapitulatif de portail comme en envoient les outils de suivi : tableaux imbriqués qui
+// répètent leur taille de police à chaque niveau (tableau, cellule, span, lien).
+const DEMO_DIGEST_ITEMS = [
+  ["Le nouveau portail des utilisateurs est disponible", "2 nouveaux lecteurs clients (2 établissements)"],
+  ["Fiche 47212 : correctif livré", "1 nouveau lecteur client (1 établissement)"],
+  ["Fiche 34798 : documentation mise à jour", "1 nouveau lecteur client (1 établissement)"],
+];
+const DEMO_DIGEST_HTML =
+  '<table width="100%" cellpadding="0" cellspacing="0" style="font-size:12px;font-family:Segoe UI,sans-serif"><tr><td align="center" style="font-size:12px;padding:24px 0">' +
+  '<table width="600" cellpadding="0" cellspacing="0" style="font-size:12px"><tr><td style="font-size:12px;padding:0 0 16px">' +
+  '<p style="font-size:12px"><a href="https://portail.exemple.fr" style="font-size:12px;font-weight:bold">Portail des utilisateurs</a></p></td></tr>' +
+  '<tr><td align="center" style="font-size:12px;padding:8px 0 24px"><span style="font-size:11px;color:#1f4e9c"><b>Récapitulatif quotidien de votre activité</b></span></td></tr>' +
+  '<tr><td style="font-size:11px"><p style="font-size:11px"><span style="font-size:11px">Depuis le jeudi 3 décembre à 18:00, 13 publications de votre activité ont bougé.</span></p>' +
+  DEMO_DIGEST_ITEMS.map(([title, line]) =>
+    '<table width="100%" cellpadding="0" cellspacing="0" style="font-size:11px;border-top:1px solid #cccccc"><tr><td style="font-size:11px;padding:10px 0">' +
+    `<a href="https://portail.exemple.fr" style="font-size:11px">${title}</a><ul style="font-size:11px"><li style="font-size:10px"><span style="font-size:10px">${line}</span></li></ul></td></tr></table>`).join("") +
+  "</td></tr></table></td></tr></table>";
+const DEMO_MAIL: { conv: string; from: MailPerson; subject: string; body: string; html?: string; hoursAgo: number; read: boolean; focused: boolean; attachments?: boolean; importance?: "high"; invite?: boolean }[] = [
+  { conv: "demo-conv-portail", from: { name: "Portail des utilisateurs", address: "portail@exemple.fr" }, subject: "Récapitulatif quotidien de votre activité - Portail des utilisateurs",
+    body: "Depuis le jeudi 3 décembre à 18:00, 13 publications de votre activité ont bougé.", html: DEMO_DIGEST_HTML, hoursAgo: 0.2, read: false, focused: true },
   { conv: "demo-conv-invite", from: { name: "Edouard Caumont", address: "edouard.caumont@exemple.fr" }, subject: "Partage de bonnes pratiques IA", invite: true,
     body: "Hello,\n\nComme le WS IA est annulé, nous aimerions échanger autour de nos process et méthodes IA.\n\nMerci d'avance,\n\n________________________________________________________________________________\nRéunion Microsoft Teams\nRejoindre : https://teams.microsoft.com/l/meetup-join/demo\nNuméro de réunion : 332 825 498 706 046 7\nCode secret : m8yR3LR9\n________________________________________________________________________________",
     hoursAgo: 0.5, read: false, focused: true },
@@ -1320,6 +1339,13 @@ const DEMO_MAIL_FILES: MailAttachment[] = [
   { id: "demo-att-planning", name: "planning-lot2.png", type: "image/png", size: 91_204, kind: "file" },
   { id: "demo-att-mail-fwd", name: "RE: périmètre lot 2", type: "", size: 18_002, kind: "item" },
 ];
+/** Un texte en UTF-8, encodé en base64. */
+const utf8Base64 = (text: string) => {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+};
 /** Le contenu d'une pièce jointe de démo : une image dessinée, ou un petit texte. */
 function demoMailAttachment(attachmentId: string): { name: string; type: string; size: number; data: string } | null {
   const meta = DEMO_MAIL_FILES.find((f) => f.id === attachmentId && f.kind === "file");
@@ -1385,6 +1411,7 @@ function demoMailThread(conversationId: string): MailMessage[] {
   return demoMail()
     .filter((m) => m.conversationId === conversationId)
     .map((m) => ({ ...m, body: DEMO_MAIL.find((d) => d.conv === conversationId)?.body ?? "", ...(m.attachments ? { files: DEMO_MAIL_FILES } : {}),
+      ...(DEMO_MAIL.find((d) => d.conv === conversationId)?.html ? { bodyHtml: DEMO_MAIL.find((d) => d.conv === conversationId)!.html } : {}),
       ...(m.meeting ? { meeting: demoInvite(true) } : {}) }));
 }
 const mapMeeting = (m: any): Meeting => ({
@@ -2707,6 +2734,20 @@ export function useTrame() {
     const res = await request<{ name: string; type: string; size: number; data: string }>("GET", `/api/mail/attachment?${q}`);
     return res.ok ? { ok: true, name: String(res.name || "piece-jointe"), type: String(res.type || ""), size: Number(res.size) || 0, data: String(res.data || "") } : res;
   };
+  /** Le mail entier tel qu'Outlook le garde (MIME en base64, 25 Mo au plus), pour l'enregistrer en .eml. */
+  const mailMime = async (messageId: string, conversationId: string): Promise<Result<{ subject: string; size: number; data: string }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      const mime = [
+        "From: Démo <demo@exemple.fr>", "Subject: =?utf-8?B?" + utf8Base64("Mail de démonstration") + "?=", "MIME-Version: 1.0",
+        "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: base64", "", utf8Base64("Mail de démonstration de Trame."), "",
+      ].join("\r\n");
+      return demo(400, { subject: "Mail de démonstration", size: mime.length, data: utf8Base64(mime) });
+    }
+    const q = new URLSearchParams({ message_id: messageId, conversation_id: conversationId });
+    const res = await request<{ subject: string; size: number; data: string }>("GET", `/api/mail/mime?${q}`);
+    return res.ok ? { ok: true, subject: String(res.subject || ""), size: Number(res.size) || 0, data: String(res.data || "") } : res;
+  };
   /** La liste de la dernière lecture, gardée sur le poste (survit aux mises à jour) : Teams n'est pas relu. */
   const knownMeetings = async (): Promise<Result<{ meetings: Meeting[]; directory: string; readAt: Date | null }>> => {
     if (!connectedRef.current) return demo(0, { meetings: [], directory: DEMO_TRANSCRIPTS_DIR, readAt: null });
@@ -3647,6 +3688,7 @@ export function useTrame() {
     mailPropose,
     mailGesture,
     mailAttachment,
+    mailMime,
     mailPhotos,
     emojiTone,
     setEmojiTone,

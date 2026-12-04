@@ -913,7 +913,7 @@ class Watcher:
     # Ce que la voie B (Outlook web) ne sait pas encore faire, dit pour ce geste-là.
     _VOIE_B_MISSING: dict[str, str] = {}
     # Ce que seule la voie B sait faire (la voie A, abandonnée, n'en a pas reçu l'équivalent).
-    OUTLOOK_ONLY_GESTURES = ("delete", "flag", "forward", "respond")
+    OUTLOOK_ONLY_GESTURES = ("delete", "flag", "forward", "respond", "mime")
 
     def _mail_target(self, message_id: str, conversation_id: str, action: str) -> Any:
         """Vérifie le mail visé et rend le pilote qui fera le geste (celui de la source choisie)."""
@@ -926,7 +926,8 @@ class Watcher:
         if self._mail_source() == "outlook" and action not in getattr(d, "GESTURES", ()):
             raise ActionError(501, self._VOIE_B_MISSING.get(action, "Geste indisponible par Outlook web : fais-le depuis Outlook."),
                               "voie_b_read_only")
-        if not callable(getattr(d, "mail_attachment" if action == "attachment" else "mail_gesture", None)):
+        method = {"attachment": "mail_attachment", "mime": "mail_mime"}.get(action, "mail_gesture")
+        if not callable(getattr(d, method, None)):
             raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
         return d
 
@@ -1319,6 +1320,20 @@ class Watcher:
             raise
         except Exception as e:
             raise self._mail_failed(e, "Pièce jointe non ouverte")
+        return out
+
+    def mail_mime(self, message_id: str, conversation_id: str) -> dict:
+        """Le mail entier (MIME), à la demande de l'utilisateur, pour l'enregistrer en .eml.
+        Rien ne part au cerveau ni ne s'écrit sur le disque : les octets vont à l'interface."""
+        d = self._mail_target(message_id, conversation_id, "mime")
+        try:
+            with telemetry.span("outlook.mime") as sp:
+                out = d.mail_mime(message_id, conversation_id)
+                telemetry.set_attrs(sp, bytes=int(out.get("size") or 0))
+        except ActionError:
+            raise
+        except Exception as e:
+            raise self._mail_failed(e, "Mail non téléchargé")
         return out
 
     def calendar(self, start: str, end: str, now: Optional[datetime] = None) -> dict:

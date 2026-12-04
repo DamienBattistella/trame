@@ -77,27 +77,41 @@ export function backgroundColor(raw: string | null | undefined): string | undefi
   return `color-mix(in srgb, ${color} ${share}%, var(--card))`;
 }
 
+/** Le corps du volet de lecture : 14 px, soit 0.875rem (text-sm). */
+const BODY_REM = 0.875;
+const round = (n: number) => Math.round(n * 1000) / 1000;
+
 /**
- * Une taille de police déclarée, en em du corps du volet (14 px) : « 11px » devient 0.79em, un
- * titre en 24px 1.71em. Bornée pour qu'un mail ne rende rien d'illisible ni d'envahissant.
+ * Une taille de police déclarée. Une taille absolue (px, pt, mot-clé) est rendue en rem, à
+ * l'échelle du corps du volet (14 px) : « 11px » devient 0.688rem, un titre en 24px 1.5rem.
+ * Jamais en em : les gabarits de lettres d'information répètent leur taille sur chaque tableau,
+ * cellule et span imbriqués, et des em se multiplieraient d'un niveau à l'autre (11px dans 11px
+ * dans 11px : 6 px, illisible). Une taille relative (%, em, smaller) reste relative à son parent,
+ * comme le mail l'écrit. Bornée pour qu'un mail ne rende rien d'illisible ni d'envahissant.
  */
 export function fontSize(raw: string | null | undefined): string | undefined {
   const value = (raw || "").trim().toLowerCase();
-  const keyword: Record<string, number> = { "xx-small": 0.7, "x-small": 0.75, small: 0.85, smaller: 0.85, medium: 1, large: 1.15, larger: 1.15, "x-large": 1.4, "xx-large": 1.7 };
-  if (value in keyword) return `${keyword[value]}em`;
+  if (value === "smaller") return "0.85em";
+  if (value === "larger") return "1.15em";
+  const keyword: Record<string, number> = { "xx-small": 0.75, "x-small": 0.75, small: 0.85, medium: 1, large: 1.15, "x-large": 1.4, "xx-large": 1.7 };
+  if (value in keyword) return `${round(keyword[value] * BODY_REM)}rem`;
   const m = /^(\d{1,3}(?:\.\d+)?)(px|pt|em|rem|%)$/.exec(value);
   if (!m) return undefined;
   const n = Number(m[1]);
-  const px = m[2] === "px" ? n : m[2] === "pt" ? (n * 4) / 3 : m[2] === "%" ? (n / 100) * 14 : n * 14;
-  const em = Math.min(Math.max(px / 14, 0.7), 2);
-  return `${Math.round(em * 100) / 100}em`;
+  if (m[2] === "em" || m[2] === "%") {
+    const ratio = m[2] === "%" ? n / 100 : n;
+    return `${Math.round(Math.min(Math.max(ratio, 0.75), 2) * 100) / 100}em`;
+  }
+  const px = m[2] === "px" ? n : m[2] === "pt" ? (n * 4) / 3 : n * 16;
+  const scale = Math.min(Math.max(px / 14, 0.75), 2);
+  return `${round(scale * BODY_REM)}rem`;
 }
 
 /** Taille d'un ancien `<font size="1..7">`, comme les navigateurs la lisent. */
 export function fontTagSize(raw: string | null | undefined): string | undefined {
   const n = Number((raw || "").trim());
-  const sizes = [0, 0.7, 0.85, 1, 1.15, 1.4, 1.7, 2];
-  return Number.isInteger(n) && n >= 1 && n <= 7 ? `${sizes[n]}em` : undefined;
+  const sizes = [0, 0.75, 0.85, 1, 1.15, 1.4, 1.7, 2];
+  return Number.isInteger(n) && n >= 1 && n <= 7 ? `${round(sizes[n] * BODY_REM)}rem` : undefined;
 }
 
 /** Une largeur ou une hauteur déclarée : pixels bornés, ou pourcentage ; sinon rien. */
