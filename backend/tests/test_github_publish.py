@@ -50,7 +50,7 @@ class FakeGh:
     """Simulates the `gh api` / `gh pr list` calls GithubWriter makes."""
 
     def __init__(self, *, default_branch="main", base_sha="basesha", files=None, refs=None,
-                 open_prs=None, no_draft=False, deny_write=False, tree=None):
+                 open_prs=None, no_draft=False, deny_write=False, tree=None, raw=None, issues=None):
         self.default_branch = default_branch
         self.base_sha = base_sha
         self.files = dict(files or {})          # path -> html_url (on the default branch)
@@ -59,6 +59,9 @@ class FakeGh:
         self.no_draft = no_draft
         self.deny_write = deny_write
         self.tree = list(tree or [])            # every file path of the default branch
+        self.raw = dict(raw or {})              # path -> text, served by `Accept: …raw` reads
+        self.issues = list(issues or [])        # open issues: {"number", "title"}
+        self.created_issues: list[dict] = []
         self.repo_lists: list[list[str]] = []
         self.created_refs: list[dict] = []
         self.put_files: list[dict] = []
@@ -83,6 +86,9 @@ class FakeGh:
             return json.dumps([pr] if pr else []), "", 0
         # gh api …
         endpoint = cmd[3]
+        if cmd[2].endswith(".raw"):
+            path = endpoint.split("/contents/", 1)[1].split("?", 1)[0].replace("%2F", "/")
+            return (self.raw[path], "", 0) if path in self.raw else ("", "gh: Not Found (HTTP 404)", 1)
         method = cmd[cmd.index("--method") + 1] if "--method" in cmd else "GET"
         body = json.loads(stdin) if stdin else {}
         return self._api(endpoint, method, body)
@@ -123,6 +129,17 @@ class FakeGh:
             pr = {"html_url": f"https://github.com/acme/portail/pull/{num}", "number": num, "draft": bool(body.get("draft"))}
             self.created_prs.append(body)
             return json.dumps(pr), "", 0
+        if endpoint.startswith("search/issues"):
+            return json.dumps({"items": [{"number": i["number"], "title": i["title"],
+                                          "html_url": f"https://github.com/acme/portail/issues/{i['number']}"}
+                                         for i in self.issues]}), "", 0
+        if endpoint.endswith("/issues") and method == "POST":
+            num = 7 + len(self.created_issues)
+            self.created_issues.append(body)
+            self.issues.append({"number": num, "title": body["title"]})
+            return json.dumps({"number": num, "html_url": f"https://github.com/acme/portail/issues/{num}"}), "", 0
+        if "/commits?" in endpoint:
+            return json.dumps([{"commit": {"message": "docs(comptes-rendus): compte-rendu « Weekly » du 01/12/2026\n\nx"}}]), "", 0
         if endpoint.startswith("repos/") and len(endpoint.split("/")) == 3 and method == "GET":
             return json.dumps({"default_branch": self.default_branch}), "", 0
         return "", f"unexpected {method} {endpoint}", 1
@@ -143,13 +160,11 @@ def test_create_report_pr_opens_a_draft_branch_file_pr():
     branch = gh.created_refs[0]["ref"].split("refs/heads/", 1)[1]
     assert branch == "trame/compte-rendu/2026-11-26-point" and branch != gh.default_branch
     assert gh.created_refs[0]["sha"] == gh.base_sha
-    # The file is written only on that branch — never a push to main.
-    assert len(gh.put_files) == 2 and gh.put_files[0]["branch"] == branch
+    # The file is written only on that branch — never a push to main. No HTML of Trame's own:
+    # a twin is written only when the repo's generator produced one.
+    assert len(gh.put_files) == 1 and gh.put_files[0]["branch"] == branch
     assert base64.b64decode(gh.put_files[0]["content"]).decode().startswith("# CR")
-    assert gh.put_files[1]["path"] == "docs/comptes-rendus/2026-11-26-point.html"
-    html = base64.b64decode(gh.put_files[1]["content"]).decode()
-    assert "<!doctype html>" in html and "<h1>Point interop</h1>" in html
-    assert res["htmlPath"] == "docs/comptes-rendus/2026-11-26-point.html"
+    assert res["htmlPath"] == ""
     # The PR targets the default branch from the new branch; it is a draft.
     pr = gh.created_prs[0]
     assert pr["base"] == "main" and pr["head"] == branch and pr["draft"] is True
@@ -453,3 +468,146 @@ def test_a_default_repo_outside_the_allowlist_is_ignored(monkeypatch):
     monkeypatch.setattr(on.brain, "complete", lambda *a, **k: "{}")
     plan = on.github_publish_plan("cr1", STATUS_OK)
     assert plan["repo"] is None and "acme/ailleurs" not in plan["repos"]
+
+
+# --- the repo's own conventions: HTML generator, PR template, linked issue ---------
+
+from github import repo_conventions as conv
+import shutil
+
+NODE = shutil.which("node")
+GENERATOR = {
+    conv.RENDERER: "import { shell } from './shell.mjs';\n"
+                   "export function renderReport(src, rel) { return shell(rel, src.split('\\n')[0]); }\n",
+    "tools/pages/shell.mjs": "import { basename } from 'node:path';\n"
+                             "export const shell = (rel, h) => `<!DOCTYPE html>\\n<!-- généré depuis ${rel} -->\\n<h1>${h}</h1><p>${basename(rel)}</p>`;\n",
+}
+TEMPLATE = """<!-- Titre en Conventional Commits, scope compris : feat(scope): … -->
+
+## Objet
+
+<!-- Quoi + pourquoi. -->
+
+## Risque
+
+Risque : <!-- faible | moyen | élevé --> — <!-- pourquoi -->
+
+## Liens
+
+Refs: #<!-- numéro de l'issue -->
+"""
+
+
+def test_create_report_pr_writes_the_given_html_twin_on_the_branch():
+    w, gh = writer()
+    res = w.create_report_pr("acme/portail", "docs/c/2026-11-26-point.md", "docs(c): point", "# CR",
+                             html="<!DOCTYPE html>\n<p>repo</p>\n", base_sha="pinned", commit_message="docs(c): point")
+    assert [f["path"] for f in gh.put_files] == ["docs/c/2026-11-26-point.md", "docs/c/2026-11-26-point.html"]
+    assert base64.b64decode(gh.put_files[1]["content"]).decode() == "<!DOCTYPE html>\n<p>repo</p>\n"
+    assert gh.created_refs[0]["sha"] == "pinned" and res["htmlPath"] == "docs/c/2026-11-26-point.html"
+
+
+def test_renderer_modules_follow_relative_imports_and_stay_in_the_repo():
+    w, _gh = writer(raw=GENERATOR)
+    assert sorted(conv.renderer_modules(w, "acme/portail", "sha")) == [conv.RENDERER, "tools/pages/shell.mjs"]
+    w, _gh = writer(raw={conv.RENDERER: "import x from '../../../../etc/passwd';\nexport function renderReport(){}"})
+    with pytest.raises(conv.RenderError):
+        conv.renderer_modules(w, "acme/portail", "sha")
+    # No generator, or a file that does not export renderReport: no HTML at all.
+    w, _gh = writer(raw={conv.RENDERER: "console.log('autre chose')"})
+    assert conv.renderer_modules(w, "acme/portail", "sha") == {}
+
+
+def test_render_html_says_when_node_is_missing(monkeypatch):
+    monkeypatch.setattr(conv, "find_node", lambda: None)
+    with pytest.raises(conv.RenderError) as e:
+        conv.render_html(GENERATOR, "# T", "docs/reports/a.md")
+    assert "node introuvable" in str(e.value)
+
+
+@pytest.mark.skipif(NODE is None, reason="node absent")
+def test_render_html_runs_the_repo_generator_under_the_permission_model():
+    html = conv.render_html(GENERATOR, "# Compte-rendu — Point\n", "docs/reports/core/2026-11-26-point.md")
+    assert html.startswith("<!DOCTYPE html>") and "<h1># Compte-rendu — Point</h1>" in html
+    assert "généré depuis docs/reports/core/2026-11-26-point.md" in html
+    # The generator cannot write anywhere: Node's permission model refuses it.
+    evil = {conv.RENDERER: "import { writeFileSync } from 'node:fs';\n"
+                           "export function renderReport(){ writeFileSync('/tmp/trame-pwned', 'x'); return '<!doctype html>'; }\n"}
+    with pytest.raises(conv.RenderError):
+        conv.render_html(evil, "# T", "docs/reports/a.md")
+
+
+def test_parse_pr_text_keeps_only_a_complete_template():
+    good = json.dumps({"title": "docs(reports): compte-rendu « Point » du 26/11/2026",
+                       "body": "## Objet\n\nAjout.\n\n## Risque\n\nRisque : faible — doc.\n\n## Liens\n\nRefs: #<!-- numéro de l'issue -->\n"})
+    out = conv.parse_pr_text(good, TEMPLATE, "Refs: #7")
+    assert out and out.title.startswith("docs(reports):") and "Refs: #7" in out.body and "<!--" not in out.body
+    # A missing section, or a title outside Conventional Commits, is refused.
+    assert conv.parse_pr_text(json.dumps({"title": "docs(r): x y z", "body": "## Objet\n\nA"}), TEMPLATE) is None
+    assert conv.parse_pr_text(json.dumps({"title": "Point", "body": good}), TEMPLATE) is None
+    assert conv.wants_issue(TEMPLATE) and conv.wants_conventional(TEMPLATE)
+    assert conv.fallback_title("Point", "26/11/2026", "docs/reports/core/x.md", True) \
+        == "docs(reports): compte-rendu « Point » du 26/11/2026"
+
+
+def _publish_env(monkeypatch, completion, raw):
+    w = _watcher(monkeypatch, {**WRITE_ON, "path_template": "docs/reports/core/{date}-{slug}.md"})
+    w.brain = FakeBrain(completion=completion)
+    s = _session(report="# Compte-rendu — Point interop HL7\n\n**Date :** 26/11/2026\n\n## 1. FHIR\n\nOK.")
+    monkeypatch.setattr(w.reports, "get", lambda _id: s)
+    monkeypatch.setattr(w.reports, "snapshot", lambda _id: {"id": "cr1"})
+    monkeypatch.setattr(w, "_date_of", lambda _s: "2026-11-26")
+    gh = FakeGh(raw=raw)
+    w.github_writer = pub.GithubWriter(run=gh.run)
+    return w, gh
+
+
+@pytest.mark.skipif(NODE is None, reason="node absent")
+def test_publish_follows_the_repo_template_generator_and_linked_issue(monkeypatch):
+    reply = json.dumps({"title": "docs(reports): compte-rendu « Point interop HL7 » du 26/11/2026",
+                        "body": "## Objet\n\nPublier le CR.\n\n## Risque\n\nRisque : faible — doc.\n\n## Liens\n\nRefs: #<!-- x -->\n"})
+    w, gh = _publish_env(monkeypatch, reply, {".github/pull_request_template.md": TEMPLATE, **GENERATOR})
+    w.github_publish("cr1", "acme/portail", None, True, STATUS_OK)
+    # One issue first (the template wants `Refs:`), then the PR that links it.
+    assert len(gh.created_issues) == 1 and gh.created_issues[0]["title"].startswith("docs(reports):")
+    pr = gh.created_prs[0]
+    assert pr["title"] == "docs(reports): compte-rendu « Point interop HL7 » du 26/11/2026"
+    assert "Refs: #7" in pr["body"] and "## Objet" in pr["body"]
+    # The commits carry the same Conventional Commits message.
+    assert {f["path"] for f in gh.put_files} == {"docs/reports/core/2026-11-26-point-interop-hl7.md",
+                                                  "docs/reports/core/2026-11-26-point-interop-hl7.html"}
+    html = base64.b64decode(gh.put_files[1]["content"]).decode()
+    assert "généré depuis docs/reports/core/2026-11-26-point-interop-hl7.md" in html
+    # The brain got the template, the facts, and the repo's own recent wording.
+    prompt = w.brain.prompts[-1]
+    assert "## Objet" in prompt and "renderReport" in prompt and "docs(comptes-rendus): compte-rendu « Weekly »" in prompt
+    # A retry reuses the open issue instead of opening a second one.
+    w.reports.get("cr1").published = None
+    gh.refs.clear(); gh.files.clear()
+    w.github_publish("cr1", "acme/portail", "docs/reports/core/2026-11-26-autre.md", True, STATUS_OK)
+    assert len(gh.created_issues) == 1 and "Refs: #7" in gh.created_prs[1]["body"]
+
+
+def test_publish_without_a_usable_brain_answer_still_links_the_issue(monkeypatch):
+    w, gh = _publish_env(monkeypatch, "pas du JSON", {".github/pull_request_template.md": TEMPLATE})
+    w.github_publish("cr1", "acme/portail", None, True, STATUS_OK)
+    pr = gh.created_prs[0]
+    assert pr["title"] == "docs(reports): compte-rendu « Point interop HL7 » du 26/11/2026"
+    assert "Refs: #7" in pr["body"]
+    # No generator in this repo: only the Markdown is written.
+    assert [f["path"] for f in gh.put_files] == ["docs/reports/core/2026-11-26-point-interop-hl7.md"]
+
+
+def test_publish_without_template_keeps_the_plain_title_and_asks_no_brain(monkeypatch):
+    w, gh = _publish_env(monkeypatch, "{}", {})
+    w.github_publish("cr1", "acme/portail", None, True, STATUS_OK)
+    assert gh.created_prs[0]["title"] == "Point interop HL7" and gh.created_issues == []
+    assert w.brain.prompts == []
+
+
+def test_parse_pr_text_keeps_code_blocks_and_drops_brain_signatures():
+    tpl = "## Objet\n\n## Preuve\n\n```md\n<!-- preuve -->\n- Revu à : <sha>\n```\n"
+    body = tpl.replace("## Objet\n", "## Objet\n\nAjout.\n") + "\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\nCo-Authored-By: X <x@y>\n"
+    out = conv.parse_pr_text("Voici :\n```json\n" + json.dumps({"title": "Point", "body": body}) + "\n```", tpl)
+    assert out and "```md\n<!-- preuve -->" in out.body
+    assert "Generated with" not in out.body and "Co-Authored-By" not in out.body

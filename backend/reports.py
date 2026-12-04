@@ -181,6 +181,10 @@ PHASES = {
     ),
 }
 STEP_REFERENCES = {"issues": "reference/step-12-followup-issues.md", "rules": "reference/step-13-business-rules.md"}
+# Read with the skill from the first turn: the report's exact shape (title « Compte-rendu — … »,
+# « Organisateur », single-line participants) is what the repos' guards and HTML generators read.
+# Left to the brain to ask for, it was often skipped and the report took a shape of its own.
+REPORT_REFERENCES = ("reference/report-template.md",)
 
 
 def _brief(c) -> dict:
@@ -338,6 +342,12 @@ class Reports:
                     body=body, vtt_path=vtt_path, vtt=vtt, cues=cues,
                     provider=getattr(brain, "label", "") or "cerveau", model=getattr(brain, "model", "") or "",
                     autonomous=autonomous, automatic=autonomous)
+        for ref in REPORT_REFERENCES:
+            if ref in skill.references:
+                try:
+                    s.refs.append(skillsmod.Loaded(skill.name, ref, skillsmod.read_file(skill, ref)))
+                except (ValueError, OSError):
+                    pass
         with self._lock:
             self._sessions.insert(0, s)
             del self._sessions[MAX_SESSIONS:]
