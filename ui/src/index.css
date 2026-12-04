@@ -219,23 +219,48 @@
 }
 
 @layer components {
+  /* Corps d'un mail : un seul rythme vertical (0,75em entre blocs), quelle que soit la façon
+     dont le mail a été écrit. Les tailles et polices du mail ne sont pas reprises. */
   .mail-rich-body {
     overflow-wrap: anywhere;
   }
-  .mail-rich-body :where(p, ul, ol, blockquote, pre) {
-    margin-block: 0.65em;
+  .mail-rich-body :where(p, ul, ol, blockquote, pre, h1, h2, h3, h4, h5, h6, hr, dl) {
+    margin-block: 0.75em;
   }
-  .mail-rich-body :where(p, blockquote) {
-    max-inline-size: 90ch;
+  /* Le mail espace lui-même ses paragraphes par des lignes vides (Outlook, Word) : ses
+     paragraphes se suivent, l'écart vient des lignes vides (une seule à la fois). */
+  .mail-rich-body[data-gaps] :where(p) {
+    margin-block: 0;
+  }
+  .mail-gap {
+    block-size: 0.75em;
+  }
+  .mail-rich-body > :where(:first-child),
+  .mail-rich-body :where(td, th, li, blockquote) > :where(:first-child) {
+    margin-block-start: 0;
+  }
+  .mail-rich-body > :where(:last-child),
+  .mail-rich-body :where(td, th, li, blockquote) > :where(:last-child) {
+    margin-block-end: 0;
+  }
+  .mail-rich-body :where(p, li, blockquote, h1, h2, h3, h4, h5, h6, pre, dl) {
+    max-inline-size: 80ch;
   }
   .mail-rich-body :where(ol, ul) {
     padding-inline-start: 1.5em;
   }
+  .mail-rich-body :where(li + li) { margin-block-start: 0.25em; }
   .mail-rich-body ol { list-style-type: decimal; }
   .mail-rich-body ul { list-style-type: disc; }
-  .mail-rich-body :where(h1, h2, h3, h4, h5, h6, th) { font-weight: 600; }
-  .mail-rich-body h1 { font-size: 1.4em; }
-  .mail-rich-body h2 { font-size: 1.2em; }
+  .mail-rich-body :where(h1, h2, h3, h4, h5, h6) {
+    font-weight: 600;
+    line-height: 1.35;
+  }
+  .mail-rich-body h1 { font-size: 1.25em; }
+  .mail-rich-body h2 { font-size: 1.125em; }
+  .mail-rich-body :where(h3, h4, h5, h6) { font-size: 1em; }
+  .mail-rich-body th { font-weight: 600; }
+  .mail-rich-body :where(small, sub, sup) { font-size: 0.85em; }
   .mail-rich-body a {
     color: var(--link);
     text-decoration: underline;
@@ -244,12 +269,22 @@
   .mail-rich-body blockquote {
     border-inline-start: 2px solid var(--border);
     padding-inline-start: 0.75em;
+    color: var(--muted-foreground);
+  }
+  .mail-rich-body hr {
+    border: 0;
+    border-block-start: 1px solid var(--border);
+  }
+  .mail-rich-body :where(pre, code) {
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 0.9em;
   }
   .mail-rich-body pre { white-space: pre-wrap; }
   .mail-rich-body img {
     display: inline-block;
     max-inline-size: 100%;
     block-size: auto;
+    vertical-align: middle;
   }
   .mail-table-scroll {
     max-inline-size: 100%;

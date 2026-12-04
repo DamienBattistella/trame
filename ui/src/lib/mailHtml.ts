@@ -1,0 +1,151 @@
+import { isLegalStart, unwrapSafeLink } from "./mail.ts";
+
+/**
+ * Mise en ordre du HTML d'un mail avant son rendu : Outlook, Word, Gmail et les lettres
+ * d'information écrivent le même texte de manières très différentes (paragraphes vides en guise
+ * d'interligne, `<br>` empilés, pixels de suivi, liens Safe Links).
+ * Les tableaux, eux, sont déjà rendus comme Outlook (voir mailCss). Le nettoyage travaille sur
+ * le fragment inerte d'une balise template ; le rendu React n'en
+ * reprend ensuite que les éléments et attributs admis (voir MailRichBody).
+ */
+
+/** Espaces invisibles qu'Outlook et Word glissent dans les lignes « vides ». */
+const INVISIBLE = /[\s ​-‍⁠﻿]/g;
+export const isBlankText = (text: string): boolean => !text.replace(INVISIBLE, "");
+
+/** Une image d'1 ou 2 px (ou de taille nulle) : un pixel de suivi, jamais du contenu. */
+export const isTrackingPixel = (width?: number, height?: number): boolean =>
+  (width !== undefined && width <= 2 && (height === undefined || height <= 2)) ||
+  (height !== undefined && height <= 2 && width === undefined);
+
+/** Longueur au-delà de laquelle une fin de mail n'est plus une mention légale qu'on replie. */
+const LEGAL_MAX = 3000;
+const BLOCKS = new Set(["address", "blockquote", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ol", "p", "pre", "table", "td", "th", "tr", "ul"]);
+const SOLID = "img, table, hr, iframe, video, svg, object";
+
+/** Un bloc sans texte ni image : la ligne vide d'Outlook (`<p>&nbsp;</p>`, `<div><br></div>`). */
+function isSpacer(node: Node): node is HTMLElement {
+  if (node.nodeType !== 1) return false;
+  const el = node as HTMLElement;
+  if (el.localName !== "p" && el.localName !== "div") return false;
+  return isBlankText(el.textContent || "") && !el.querySelector(SOLID);
+}
+
+const isWhitespace = (node: Node | null) => node?.nodeType === 3 && isBlankText(node.nodeValue || "");
+const isBr = (node: Node | null): node is HTMLElement => node?.nodeType === 1 && (node as Element).localName === "br";
+
+function dimension(el: Element, name: "width" | "height"): number | undefined {
+  const raw = el.getAttribute(name) || (el as HTMLElement).style?.[name] || "";
+  const px = /^\s*(\d{1,5})(?:\.\d+)?\s*(?:px)?\s*$/i.exec(raw);
+  return px ? Number(px[1]) : undefined;
+}
+
+/** Suite de lignes vides ramenée à un seul écart ; aucune en début ni en fin de conteneur. */
+function collapseSpacers(parent: ParentNode, doc: Document): boolean {
+  let found = false;
+  const children = Array.from(parent.childNodes);
+  let run: HTMLElement[] = [];
+  const flush = (atEdge: boolean) => {
+    if (!run.length) return;
+    found ||= !atEdge;
+    const keep = atEdge ? null : doc.createElement("div");
+    if (keep) {
+      keep.setAttribute("data-trame-gap", "");
+      run[0].before(keep);
+    }
+    for (const el of run) el.remove();
+    run = [];
+  };
+  let seenContent = false;
+  for (const child of children) {
+    if (isWhitespace(child)) continue;
+    if (isSpacer(child)) {
+      run.push(child);
+      continue;
+    }
+    flush(!seenContent);
+    seenContent = true;
+    if (child.nodeType === 1) found = collapseSpacers(child as Element, doc) || found;
+  }
+  flush(true);
+  return found;
+}
+
+/** Plus de deux `<br>` de suite : deux suffisent (une ligne vide). Un `<br>` en fin de bloc ne sert à rien. */
+function collapseBreaks(root: DocumentFragment) {
+  for (const br of Array.from(root.querySelectorAll("br"))) {
+    if (!br.parentNode) continue;
+    let count = 0;
+    for (let n: Node | null = br.previousSibling; n; n = n.previousSibling) {
+      if (isWhitespace(n)) continue;
+      if (isBr(n)) count++;
+      else break;
+    }
+    let last = true;
+    for (let n: Node | null = br.nextSibling; n; n = n.nextSibling) {
+      if (isWhitespace(n)) continue;
+      last = false;
+      break;
+    }
+    const parent = br.parentElement;
+    if (count >= 2 || (last && parent && BLOCKS.has(parent.localName) && !isBlankText(parent.textContent || ""))) br.remove();
+  }
+}
+
+/** Le premier bloc qui commence par une mention légale, s'il est en fin de mail : détaché du
+ *  fragment et rendu, pour être montré replié ; rien si elle n'est pas trouvée. */
+export function splitLegal(root: DocumentFragment): DocumentFragment | null {
+  const doc = root.ownerDocument;
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const total = (root.textContent || "").length;
+  let before = 0;
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const text = n.nodeValue || "";
+    if (isBlankText(text)) {
+      before += text.length;
+      continue;
+    }
+    // Le bloc qui porte ce texte, s'il commence bien par lui (pas une phrase au milieu d'un paragraphe).
+    let block: Node = n;
+    while (block.parentNode && block.parentNode !== root && !BLOCKS.has((block as Element).localName ?? "")) block = block.parentNode;
+    const blockText = (block.textContent || "").replace(INVISIBLE, " ").trim();
+    if (before > 0 && isLegalStart(blockText) && total - before < LEGAL_MAX) {
+      const range = doc.createRange();
+      range.setStartBefore(block);
+      range.setEnd(root, root.childNodes.length);
+      const cut = range.extractContents();
+      // L'écart qui séparait le texte de la mention ne sert plus à rien en fin de corps.
+      for (let last = root.lastChild; last && (isWhitespace(last) || (last as Element).hasAttribute?.("data-trame-gap")); last = root.lastChild) last.remove();
+      return isBlankText(cut.textContent || "") ? null : cut;
+    }
+    before += text.length;
+  }
+  return null;
+}
+
+export interface TidyResult {
+  /** Le mail espaçait ses paragraphes par des lignes vides : les marges des paragraphes sont retirées. */
+  gaps: boolean;
+}
+
+/**
+ * Nettoie le fragment en place : pixels de suivi, liens Safe Links déballés, `<br>` empilés, lignes vides ramenées à un seul écart
+ * (`data-trame-gap`).
+ */
+export function tidyMail(root: DocumentFragment): TidyResult {
+  const doc = root.ownerDocument;
+  for (const img of Array.from(root.querySelectorAll("img"))) {
+    if (isTrackingPixel(dimension(img, "width"), dimension(img, "height"))) img.remove();
+  }
+  for (const a of Array.from(root.querySelectorAll("a[href]"))) {
+    const href = a.getAttribute("href") || "";
+    const plain = unwrapSafeLink(href);
+    if (plain === href) continue;
+    a.setAttribute("href", plain);
+    // Le lien écrit en clair dans le texte montre l'adresse protégée, pas celle d'Outlook.
+    if ((a.textContent || "").trim() === href && !a.querySelector("*")) a.textContent = plain;
+  }
+  collapseBreaks(root);
+  const gaps = collapseSpacers(root, doc);
+  return { gaps };
+}

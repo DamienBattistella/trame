@@ -52,7 +52,7 @@ import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailInbox,
 import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailMatches, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
-import { MailRichBody, TeamsDetails } from "@/components/MailRichBody";
+import { MAIL_TEXT, MailLegal, MailRichBody, TeamsDetails } from "@/components/MailRichBody";
 
 const SOURCES: readonly { value: "teams" | "outlook"; label: string }[] = [
   { value: "teams", label: "Teams" },
@@ -748,7 +748,7 @@ export function MailBox({ trame }: { trame: Trame }) {
               </div>
             )}
             {open && (
-              <div className="mx-auto flex w-full max-w-[56rem] min-w-0 flex-col gap-4 p-4 xl:px-8 xl:py-6 3xl:max-w-[64rem] min-[120rem]:max-w-[76rem] min-[160rem]:max-w-[96rem]">
+              <div className="mx-auto flex w-full max-w-[56rem] min-w-0 flex-col gap-4 p-4 xl:px-8 xl:py-6 3xl:max-w-[64rem]">
                 <div className="flex flex-wrap items-center gap-2">
                   {!wide && (
                     <Button variant="ghost" size="sm" onClick={() => setOpen(null)}>
@@ -815,7 +815,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                   </p>
                 )}
                 {thread && thread.messages.length > 0 && (
-                  <h2 className="text-lg font-semibold wrap-anywhere">{thread.messages[thread.messages.length - 1].subject || "(sans objet)"}</h2>
+                  <h2 className="px-1 text-lg leading-snug font-semibold wrap-anywhere">{thread.messages[thread.messages.length - 1].subject || "(sans objet)"}</h2>
                 )}
                 {thread?.truncated && (
                   <p className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -824,14 +824,14 @@ export function MailBox({ trame }: { trame: Trame }) {
                   </p>
                 )}
                 {thread?.messages.map((m) => (
-                  <article key={m.id} className={cn("flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4", samePerson(m.from, me) && "border-primary/30")}>
-                    <header className="flex gap-3">
+                  <article key={m.id} className={cn("flex min-w-0 flex-col gap-4 rounded-xl border bg-card px-5 py-4", samePerson(m.from, me) && "border-primary/30")}>
+                    <header className="-mx-5 flex gap-3 border-b px-5 pb-3">
                       <MailAvatar person={m.from} me={me} myPhoto={myPhoto} className="size-9 shrink-0" />
-                      <div className="flex min-w-0 flex-1 flex-col text-sm">
+                      <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-sm">
                         <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                          <span className="min-w-0 font-medium wrap-anywhere">{samePerson(m.from, me) ? "Moi" : who(m.from)}</span>
+                          <span className="min-w-0 font-semibold wrap-anywhere">{samePerson(m.from, me) ? "Moi" : who(m.from)}</span>
                           {m.from.address && <span className="truncate text-xs text-muted-foreground">{m.from.address}</span>}
-                          <span className="ml-auto shrink-0 text-xs text-muted-foreground">{fullDate(m.received)}</span>
+                          <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">{fullDate(m.received)}</span>
                         </span>
                         {m.to.length > 0 && <span className="truncate text-xs text-muted-foreground">À : {m.to.map(who).join(", ")}</span>}
                         {m.cc.length > 0 && <span className="truncate text-xs text-muted-foreground">Cc : {m.cc.map(who).join(", ")}</span>}
@@ -1406,19 +1406,14 @@ function MailBodyText({ text, meeting = false }: { text: string; meeting?: boole
   const footer = useMemo(() => (parts.footer ? mailBody(parts.footer) : null), [parts.footer]);
   const [details, setDetails] = useState(false);
   return (
-    <div className="max-w-[90ch] whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] 3xl:text-base">
+    <div className={cn(MAIL_TEXT, "max-w-[80ch] whitespace-pre-wrap [overflow-wrap:anywhere]")}>
       <MessageText text={body.text} links={body.links} />
       {footer && (
         <TeamsDetails open={details} onToggle={() => setDetails((v) => !v)}>
           <MessageText text={footer.text} links={footer.links} />
         </TeamsDetails>
       )}
-      {body.legal && (
-        <details className="mt-3 text-xs text-muted-foreground">
-          <summary className="cursor-pointer select-none">Mentions légales</summary>
-          <div className="mt-1">{body.legal}</div>
-        </details>
-      )}
+      {body.legal && <MailLegal>{body.legal}</MailLegal>}
     </div>
   );
 }
