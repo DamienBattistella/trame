@@ -126,7 +126,7 @@ function dimension(element: HTMLElement, name: "width" | "height"): number | und
   const raw = element.getAttribute(name) || element.style[name] || "";
   const px = /^\s*(\d{1,5})(?:\.\d+)?\s*(?:px)?\s*$/i.exec(raw);
   const n = px ? Number(px[1]) : 0;
-  return px ? Math.min(n, 4000) : undefined;
+  return n > 0 ? Math.min(n, 4000) : undefined;
 }
 
 function renderMailNode(node: Node, key: number, depth: number, images: InlineImages, table: TableContext = NO_TABLE): ReactNode {
@@ -140,7 +140,7 @@ function renderMailNode(node: Node, key: number, depth: number, images: InlineIm
     const source = /^\s*cid:/i.test(raw) ? images[cidKey(raw)] || raw : raw;
     const width = dimension(node, "width");
     const height = dimension(node, "height");
-    if (isTrackingPixel(width, height)) return null;
+    if (width && height && isTrackingPixel(width, height)) return null;
     return <MailImage key={`${key}:${raw}`} source={source} alt={node.getAttribute("alt") || ""}
       width={width} height={height} />;
   }

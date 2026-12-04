@@ -71,7 +71,7 @@ function collapseSpacers(parent: ParentNode, doc: Document): boolean {
   return found;
 }
 
-/** Plus de deux `<br>` de suite : deux suffisent (une ligne vide). Un `<br>` en fin de bloc ne sert à rien. */
+/** Plus de deux `<br>` de suite : deux suffisent (une ligne vide). Un `<br>` seul en fin de bloc ne sert à rien. */
 function collapseBreaks(root: DocumentFragment) {
   for (const br of Array.from(root.querySelectorAll("br"))) {
     if (!br.parentNode) continue;
@@ -88,23 +88,28 @@ function collapseBreaks(root: DocumentFragment) {
       break;
     }
     const parent = br.parentElement;
-    if (count >= 2 || (last && parent && BLOCKS.has(parent.localName) && !isBlankText(parent.textContent || ""))) br.remove();
+    const ending = last && count === 0 && parent && BLOCKS.has(parent.localName) && !isBlankText(parent.textContent || "");
+    if (count >= 2 || ending) br.remove();
   }
 }
+
+const UNREAD = "style, script, title, head, noscript, template, xml";
 
 /** Le premier bloc qui commence par une mention légale, s'il est en fin de mail : détaché du
  *  fragment et rendu, pour être montré replié ; rien si elle n'est pas trouvée. */
 export function splitLegal(root: DocumentFragment): DocumentFragment | null {
   const doc = root.ownerDocument;
+  // Seul compte le texte lu : ni les espaces entre balises, ni le contenu de <style> ou <title>
+  // qu'un document Outlook complet garde. Sinon une mention en tête de mail passerait pour finale.
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const total = (root.textContent || "").length;
+  const texts: Text[] = [];
+  for (let n = walker.nextNode(); n && texts.length < 5000; n = walker.nextNode()) {
+    if (!isBlankText(n.nodeValue || "") && !n.parentElement?.closest(UNREAD)) texts.push(n as Text);
+  }
+  const total = texts.reduce((sum, t) => sum + (t.nodeValue || "").length, 0);
   let before = 0;
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+  for (const n of texts) {
     const text = n.nodeValue || "";
-    if (isBlankText(text)) {
-      before += text.length;
-      continue;
-    }
     // Le bloc qui porte ce texte, s'il commence bien par lui (pas une phrase au milieu d'un paragraphe).
     let block: Node = n;
     while (block.parentNode && block.parentNode !== root && !BLOCKS.has((block as Element).localName ?? "")) block = block.parentNode;
@@ -116,7 +121,7 @@ export function splitLegal(root: DocumentFragment): DocumentFragment | null {
       const cut = range.extractContents();
       // L'écart qui séparait le texte de la mention ne sert plus à rien en fin de corps.
       for (let last = root.lastChild; last && (isWhitespace(last) || (last as Element).hasAttribute?.("data-trame-gap")); last = root.lastChild) last.remove();
-      return isBlankText(cut.textContent || "") ? null : cut;
+      return cut;
     }
     before += text.length;
   }
@@ -129,11 +134,13 @@ export interface TidyResult {
 }
 
 /**
- * Nettoie le fragment en place : pixels de suivi, liens Safe Links déballés, `<br>` empilés, lignes vides ramenées à un seul écart
- * (`data-trame-gap`).
+ * Nettoie le fragment en place : pixels de suivi, liens Safe Links déballés, `<br>` empilés,
+ * lignes vides ramenées à un seul écart (`data-trame-gap`).
  */
 export function tidyMail(root: DocumentFragment): TidyResult {
   const doc = root.ownerDocument;
+  // Le repère d'écart est posé par Trame seul : un mail qui l'écrirait lui-même ne masque rien.
+  for (const el of Array.from(root.querySelectorAll("[data-trame-gap]"))) el.removeAttribute("data-trame-gap");
   for (const img of Array.from(root.querySelectorAll("img"))) {
     if (isTrackingPixel(dimension(img, "width"), dimension(img, "height"))) img.remove();
   }

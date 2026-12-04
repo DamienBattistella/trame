@@ -229,7 +229,7 @@
   }
   /* Le mail espace lui-même ses paragraphes par des lignes vides (Outlook, Word) : ses
      paragraphes se suivent, l'écart vient des lignes vides (une seule à la fois). */
-  .mail-rich-body[data-gaps] :where(p) {
+  .mail-rich-body[data-gaps] :where(p):not(:where(td, th) *) {
     margin-block: 0;
   }
   .mail-gap {
