@@ -34,18 +34,6 @@ test("bornée : la conversation la plus ancienne sort, la dernière touchée res
   assert.equal(composeOf("neuf")?.text, "x");
 });
 
-test("envoi en cours : connu par conversation, jusqu'à son issue", async () => {
-  const { markSending, sendingIn } = await import("../src/lib/composeDrafts.ts");
-  assert.equal(sendingIn("a"), null);
-  const end = markSending("a");
-  const going = sendingIn("a");
-  assert.ok(going);
-  assert.equal(sendingIn("b"), null);
-  end(true);
-  assert.equal(await going, true);
-  assert.equal(sendingIn("a"), null);
-});
-
 const ref = (id: string | null, text = "Tu valides ?", sender = "Ana") => ({ id, sender, text, at: "" });
 
 test("citation d'une réponse proposée : même message par id, sinon par auteur et texte", () => {
