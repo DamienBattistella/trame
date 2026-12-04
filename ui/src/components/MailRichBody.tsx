@@ -2,6 +2,7 @@ import { createElement, Fragment, useMemo, useState, type CSSProperties, type Re
 import { ChevronRight, ImageOff } from "lucide-react";
 import { openExternal } from "@/desktop";
 import { isTeamsRule } from "@/lib/mailMeeting";
+import { isTrackingPixel, splitLegal, tidyMail } from "@/lib/mailHtml";
 import { backgroundColor, cssBorder, cssLength, cssPadding, fontSize, fontTagSize, textColor } from "@/lib/mailCss";
 import { cn } from "@/lib/utils";
 
@@ -112,7 +113,7 @@ function MailImage({ source, alt, width, height }: { source: string; alt: string
     return <span className="text-muted-foreground">{text}</span>;
   }
   if (remote && !requested) {
-    return <button type="button" className="rounded border px-2 py-1 text-link" onClick={() => setRequested(true)}>Afficher l’image{alt ? ` · ${alt}` : ""}</button>;
+    return <button type="button" className="my-1 rounded-md border px-2 py-1 text-xs text-link hover:bg-muted" onClick={() => setRequested(true)}>Afficher l’image{alt ? ` · ${alt}` : ""}</button>;
   }
   return (
     <img src={embedded ? source : remote!} alt={alt} width={width} height={height} loading="lazy" decoding="async"
@@ -137,9 +138,14 @@ function renderMailNode(node: Node, key: number, depth: number, images: InlineIm
     const raw = node.getAttribute("src") || "";
     // Une image insérée (`cid:`) prend le contenu que le pont a lu pour ce mail, s'il l'a lu.
     const source = /^\s*cid:/i.test(raw) ? images[cidKey(raw)] || raw : raw;
+    const width = dimension(node, "width");
+    const height = dimension(node, "height");
+    if (width && height && isTrackingPixel(width, height)) return null;
     return <MailImage key={`${key}:${raw}`} source={source} alt={node.getAttribute("alt") || ""}
-      width={dimension(node, "width")} height={dimension(node, "height")} />;
+      width={width} height={height} />;
   }
+  // Une suite de lignes vides du mail, ramenée à un seul écart (voir tidyMail).
+  if (node.hasAttribute("data-trame-gap")) return <div key={key} className="mail-gap" aria-hidden />;
   // Un tableau donne à ses cellules sa marge intérieure et son cadre ; un tableau imbriqué repart de zéro.
   const inner: TableContext = tag === "table"
     ? { padding: cssPadding(node.getAttribute("cellpadding")), bordered: Number(node.getAttribute("border")) > 0 }
@@ -217,32 +223,50 @@ export function MailRichBody({ html, images = NO_IMAGES, fallback, meeting = fal
   html: string; images?: InlineImages; fallback: ReactNode; meeting?: boolean;
 }) {
   const [details, setDetails] = useState(false);
-  const { body, footer } = useMemo(() => {
+  const { body, footer, legal, gaps } = useMemo(() => {
     const template = document.createElement("template");
     template.innerHTML = html;
+    const { gaps } = tidyMail(template.content);
     const cut = meeting ? detachTeamsFooter(template.content) : null;
+    const legal = splitLegal(template.content);
     const render = (root: ParentNode) => Array.from(root.childNodes, (node, index) => renderMailNode(node, index, 0, images));
-    return { body: render(template.content), footer: cut ? render(cut) : [] };
+    return { body: render(template.content), footer: cut ? render(cut) : [], legal: legal ? render(legal) : [], gaps };
   }, [html, images, meeting]);
   if (!hasContent(body) && !hasContent(footer)) return fallback;
   return (
-    <div className="mail-rich-body min-w-0 text-sm leading-relaxed 3xl:text-base">
+    <div className={cn(MAIL_TEXT, "mail-rich-body")} data-gaps={gaps || undefined}>
       {body}
       {hasContent(footer) && <TeamsDetails open={details} onToggle={() => setDetails((v) => !v)}>{footer}</TeamsDetails>}
+      {hasContent(legal) && <MailLegal>{legal}</MailLegal>}
     </div>
+  );
+}
+
+/** Le texte d'un mail, riche ou brut : une seule taille de base, un seul interligne, à toutes les largeurs. */
+export const MAIL_TEXT = "min-w-0 text-sm leading-relaxed";
+
+/** La clause de confidentialité ou le rappel écologique en fin de mail, repliés. */
+export function MailLegal({ children }: { children: ReactNode }) {
+  return (
+    <details className="mail-legal mt-4 border-t pt-2 text-xs text-muted-foreground">
+      <summary className="w-fit cursor-pointer rounded px-1 py-0.5 select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none">
+        Mentions légales
+      </summary>
+      <div className="mt-2 px-1">{children}</div>
+    </details>
   );
 }
 
 /** Les détails de connexion d'une réunion Teams (numéro, code, téléphone), repliés par défaut. */
 export function TeamsDetails({ open, onToggle, children }: { open: boolean; onToggle: () => void; children: ReactNode }) {
   return (
-    <div className="mt-3 border-t pt-2 text-xs">
+    <div className="mt-4 border-t pt-2 text-xs">
       <button type="button" onClick={onToggle} aria-expanded={open}
         className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none">
         <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} aria-hidden />
         Détails de connexion Teams (numéro, code, téléphone)
       </button>
-      {open && <div className="mt-2 text-sm">{children}</div>}
+      {open && <div className="mt-2 px-1 text-sm">{children}</div>}
     </div>
   );
 }
