@@ -1099,7 +1099,8 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
   const at = (date: string, hm: string | null) => new Date(`${date}T${hm ?? "00:00"}:00`).getTime();
   const out: CalendarEvent[] = meetings.map((m) => ({
     ...base, id: `ev-${m.meetingId}`, eventId: `ev-${m.meetingId}`, title: m.title, date: m.date ?? today, start: m.start, end: m.end,
-    online: true, chatId: m.threadId.replace(/^title-/, ""), threadId: m.threadId, joinUrl: "",
+    online: true, chatId: m.threadId.replace(/^title-/, ""), threadId: m.threadId,
+    joinUrl: `https://teams.microsoft.com/l/meetup-join/${encodeURIComponent(m.threadId.replace(/^title-/, ""))}/0`,
     started: at(m.date ?? today, m.start) <= now.getTime(), ended: at(m.date ?? today, m.end) <= now.getTime(),
   }));
   out.push({ ...base, id: "ev-next", eventId: "ev-next", title: "Revue de sprint", date: tomorrow, start: "10:00", end: "11:00",
