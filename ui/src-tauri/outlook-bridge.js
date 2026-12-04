@@ -1361,6 +1361,51 @@
     return { ok: true, name: item.name, type: item.type, size: b64Size(data), data };
   };
 
+  // --- Mail entier en .eml (voie B) -----------------------------------------------------------
+  // À la demande de l'utilisateur, le message tel qu'Outlook le garde (MIME, RFC 822, pièces
+  // jointes comprises), pour l'enregistrer en .eml : le mail est vérifié (même conversation),
+  // 25 Mo au plus, taille lue avant le contenu quand Outlook la donne.
+  const OWA_MIME_MAX = 25 * 1024 * 1024;
+  const owaBase64 = (buffer) => {
+    const bytes = new Uint8Array(buffer);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  };
+  const owaMime = async ({ id = "", conversationId = "" } = {}) => {
+    const mid = String(id || "");
+    const conv = String(conversationId || "");
+    if (!owaMid.test(mid) || !owaConv.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
+    const target = `${OWA_REST}/messages/${encodeURIComponent(mid)}`;
+    if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
+    const seen = await signedGet(`${target}?$select=Id,ConversationId,Subject`, { readBody: true });
+    if (!seen || seen.status !== 200 || !seen.json) return owaFailure(seen, "mail introuvable");
+    if (String(seen.json.ConversationId || "") !== conv) return { ok: false, reason: "error", error: "ce mail n'est plus dans cette conversation" };
+    const url = `${location.origin}${target}/$value`;
+    const c = credsFor(url);
+    const headers = { Accept: "message/rfc822, text/plain, */*" };
+    if (c && c.authorization) headers.Authorization = c.authorization;
+    if (c && c.anchor) headers["X-AnchorMailbox"] = c.anchor;
+    let res;
+    try {
+      res = await fetch(url, { method: "GET", credentials: "include", cache: "no-store", headers });
+    } catch {
+      return { ok: false, reason: "error", error: "mail non lu : échec réseau" };
+    }
+    if (!res || !res.ok) return owaFailure({ status: (res && res.status) || 0 }, "mail non lu");
+    const announced = Number(res.headers && res.headers.get && res.headers.get("content-length"));
+    if (Number.isFinite(announced) && announced > OWA_MIME_MAX) return { ok: false, reason: "error", error: "mail trop lourd pour Trame : enregistre-le depuis Outlook" };
+    let buffer;
+    try {
+      buffer = await res.arrayBuffer();
+    } catch {
+      return { ok: false, reason: "error", error: "mail non lu : contenu illisible" };
+    }
+    if (!buffer || !buffer.byteLength) return { ok: false, reason: "error", error: "mail non lu : Outlook n'a rien rendu" };
+    if (buffer.byteLength > OWA_MIME_MAX) return { ok: false, reason: "error", error: "mail trop lourd pour Trame : enregistre-le depuis Outlook" };
+    return { ok: true, subject: owaCut(seen.json.Subject, 200), size: buffer.byteLength, data: owaBase64(buffer) };
+  };
+
   // --- Photos des personnes (voie B) ------------------------------------------------------------
   // La photo de profil d'une adresse (expéditeur, destinataire, moi), telle qu'Outlook web l'affiche :
   // l'API REST d'Outlook signée avec son jeton, sinon le service photo d'OWA (session de la page).
@@ -1499,7 +1544,7 @@
     return { ok: true, messages, me: await owaMe() };
   };
   // Les ops de la voie B, pour le moteur : lecture, pièces jointes reçues, photos des personnes, et les gestes (lu / non lu, indicateur, archiver, supprimer, brouillon, envoi, transfert).
-  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailphotos: owaPhotos };
+  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailmime: owaMime, mailphotos: owaPhotos };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {

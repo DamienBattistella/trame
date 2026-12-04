@@ -762,3 +762,46 @@ test("voie B : recherche refusée avec la sensibilité (400), relue sans elle : 
   const empty = await p.ctx.window.__trameOutlookOps.mailsearch({ query: '  "" ' });
   assert.equal(empty.ok, false);
 });
+
+test("voie B : mail entier en .eml, lu à la demande (mail vérifié, octets intacts, 25 Mo)", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:d@ex.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  const calls: { url: string; init: any }[] = [];
+  // Un octet hors ASCII (0xE9, « é » en Latin-1) : il doit ressortir tel quel, sans décodage UTF-8.
+  const mime = new Uint8Array([...Buffer.from("Subject: Caf"), 0xe9, ...Buffer.from("\r\n\r\nbonjour")]);
+  let size: number | null = null;
+  p.ctx.fetch = async (url: string, init: any) => {
+    const u = decodeURIComponent(url);
+    calls.push({ url: u, init });
+    const json = (o: any) => ({ status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (u.endsWith("/messages/AAMk00001?$select=Id,ConversationId,Subject")) return json({ Id: "AAMk00001", ConversationId: "AAQkCONV0001", Subject: "Récap" });
+    if (u.endsWith("/messages/AAMk00001/$value"))
+      return { status: 200, ok: true, headers: { get: (h: string) => (h === "content-length" && size !== null ? String(size) : null) },
+        arrayBuffer: async () => mime.buffer.slice(0) };
+    return json({});
+  };
+  p.ctx.btoa = (s: string) => Buffer.from(s, "latin1").toString("base64");
+  const ops = p.ctx.window.__trameOutlookOps;
+  const got = await ops.mailmime({ id: "AAMk00001", conversationId: "AAQkCONV0001" });
+  assert.equal(got.ok, true);
+  assert.equal(got.subject, "Récap");
+  assert.equal(got.size, mime.length);
+  assert.deepEqual([...Buffer.from(got.data, "base64")], [...mime]);
+  const read = calls.find((c) => c.url.endsWith("/$value"))!;
+  assert.equal(read.init.headers.Authorization, "Bearer OWA-T");
+  // Trop lourd (taille annoncée) : refusé sans lire le contenu.
+  size = 40_000_000;
+  const heavy = await ops.mailmime({ id: "AAMk00001", conversationId: "AAQkCONV0001" });
+  assert.equal(heavy.ok, false);
+  assert.match(heavy.error, /trop lourd/);
+  // Autre conversation : le contenu n'est jamais lu.
+  calls.length = 0;
+  const wrong = await ops.mailmime({ id: "AAMk00001", conversationId: "AAQkOTHER001" });
+  assert.equal(wrong.ok, false);
+  assert.ok(!calls.some((c) => c.url.endsWith("/$value")));
+  const bad = await ops.mailmime({ id: "x' or 1", conversationId: "AAQkCONV0001" });
+  assert.equal(bad.ok, false);
+});

@@ -36,16 +36,19 @@ test("backgroundColor : fond papier en légère teinte, fond franc (bouton, band
   assert.equal(backgroundColor("transparent"), undefined);
 });
 
-test("fontSize : px, pt, mots-clés, bornés", () => {
-  assert.equal(fontSize("14px"), "1em");
-  assert.equal(fontSize("24px"), "1.71em");
-  assert.equal(fontSize("11px"), "0.79em");
-  assert.equal(fontSize("10.5pt"), "1em");
-  assert.equal(fontSize("small"), "0.85em");
-  assert.equal(fontSize("4px"), "0.7em");
-  assert.equal(fontSize("96px"), "2em");
+test("fontSize : px, pt, mots-clés en rem (jamais cumulés), relatifs en em, bornés", () => {
+  assert.equal(fontSize("14px"), "0.875rem");
+  assert.equal(fontSize("24px"), "1.5rem");
+  assert.equal(fontSize("11px"), "0.688rem");
+  assert.equal(fontSize("10.5pt"), "0.875rem");
+  assert.equal(fontSize("small"), "0.744rem");
+  assert.equal(fontSize("4px"), "0.656rem");
+  assert.equal(fontSize("96px"), "1.75rem");
+  assert.equal(fontSize("80%"), "0.8em");
+  assert.equal(fontSize("0.1em"), "0.75em");
+  assert.equal(fontSize("smaller"), "0.85em");
   assert.equal(fontSize("calc(1px + 2em)"), undefined);
-  assert.equal(fontTagSize("2"), "0.85em");
+  assert.equal(fontTagSize("2"), "0.744rem");
   assert.equal(fontTagSize("9"), undefined);
 });
 

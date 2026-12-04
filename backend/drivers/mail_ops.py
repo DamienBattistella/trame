@@ -379,6 +379,21 @@ class MailOps:
         return {"name": _one_line(res.get("name"), 255) or "piece-jointe", "type": _one_line(res.get("type"), 120),
                 "size": len(raw), "data": data}
 
+    MAIL_MIME_MAX = 25 * 1024 * 1024
+
+    def mail_mime_api(self, message_id: str, conversation_id: str) -> dict:
+        """Le mail entier tel qu'Outlook le garde (MIME, pièces jointes comprises, 25 Mo au plus),
+        lu DANS la page : le mail est vérifié (même conversation) avant. Rend {subject, size, data (base64)}."""
+        res = self._mail_call("mailmime", timeout=120, id=str(message_id), conversationId=str(conversation_id))
+        data = str(res.get("data") or "")
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except (binascii.Error, ValueError):
+            raise self.ApiError("mail illisible") from None
+        if not raw or len(raw) > self.MAIL_MIME_MAX:
+            raise self.ApiError("mail vide ou trop lourd")
+        return {"subject": _one_line(res.get("subject"), 200), "size": len(raw), "data": data}
+
     def mail_photos_api(self, addresses: list) -> dict[str, Optional[str]]:
         """Les photos de profil des adresses (data URL JPEG/PNG), lues DANS la page. None : pas de
         photo ; une adresse absente du résultat n'a pas pu être lue (à redemander plus tard)."""

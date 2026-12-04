@@ -49,7 +49,7 @@ import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS,
 import { useMedia } from "@/lib/useMedia";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
-import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailMatches, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
+import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailMatches, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine, emlFileName } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
 import { MAIL_TEXT, MailLegal, MailRichBody, TeamsDetails } from "@/components/MailRichBody";
@@ -831,7 +831,10 @@ export function MailBox({ trame }: { trame: Trame }) {
                         <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                           <span className="min-w-0 font-semibold wrap-anywhere">{samePerson(m.from, me) ? "Moi" : who(m.from)}</span>
                           {m.from.address && <span className="truncate text-xs text-muted-foreground">{m.from.address}</span>}
-                          <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">{fullDate(m.received)}</span>
+                          <span className="ml-auto flex shrink-0 items-center gap-1">
+                            <span className="text-xs text-muted-foreground tabular-nums">{fullDate(m.received)}</span>
+                            {voieB && !m.draft && <MailEmlButton trame={trame} message={m} conversationId={open} />}
+                          </span>
                         </span>
                         {m.to.length > 0 && <span className="truncate text-xs text-muted-foreground">À : {m.to.map(who).join(", ")}</span>}
                         {m.cc.length > 0 && <span className="truncate text-xs text-muted-foreground">Cc : {m.cc.map(who).join(", ")}</span>}
@@ -922,6 +925,33 @@ function ToolButton({ label, icon, onClick, disabled, pressed, primary }: { labe
       {icon}
       <span className={primary ? "hidden 2xl:inline" : "hidden min-[160rem]:inline"}>{label}</span>
     </Button>
+  );
+}
+
+/** Télécharge le mail tel qu'Outlook le garde (.eml : en-têtes, corps, pièces jointes), à ouvrir
+ *  dans Outlook, Thunderbird ou à archiver. Lu seulement au clic ; l'icône tourne pendant la lecture. */
+function MailEmlButton({ trame, message, conversationId }: { trame: Trame; message: MailMessage; conversationId: string }) {
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    if (busy) return;
+    setBusy(true);
+    const res = await trame.mailMime(message.id, conversationId);
+    setBusy(false);
+    if (!res.ok) {
+      toast.error("Mail non téléchargé", { description: res.error });
+      return;
+    }
+    const name = emlFileName(message.subject || res.subject, message.received);
+    downloadBase64(name, "message/rfc822", res.data);
+    toast.success("Mail téléchargé (.eml)", { description: name });
+  };
+  return (
+    <RowAction
+      label={busy ? "Téléchargement du mail…" : "Télécharger le mail (.eml)"}
+      icon={busy ? <Loader2 className="animate-spin" /> : <Download />}
+      onClick={() => void save()}
+      disabled={busy}
+    />
   );
 }
 

@@ -253,3 +253,22 @@ export function mailMatches(m: MailMessage, query: string): boolean {
   const hay = fold(`${m.subject} ${m.from.name} ${m.from.address} ${m.preview}`);
   return words.every((w) => hay.includes(w));
 }
+
+/**
+ * Le nom du fichier .eml d'un mail : « 2026-12-04 Objet du mail.eml ». Les caractères que
+ * Windows refuse dans un nom de fichier sont remplacés, la longueur est bornée.
+ */
+export function emlFileName(subject: string, received: Date | null): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const day = received && !Number.isNaN(received.getTime())
+    ? `${received.getFullYear()}-${pad(received.getMonth() + 1)}-${pad(received.getDate())} `
+    : "";
+  const clean = subject
+    .replace(/[\u0000-\u001f<>:"/\\|?*]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[. ]+$/, "")
+    .slice(0, 120)
+    .trim();
+  return `${day}${clean || "mail"}.eml`;
+}
