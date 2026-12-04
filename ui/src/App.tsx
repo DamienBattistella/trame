@@ -11,6 +11,8 @@ import { WhatsNew } from "@/components/Changelog";
 import { UpdateLed } from "@/components/UpdateLed";
 import { AppRail } from "@/components/AppRail";
 import { ShortcutsHelp } from "@/components/ShortcutsHelp";
+import { FeedbackDialog } from "@/components/FeedbackDialog";
+import { installErrorCapture, openFeedback } from "@/lib/feedback";
 import { altLetter, isSwitcherKey, openShortcutsHelp, overlayOpen, requestConversation, requestSwitcher, sectionFromKey } from "@/lib/shortcuts";
 import type { PaletteCommand } from "@/lib/commandPalette";
 import type { PanelTab } from "@/panel/Panel";
@@ -43,6 +45,18 @@ const Wizard = lazy(() => loadWizard().then((m) => ({ default: m.Wizard })));
 const Panel = lazy(() => loadPanel().then((m) => ({ default: m.Panel })));
 loadPanel();
 loadWizard();
+// Chaque erreur affichée propose « Signaler » et sert de contexte au signalement.
+installErrorCapture();
+
+/** Nom de l'écran ouvert, joint au signalement. */
+const SCREEN_LABEL: Record<PanelTab, string> = {
+  inbox: "Discussions",
+  mail: "Mails",
+  meetings: "Réunions",
+  calendar: "Calendrier",
+  logs: "Journal",
+  settings: "Réglages",
+};
 
 /** Ce que le sous-menu « Statut » de la zone de notification peut demander. */
 const TRAY_STATUS_CHOICES: StatusChoice[] = ["available", "busy", "dnd", "brb", "away", "offline", "reset"];
@@ -131,6 +145,8 @@ export default function App() {
       }),
     []
   );
+  // « Signaler un problème » du menu de la zone de notification : le panneau de signalement.
+  useEffect(() => onDesktopEvent("tray-report-issue", () => openFeedback()), []);
   // Mise à jour au lancement (faite par l'application de bureau) : on prévient, sans rien demander.
   // Celles trouvées ensuite (toutes les 15 min) allument l'icône de mise à jour de l'en-tête (UpdateLed).
   useEffect(() => {
@@ -224,6 +240,7 @@ export default function App() {
     { id: "agent:pause", group: "Agent", label: paused ? "Reprendre l'agent" : "Mettre l'agent en pause", keys: ["Alt", "P"], keywords: ["pause", "reprise"], run: () => void togglePause(!paused) },
     { id: "ui:theme", group: "Affichage", label: "Thème clair / sombre", keys: ["Alt", "D"], keywords: ["mode sombre", "dark"], run: () => trame.toggleTheme() },
     { id: "ui:help", group: "Aide", label: "Raccourcis clavier", keys: ["Ctrl", "/"], run: openShortcutsHelp },
+    { id: "help:feedback", group: "Aide", label: "Signaler un problème ou une idée", keys: ["Ctrl", "Maj", "S"], keywords: ["bug", "issue", "suggestion", "retour"], run: () => openFeedback() },
   ];
 
   const railShown = configured && !booting && !engineDown;
@@ -302,6 +319,7 @@ export default function App() {
       <Toaster richColors position="bottom-right" />
       <UndoAutoToasts trame={trame} />
       <ShortcutsHelp />
+      <FeedbackDialog trame={trame} screen={configured ? SCREEN_LABEL[panelTab] ?? panelTab : "Assistant de démarrage"} />
     </TooltipProvider>
     </MotionConfig>
   );

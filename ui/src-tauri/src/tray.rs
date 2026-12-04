@@ -297,7 +297,11 @@ pub fn build(app: &tauri::App, icon: Image<'static>) -> tauri::Result<()> {
                     let _ = app.emit("tray-toggle-pause", ());
                 }
                 "help:guide" => open_url(app, &format!("{REPO}#readme")),
-                "help:issue" => open_url(app, &format!("{REPO}/issues/new")),
+                "help:issue" => {
+                    // Le panneau de signalement de Trame : capture, remarque, issue rédigée par l'agent.
+                    crate::show_main(app);
+                    let _ = app.emit("tray-report-issue", ());
+                }
                 "help:releases" => open_url(app, &format!("{REPO}/releases")),
                 "help:update" => {
                     crate::show_main(app);
