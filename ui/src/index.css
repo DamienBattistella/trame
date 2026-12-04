@@ -12,6 +12,17 @@
   font-display: swap;
 }
 
+/* Coyote time : une barre d'actions qui paraît au survol reste là un instant après la sortie
+   de la souris (délai de disparition, aucun à l'apparition : group-hover:delay-0). Les propriétés
+   discrètes (pointer-events, display) suivent le même délai : les boutons restent cliquables
+   tant qu'ils se voient, et une barre masquée par display reste hors de la tabulation. */
+@utility linger {
+  transition-property: opacity, pointer-events, display;
+  transition-duration: 150ms;
+  transition-behavior: allow-discrete;
+  transition-delay: 300ms;
+}
+
 @utility font-emoji {
   font-family: var(--font-emoji), sans-serif;
 }
