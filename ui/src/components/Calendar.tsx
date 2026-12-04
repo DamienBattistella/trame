@@ -455,10 +455,11 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
       </Chip>
     ) : null;
     const join = e?.online && e.joinUrl && !e.ended && !e.cancelled ? <JoinMeeting meeting={{ url: e.joinUrl, live: e.started }} /> : null;
+    const people = e && e.attendees.length > 0 ? <Attendees key={e.id} event={e} /> : null;
     const rsvp = e && canAnswer(e) ? (
       <Rsvp event={e} busy={answering?.eventId === e.eventId ? answering.answer : answering ? "other" : null} onAnswer={(a, send, note) => void respond(e, a, send, note)} />
     ) : null;
-    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} rsvp={rsvp} prepare={prepareOf(it)} onClose={() => setSelectedId(null)} />;
+    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} people={people} rsvp={rsvp} prepare={prepareOf(it)} onClose={() => setSelectedId(null)} />;
     const raw = it.meeting;
     // Le titre et le créneau de l'agenda quand il y en a un ; l'organisateur de l'agenda à défaut.
     const m: Meeting = { ...raw, title: it.title, date: it.date, start: it.start ?? raw.start, end: it.end ?? raw.end, organizer: raw.organizer || e?.organizer || "" };
@@ -473,6 +474,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
         recurring={Boolean(e?.recurring)}
         join={join}
         chat={chat}
+        people={people}
         onClose={() => setSelectedId(null)}
         onFetch={() => void fetchOne(raw)}
         onOpen={(p) => void openFile(p)}
@@ -583,6 +585,10 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
             selectedId={selectedId}
             toneOf={toneOf}
             crOf={crOf}
+            chatOf={(it) => {
+              const id = meetingChatId(it);
+              return id ? { busy: openingChat === id, open: () => void openChat(id, it.title) } : null;
+            }}
             onSelect={setSelectedId}
             absences={absences}
             places={places}
@@ -619,6 +625,7 @@ function Grid({
   selectedId,
   toneOf,
   crOf,
+  chatOf,
   onSelect,
   onPickDay,
   absences,
@@ -634,6 +641,7 @@ function Grid({
   selectedId: string | null;
   toneOf: (m: Item) => Tone;
   crOf: (m: Item) => CrState | null;
+  chatOf: (m: Item) => { busy: boolean; open: () => void } | null;
   onSelect: (id: string | null) => void;
   onPickDay: (d: Date) => void;
   absences: DayAbsence[];
@@ -862,6 +870,7 @@ function Grid({
                   hour={hour}
                   tone={toneOf(p.item)}
                   cr={crOf(p.item)}
+                  chat={days.length === 1 ? chatOf(p.item) : null}
                   join={joinState(p.item.event, now)}
                   roomy={days.length === 1}
                   selected={selectedId === p.item.key}
@@ -1009,6 +1018,7 @@ function EventBlock({
   cr,
   join,
   roomy,
+  chat,
 }: {
   placed: Placed<Item>;
   from: number;
@@ -1018,6 +1028,8 @@ function EventBlock({
   join?: "soon" | "live" | null;
   /** Vue Jour : la colonne est assez large pour écrire « Rejoindre ». */
   roomy?: boolean;
+  /** Vue Jour : la conversation de la réunion s'ouvre depuis le bloc, comme dans Teams. */
+  chat?: { busy: boolean; open: () => void } | null;
   selected: boolean;
   onSelect: (open: boolean) => void;
   detail: React.ReactNode;
@@ -1056,9 +1068,31 @@ function EventBlock({
       {joinWide && "Rejoindre"}
     </button>
   );
+  // À gauche de « Rejoindre » quand il y est, sinon à sa place ; jamais sur un bloc trop étroit.
+  const chatShown = chat && joinWide;
+  const chatButton = chatShown && (
+    <button
+      type="button"
+      onClick={chat.open}
+      disabled={chat.busy}
+      aria-label={`Ouvrir la conversation de ${m.title}`}
+      title="Ouvrir la conversation"
+      style={{
+        top: top + (short ? 2 : 5),
+        right: `calc(${(1 - (p.column + p.span) / p.columns) * 100}% + ${joinUrl ? (short ? 98 : 112) : 8}px)`,
+      }}
+      className={cn(
+        "absolute z-[3] inline-flex items-center justify-center rounded-full border bg-background text-muted-foreground shadow-sm outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-60",
+        short ? "size-5" : "size-6"
+      )}
+    >
+      {chat.busy ? <Loader2 className={cn("animate-spin", short ? "size-3" : "size-3.5")} aria-hidden /> : <MessagesSquare className={short ? "size-3" : "size-3.5"} aria-hidden />}
+    </button>
+  );
   return (
     <>
     {joinButton}
+    {chatButton}
     <EventPopover open={selected} onOpen={onSelect} detail={detail}>
       <button
         type="button"
@@ -1067,7 +1101,8 @@ function EventBlock({
         className={cn(
           "@container absolute z-[1] flex min-w-0 overflow-hidden rounded-lg border px-2 text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60",
           short ? "items-center gap-1.5 py-0" : "flex-col py-1.5",
-          joinUrl && (joinWide ? (short ? "pr-24" : "pr-28") : "pr-9"),
+          joinUrl && (joinWide ? (chatShown ? (short ? "pr-32" : "pr-36") : short ? "pr-24" : "pr-28") : "pr-9"),
+          !joinUrl && chatShown && "pr-9",
           TONE[tone].block,
           MARK_BLOCK[mark ?? "none"],
           selected && "z-[2] border-2 shadow-md"
@@ -1116,6 +1151,7 @@ function MeetingCard({
   recurring,
   join,
   chat,
+  people,
   onClose,
   onFetch,
   onOpen,
@@ -1134,6 +1170,7 @@ function MeetingCard({
   recurring: boolean;
   join: React.ReactNode;
   chat: React.ReactNode;
+  people: React.ReactNode;
   onClose: () => void;
   onFetch: () => void;
   onOpen: (path: string) => void;
@@ -1194,6 +1231,7 @@ function MeetingCard({
           )}
           {join}
         </div>
+        {people}
         {reportAction}
       </div>
 
@@ -1409,7 +1447,7 @@ function Rsvp({ event: e, busy, onAnswer }: { event: CalendarEvent; busy: Meetin
   );
 }
 
-function EventCard({ item, event: e, now, tone, join, chat, rsvp, prepare, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; rsvp: React.ReactNode; prepare: React.ReactNode; onClose: () => void }) {
+function EventCard({ item, event: e, now, tone, join, chat, people, rsvp, prepare, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; people: React.ReactNode; rsvp: React.ReactNode; prepare: React.ReactNode; onClose: () => void }) {
   const day = parseDay(item.date);
   const duration = e.allDay ? "" : durationLabel(durationMinutes(e.start, e.end));
   const relative = e.allDay ? null : relativeLabel(item, now);
@@ -1471,10 +1509,89 @@ function EventCard({ item, event: e, now, tone, join, chat, rsvp, prepare, onClo
         {e.recurring && " Réunion récurrente."}
         {!e.cancelled && RESPONSE_NOTE[e.response] && ` ${RESPONSE_NOTE[e.response]}`}
       </p>
+      {people}
       {rsvp}
       {prepare}
       {chat && <div className="flex flex-wrap items-center gap-2">{chat}</div>}
     </div>
+  );
+}
+
+// Les participants groupés par réponse, dans l'ordre de Teams (« Organisateur », « Accepté »…).
+const ATTENDEE_GROUPS: { response: string; label: string; count: (n: number) => string; icon: React.ReactNode }[] = [
+  { response: "organizer", label: "Organisateur", count: () => "", icon: null },
+  { response: "accepted", label: "Accepté", count: (n) => `${n} ${n > 1 ? "acceptés" : "accepté"}`,
+    icon: <Check className="size-3 text-success" aria-hidden /> },
+  { response: "tentative", label: "Provisoire", count: (n) => `${n} provisoire${n > 1 ? "s" : ""}`,
+    icon: <CircleHelp className="size-3 text-warning" aria-hidden /> },
+  { response: "declined", label: "Refusé", count: (n) => `${n} ${n > 1 ? "refusés" : "refusé"}`,
+    icon: <X className="size-3 text-destructive" aria-hidden /> },
+  { response: "pending", label: "Sans réponse", count: (n) => `${n} sans réponse`,
+    icon: <Clock className="size-3 text-muted-foreground" aria-hidden /> },
+];
+
+/** Qui vient : le décompte des réponses, et la liste dépliable par réponse. Repliée d'emblée au-delà
+ *  de six personnes, pour garder le volet court. L'organisateur est ajouté s'il manque à la liste. */
+function Attendees({ event: e }: { event: CalendarEvent }) {
+  const listed = e.organizer && !e.attendees.some((a) => a.name === e.organizer)
+    ? [{ name: e.organizer, response: "organizer", optional: false }, ...e.attendees]
+    : e.attendees;
+  const more = Math.max(0, e.attendeesTotal - e.attendees.length);
+  const total = listed.length + more;
+  const [open, setOpen] = useState(listed.length <= 6);
+  const groups = ATTENDEE_GROUPS.map((g) => ({ ...g, people: listed.filter((a) => (a.response || "pending") === g.response) }))
+    .filter((g) => g.people.length > 0);
+  // Une réponse hors vocabulaire tombe dans « Sans réponse », plutôt que de disparaître.
+  const known = new Set(ATTENDEE_GROUPS.map((g) => g.response));
+  const odd = listed.filter((a) => !known.has(a.response || "pending"));
+  if (odd.length) {
+    const pending = groups.find((g) => g.response === "pending");
+    if (pending) pending.people.push(...odd);
+    else groups.push({ ...ATTENDEE_GROUPS[ATTENDEE_GROUPS.length - 1], people: odd });
+  }
+  const summary = groups.filter((g) => g.response !== "organizer").map((g) => g.count(g.people.length));
+  return (
+    <section aria-label="Participants" className="flex flex-col gap-2 rounded-xl border p-3">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="-m-1 flex items-center gap-2 rounded-md p-1 text-left outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60"
+      >
+        <Users className="size-4 shrink-0 text-link" aria-hidden />
+        <span className="text-sm font-medium">{total} participant{total > 1 ? "s" : ""}</span>
+        <span className="min-w-0 flex-1 text-xs text-pretty text-muted-foreground">{summary.join(" · ")}</span>
+        <ChevronRight className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} aria-hidden />
+      </button>
+      {open && (
+        <div className="flex max-h-64 flex-col gap-2.5 overflow-y-auto">
+          {groups.map((g) => (
+            <div key={g.response} className="flex flex-col gap-1">
+              <span className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
+                {g.label}{g.response !== "organizer" && ` (${g.people.length})`}
+              </span>
+              <ul className="flex flex-col gap-1">
+                {g.people.map((a, i) => (
+                  <li key={`${a.name}-${i}`} className="flex min-w-0 items-center gap-2 text-sm">
+                    <span className="relative shrink-0">
+                      <InitialsAvatar name={a.name} className="size-6" />
+                      {g.icon && (
+                        <span className="absolute -right-1 -bottom-1 flex size-3.5 items-center justify-center rounded-full bg-background ring-1 ring-border">
+                          {g.icon}
+                        </span>
+                      )}
+                    </span>
+                    <span className="min-w-0 truncate">{a.name}</span>
+                    {a.optional && <span className="shrink-0 text-xs text-muted-foreground">facultatif</span>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+          {more > 0 && <span className="text-xs text-muted-foreground">Et {more} autre{more > 1 ? "s" : ""}, non listé{more > 1 ? "s" : ""} ici.</span>}
+        </div>
+      )}
+    </section>
   );
 }
 

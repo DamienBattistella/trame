@@ -1087,6 +1087,10 @@ const mapEvent = (e: any): CalendarEvent => ({
   joinUrl: String(e.join_url || ""), organizer: String(e.organizer || ""), location: String(e.location || ""),
   recurring: Boolean(e.recurring), response: String(e.response || ""), cancelled: Boolean(e.cancelled),
   started: Boolean(e.started), ended: Boolean(e.ended),
+  attendees: Array.isArray(e.attendees)
+    ? e.attendees.map((a: any) => ({ name: String(a?.name || ""), response: String(a?.response || ""), optional: Boolean(a?.optional) })).filter((a: { name: string }) => a.name)
+    : [],
+  attendeesTotal: Number(e.attendees_total) || 0,
 });
 /** L'agenda de démo : chaque réunion de démo, une réunion à venir et une absence. */
 function demoCalendar(start: string, end: string, meetings: Meeting[]): CalendarEvent[] {
@@ -1094,7 +1098,12 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
   const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const today = iso(now);
   const tomorrow = iso(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
-  const base = { allDay: false, showAs: "busy", private: false, recurring: false, location: "", organizer: "Sofia Marino", response: "accepted", cancelled: false };
+  // Les participants de démo : des réponses de chaque sorte, comme une vraie invitation.
+  const people = (names: [string, string, boolean?][]) => names.map(([name, response, optional]) => ({ name, response, optional: Boolean(optional) }));
+  const crew = people([["Sofia Marino", "organizer"], ["Hugo Lefèvre", "accepted"], ["Camille Dubois", "accepted"],
+    ["Yanis Benali", "tentative"], ["Léa Roux", "declined", true], ["Nora Petit", "pending"], ["Marc Antoine", "pending", true]]);
+  const base = { allDay: false, showAs: "busy", private: false, recurring: false, location: "", organizer: "Sofia Marino", response: "accepted", cancelled: false,
+    attendees: crew, attendeesTotal: crew.length };
   // Comme le moteur : commencée et terminée se lisent à l'horloge, pour qu'une réunion du jour puisse être en cours.
   const at = (date: string, hm: string | null) => new Date(`${date}T${hm ?? "00:00"}:00`).getTime();
   const out: CalendarEvent[] = meetings.map((m) => ({
@@ -1106,13 +1115,13 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
   out.push({ ...base, id: "ev-next", eventId: "ev-next", title: "Revue de sprint", date: tomorrow, start: "10:00", end: "11:00",
     online: true, chatId: "19:meeting_demo_next@thread.v2", threadId: "title-19:meeting_demo_next@thread.v2",
     joinUrl: "https://teams.microsoft.com/l/meetup-join/19%3ameeting_demo_next%40thread.v2/0", started: false, ended: false });
-  out.push({ ...base, id: "ev-oof", eventId: "ev-oof", title: "Absent", date: tomorrow, start: "14:00", end: "18:00", showAs: "oof",
+  out.push({ ...base, id: "ev-oof", eventId: "ev-oof", title: "Absent", date: tomorrow, start: "14:00", end: "18:00", showAs: "oof", attendees: [], attendeesTotal: 0,
     online: false, chatId: "", threadId: "", joinUrl: "", organizer: "", started: false, ended: false });
   // Une journée de congés grise toute sa colonne ; le télétravail du jour se lit dans l'en-tête.
   const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
   const leave = [0, 1, 2, 3, 4].map((k) => iso(new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + k)))
     .find((d) => d !== today && d !== tomorrow) ?? today;
-  const allDay = { online: false, chatId: "", threadId: "", joinUrl: "", organizer: "", started: false, ended: false };
+  const allDay = { online: false, chatId: "", threadId: "", joinUrl: "", organizer: "", started: false, ended: false, attendees: [], attendeesTotal: 0 };
   out.push({ ...base, ...allDay, id: "ev-leave", eventId: "ev-leave", title: "Congés", date: leave, start: null, end: null,
     allDay: true, showAs: "oof", private: true });
   out.push({ ...base, ...allDay, id: "ev-remote", eventId: "ev-remote", title: "Télétravail", date: today, start: null, end: null,
@@ -1121,6 +1130,7 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
   const invite = { online: true, chatId: "", threadId: "", joinUrl: "", started: false, ended: false };
   out.push({ ...base, ...invite, id: "ev-pending", eventId: "ev-pending", title: "Atelier parcours patient", date: tomorrow,
     start: "11:00", end: "12:00", response: "pending", organizer: "Hugo Lefèvre",
+    attendees: people([["Hugo Lefèvre", "organizer"], ["Sofia Marino", "accepted"], ["Camille Dubois", "tentative"], ["Nora Petit", "pending"]]), attendeesTotal: 4,
     chatId: "19:meeting_demo_atelier@thread.v2", threadId: "title-19:meeting_demo_atelier@thread.v2" });
   out.push({ ...base, ...invite, id: "ev-tentative", eventId: "ev-tentative", title: "Point budget", date: tomorrow,
     start: "12:30", end: "13:00", response: "tentative", showAs: "tentative" });

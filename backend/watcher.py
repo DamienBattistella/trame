@@ -5314,6 +5314,14 @@ def calendar_days(raw: Iterable[dict], first: date, last: date, now: datetime) -
             "recurring": bool(e.get("recurring")),
             "response": calendar_response(e.get("response")),
             "cancelled": bool(e.get("cancelled")),
+            # Les participants et leur réponse, au même vocabulaire que la mienne ; « none » de
+            # Graph (rien reçu) est « pending » : chez un participant, pas de réponse = en attente.
+            "attendees": [
+                {"name": str(a.get("name") or ""), "response": calendar_response(a.get("response")) or "pending",
+                 "optional": bool(a.get("optional"))}
+                for a in (e.get("attendees") or []) if isinstance(a, dict) and a.get("name")
+            ],
+            "attendees_total": int(e.get("attendees_total") or 0),
         }
         if e.get("all_day"):
             try:
