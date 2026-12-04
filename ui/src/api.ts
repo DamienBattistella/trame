@@ -1108,6 +1108,15 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
     joinUrl: "https://teams.microsoft.com/l/meetup-join/19%3ameeting_demo_next%40thread.v2/0", started: false, ended: false });
   out.push({ ...base, id: "ev-oof", eventId: "ev-oof", title: "Absent", date: tomorrow, start: "14:00", end: "18:00", showAs: "oof",
     online: false, chatId: "", threadId: "", joinUrl: "", organizer: "", started: false, ended: false });
+  // Une journée de congés grise toute sa colonne ; le télétravail du jour se lit dans l'en-tête.
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
+  const leave = [0, 1, 2, 3, 4].map((k) => iso(new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + k)))
+    .find((d) => d !== today && d !== tomorrow) ?? today;
+  const allDay = { online: false, chatId: "", threadId: "", joinUrl: "", organizer: "", started: false, ended: false };
+  out.push({ ...base, ...allDay, id: "ev-leave", eventId: "ev-leave", title: "Congés", date: leave, start: null, end: null,
+    allDay: true, showAs: "oof", private: true });
+  out.push({ ...base, ...allDay, id: "ev-remote", eventId: "ev-remote", title: "Télétravail", date: today, start: null, end: null,
+    allDay: true, showAs: "workingElsewhere" });
   // Ce que Teams montre en plus de la couleur : une invitation sans réponse, une réponse provisoire, une réunion annulée.
   const invite = { online: true, chatId: "", threadId: "", joinUrl: "", started: false, ended: false };
   out.push({ ...base, ...invite, id: "ev-pending", eventId: "ev-pending", title: "Atelier parcours patient", date: tomorrow,

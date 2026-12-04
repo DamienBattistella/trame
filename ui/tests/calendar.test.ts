@@ -9,6 +9,8 @@ import {
   crState,
   joinState,
   layoutDay,
+  splitAbsences,
+  workPlace,
   previousOccurrence,
   relatedMails,
   subjectMatches,
@@ -366,4 +368,37 @@ test("Rejoindre sur le bloc : 5 minutes avant, pendant, jamais après ni sans li
   assert.equal(joinState({ ...e, cancelled: true }, at(10, 30)), null);
   assert.equal(joinState({ ...e, allDay: true }, at(10, 30)), null);
   assert.equal(joinState(null, at(10, 30)), null);
+});
+
+test("absences : la journée entière grise la colonne, une plage devient une bande", () => {
+  const ev = (showAs: string, extra = {}) => ({ showAs, allDay: false, cancelled: false, ...extra });
+  const it = (title: string, start: string | null, end: string | null, event: ReturnType<typeof ev> | null, meeting: unknown = null) =>
+    ({ title, start, end, event, meeting });
+  const items = [
+    it("Congés", null, null, ev("oof", { allDay: true })),
+    it("Médecin", "14:00", "16:00", ev("oof")),
+    it("Soirée", "22:00", "00:00", ev("oof")),
+    it("Annulée", "10:00", "11:00", ev("oof", { cancelled: true })),
+    it("Réunion", "09:00", "10:00", ev("busy")),
+    it("Réunion lue", "11:00", "12:00", ev("oof"), { id: "m" }),
+  ];
+  const { rest, absence } = splitAbsences(items);
+  assert.equal(absence.allDay, "Congés");
+  assert.deepEqual(absence.ranges, [{ start: 840, end: 960, title: "Médecin" }, { start: 1320, end: 1440, title: "Soirée" }]);
+  // La pastille de la journée reste (son volet), les plages quittent la grille ; le reste ne bouge pas.
+  assert.deepEqual(rest.map((x) => x.title), ["Congés", "Annulée", "Réunion", "Réunion lue"]);
+  // Une absence horaire de minuit à minuit (découpée par jour) couvre la journée.
+  assert.equal(splitAbsences([it("Voyage", "00:00", "00:00", ev("oof"))]).absence.allDay, "Voyage");
+  assert.deepEqual(splitAbsences([]).absence, { allDay: null, ranges: [] });
+});
+
+test("lieu de travail : à distance sur la journée ou au moins 4 h", () => {
+  const e = (showAs: string, start: string | null, end: string | null, allDay = false, cancelled = false) =>
+    ({ showAs, start, end, allDay, cancelled, title: "Télétravail" });
+  assert.deepEqual(workPlace([e("workingElsewhere", null, null, true)]), { kind: "elsewhere", title: "Télétravail" });
+  assert.deepEqual(workPlace([e("workingElsewhere", "08:00", "12:00")]), { kind: "elsewhere", title: "Télétravail" });
+  assert.equal(workPlace([e("workingElsewhere", "08:00", "11:00")]), null);
+  assert.equal(workPlace([e("workingElsewhere", null, null, true, true)]), null);
+  assert.equal(workPlace([e("busy", null, null, true)]), null);
+  assert.equal(workPlace([]), null);
 });
