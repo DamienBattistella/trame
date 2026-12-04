@@ -171,7 +171,7 @@ def test_settings_get(make_client):
         "telemetry": {"enabled": False, "endpoint": "", "include_content": False},
         "mcp": {"enabled": False, "token": "", "allow_send": False, "lan": False},
         "teams_web": {"enabled": True},
-        "ui": {"conversation_sort": "recent", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False,
+        "ui": {"conversation_sort": "recent", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": False,
             "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00"},
     }
 
@@ -370,7 +370,7 @@ def test_update_check_minutes_defaults_to_15_and_persists(make_client, fresh_hom
     r = client.put("/api/settings", json={"ui": {"update_check_minutes": 60}})
     assert r.status_code == 200
     ui = r.json()["settings"]["ui"]
-    assert ui == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False,
+    assert ui == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": False,
             "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["update_check_minutes"] == 60
@@ -393,7 +393,7 @@ def test_theme_defaults_to_dark_and_persists_without_losing_other_ui_keys(make_c
     client.put("/api/settings", json={"ui": {"update_check_minutes": 60}})
     r = client.put("/api/settings", json={"ui": {"theme": "light", "notification_sound": "off"}})
     assert r.status_code == 200
-    assert r.json()["settings"]["ui"] == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "light", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False,
+    assert r.json()["settings"]["ui"] == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "light", "notification_sound": "off", "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": False,
             "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["theme"] == "light"

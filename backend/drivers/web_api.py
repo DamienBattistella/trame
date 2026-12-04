@@ -1435,6 +1435,10 @@ class WebApiDriver:
             return self._inner.mail_thread_api(conversation_id, rich=True)
         return self._inner.mail_thread_api(conversation_id)
 
+    def mail_search(self, query: str, top: int = 10, bodies: int = 4) -> list[dict]:
+        """Les mails de toute la boîte (reçus, envoyés) trouvés pour `query`, lus sur Graph."""
+        return self._inner.mail_search_api(query, top, bodies)
+
     def mail_thread_truncated(self) -> bool:
         """Le dernier fil lu était-il incomplet ? Vrai aussi quand le pont ne sait pas le dire."""
         cut = getattr(self._inner, "mail_thread_truncated_api", None)

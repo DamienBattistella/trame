@@ -4681,6 +4681,40 @@
     }
     return { ok: false, reason: "uncertain", error: "envoyé, mais pas encore vu dans Éléments envoyés : vérifie avant de renvoyer", ...recipients };
   };
+  // Recherche dans TOUTE la boîte (reçus, envoyés, archivés) par $search, pour répondre sur Teams
+  // avec ce que disent les mails. Au plus 15 résultats, brouillons écartés. Le texte propre
+  // (uniqueBody, sans la citation) n'est lu que pour les `bodies` premiers mails ouverts : ni
+  // confidentiel, ni privé, ni de sensibilité inconnue. Lecture seule : rien n'est marqué lu.
+  const mailSearchTerms = (q) => oneLine(String(q == null ? "" : q).replace(/["\\]/g, " "), 200);
+  const mailSearch = async ({ query = "", top = 10, bodies = 4 } = {}) => {
+    const q = mailSearchTerms(query);
+    if (!q) return { ok: false, reason: "error", error: "recherche vide" };
+    const n = Math.max(1, Math.min(15, Math.floor(Number(top)) || 10));
+    const urlFor = (expand) =>
+      `${GRAPH_ME}/messages?$search=${encodeURIComponent(`"${q}"`)}&$select=${MAIL_FIELDS}${expand ? `&${MAIL_EXPAND}` : ""}&$top=${n}`;
+    if (!apiCapture.signable(urlFor(true))) return NO_GRAPH;
+    let r = await mailGet(urlFor(true));
+    // $search avec $expand refusé (400) : relu sans la sensibilité, qui devient « unknown » (secret).
+    let blind = false;
+    if (r && r.status === 400) {
+      blind = true;
+      r = await mailGet(urlFor(false));
+    }
+    if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return mailFailure(r, "recherche dans les mails impossible");
+    const messages = r.json.value
+      .filter((m) => m && typeof m === "object" && m.isDraft !== true)
+      .map((m) => ({ ...mailItem(m), ...(blind ? { sensitivity: "unknown" } : {}) }));
+    const k = Math.max(0, Math.min(6, Math.floor(Number(bodies)) || 0));
+    const open = messages.filter((m) => (m.sensitivity === "normal" || m.sensitivity === "personal") && MAIL_ID.test(m.id)).slice(0, k);
+    await Promise.all(
+      open.map(async (m) => {
+        const b = await mailGet(`${GRAPH_ME}/messages/${encodeURIComponent(m.id)}?$select=uniqueBody`, { Prefer: 'outlook.body-content-type="text"' });
+        const c = b && b.ok && b.json && b.json.uniqueBody;
+        if (c && String(c.contentType || "").toLowerCase() !== "html") m.body = mailText(c.content).slice(0, 6000);
+      })
+    );
+    return { ok: true, messages, me: await mailWhoAmI() };
+  };
   // Les derniers mails reçus (au plus 100), du plus récent au plus ancien ; Prioritaire/Autres
   // dans `focused`. Graph refuse souvent un filtre combiné au tri : le tri seul, le reste ici.
   const mailList = async ({ top = 50 } = {}) => {
@@ -5691,6 +5725,8 @@
     // La boîte de réception et un fil de mails, lus sur Graph (jeton que Teams a posé), en lecture seule.
     maillist: (args) => mailList(args || {}),
     mailthread: (args) => mailThread(args || {}),
+    // Recherche dans toute la boîte (reçus, envoyés), pour répondre sur Teams avec les mails.
+    mailsearch: (args) => mailSearch(args || {}),
     // Un geste sur un mail (lu, archive, brouillon de réponse, envoi), vérifié puis prouvé.
     mailgesture: (args) => mailGesture(args || {}),
     mailattachment: (args) => mailAttachment(args || {}),
@@ -6879,7 +6915,7 @@
         const own = op !== probe && op !== ops.mailready;
         // Les opérations mail ne passent que par Graph et ne lisent jamais `late()` : elles
         // n'écrasent pas le délai d'une saisie ou d'un envoi Teams en cours.
-        const graphOnly = op === ops.maillist || op === ops.mailthread || op === ops.mailgesture || op === ops.mailattachment;
+        const graphOnly = op === ops.maillist || op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.mailattachment;
         if (own && !graphOnly) {
           while (stale()) {
             if (cmd.deadline_ms && Date.now() + 200 > cmd.deadline_ms) throw new Error("geste précédent encore en cours dans Teams");

@@ -1,4 +1,5 @@
 from __future__ import annotations
+import contextvars
 import json
 import os
 import re
@@ -45,6 +46,7 @@ from models import (DELETED_TEXT, REACTION_KEY, REACTIONS, reaction_emoji, AppSt
 from drivers.base import DeleteUncertain, EditUncertain, Focus, NeedsView, NotSupported, ReactUncertain, SendUncertain, TeamsDriver, same_message
 from attachments import Attachment
 from brain.base import Brain, clean_reply
+from brain import mail_knowledge as mailknow
 from brain.mail import MIN_THREAD_CHARS as MAIL_MIN_THREAD_CHARS, build_mail_prompt, clean_mail_reply, thread_text as mail_thread_text
 from brain.brief import BriefParseError, build_brief_prompt, parse_brief
 from brain.correct import MAX_CHARS as CORRECT_MAX_CHARS, CorrectionError
@@ -1659,10 +1661,12 @@ class Watcher:
                                    github=bool(gh_ctx)):
                 reflection.step(f"Message reçu de {msg.sender} ({len(msg.text)} caractères), "
                                 f"mode {'auto' if entity.mode == 'auto' and not force_draft else 'brouillon'}")
-                knowledge = self._knowledge(msg.text, summary) if research else ""
+                knowledge, mails = (self._research(msg.text, summary, auto=entity.mode == "auto" and not force_draft)
+                                    if research else ("", ""))
                 reflection.step(f"Contexte : fil ({summary.count(chr(10)) + 1 if summary else 0} ligne(s))"
-                                f"{', GitHub' if gh_ctx else ''}{', dépôts' if knowledge else ''}{_images_seen(images)}")
-                gh_ctx = ghknow.with_knowledge(gh_ctx, knowledge)
+                                f"{', GitHub' if gh_ctx else ''}{', dépôts' if knowledge else ''}"
+                                f"{', mails' if mails else ''}{_images_seen(images)}")
+                gh_ctx = mailknow.with_mail_knowledge(ghknow.with_knowledge(gh_ctx, knowledge), mails)
                 self._brain_call("rédiger la réponse")
                 proposal = self._draft_reply(summary, msg.text or self._as_text(msg).text, gh_ctx,
                                              self._people_context(msg, summary, entity), images)
@@ -2941,7 +2945,7 @@ class Watcher:
         reflection.step(_gathered(len(msgs), people) + _images_seen(images))
         self._brain_call(f"réponse au dernier message de {last.sender}")
         try:
-            reply = self._draft_reply(summary, last.text, ghknow.with_knowledge("", self._knowledge(last.text, summary)),
+            reply = self._draft_reply(summary, last.text, self._grounded(last.text, summary),
                                       people, images)
         except Exception as e:
             raise ActionError(502, f"Le cerveau n'a pas pu proposer de réponse : {e}")
@@ -2986,7 +2990,7 @@ class Watcher:
         reflection.step(_gathered(len(before) + len(after), people) + _images_seen(images))
         self._brain_call(f"{'relance de ton message' if mine else f'réponse au message cité de {last.sender}'}")
         try:
-            reply = self._draft_reply(summary, last.text, ghknow.with_knowledge("", self._knowledge(last.text, summary)),
+            reply = self._draft_reply(summary, last.text, self._grounded(last.text, summary),
                                       people, images)
         except Exception as e:
             raise ActionError(502, f"Le cerveau n'a pas pu proposer de réponse : {e}")
@@ -3842,6 +3846,84 @@ class Watcher:
         except Exception as e:
             self.log("warn", f"Recherche dans les dépôts impossible : {e}")
             return ""
+
+    def _research(self, text: str, summary: str, auto: bool = False) -> tuple[str, str]:
+        """Ce que disent les dépôts et les mails sur ce message, cherchés côte à côte (les étapes
+        restent dans le panneau Réflexion : le contexte est copié dans le fil de la recherche)."""
+        mails = [""]
+        ctx = contextvars.copy_context()
+        worker = threading.Thread(target=lambda: ctx.run(lambda: mails.__setitem__(0, self._mail_knowledge(text, summary, auto))),
+                                  daemon=True)
+        worker.start()
+        knowledge = self._knowledge(text, summary)
+        worker.join(mailknow.PLAN_TIMEOUT + 60)
+        return knowledge, mails[0]
+
+    def _grounded(self, text: str, summary: str) -> str:
+        """Le contexte d'une proposition demandée : dépôts et mails (jamais un envoi automatique)."""
+        knowledge, mails = self._research(text, summary)
+        return mailknow.with_mail_knowledge(ghknow.with_knowledge("", knowledge), mails)
+
+    def _mail_knowledge(self, text: str, summary: str, auto: bool = False) -> str:
+        """Ce que disent les mails de l'utilisateur (reçus, envoyés) sur ce message ; "" quand
+        l'interrupteur `ui.mail_knowledge` est coupé, pour une réponse qui partirait toute seule
+        (aucun contenu de mail ne part sans relecture), ou quand la boîte n'est pas lisible.
+        Jamais un mail confidentiel ou privé. Ne bloque jamais une rédaction."""
+        if auto or (self.cfg.get("ui") or {}).get("mail_knowledge") is not True or not str(text or "").strip():
+            return ""
+        d = self._mail_driver()
+        if not getattr(d, "can_read_mail", False) or not callable(getattr(d, "mail_search", None)):
+            return ""
+        try:
+            with telemetry.span("mail.knowledge", source=self._mail_source()) as sp:
+                self._brain_call("choisir quoi chercher dans les mails")
+                queries = mailknow.parse_queries(self.brain.complete(mailknow.plan_prompt(text, summary),
+                                                                     timeout=mailknow.PLAN_TIMEOUT))
+                if not queries:
+                    reflection.step("Mails : rien à y chercher pour ce message")
+                    return ""
+                found: list[dict] = []
+                failed: Optional[Exception] = None
+                for q in queries:
+                    try:
+                        found += d.mail_search(q, mailknow.SEARCH_TOP, mailknow.BODIES)
+                    except Exception as e:  # une recherche refusée n'empêche pas les autres
+                        failed = e
+                picked = mailknow.select(found, self.mail_secret)
+                telemetry.set_attrs(sp, queries=len(queries), found=len(found), kept=len(picked))
+            if failed is not None and not found:
+                raise failed
+            searched = ", ".join(f"« {q} »" for q in queries)
+            if not picked:
+                reflection.step(f"Mails cherchés ({searched}) : rien d'utilisable")
+                return ""
+            reflection.step(f"Mails cherchés ({searched}), lus : "
+                            + " ; ".join(f"« {m.get('subject') or '(sans objet)'} » ({str(m.get('received') or '')[:10]})"
+                                         for m in picked))
+            try:
+                mine = self._mail_me()["address"]
+            except Exception:
+                mine = ""
+            return mailknow.excerpts(picked, mine)
+        except Exception as e:
+            self.log("warn", f"Recherche dans les mails impossible : {e}")
+            return ""
+
+    def mail_search(self, query: str, limit: int = 10) -> dict:
+        """Chercher dans toute la boîte (reçus, envoyés), à la demande (MCP). Lecture seule ; le
+        texte d'un mail confidentiel ou privé n'en sort pas."""
+        q = " ".join(str(query or "").split())[:200]
+        if len(q) < 2:
+            raise ActionError(422, "Recherche trop courte.")
+        d = self._mail_driver()
+        if not getattr(d, "can_read_mail", False) or not callable(getattr(d, "mail_search", None)):
+            raise ActionError(501, "Recherche dans les mails indisponible avec ce pilote.")
+        try:
+            with telemetry.span("outlook.search", source=self._mail_source()):
+                found = d.mail_search(q, max(1, min(15, int(limit))), mailknow.BODIES)
+        except Exception as e:
+            raise self._mail_failed(e, "Recherche dans les mails impossible")
+        return {"messages": found, "source": self._mail_source()}
 
     MAX_QUESTION = 2000
 

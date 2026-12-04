@@ -506,6 +506,13 @@ export function MailBox({ trame }: { trame: Trame }) {
           <Switch checked={trame.mailWatch} onCheckedChange={trame.setMailWatch} aria-label="Me prévenir des nouveaux mails" />
           Me prévenir des nouveaux mails
         </label>
+        <label
+          className="flex items-center gap-2 text-xs text-muted-foreground"
+          title="Quand on te pose une question sur Teams, Trame cherche la réponse dans tes mails (reçus et envoyés). En brouillon seulement, jamais un mail confidentiel ou privé."
+        >
+          <Switch checked={trame.mailKnowledge} onCheckedChange={trame.setMailKnowledge} aria-label="Répondre sur Teams avec mes mails" />
+          Répondre sur Teams avec mes mails
+        </label>
         {isDesktop() && (
           <Button variant="ghost" size="sm" className="ml-auto" onClick={() => void toggleOwa()} aria-pressed={owa}>
             <ExternalLink className="size-4" /> {owa ? "Fermer Outlook web" : "Outlook web"}

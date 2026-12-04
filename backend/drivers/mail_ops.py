@@ -404,6 +404,27 @@ class MailOps:
         que Teams a posé. Lève ApiError (avec `reason`) si Graph n'est pas joignable ou refuse."""
         return [self._mail_item(m) for m in self._mail_rpc("maillist", top=int(top))]
 
+    MAIL_SEARCH_MAX = 15
+
+    def mail_search_api(self, query: str, top: int = 10, bodies: int = 4) -> list[dict]:
+        """Les mails de TOUTE la boîte (reçus, envoyés, archivés) que la recherche d'Outlook trouve
+        pour `query`, lus dans la page. Le texte propre (sans citation) n'est rendu que pour
+        quelques mails ouverts (normal, personnel). Brouillons écartés. Lève ApiError."""
+        q = _one_line(query, 200)
+        if not q:
+            return []
+        out = []
+        for m in self._mail_rpc("mailsearch", query=q, top=max(1, min(self.MAIL_SEARCH_MAX, int(top))),
+                                bodies=max(0, min(6, int(bodies)))):
+            item = self._mail_item(m)
+            if item["draft"]:
+                continue
+            body = m.get("body")
+            if isinstance(body, str) and body.strip() and item["sensitivity"] in ("normal", "personal"):
+                item["body"] = body[:6000]
+            out.append(item)
+        return out
+
     # Images insérées d'un mail HTML (`cid:`), rendues par la page en data URL : 12 par mail,
     # 1 Mo chacune (en base64, un peu plus), seulement des formats que le volet affiche.
     MAIL_INLINE_IMAGE = re.compile(r"data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}")

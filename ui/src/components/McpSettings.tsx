@@ -26,6 +26,7 @@ const GROUPS: { title: string; send?: boolean; tools: [string, string][] }[] = [
       ["list_saved_messages · list_activity", "messages enregistrés, activité Teams et derniers appels"],
       ["list_meetings · get_meeting_transcript", "réunions transcrites ; peut enregistrer le .vtt sur ce poste"],
       ["list_mails · read_mail", "boîte de réception Outlook et fil d'un mail"],
+      ["search_mails", "recherche dans toute la boîte Outlook (reçus, envoyés)"],
       ["ask_repos", "réponse tirée des dépôts GitHub de l'équipe"],
       ["search_messages", "recherche dans les messages lus par Trame, ou dans Teams"],
       ["list_members · list_pinned_messages", "membres d'un groupe et leur présence, messages épinglés"],

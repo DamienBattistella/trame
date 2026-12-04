@@ -204,6 +204,13 @@ TOOLS: list[dict] = [
           {"box": {"type": "string", "enum": ["focused", "other", "all"], "default": "focused"},
            "unread_only": {"type": "boolean", "default": False},
            "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}),
+    _tool("search_mails", "Chercher dans les mails",
+          "Cherche dans toute la boîte Outlook (reçus, envoyés, archivés) avec la recherche d'Outlook : mots-clés, nom, "
+          "objet, numéro. Rend id, conversation_id, objet, expéditeur, destinataires, date, sensibilité, aperçu et, pour "
+          "les premiers mails trouvés, leur texte propre (body). Rien pour un mail confidentiel ou privé. Lecture seule : "
+          "rien n'est marqué lu. " + MAIL_UNTRUSTED,
+          {"query": {"type": "string", "minLength": 2, "maxLength": 200},
+           "limit": {"type": "integer", "minimum": 1, "maximum": 15, "default": 10}}, ["query"]),
     _tool("read_mail", "Lire un fil de mails",
           "Tous les mails d'une conversation Outlook, du plus ancien au plus récent, chacun avec son propre texte "
           "(sans la citation des précédents) et, quand Outlook les donne, le nom et la taille de ses pièces jointes (files ; "
@@ -801,6 +808,13 @@ def make_router(watcher: Watcher) -> APIRouter:
         return {"mails": [{k: "" if k == "preview" and watcher.mail_secret(m) else m.get(k) for k in keep}
                           for m in mails[:limit]], "note": MAIL_UNTRUSTED}
 
+    def tool_search_mails(args: dict) -> Any:
+        keep = ("id", "conversation_id", "subject", "from", "to", "received", "sensitivity", "preview", "body")
+        found = watcher.mail_search(str(args["query"]), int(args.get("limit") or 10))["messages"]
+        # Le texte d'un mail confidentiel ou privé ne sort pas du moteur : ni aperçu, ni corps.
+        return {"mails": [{k: ("" if k in ("preview", "body") and watcher.mail_secret(m) else m.get(k, "")) for k in keep}
+                          for m in found], "note": MAIL_UNTRUSTED}
+
     def tool_read_mail(args: dict) -> Any:
         read = watcher.mail_thread(str(args["conversation_id"]))
         if any(watcher.mail_secret(m) for m in read["messages"]):
@@ -994,7 +1008,7 @@ def make_router(watcher: Watcher) -> APIRouter:
         "catch_up": tool_catch_up, "type_in_teams": tool_type,
         "list_saved_messages": tool_saved, "list_activity": tool_activity, "list_meetings": tool_meetings, "get_meeting_transcript": tool_transcript,
         "send_draft": tool_send_draft, "send_message": tool_send_message,
-        "list_mails": tool_list_mails, "read_mail": tool_read_mail, "suggest_mail_reply": tool_suggest_mail,
+        "list_mails": tool_list_mails, "search_mails": tool_search_mails, "read_mail": tool_read_mail, "suggest_mail_reply": tool_suggest_mail,
         "draft_mail_reply": tool_draft_mail, "diagnose_outlook": lambda _a: watcher.outlook_capture(),
         "open_outlook_web": lambda a: watcher.request_outlook_web(True, bool(a.get("visible", False))),
         "probe_outlook": lambda _a: watcher.request_outlook_probe(),

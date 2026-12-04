@@ -234,6 +234,9 @@ class UiSettings(BaseModel):
     mail_source: MailSource = "outlook"
     # Veille des mails : relire la boîte toutes les 3 min et prévenir des nouveaux Prioritaire.
     mail_watch: bool = False
+    # Répondre sur Teams avec les mails : chercher dans la boîte (reçus et envoyés) ce qui répond
+    # au message, en brouillon seulement. Coupé par défaut.
+    mail_knowledge: bool = False
     # Volet « Activité Teams » : ne montrer que ce que Teams tient pour non lu.
     activity_unread_only: bool = False
     # Notifications Windows : interrupteur, portée et heures calmes (avant : localStorage seul).
@@ -349,6 +352,7 @@ class UiPatch(_Patch):
     mail_focus: Optional[MailFocus] = None
     mail_source: Optional[MailSource] = None
     mail_watch: Optional[bool] = None
+    mail_knowledge: Optional[bool] = None
     activity_unread_only: Optional[bool] = None
     notifications: Optional[bool] = None
     notify_scope: Optional[NotifyScope] = None
@@ -502,6 +506,7 @@ def _ui(u: dict) -> UiSettings:
         mail_focus=focus if (focus := u.get("mail_focus")) in MAIL_FOCUS else "focused",
         mail_source=src if (src := u.get("mail_source")) in MAIL_SOURCES else "outlook",
         mail_watch=u.get("mail_watch") is True,
+        mail_knowledge=u.get("mail_knowledge") is True,
         activity_unread_only=u.get("activity_unread_only") is True,
         notifications=u.get("notifications") is not False,
         notify_scope=scope if (scope := u.get("notify_scope")) in NOTIFY_SCOPES else "all",
