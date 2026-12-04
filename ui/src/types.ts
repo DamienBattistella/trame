@@ -419,6 +419,13 @@ export interface ThreadMessage {
   thread_root?: string | null;
   /** Ajouté par l'interface à l'envoi, en attendant que Teams rende le message. */
   local?: boolean;
+  /** Message envoyé d'ici dont l'issue n'est pas encore sûre : en cours, refusé, ou peut-être
+   *  parti. Absent : parti, Teams ne l'a pas encore rendu. */
+  sendState?: "sending" | "failed" | "uncertain";
+  /** Repère de cet envoi local, pour Réessayer / Remettre dans la zone de saisie / Retirer. */
+  sendId?: string;
+  /** Pourquoi l'envoi a échoué, tel que le moteur l'a dit. */
+  sendError?: string;
 }
 
 /** L'origine d'un message transféré, telle que Teams l'affiche en tête : auteur, heure. */
@@ -617,6 +624,8 @@ export interface PendingFile {
   size: number;
   type: string;
   data: string;
+  /** Aperçu affichable tout de suite (URL du fichier choisi), avant que ses octets soient lus. */
+  url?: string;
 }
 
 /** Une étape d'une action suivie dans le panneau Réflexion : étape de Trame, réflexion du modèle, ou échec. */

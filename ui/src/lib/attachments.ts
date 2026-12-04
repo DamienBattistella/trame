@@ -102,7 +102,8 @@ export const isPendingImage = (f: Pick<PendingFile, "name" | "type">) => isImage
 /** L'image d'un fichier en attente, affichable telle quelle (ses octets sont déjà là). */
 // Gardée par fichier : la même chaîne (plusieurs Mo) n'est pas reconstruite à chaque rendu.
 const previewUrls = new WeakMap<object, string>();
-export function previewUrl(f: Pick<PendingFile, "name" | "type" | "data">): string {
+export function previewUrl(f: Pick<PendingFile, "name" | "type" | "data" | "url">): string {
+  if (f.url) return f.url;
   const known = previewUrls.get(f);
   if (known) return known;
   const url = `data:${f.type.startsWith("image/") ? f.type : MIME[extOf(f.name.trim())] ?? "image/png"};base64,${f.data}`;
@@ -145,6 +146,33 @@ export function rememberSentPreviews(threadId: string, files: PendingFile[]): vo
 
 export const sentPreview = (threadId: string, name: string): string | null => sentPreviews.get(previewKey(threadId, name)) ?? null;
 
+/** Les fichiers choisis que les limites acceptent, à la suite de ceux déjà joints, sans rien
+ *  lire : la décision ne dépend que des noms et des tailles. Rend aussi la raison de chaque
+ *  refus, à montrer telle quelle. */
+export function checkFiles(current: Pick<PendingFile, "name" | "size">[], picked: File[], l: AttachmentLimits): { accepted: File[]; refused: string[] } {
+  const kept: Pick<PendingFile, "name" | "size">[] = [...current];
+  const accepted: File[] = [];
+  const refused: string[] = [];
+  let total = kept.reduce((n, f) => n + f.size, 0);
+  for (const f of picked) {
+    if (kept.some((x) => x.name === f.name && x.size === f.size)) refused.push(`« ${f.name} » est déjà joint`);
+    else if (!l.extensions.includes(extOf(f.name))) refused.push(`« ${f.name} » : type de fichier non autorisé`);
+    else if (f.size === 0) refused.push(`« ${f.name} » est vide`);
+    else if (f.size > l.maxFileBytes) refused.push(`« ${f.name} » dépasse ${humanSize(l.maxFileBytes)}`);
+    else if (kept.length >= l.maxFiles) refused.push(`« ${f.name} » : ${l.maxFiles} fichiers au plus`);
+    else if (total + f.size > l.maxTotalBytes) refused.push(`« ${f.name} » : plus de ${humanSize(l.maxTotalBytes)} au total`);
+    else {
+      kept.push({ name: f.name, size: f.size });
+      accepted.push(f);
+      total += f.size;
+    }
+  }
+  return { accepted, refused };
+}
+
+let seq = 0;
+const newFileId = (name: string) => `${Date.now()}-${++seq}-${name}`;
+
 /** Ajoute aux fichiers déjà choisis ceux que les limites acceptent ; seuls ceux-là sont lus.
  *  Rend aussi la raison de chaque refus, à montrer telle quelle. */
 export async function addFiles(
@@ -152,25 +180,58 @@ export async function addFiles(
   picked: File[],
   l: AttachmentLimits
 ): Promise<{ files: PendingFile[]; refused: string[] }> {
+  const { accepted, refused } = checkFiles(current, picked, l);
   const files = [...current];
-  const refused: string[] = [];
-  let total = files.reduce((n, f) => n + f.size, 0);
-  for (const f of picked) {
-    if (files.some((x) => x.name === f.name && x.size === f.size)) refused.push(`« ${f.name} » est déjà joint`);
-    else if (!l.extensions.includes(extOf(f.name))) refused.push(`« ${f.name} » : type de fichier non autorisé`);
-    else if (f.size === 0) refused.push(`« ${f.name} » est vide`);
-    else if (f.size > l.maxFileBytes) refused.push(`« ${f.name} » dépasse ${humanSize(l.maxFileBytes)}`);
-    else if (files.length >= l.maxFiles) refused.push(`« ${f.name} » : ${l.maxFiles} fichiers au plus`);
-    else if (total + f.size > l.maxTotalBytes) refused.push(`« ${f.name} » : plus de ${humanSize(l.maxTotalBytes)} au total`);
-    else {
-      try {
-        const data = await readBase64(f);
-        files.push({ id: `${Date.now()}-${files.length}-${f.name}`, name: f.name, size: f.size, type: f.type, data });
-        total += f.size;
-      } catch {
-        refused.push(`« ${f.name} » : illisible`);
-      }
+  for (const f of accepted) {
+    try {
+      const data = await readBase64(f);
+      files.push({ id: newFileId(f.name), name: f.name, size: f.size, type: f.type, data });
+    } catch {
+      refused.push(`« ${f.name} » : illisible`);
     }
   }
   return { files, refused };
 }
+
+// Lectures en cours ou finies des fichiers joints tout de suite (`stageFiles`), par id :
+// une copie gardée de la saisie (changement de conversation) retrouve ses octets ici.
+// Bornée : les plus anciennes sortent.
+const readings = new Map<string, Promise<string>>();
+const READINGS = 32;
+
+/** Fichiers joints sans attendre (Ctrl+V, glisser-déposer, trombone) : la vignette s'affiche
+ *  aussitôt, depuis le fichier lui-même ; ses octets se lisent en arrière-plan. Même décision
+ *  que `addFiles`, rendue sans rien lire. */
+export function stageFiles(current: PendingFile[], picked: File[], l: AttachmentLimits): { staged: PendingFile[]; refused: string[] } {
+  const { accepted, refused } = checkFiles(current, picked, l);
+  const staged = accepted.map((f): PendingFile => {
+    const id = newFileId(f.name);
+    const reading = readBase64(f);
+    reading.catch(() => {});
+    readings.set(id, reading);
+    while (readings.size > READINGS) readings.delete(readings.keys().next().value!);
+    let url: string | undefined;
+    try {
+      url = URL.createObjectURL(f);
+    } catch {
+      url = undefined;
+    }
+    return { id, name: f.name, size: f.size, type: f.type, data: "", ...(url ? { url } : {}) };
+  });
+  return { staged, refused };
+}
+
+/** Les octets d'un fichier joint, lus au besoin (attendus juste avant l'envoi). */
+export async function filledData(f: PendingFile): Promise<PendingFile> {
+  if (f.data) return f;
+  const reading = readings.get(f.id);
+  if (!reading) throw new Error(`« ${f.name} » : illisible`);
+  return { ...f, data: await reading };
+}
+
+// Dernières limites connues : une autre conversation, ouverte ensuite, joint sans attendre le moteur.
+let lastLimits: AttachmentLimits | null = null;
+export const rememberLimits = (l: AttachmentLimits | null) => {
+  if (l) lastLimits = l;
+};
+export const knownLimits = (): AttachmentLimits | null => lastLimits;

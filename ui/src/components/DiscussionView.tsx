@@ -39,10 +39,10 @@ import { cn } from "@/lib/utils";
 import { threadOrder } from "@/lib/channelThreads";
 import { CANCELLED, DELETED_TEXT, Trame } from "@/api";
 import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageForward, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionPeople, teamsEmoticonUrl } from "@/types";
-import { acceptOf, addFiles, isImageFile, limitsShort, limitsText, pastedFiles, rememberSentPreviews, sentMessage, sentPreview } from "@/lib/attachments";
-import { keepSent, lastRead, sentIn, trailingRun, withSent } from "@/lib/sentMessages";
+import { acceptOf, filledData, isImageFile, knownLimits, limitsShort, limitsText, pastedFiles, rememberLimits, rememberSentPreviews, sentMessage, sentPreview, stageFiles } from "@/lib/attachments";
+import { addSent, keepSent, lastRead, onSentChange, queueSend, sentById, sentIn, trailingRun, updateSent, withSent, type SendJob } from "@/lib/sentMessages";
 import { refusePastedFiles } from "@/lib/pasteRefusal";
-import { composeOf, keepCompose, markSending, quoteKey, quoteToAdopt, sameQuote, sendingIn } from "@/lib/composeDrafts";
+import { composeOf, keepCompose, quoteKey, quoteToAdopt, sameQuote } from "@/lib/composeDrafts";
 import { reactOn } from "@/lib/reactions";
 import { PendingFiles } from "@/components/PendingFiles";
 import type { BriefTarget } from "@/components/BriefSheet";
@@ -278,6 +278,37 @@ function ReactionIcon({ reaction, emoji }: { reaction: Reaction; emoji?: string 
   if (glyph !== `:${reaction}:`) return <span aria-hidden className="font-emoji text-lg leading-none">{glyph}</span>;
   if (broken) return <span aria-hidden className="text-lg leading-none wrap-anywhere">{glyph}</span>;
   return <img src={teamsEmoticonUrl(reaction)} alt="" draggable={false} className="size-5 shrink-0" onError={() => setBroken(true)} />;
+}
+
+/** Sous un message envoyé d'ici dont l'issue n'est pas sûre : « Envoi… », ou ce qu'il est
+ *  advenu et ce qu'on peut en faire. Jamais « envoyé » avant la preuve. */
+function SendStatus({ message, onRetry, onRestore, onDiscard }: { message: ThreadMessage; onRetry: () => void; onRestore: () => void; onDiscard: () => void }) {
+  const link = "rounded-sm underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none";
+  if (message.sendState === "sending")
+    return (
+      <span role="status" className="mr-1 flex items-center gap-1 text-xs text-muted-foreground">
+        <Loader2 className="size-3 animate-spin" aria-hidden />
+        {message.files?.length || message.images?.length ? "Envoi et dépôt du fichier…" : "Envoi…"}
+      </span>
+    );
+  const failed = message.sendState === "failed";
+  return (
+    <span role="alert" className={cn("mr-1 flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5 text-xs", failed ? "text-destructive" : "text-warning")}>
+      <span title={message.sendError}>{failed ? "Non envoyé" : "Envoi non confirmé"}</span>
+      <span aria-hidden>·</span>
+      <button type="button" className={cn(link, "font-medium")} onClick={onRetry}>
+        {failed ? "Réessayer" : "Renvoyer quand même"}
+      </button>
+      {failed && (
+        <>
+          <span aria-hidden>·</span>
+          <button type="button" className={link} onClick={onRestore}>Remettre dans la zone de saisie</button>
+        </>
+      )}
+      <span aria-hidden>·</span>
+      <button type="button" className={cn(link, "text-muted-foreground")} onClick={onDiscard}>Retirer</button>
+    </span>
+  );
 }
 
 function ReactionChip({ tally, canReact, busy, pending, onReact }: {
@@ -644,7 +675,7 @@ export function DiscussionView({
   const [ghost, setGhost] = useState(draft?.proposal ?? "");
   // Échap masque la proposition ; la moindre frappe la rend au prochain champ vide.
   const [ghostHidden, setGhostHidden] = useState(false);
-  const [busy, setBusy] = useState<"idle" | "send" | "suggest" | "dismiss" | "correct">("idle");
+  const [busy, setBusy] = useState<"idle" | "suggest" | "dismiss" | "correct">("idle");
   // Correction proposée, à accepter ou rejeter ; puis de quoi l'annuler tant que le texte n'a pas bougé.
   const [review, setReview] = useState<{ before: string; after: string } | null>(null);
   const [undo, setUndo] = useState<{ before: string; after: string } | null>(null);
@@ -708,7 +739,8 @@ export function DiscussionView({
   };
   const picking = useRef<Promise<void>>(Promise.resolve());
   const root = useRef<HTMLDivElement>(null);
-  const [limits, setLimits] = useState<AttachmentLimits | null>(null);
+  // Les dernières limites connues servent tout de suite : joindre n'attend pas le moteur.
+  const [limits, setLimits] = useState<AttachmentLimits | null>(knownLimits);
   const [dragging, setDragging] = useState(false);
   const [focused, setFocused] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
@@ -722,7 +754,8 @@ export function DiscussionView({
     keepSent(c.threadId, res.waiting);
     // Teams tarde à rendre l'envoi : deux relectures de plus, puis on attend le prochain message.
     const r = recheck.current;
-    if (mounted.current && res.waiting.length && r.timer === null && r.tries < 2 && trame.connected) {
+    // Seulement pour un message parti : un envoi en cours ou refusé n'a rien à relire.
+    if (mounted.current && res.waiting.some((s) => !s.state) && r.timer === null && r.tries < 2 && trame.connected) {
       r.timer = window.setTimeout(async () => {
         r.timer = null;
         r.tries += 1;
@@ -785,7 +818,10 @@ export function DiscussionView({
 
   useEffect(() => {
     let live = true;
-    trame.attachmentLimits().then((r) => live && setLimits(r.ok ? r.limits : null));
+    trame.attachmentLimits().then((r) => {
+      if (r.ok) rememberLimits(r.limits);
+      if (live) setLimits(r.ok ? r.limits : knownLimits());
+    });
     return () => {
       live = false;
     };
@@ -813,23 +849,6 @@ export function DiscussionView({
         base.current = next;
       } else setFresher(next);
     }
-    // Revenu pendant l'envoi lancé d'ici : la zone reste verrouillée jusqu'à son issue.
-    const going = sendingIn(c.threadId);
-    if (going) {
-      setBusy("send");
-      void going.then((ok) => {
-        if (!mounted.current) return;
-        setBusy("idle");
-        if (!ok) return;
-        setPending(composeOf(c.threadId)?.files ?? []);
-        setText("");
-        setGhost("");
-        setReplyTo(null);
-        setChosen([]);
-        base.current = "";
-        setMessages((m) => (m ? withMine(m) : m));
-      });
-    }
     setReview(null);
     setUndo(null);
     // Une réponse préparée pour un message précis arrive avec sa citation (retirable).
@@ -851,8 +870,6 @@ export function DiscussionView({
       restored.current = true;
       return;
     }
-    // Pendant un envoi, ce qui est gardé ne bouge pas : son issue décide (vidé s'il part).
-    if (sendingIn(c.threadId)) return;
     // La citation d'une réponse proposée appartient au brouillon : seule celle que tu as choisie est gardée.
     const own = replyTo && draft?.replyTo && (replyTo.id && draft.replyTo.id ? replyTo.id === draft.replyTo.id : replyTo.text === draft.replyTo.text && replyTo.sender === draft.replyTo.sender) ? null : replyTo;
     keepCompose(c.threadId, { text, files, replyTo: own, chosen, base: base.current });
@@ -1051,39 +1068,47 @@ export function DiscussionView({
       ? `Pièces jointes indisponibles : ${limits.unsupported ?? "pilote Teams sans pièces jointes"}`
       : `Joindre un fichier, ou Ctrl+V d'une capture. ${limitsText(limits)}`;
 
-  const busyNow = useRef(busy);
-  busyNow.current = busy;
   // Les limites n'ont pas répondu à l'ouverture (moteur occupé, Teams pas encore repéré) :
   // redemandées au moment de joindre, plutôt que de refuser jusqu'au prochain changement de fil.
   const freshLimits = async () => {
     if (limits?.canAttach) return limits;
     const r = await trame.attachmentLimits();
     const next = r.ok ? r.limits : null;
-    if (mounted.current) setLimits(next);
-    return next;
+    if (next) rememberLimits(next);
+    if (mounted.current && next) setLimits(next);
+    return next ?? knownLimits();
   };
   // Joindre des fichiers (trombone, glisser-déposer, Ctrl+V) : jamais de refus sans le dire.
+  // La vignette paraît aussitôt (limites gardées en mémoire, aperçu tiré du fichier lui-même) ;
+  // les octets se lisent en arrière-plan et ne sont attendus qu'au moment d'envoyer.
   const pick = (picked: File[]) => {
     if (!picked.length) return;
-    if (busyNow.current === "send")
-      return void toast.info("Envoi en cours", { description: "Joins ton fichier dès que ce message est parti." });
-    picking.current = picking.current
-      .then(async () => {
-        const l = await freshLimits();
-        if (!l?.canAttach) {
-          const why = l ? l.unsupported ?? "pilote Teams sans pièces jointes" : "moteur injoignable";
-          return void toast.error("Pièce jointe impossible", { description: `Pièces jointes indisponibles : ${why}.` });
-        }
-        const start = filesRef.current;
-        const res = await addFiles(start, picked, l);
-        const added = res.files.slice(start.length);
-        // Un retrait ou un envoi pendant la lecture reste acquis : seuls les nouveaux s'ajoutent.
-        if (added.length && mounted.current) setPending([...filesRef.current, ...added]);
-        if (!res.refused.length) return;
-        if (res.refused.every((r) => r.endsWith("est déjà joint"))) toast.info("Déjà joint", { description: res.refused.join(" ; ") });
-        else toast.error("Fichier refusé", { description: `${res.refused.join(" ; ")}. Accepté : ${limitsText(l)}.` });
-      })
-      .catch(() => void toast.error("Pièce jointe impossible", { description: "Le fichier n'a pas pu être lu." }));
+    const join = (l: AttachmentLimits | null) => {
+      if (!l?.canAttach) {
+        const why = l ? l.unsupported ?? "pilote Teams sans pièces jointes" : "moteur injoignable";
+        return void toast.error("Pièce jointe impossible", { description: `Pièces jointes indisponibles : ${why}.` });
+      }
+      const res = stageFiles(filesRef.current, picked, l);
+      if (res.staged.length && mounted.current) setPending([...filesRef.current, ...res.staged]);
+      for (const f of res.staged) {
+        filledData(f)
+          .then((full) => {
+            // Lu : gardé dans la liste du moment (un retrait pendant la lecture reste acquis).
+            if (mounted.current && filesRef.current.some((x) => x.id === f.id)) setPending(filesRef.current.map((x) => (x.id === f.id ? full : x)));
+          })
+          .catch(() => {
+            if (mounted.current) setPending(filesRef.current.filter((x) => x.id !== f.id));
+            toast.error("Pièce jointe impossible", { description: `« ${f.name} » n'a pas pu être lu.` });
+          });
+      }
+      if (!res.refused.length) return;
+      if (res.refused.every((r) => r.endsWith("est déjà joint"))) toast.info("Déjà joint", { description: res.refused.join(" ; ") });
+      else toast.error("Fichier refusé", { description: `${res.refused.join(" ; ")}. Accepté : ${limitsText(l)}.` });
+    };
+    // Limites déjà connues : tout se décide sur-le-champ. Sinon, une seule question au moteur,
+    // et les collages suivants attendent la même réponse, dans l'ordre.
+    if (limits?.canAttach) return join(limits);
+    picking.current = picking.current.then(async () => join(await freshLimits())).catch(() => void toast.error("Pièce jointe impossible", { description: "Le fichier n'a pas pu être lu." }));
   };
 
   // Ctrl+V d'une capture d'écran ou de fichiers copiés : ils rejoignent les pièces jointes,
@@ -1112,85 +1137,127 @@ export function DiscussionView({
     return () => document.removeEventListener("paste", onPaste);
   }, []);
 
-  const send = async (force = false) => {
+  // Envoi optimiste : le message entre dans le fil dès le clic (« Envoi… ») et la zone de
+  // saisie se vide aussitôt ; Teams travaille ensuite (dépôt OneDrive compris). L'issue
+  // remplace l'état : parti (Teams le rend ensuite), refusé (Réessayer / Remettre dans la
+  // zone de saisie), ou incertain (jamais renvoyé sans le demander).
+  const send = (force = false) => {
     const body = text.trim();
     if ((!body && !files.length) || busy !== "idle" || review) return;
-    const target = replyTo;
-    const mentions = caps.mentions ? mentionsUsed(body, chosen) : [];
-    setBusy("send");
+    const job: SendJob = { text: body, files, replyTo, mentions: caps.mentions ? mentionsUsed(body, chosen) : [], draftId: draft?.id ?? null };
     // Le dernier message relu avant l'envoi : ce qui arrive après lui est ce message-ci.
     const after = lastRead(messages);
-    const afterRun = trailingRun(messages, after);
-    const sent = markSending(c.threadId);
-    const res = draft
-      ? await trame.sendDraft(draft.id, body, target, mentions, files, force)
-      : await trame.sendInThread(c.threadId, body, target, mentions, files, force);
-    // Parti (ou en file) : ce qui était gardé pour cette conversation sort tout de suite,
-    // même si tu es allé en voir une autre entre-temps. Sinon tout reste, pour réessayer.
-    if (res.ok) keepCompose(c.threadId, { text: "", files: filesRef.current.filter((f) => !files.some((s) => s.id === f.id)), replyTo: null, chosen: [], base: "" });
-    sent(res.ok);
-    setBusy("idle");
-    // Après l'envoi, le curseur reste dans la zone de saisie (envoi par Entrée comme par le
-    // bouton), sauf si l'utilisateur est allé ailleurs entre-temps.
-    requestAnimationFrame(() => {
-      const at = document.activeElement;
-      if (!at || at === document.body || at === composer.current || at.closest("[data-send-button]")) composer.current?.focus();
-    });
-    if (!res.ok) {
-      const kept = files.length ? "Ton message et tes fichiers sont conservés." : "Ton message est conservé.";
-      // Le même envoi, resté « non confirmé », est déjà dans le fil : rien n'est renvoyé
-      // sans que l'utilisateur le demande.
-      if (res.code === "maybe_sent") {
-        return void toast.warning(`Déjà envoyé à ${c.displayName} ?`, {
-          description: `${res.error} ${kept}`,
-          duration: 20000,
-          action: { label: "Renvoyer quand même", onClick: () => void send(true) },
-        });
-      }
-      // Quelque chose occupe déjà la zone de saisie dans Teams (reste d'un envoi raté,
-      // brouillon tapé dans Teams) : tant qu'il y est, aucun envoi ne passe. On propose
-      // de la vider, en le disant.
-      if (/zone de saisie non vide|pièce jointe attend déjà/.test(res.error)) {
-        controls.start(shake);
-        return void toast.error(`Envoi impossible à ${c.displayName}`, {
-          description: `${res.error} ${kept}`,
-          duration: 15000,
-          action: {
-            label: "Vider dans Teams",
-            onClick: async () => {
-              const r = await trame.clearCompose(c.threadId);
-              if (r.ok) toast.success("Zone de saisie vidée dans Teams", { description: "Tu peux renvoyer ton message." });
-              else toast.error("Zone de saisie non vidée", { description: r.error });
-            },
-          },
-        });
-      }
-      return fail(`Envoi impossible à ${c.displayName}`, `${res.error} ${kept}`);
-    }
-    if (draft) trame.removeDraft(draft.id);
+    const id = `send-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    addSent(c.threadId, { id, state: "sending", job, message: sentMessage(body, files, replyTo), names: files.map((f) => f.name), after, afterRun: trailingRun(messages, after), at: Date.now() });
+    // La bulle vient d'entrer dans le fil : il la montre.
     toBottom();
-    if (res.queued) {
-      // Teams pas prêt : le message attend dans la file (affichée en bas du fil) et partira seul.
-      toast.info("Message en file d'envoi", { description: `${res.queued.reason}. Il partira dès que Teams est prêt.` });
-    } else {
-      // Le message se montre tout de suite tel qu'il est parti, image comprise, et reste
-      // jusqu'à ce que Teams rende le sien (jamais les deux).
-      keepSent(c.threadId, [...sentIn(c.threadId), { message: sentMessage(body, files, target), names: files.map((f) => f.name), after, afterRun, at: Date.now() }]);
-      recheck.current.tries = 0;
-      setMessages((m) => withMine(m ?? []));
-    }
-    // Teams rend une image jointe en fichier : son aperçu, lui, est déjà ici.
-    rememberSentPreviews(c.threadId, files);
+    keepCompose(c.threadId, { text: "", files: [], replyTo: null, chosen: [], base: "" });
     setText("");
     setGhost("");
-    // Seuls les fichiers partis sortent : un fichier joint pendant l'envoi reste pour la suite.
-    setPending(filesRef.current.filter((f) => !files.some((s) => s.id === f.id)));
+    setPending([]);
     setReplyTo(null);
     setChosen([]);
     setCheck(null);
     setUndo(null);
     base.current = "";
+    requestAnimationFrame(() => {
+      const at = document.activeElement;
+      if (!at || at === document.body || at === composer.current || at.closest("[data-send-button]")) composer.current?.focus();
+    });
+    deliver(c.threadId, c.displayName, id, force);
   };
+
+  // L'envoi lui-même, en file par conversation. Ne touche qu'à l'envoi gardé (`id`) : il se
+  // finit même si tu es allé voir une autre conversation entre-temps.
+  const deliver = (threadId: string, name: string, id: string, force = false) =>
+    queueSend(threadId, async () => {
+      const job = sentById(threadId, id)?.job;
+      if (!job) return;
+      let files: PendingFile[];
+      try {
+        files = await Promise.all(job.files.map(filledData));
+      } catch (e) {
+        updateSent(threadId, id, { state: "failed", error: e instanceof Error ? e.message : "Un fichier joint n'a pas pu être lu." });
+        return void toast.error(`Envoi impossible à ${name}`, { description: "Un fichier joint n'a pas pu être lu." });
+      }
+      const res = job.draftId
+        ? await trame.sendDraft(job.draftId, job.text, job.replyTo, job.mentions, files, force)
+        : await trame.sendInThread(threadId, job.text, job.replyTo, job.mentions, files, force);
+      if (res.ok) {
+        if (job.draftId) trame.removeDraft(job.draftId);
+        // Teams rend une image jointe en fichier : son aperçu, lui, est déjà ici.
+        rememberSentPreviews(threadId, files);
+        if (res.queued) {
+          // Teams pas prêt : le message attend dans la file (affichée en bas du fil) et partira seul.
+          updateSent(threadId, id, null);
+          return void toast.info("Message en file d'envoi", { description: `${res.queued.reason}. Il partira dès que Teams est prêt.` });
+        }
+        // Parti : il reste montré jusqu'à ce que Teams rende le sien (jamais les deux).
+        updateSent(threadId, id, { state: undefined, error: undefined, job: undefined, at: Date.now() });
+        return;
+      }
+      const kept = "Il reste dans le fil : Réessayer, ou le remettre dans la zone de saisie.";
+      // Le même envoi, resté « non confirmé », est peut-être déjà parti : rien n'est renvoyé
+      // sans que l'utilisateur le demande.
+      if (res.code === "maybe_sent") {
+        updateSent(threadId, id, { state: "uncertain", error: res.error });
+        return void toast.warning(`Déjà envoyé à ${name} ?`, {
+          description: res.error,
+          duration: 20000,
+          action: { label: "Renvoyer quand même", onClick: () => retrySend(threadId, name, id, true) },
+        });
+      }
+      updateSent(threadId, id, { state: "failed", error: res.error });
+      // Quelque chose occupe déjà la zone de saisie dans Teams (reste d'un envoi raté,
+      // brouillon tapé dans Teams) : tant qu'il y est, aucun envoi ne passe. On propose
+      // de la vider, en le disant.
+      if (/zone de saisie non vide|pièce jointe attend déjà/.test(res.error)) {
+        if (mounted.current) controls.start(shake);
+        return void toast.error(`Envoi impossible à ${name}`, {
+          description: `${res.error} ${kept}`,
+          duration: 15000,
+          action: {
+            label: "Vider dans Teams",
+            onClick: async () => {
+              const r = await trame.clearCompose(threadId);
+              if (r.ok) toast.success("Zone de saisie vidée dans Teams", { description: "Tu peux réessayer ton message." });
+              else toast.error("Zone de saisie non vidée", { description: r.error });
+            },
+          },
+        });
+      }
+      toast.error(`Envoi impossible à ${name}`, { description: `${res.error} ${kept}` });
+    });
+
+  const retrySend = (threadId: string, name: string, id: string, force = false) => {
+    if (sentById(threadId, id)?.state === "sending") return;
+    if (!updateSent(threadId, id, { state: "sending", error: undefined, at: Date.now() })) return;
+    deliver(threadId, name, id, force);
+  };
+
+  // Un envoi refusé revient dans la zone de saisie, à la suite de ce que tu y as déjà écrit.
+  const restoreSend = (id: string) => {
+    const job = sentById(c.threadId, id)?.job;
+    if (!job) return;
+    updateSent(c.threadId, id, null);
+    setText((t) => (t.trim() ? `${t.trimEnd()}\n${job.text}` : job.text));
+    setPending([...filesRef.current, ...job.files.filter((f) => !filesRef.current.some((x) => x.id === f.id))]);
+    setReplyTo((r) => r ?? job.replyTo);
+    setChosen((ch) => [...ch, ...job.mentions.filter((m) => !ch.includes(m))]);
+    requestAnimationFrame(() => composer.current?.focus());
+  };
+
+  // L'issue d'un envoi arrive (ici ou après être revenu) : le fil se redessine.
+  useEffect(
+    () =>
+      onSentChange((threadId) => {
+        if (threadId !== c.threadId || !mounted.current) return;
+        recheck.current.tries = 0;
+        // Fil pas encore lu : sa lecture fera la place aux envois d'ici.
+        setMessages((m) => (m ? withMine(m) : m));
+      }),
+    [c.threadId]
+  );
 
   // Un clic sur une réaction déjà mise la retire (comme dans Teams) ; l'état voulu est
   // envoyé explicitement au moteur, qui ne bascule jamais à l'aveugle.
@@ -1682,9 +1749,12 @@ export function DiscussionView({
                         <>
                           <div
                             title={row.tail ? undefined : m.at}
+                            data-send-state={m.sendState}
                             className={cn(
                               // wrap-anywhere : un jeton, une URL ou un hash sans espace revient à la ligne au lieu de déborder.
-                              "flex max-w-full flex-col gap-1.5 rounded-2xl text-sm leading-5 whitespace-pre-wrap wrap-anywhere",
+                              "flex max-w-full flex-col gap-1.5 rounded-2xl text-sm leading-5 whitespace-pre-wrap wrap-anywhere transition-opacity",
+                              m.sendState === "sending" && "opacity-60",
+                              m.sendState === "failed" && "ring-1 ring-destructive/60",
                               // Une image seule (GIF, capture) se montre sans bulle autour, comme dans Teams.
                               imageOnly ? "" : "bg-muted px-3.5 py-2",
                               !m.deleted && m.importance && "border-l-2 border-destructive",
@@ -1697,7 +1767,14 @@ export function DiscussionView({
                             <MessageAttachments files={m.files} images={m.images} sender={m.sender} onOpenTeams={openInTeams} onFileLink={fileLink} sentPreview={m.mine ? sentPreviewFor(m) : undefined} />
                           </div>
                           {reactions}
-                          {((row.tail && m.at) || edited) && (
+                          {m.sendState ? (
+                            <SendStatus
+                              message={m}
+                              onRetry={() => m.sendId && retrySend(c.threadId, c.displayName, m.sendId, m.sendState === "uncertain")}
+                              onRestore={() => m.sendId && restoreSend(m.sendId)}
+                              onDiscard={() => m.sendId && updateSent(c.threadId, m.sendId, null)}
+                            />
+                          ) : ((row.tail && m.at) || edited) && (
                             <span className="mr-1 text-xs text-muted-foreground tabular-nums">
                               {row.tail && m.at}
                               {row.tail && m.at && edited && " · "}
@@ -1951,7 +2028,7 @@ export function DiscussionView({
                 if (
                   e.key === "ArrowUp" && !e.currentTarget.value &&
                   !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey &&
-                  !e.nativeEvent.isComposing && busy !== "send" && !saving
+                  !e.nativeEvent.isComposing && !saving
                 ) {
                   const last = messages?.slice().reverse().find(canEditMessage);
                   if (last) {
@@ -1976,9 +2053,6 @@ export function DiscussionView({
                   setGhostHidden(true);
                 }
               }}
-              // En lecture seule pendant l'envoi, pas désactivée : une zone désactivée perd le focus.
-              readOnly={busy === "send"}
-              aria-busy={busy === "send"}
               disabled={busy === "correct"}
               rows={2}
               className="field-sizing-content read-only:opacity-60 max-h-48 min-h-14 resize-none rounded-2xl border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
@@ -2009,7 +2083,7 @@ export function DiscussionView({
               </div>
             )}
             </div>
-            <PendingFiles files={files} disabled={busy === "send"} onRemove={(id) => setPending(filesRef.current.filter((f) => f.id !== id))} />
+            <PendingFiles files={files} onRemove={(id) => setPending(filesRef.current.filter((f) => f.id !== id))} />
             {/* Outils de rédaction à gauche, en icônes ; décision à droite, Envoyer seul en plein. */}
             <div className="flex items-center gap-0.5 px-1.5 pb-1.5">
               <input
@@ -2023,7 +2097,7 @@ export function DiscussionView({
                   e.target.value = "";
                 }}
               />
-              <IconAction label={attachHint} disabled={(limits !== null && !canAttach) || busy === "send"} onClick={() => picker.current?.click()}>
+              <IconAction label={attachHint} disabled={limits !== null && !canAttach} onClick={() => picker.current?.click()}>
                 <Paperclip className="size-4" />
               </IconAction>
               <EmojiPopover
@@ -2034,7 +2108,7 @@ export function DiscussionView({
                 onPick={(p) => insertEmoji(p.emoji)}
                 onClosed={() => composer.current?.focus()}
                 trigger={
-                  <Button variant="ghost" size="icon" className="size-8 rounded-full text-muted-foreground hover:text-foreground" aria-label="Emoji" disabled={busy === "send"}>
+                  <Button variant="ghost" size="icon" className="size-8 rounded-full text-muted-foreground hover:text-foreground" aria-label="Emoji">
                     <Smile className="size-4" />
                   </Button>
                 }
@@ -2090,7 +2164,7 @@ export function DiscussionView({
                   <TooltipContent>{replyTo ? "Proposer une réponse à ce message" : draft ? "Proposer une autre réponse" : "Proposer une réponse dans ta voix"}</TooltipContent>
                 </Tooltip>
                 <Button size="sm" data-send-button className="min-w-24 rounded-full" disabled={busy !== "idle" || (!text.trim() && !files.length) || !!review} onClick={() => send()}>
-                  {busy === "send" ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
+                  <Send className="size-4" />
                   Envoyer
                 </Button>
               </div>

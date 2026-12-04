@@ -13,6 +13,17 @@ Une mise à jour de Trame ne supprime ni ne modifie aucune option ou aucun param
 - **Seule remise à zéro admise :** `factory_reset`, déclenchée explicitement par l'utilisateur.
 - **Tests :** toute évolution des réglages ajoute un test qui vérifie qu'une valeur ou une clé existante survit (voir `test_settings_save_keeps_keys_it_does_not_know` dans `backend/tests/test_api.py`).
 
+## Interface optimiste : l'utilisateur n'attend jamais Teams
+
+Une action de l'utilisateur se voit **tout de suite** dans l'interface ; le moteur et Teams travaillent ensuite, en arrière-plan. Aucun geste ne laisse l'écran figé le temps d'un aller-retour avec le moteur, Teams, Graph ou OneDrive.
+
+- **Immédiat :** l'effet attendu s'affiche au geste (fichier collé ou déposé → vignette, message envoyé → bulle dans le fil, réaction → pastille, favori/archive/lu → ligne à jour). Une vérification qui peut se faire localement (limites, types, tailles) se fait localement, avec des valeurs gardées en mémoire, sans appel réseau.
+- **Honnête :** tant que la preuve n'est pas là, l'état affiché dit « en cours » (opacité réduite, « Envoi… »), jamais « fait ». La règle de Trame tient toujours : rien n'est montré comme parti, posé ou supprimé dans Teams sans preuve.
+- **Réversible :** un refus ramène l'écran à l'état d'avant, en le disant (toast), sans rien perdre de ce que l'utilisateur a saisi. Un échec d'envoi reste visible dans le fil (« Non envoyé ») avec *Réessayer* et *Remettre dans la zone de saisie* ; un envoi incertain (`maybe_sent`) n'est jamais renvoyé sans clic explicite.
+- **Jamais bloquant :** la zone de saisie reste utilisable pendant un envoi (écrire la suite, joindre, changer de conversation). Les envois d'une même conversation partent dans l'ordre, un par un.
+- **Exceptions :** pas d'optimisme quand un retour en arrière serait trompeur ou destructeur : modifier ou supprimer un message dans Teams, envoyer un mail, répondre à une invitation. Ceux-là gardent un indicateur sur le bouton et attendent la preuve.
+- **Tests :** toute nouvelle action suit ce schéma (affichage immédiat, état « en cours », retour arrière au refus) et le teste dans la logique pure (`ui/src/lib/*.ts`, `npm test`).
+
 ## Tester l'interface
 
 L'interface appelle `127.0.0.1:8731` par défaut (`ENGINE` dans `ui/src/api.ts`, surchargeable par `VITE_TRAME_PORT`) : quand le Trame installé tourne, un aperçu de dev parle au vrai moteur (vraies conversations Teams). Demander avant de le piloter, ou lancer un moteur de dev sur un autre port.

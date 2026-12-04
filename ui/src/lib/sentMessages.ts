@@ -1,7 +1,26 @@
-import type { ThreadMessage } from "@/types";
+import type { MessageRef, PendingFile, ThreadMessage } from "@/types";
 
-/** Un message envoyé d'ici, montré dans le fil tant que Teams ne l'a pas rendu. */
+/** Ce qu'il faut pour (re)faire un envoi : gardé tant que son issue n'est pas sûre. */
+export interface SendJob {
+  text: string;
+  files: PendingFile[];
+  replyTo: MessageRef | null;
+  mentions: string[];
+  /** Réponse proposée envoyée telle quelle (ou retouchée) : retirée une fois partie. */
+  draftId?: string | null;
+}
+
+/** Un message envoyé d'ici, montré dans le fil tant que Teams ne l'a pas rendu. Il y entre
+ *  dès le clic sur Envoyer (« Envoi… ») : l'utilisateur n'attend jamais Teams. */
 export interface SentLocally {
+  /** Repère de cet envoi (Réessayer, Remettre dans la zone de saisie, Retirer). */
+  id?: string;
+  /** Issue pas encore sûre : en cours, refusé, ou peut-être parti. Absent : parti. */
+  state?: "sending" | "failed" | "uncertain";
+  /** La raison d'un refus, telle que le moteur l'a dite. */
+  error?: string;
+  /** De quoi le refaire, tant qu'il n'est pas parti à coup sûr. */
+  job?: SendJob;
   message: ThreadMessage;
   /** Noms des fichiers partis avec lui. */
   names: string[];
@@ -56,12 +75,21 @@ function same(real: ThreadMessage, sent: SentLocally): boolean {
  *  pas encore rendus. Un message envoyé disparaît dès que le sien est dans le fil, pour ne
  *  jamais paraître deux fois ; il n'est plus effacé par une relecture qui ne l'a pas encore.
  *  Rend aussi ceux qui restent en attente. */
+/** Un envoi encore en cours, refusé ou incertain reste montré tant que l'utilisateur n'a pas
+ *  décidé : il ne s'efface pas avec le temps. Parti, il cède la place après SENT_TTL_MS. */
+const expired = (s: SentLocally, now: number) => !s.state && now - s.at > SENT_TTL_MS;
+
 export function withSent(read: ThreadMessage[], sent: SentLocally[], now: number): { messages: ThreadMessage[]; waiting: SentLocally[] } {
   const real = read.filter((m) => !m.local);
   const taken = new Set<number>();
   const waiting: SentLocally[] = [];
   for (const s of sent) {
-    if (now - s.at > SENT_TTL_MS) continue;
+    if (expired(s, now)) continue;
+    // Refusé : rien n'est parti, aucun message du fil ne peut être celui-ci.
+    if (s.state === "failed") {
+      waiting.push(s);
+      continue;
+    }
     // Seuls tes messages arrivés après le repère peuvent être celui-ci.
     let from = 0;
     let known = s.after === null;
@@ -87,8 +115,11 @@ export function withSent(read: ThreadMessage[], sent: SentLocally[], now: number
     if (hit >= 0) taken.add(hit);
     else waiting.push(s);
   }
-  return { messages: [...real, ...waiting.map((s) => s.message)], waiting };
+  return { messages: [...real, ...waiting.map(shown)], waiting };
 }
+
+const shown = (s: SentLocally): ThreadMessage =>
+  s.state || s.id ? { ...s.message, ...(s.id ? { sendId: s.id } : {}), ...(s.state ? { sendState: s.state } : {}), ...(s.error ? { sendError: s.error } : {}) } : s.message;
 
 // Par conversation, en mémoire : quitter le fil et y revenir ne perd pas le message à peine parti.
 const store = new Map<string, SentLocally[]>();
@@ -100,8 +131,50 @@ export function keepSent(threadId: string, sent: SentLocally[], now: number = Da
   else store.delete(threadId);
   // Les autres conversations ne gardent pas indéfiniment une image jamais relue.
   for (const [id, list] of store) {
-    const live = list.filter((s) => now - s.at <= SENT_TTL_MS);
+    const live = list.filter((s) => !expired(s, now));
     if (!live.length) store.delete(id);
     else if (live.length !== list.length) store.set(id, live);
   }
+}
+
+// Qui suit les envois d'ici : la conversation ouverte se redessine quand l'issue d'un envoi
+// arrive, même lancé avant d'y revenir.
+const listeners = new Set<(threadId: string) => void>();
+export function onSentChange(cb: (threadId: string) => void): () => void {
+  listeners.add(cb);
+  return () => void listeners.delete(cb);
+}
+
+/** Change (ou retire, avec `null`) un envoi d'ici. Sans effet s'il n'y est plus : Teams l'a
+ *  déjà rendu, c'est la meilleure preuve. */
+export function updateSent(threadId: string, id: string, patch: Partial<SentLocally> | null, now: number = Date.now()): SentLocally | null {
+  const list = sentIn(threadId);
+  const at = list.findIndex((s) => s.id === id);
+  if (at < 0) return null;
+  const next = patch ? { ...list[at], ...patch } : null;
+  if (next) for (const k of Object.keys(patch!) as (keyof SentLocally)[]) if (patch![k] === undefined) delete next[k];
+  keepSent(threadId, next ? list.map((s, i) => (i === at ? next : s)) : list.filter((_, i) => i !== at), now);
+  for (const cb of listeners) cb(threadId);
+  return next;
+}
+
+/** Ajoute un envoi d'ici, en cours, à la suite de ceux de la conversation. */
+export function addSent(threadId: string, s: SentLocally, now: number = Date.now()): void {
+  keepSent(threadId, [...sentIn(threadId), s], now);
+  for (const cb of listeners) cb(threadId);
+}
+
+export const sentById = (threadId: string, id: string): SentLocally | null => sentIn(threadId).find((s) => s.id === id) ?? null;
+
+// Les envois d'une même conversation partent dans l'ordre, un par un : le suivant attend
+// l'issue du précédent (réussi ou non). Deux conversations ne s'attendent pas : le moteur,
+// qui pilote une seule page Teams, les fait passer l'une après l'autre.
+const chains = new Map<string, Promise<void>>();
+export function queueSend(threadId: string, run: () => Promise<void>): Promise<void> {
+  const next = (chains.get(threadId) ?? Promise.resolve()).then(run).catch(() => {});
+  chains.set(threadId, next);
+  void next.then(() => {
+    if (chains.get(threadId) === next) chains.delete(threadId);
+  });
+  return next;
 }

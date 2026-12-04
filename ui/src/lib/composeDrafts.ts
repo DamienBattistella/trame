@@ -28,24 +28,6 @@ export function keepCompose(threadId: string, draft: ComposeDraft): void {
 
 export const composeOf = (threadId: string): ComposeDraft | null => drafts.get(threadId) ?? null;
 
-// Envois en cours, par conversation : y revenir pendant l'envoi ne rend pas la main sur un
-// message qui est déjà en train de partir (jamais deux fois le même).
-const sends = new Map<string, Promise<boolean>>();
-
-/** À appeler avant d'attendre l'envoi ; la fonction rendue dit comment il s'est fini. */
-export function markSending(threadId: string): (ok: boolean) => void {
-  let end: (ok: boolean) => void = () => {};
-  const going = new Promise<boolean>((resolve) => (end = resolve));
-  sends.set(threadId, going);
-  return (ok) => {
-    if (sends.get(threadId) === going) sends.delete(threadId);
-    end(ok);
-  };
-}
-
-/** L'envoi en cours dans cette conversation : résolu à `true` s'il est parti (ou en file). */
-export const sendingIn = (threadId: string): Promise<boolean> | null => sends.get(threadId) ?? null;
-
 /** Deux citations visent-elles le même message ? Par id quand les deux en ont un, sinon par
  *  auteur et texte. */
 export const sameQuote = (a: MessageRef | null | undefined, b: MessageRef | null | undefined): boolean =>
