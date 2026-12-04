@@ -29,7 +29,7 @@ const event = (response = "NotResponded", responseRequested = true) => ({
   WebLink: "https://outlook.office365.com/owa/?itemid=EV",
 });
 
-const page = async (opts: { derived400?: boolean; expandStatus?: number; after?: string; status?: number; responseRequested?: boolean; rejectNotification?: boolean } = {}) => {
+const page = async (opts: { derived400?: boolean; expandStatus?: number; after?: string; status?: number; responseRequested?: boolean; rejectNotification?: boolean; create?: "ok" | "lost" | "lost-found" | 400 } = {}) => {
   const ctx: any = {
     location: { hostname: "outlook.cloud.microsoft", origin: "https://outlook.cloud.microsoft", pathname: "/mail/" },
     URL,
@@ -70,8 +70,16 @@ const page = async (opts: { derived400?: boolean; expandStatus?: number; after?:
     if (u.includes(`/messages/${MID}?$select=Id&$expand=`)) return opts.expandStatus ? json({}, opts.expandStatus) : json({ Id: MID, Event: event(response, opts.responseRequested) });
     if (u.includes(`/messages/${MID}?$expand=`)) return json({ Id: MID, Event: event(response, opts.responseRequested) });
     if (u.includes("/messages/AAMkCANCEL01")) return json({ Id: "AAMkCANCEL01", Event: { ...event(), Id: "AAMkEVENT0002", IsCancelled: true } });
+    if (method === "POST" && /\/api\/beta\/me\/events$/.test(u)) {
+      if (opts.create === "lost" || opts.create === "lost-found") throw new Error("réseau coupé");
+      if (opts.create === 400) return json({ error: { message: "bad attendee" } }, 400);
+      return json({ Id: "AAMkNEWEVENT01", OnlineMeetingUrl: "https://teams.microsoft.com/l/meetup-join/19%3ameeting_new%40thread.v2/0" }, 201);
+    }
     if (u.includes("/calendarview?"))
       return json({ value: [
+        ...(opts.create === "lost-found"
+          ? [{ Id: "AAMkNEWEVENT01", Subject: "Point projet", Start: { DateTime: "2099-12-11T14:00:00", TimeZone: "UTC" }, End: { DateTime: "2099-12-11T14:30:00", TimeZone: "UTC" }, ShowAs: "Busy" }]
+          : []),
         { Id: EID, Subject: "Partage IA", Start: { DateTime: "2099-12-11T10:00:00", TimeZone: "UTC" }, End: { DateTime: "2099-12-11T11:00:00", TimeZone: "UTC" }, ShowAs: "Tentative" },
         { Id: "EV-B", Subject: "Suivi migration", Start: { DateTime: "2099-12-11T10:30:00", TimeZone: "UTC" }, End: { DateTime: "2099-12-11T11:30:00", TimeZone: "UTC" }, ShowAs: "Busy" },
         { Id: "EV-F", Subject: "Bloc libre", Start: { DateTime: "2099-12-11T10:00:00", TimeZone: "UTC" }, End: { DateTime: "2099-12-11T10:30:00", TimeZone: "UTC" }, ShowAs: "Free" },
@@ -222,6 +230,75 @@ test("calendrier : rien ne part pour un id illisible, une réponse inconnue, un 
   ] as const) {
     const p = await page();
     const r = await p.ops.calendarrespond(args);
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.match(r.error, error);
+    assert.equal(p.calls.filter((c) => c.method === "POST").length, 0);
+  }
+});
+
+const NEW = { subject: "Point projet", start: "2099-12-11T14:00:00Z", end: "2099-12-11T14:30:00Z",
+  attendees: [{ address: "hugo@ex.fr", name: "Hugo Lefèvre" }, { address: "lea@ex.fr", name: "Léa Roux", optional: true }],
+  online: true, place: "Salle 3", text: "Ordre du jour :\n- budget" };
+
+test("calendrier : créer un événement, une seule écriture, invitation Teams et participants", async () => {
+  const p = await page({ create: "ok" });
+  const r = await p.ops.calendarcreate(NEW);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.event_id, "AAMkNEWEVENT01");
+  assert.equal(r.invited, 2);
+  assert.match(r.join_url, /^https:\/\/teams\.microsoft\.com\//);
+  const post = p.calls.filter((c) => c.method === "POST");
+  assert.equal(post.length, 1);
+  assert.match(post[0].url, /\/api\/beta\/me\/events$/);
+  const b = post[0].body;
+  assert.equal(b.Subject, "Point projet");
+  assert.deepEqual(b.Start, { DateTime: "2099-12-11T14:00:00", TimeZone: "UTC" });
+  assert.deepEqual(b.End, { DateTime: "2099-12-11T14:30:00", TimeZone: "UTC" });
+  assert.deepEqual(b.Attendees, [
+    { EmailAddress: { Address: "hugo@ex.fr", Name: "Hugo Lefèvre" }, Type: "Required" },
+    { EmailAddress: { Address: "lea@ex.fr", Name: "Léa Roux" }, Type: "Optional" },
+  ]);
+  assert.equal(b.IsOnlineMeeting, true);
+  assert.equal(b.OnlineMeetingProvider, "TeamsForBusiness");
+  assert.deepEqual(b.Location, { DisplayName: "Salle 3" });
+  assert.equal(b.Body.Content, "Ordre du jour :\n- budget");
+  const offline = await page({ create: "ok" });
+  await offline.ops.calendarcreate({ ...NEW, online: false, place: "", attendees: [] });
+  const ob = offline.calls.find((c) => c.method === "POST")!.body;
+  assert.ok(!("IsOnlineMeeting" in ob) && !("Location" in ob));
+  assert.equal(ob.Attendees.length, 0);
+});
+
+test("calendrier : création perdue, cherchée dans l'agenda, jamais rejouée", async () => {
+  let p = await page({ create: "lost-found" });
+  let r = await p.ops.calendarcreate(NEW);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.event_id, "AAMkNEWEVENT01");
+  assert.equal(p.calls.filter((c) => c.method === "POST").length, 1);
+  p = await page({ create: "lost" });
+  r = await p.ops.calendarcreate(NEW);
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "uncertain");
+  assert.equal(p.calls.filter((c) => c.method === "POST").length, 1);
+  p = await page({ create: 400 });
+  r = await p.ops.calendarcreate(NEW);
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "error");
+  assert.equal(p.calls.filter((c) => c.method === "POST").length, 1);
+  assert.equal(p.calls.filter((c) => c.url.includes("/calendarview?")).length, 0, "un refus net n'est pas cherché");
+});
+
+test("calendrier : rien n'est créé sans titre, avec un créneau invalide ou une adresse illisible", async () => {
+  for (const [args, error] of [
+    [{ ...NEW, subject: "  " }, /titre/],
+    [{ ...NEW, start: "demain" }, /illisible/],
+    [{ ...NEW, end: NEW.start }, /invalide/],
+    [{ ...NEW, end: "2099-12-13T14:00:00Z" }, /invalide/],
+    [{ ...NEW, attendees: [{ address: "pas une adresse" }] }, /adresse/],
+    [{ ...NEW, attendees: Array.from({ length: 51 }, (_, i) => ({ address: `p${i}@ex.fr` })) }, /50/],
+  ] as const) {
+    const p = await page({ create: "ok" });
+    const r = await p.ops.calendarcreate(args);
     assert.equal(r.ok, false, JSON.stringify(r));
     assert.match(r.error, error);
     assert.equal(p.calls.filter((c) => c.method === "POST").length, 0);

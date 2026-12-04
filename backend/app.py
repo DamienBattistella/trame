@@ -436,6 +436,23 @@ class CalendarRespondBody(BaseModel):
     subject: Optional[str] = Field(default=None, max_length=300)
 
 
+class CalendarAttendeeBody(BaseModel):
+    address: str = Field(max_length=200)
+    name: Optional[str] = Field(default=None, max_length=120)
+    optional: bool = False
+
+
+class CalendarCreateBody(BaseModel):
+    subject: str = Field(min_length=1, max_length=255)
+    # Instants UTC, « AAAA-MM-JJTHH:MM:SSZ ».
+    start: str = Field(max_length=25)
+    end: str = Field(max_length=25)
+    attendees: list[CalendarAttendeeBody] = Field(default_factory=list, max_length=50)
+    online: bool = True
+    location: Optional[str] = Field(default=None, max_length=200)
+    text: Optional[str] = Field(default=None, max_length=4000)
+
+
 class MailPhotosBody(BaseModel):
     addresses: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=40)
 
@@ -796,6 +813,13 @@ def create_app(
         """Accepter, provisoire ou refuser une invitation depuis le calendrier, par Outlook web, vérifié puis prouvé."""
         return {"ok": True, **watcher.calendar_respond(body.event_id, body.response, body.send_response,
                                                        body.text or "", body.subject or "")}
+
+    @app.post("/api/calendar/create")
+    def calendar_create(body: CalendarCreateBody):
+        """Créer un événement dans l'agenda (« Nouvelle réunion »), par Outlook web : une seule écriture, jamais rejouée."""
+        return {"ok": True, **watcher.calendar_create(body.subject, body.start, body.end,
+                                                      [a.model_dump() for a in body.attendees], body.online,
+                                                      body.location or "", body.text or "")}
 
     @app.get("/api/mail")
     def mail_inbox():

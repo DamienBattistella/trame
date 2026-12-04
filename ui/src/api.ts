@@ -66,6 +66,7 @@ import {
   type MailPerson,
   type EntourageView,
   type CalendarEvent,
+  type NewCalendarEvent,
   type FileLink,
 } from "@/types";
 import { demoSoulDetails, mapSoulDetails, SoulDetails } from "@/lib/persona";
@@ -1092,6 +1093,8 @@ const mapEvent = (e: any): CalendarEvent => ({
     : [],
   attendeesTotal: Number(e.attendees_total) || 0,
 });
+/** Les événements créés en démo (« Nouvelle réunion ») : gardés le temps de la session. */
+const demoCreated: CalendarEvent[] = [];
 /** L'agenda de démo : chaque réunion de démo, une réunion à venir et une absence. */
 function demoCalendar(start: string, end: string, meetings: Meeting[]): CalendarEvent[] {
   const now = new Date();
@@ -1147,6 +1150,7 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
     ["ev-demo", "Démo fournisseur", "14:15", "15:30"],
     ["ev-data", "Atelier données", "14:30", "15:00"],
   ] as const).forEach(([id, title, start, end]) => out.push({ ...base, ...busy, id, eventId: id, title, date: tomorrow, start, end }));
+  out.push(...demoCreated);
   return out.filter((e) => e.date >= start && e.date <= end);
 }
 const mailPerson = (p: any): MailPerson => ({ name: String(p?.name || ""), address: String(p?.address || "") });
@@ -2378,6 +2382,42 @@ export function useTrame() {
       return { ok: false, code: "uncertain", error: "Le moteur n'a pas répondu : vérifie l'agenda avant de répondre à nouveau." };
     return res;
   };
+  /**
+   * Créer un événement dans l'agenda (« Nouvelle réunion »), par Outlook web. Avec des participants,
+   * l'invitation part : jamais rejouée. Une création perdue est « uncertain » : vérifier l'agenda.
+   */
+  const calendarCreate = async (r: NewCalendarEvent): Promise<Result<{ eventId: string; joinUrl: string; invited: number }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(800);
+      const id = `ev-new-${demoCreated.length + 1}`;
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const local = (iso: string) => {
+        const d = new Date(iso);
+        return { date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, hm: `${pad(d.getHours())}:${pad(d.getMinutes())}` };
+      };
+      const a = local(r.start), b = local(r.end);
+      const joinUrl = r.online ? `https://teams.microsoft.com/l/meetup-join/19%3ameeting_demo_${id}%40thread.v2/0` : "";
+      demoCreated.push({
+        id, eventId: id, title: r.subject, date: a.date, start: a.hm, end: b.date === a.date ? b.hm : "24:00", allDay: false,
+        showAs: "busy", private: false, online: r.online, chatId: "", threadId: "", joinUrl, organizer: DEMO_ME.name,
+        location: r.location, recurring: false, response: "organizer", cancelled: false,
+        started: false, ended: false,
+        attendees: r.attendees.map((x) => ({ name: x.name || x.address, response: "pending", optional: Boolean(x.optional) })),
+        attendeesTotal: r.attendees.length,
+      });
+      return { ok: true, eventId: id, joinUrl, invited: r.attendees.length };
+    }
+    const res = await request<{ event_id?: string; join_url?: string; invited?: number }>("POST", "/api/calendar/create", {
+      subject: r.subject, start: r.start, end: r.end, online: r.online, location: r.location || null, text: r.text || null,
+      attendees: r.attendees.map((x) => ({ address: x.address, name: x.name || null, optional: Boolean(x.optional) })),
+    });
+    if (res.ok) return { ok: true, eventId: String(res.event_id || ""), joinUrl: String(res.join_url || ""), invited: Number(res.invited) || 0 };
+    // Le moteur n'a pas répondu : l'invitation est peut-être partie.
+    if (res.status === undefined && !res.code)
+      return { ok: false, code: "uncertain", error: "Le moteur n'a pas répondu : vérifie l'agenda avant de recommencer." };
+    return res;
+  };
   /** La boîte de réception Outlook (au plus 50 mails), lue sur Graph dans la page Teams : lecture seule. */
   const mailInbox = async (): Promise<Result<{ messages: MailMessage[]; me: MailPerson; canSend: boolean }>> => {
     if (!connectedRef.current) {
@@ -3433,6 +3473,7 @@ export function useTrame() {
     knownMeetings,
     calendar,
     calendarRespond,
+    calendarCreate,
     saveTranscript,
     fileLink,
     openTranscriptsFolder,

@@ -4,6 +4,7 @@ import {
   BookCheck,
   BookDashed,
   CalendarClock,
+  CalendarPlus,
   CalendarX,
   Check,
   ClipboardList,
@@ -37,6 +38,7 @@ import type { CalendarEvent, MailMessage, Meeting, MeetingAnswer, ThreadMessage 
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
+import { NewEvent, type NewEventSlot } from "@/components/NewEvent";
 import { Textarea } from "@/components/ui/textarea";
 import { JoinMeeting } from "@/components/JoinMeeting";
 import { meetingUrl } from "@/lib/meeting";
@@ -64,6 +66,8 @@ import {
   hourRange,
   isoDay,
   isoWeek,
+  slotFromDrag,
+  nextSlot,
   splitAbsences,
   workPlace,
   type DayAbsence,
@@ -176,6 +180,8 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   const [anchor, setAnchor] = useState(() => new Date());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [report, setReport] = useState<ReportSession | null>(null);
+  // « Nouvelle réunion » : le créneau choisi (clic, glissé ou bouton) ; null, dialogue fermé.
+  const [newSlot, setNewSlot] = useState<NewEventSlot | null>(null);
   const [now, setNow] = useState(() => new Date());
   const view = trame.calendarView;
   const personal = trame.calendarPersonal;
@@ -495,6 +501,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 pb-4">
       {report && <ReportDialog trame={trame} session={report} onClose={() => setReport(null)} />}
+      <NewEvent trame={trame} slot={newSlot} onClose={() => setNewSlot(null)} onCreated={() => void readAgenda(span)} />
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h1 className="text-lg font-semibold">Calendrier</h1>
@@ -505,6 +512,9 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
           Semaine {isoWeek(days[0])}
         </span>
         <div className="flex-1" />
+        <Button size="sm" className="rounded-full" onClick={() => setNewSlot(nextSlot(days, new Date()))}>
+          <CalendarPlus className="size-4" /> Nouvelle réunion
+        </Button>
         <Button variant="outline" size="sm" className="rounded-full" onClick={() => setAnchor(new Date())} disabled={onToday && view !== "day"}>
           Aujourd'hui
         </Button>
@@ -585,6 +595,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
             selectedId={selectedId}
             toneOf={toneOf}
             crOf={crOf}
+            onNewSlot={(d, slot) => setNewSlot({ date: isoDay(d), start: hhmm(slot.start), end: hhmm(slot.end) })}
             chatOf={(it) => {
               const id = meetingChatId(it);
               return id ? { busy: openingChat === id, open: () => void openChat(id, it.title) } : null;
@@ -626,6 +637,7 @@ function Grid({
   toneOf,
   crOf,
   chatOf,
+  onNewSlot,
   onSelect,
   onPickDay,
   absences,
@@ -642,6 +654,7 @@ function Grid({
   toneOf: (m: Item) => Tone;
   crOf: (m: Item) => CrState | null;
   chatOf: (m: Item) => { busy: boolean; open: () => void } | null;
+  onNewSlot: (d: Date, slot: { start: number; end: number }) => void;
   onSelect: (id: string | null) => void;
   onPickDay: (d: Date) => void;
   absences: DayAbsence[];
@@ -679,6 +692,28 @@ function Grid({
   const hours = Array.from({ length: range.to - range.from }, (_, i) => range.from + i);
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
   const nowTop = ((nowMinutes - range.from * 60) / 60) * hour;
+  // Un créneau vide choisi à la souris : enfoncé, glissé, relâché (comme Teams). Un clic sur un
+  // bloc ou un bouton n'en démarre pas ; Échap ou une sortie de la colonne l'abandonne.
+  const [drag, setDrag] = useState<{ di: number; y0: number; y1: number } | null>(null);
+  const yIn = (e: React.PointerEvent<HTMLDivElement>) => e.clientY - e.currentTarget.getBoundingClientRect().top;
+  const startDrag = (di: number) => (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest("button, a, [role=dialog]")) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    const y = yIn(e);
+    setDrag({ di, y0: y, y1: y });
+  };
+  const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!drag) return;
+    const y = yIn(e);
+    setDrag((d) => (d ? { ...d, y1: y } : d));
+  };
+  const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!drag) return;
+    const slot = slotFromDrag(drag.y0, yIn(e), hour, range.from, range.to);
+    setDrag(null);
+    onNewSlot(days[drag.di], slot);
+  };
+  const dragSlot = drag ? slotFromDrag(drag.y0, drag.y1, hour, range.from, range.to) : null;
   const nowVisible = days.some((d) => isoDay(d) === today) && nowMinutes >= range.from * 60 && nowMinutes <= range.to * 60;
   const cols = { gridTemplateColumns: `3.5rem repeat(${days.length}, minmax(0, 1fr))` };
   // Plus de colonnes que ça dans un jour et les blocs ne se lisent plus : le reste se replie en « +N ».
@@ -825,7 +860,25 @@ function Grid({
           const iso = isoDay(d);
           const weekend = d.getDay() === 0 || d.getDay() === 6;
           return (
-            <div key={iso} className={cn("relative border-l", weekend && "bg-muted/25")}>
+            <div
+              key={iso}
+              className={cn("relative cursor-cell border-l select-none", weekend && "bg-muted/25")}
+              onPointerDown={startDrag(di)}
+              onPointerMove={moveDrag}
+              onPointerUp={endDrag}
+              onPointerCancel={() => setDrag(null)}
+              onKeyDown={(e) => e.key === "Escape" && setDrag(null)}
+              title="Clique ou glisse pour créer une réunion"
+            >
+              {drag?.di === di && dragSlot && (
+                <div
+                  aria-hidden
+                  className="pointer-events-none absolute inset-x-1 z-[4] rounded-lg border-2 border-primary bg-primary/15 px-2 py-1 text-xs font-medium text-primary tabular-nums"
+                  style={{ top: ((dragSlot.start - range.from * 60) / 60) * hour, height: ((dragSlot.end - dragSlot.start) / 60) * hour }}
+                >
+                  {hhmm(dragSlot.start)} à {hhmm(dragSlot.end)}
+                </div>
+              )}
               {hours.map((h, i) => (
                 <div key={h} aria-hidden className={cn("absolute inset-x-0 border-t border-border/60", i === 0 && "border-t-0")} style={{ top: i * hour }} />
               ))}

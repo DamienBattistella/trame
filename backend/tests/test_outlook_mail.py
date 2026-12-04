@@ -491,3 +491,55 @@ def test_engine_responds_to_an_invite_from_the_calendar_through_outlook_only(mak
     assert r.status_code == 409 and r.json()["code"] == "uncertain" and "agenda" in r.json()["error"], r.text
     b._mail_call = orig
     assert driver.gestures == []
+
+
+def test_engine_creates_an_event_from_the_calendar_through_outlook_only(make_client):
+    """« Nouvelle réunion » : voie B seulement, créneau et participants transmis tels quels ;
+    titre, créneau ou adresse illisible, rien ne part ; une création perdue est « non
+    confirmée », jamais rejouée."""
+    from tests.test_mail import full_driver, raw
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    body = {"subject": "Point projet", "start": "2099-12-11T14:00:00Z", "end": "2099-12-11T14:30:00Z",
+            "attendees": [{"address": "hugo@ex.fr", "name": "Hugo Lefèvre"}, {"address": "lea@ex.fr", "optional": True}],
+            "online": True, "location": "Salle 3", "text": "Ordre du jour"}
+
+    def via(body, reply):
+        served = {}
+        t = threading.Thread(target=lambda: served.update(cmd=_serve(b, lambda c: reply, wait=5.0)))
+        t.start()
+        r = client.post("/api/calendar/create", json=body)
+        t.join()
+        return r, served.get("cmd")
+
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
+    r = client.post("/api/calendar/create", json=body)
+    assert r.status_code == 501 and r.json()["code"] == "voie_b_only", r.text
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    assert client.post("/api/calendar/create", json={**body, "subject": ""}).status_code == 422
+    assert client.post("/api/calendar/create", json={**body, "start": "demain"}).status_code == 422
+    assert client.post("/api/calendar/create", json={**body, "attendees": [{"address": "pas une adresse"}]}).status_code == 422
+    assert b.next_command(0.1) is None
+    r, cmd = via(body, {"ok": True, "event_id": "AAMkNEWEVENT01", "join_url": "https://teams.microsoft.com/l/meetup-join/x", "invited": 2})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "event_id": "AAMkNEWEVENT01", "join_url": "https://teams.microsoft.com/l/meetup-join/x", "invited": 2}
+    assert cmd["op"] == "calendarcreate"
+    assert cmd["args"] == {"subject": "Point projet", "start": "2099-12-11T14:00:00Z", "end": "2099-12-11T14:30:00Z",
+                           "attendees": [{"address": "hugo@ex.fr", "name": "Hugo Lefèvre", "optional": False},
+                                         {"address": "lea@ex.fr", "name": "", "optional": True}],
+                           "online": True, "place": "Salle 3", "text": "Ordre du jour"}
+    r, _cmd = via(body, {"ok": False, "reason": "uncertain", "error": "Outlook n'a pas confirmé la création"})
+    assert r.status_code == 409 and r.json()["code"] == "uncertain" and "non confirmée" in r.json()["error"], r.text
+    r, _cmd = via(body, {"ok": False, "reason": "forbidden", "error": "événement non créé : Outlook refuse (403)"})
+    assert r.status_code >= 400 and "403" in r.json()["error"], r.text
+    # La page ne répond pas : l'invitation est peut-être partie.
+    orig = b._mail_call
+    b._mail_call = lambda op, timeout=30, **a: orig(op, timeout=0.3, **a)
+    t = threading.Thread(target=lambda: b.next_command(5.0))
+    t.start()
+    r = client.post("/api/calendar/create", json=body)
+    t.join()
+    assert r.status_code == 409 and r.json()["code"] == "uncertain" and "agenda" in r.json()["error"], r.text
+    b._mail_call = orig

@@ -122,6 +122,35 @@ class MailOps:
             out["response_requested"] = res["response_requested"]
         return out
 
+    CALENDAR_AT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+    CALENDAR_ADDRESS = re.compile(r"[^@\s<>\"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+")
+
+    def calendar_create_api(self, subject: str, start: str, end: str, attendees: list, online: bool = True,
+                            place: str = "", text: str = "") -> dict:
+        """Créer un événement (« Nouvelle réunion ») dans l'agenda par Outlook web : une seule
+        écriture, une réponse perdue cherchée dans l'agenda, jamais rejouée. Lève ApiError."""
+        subject = _one_line(subject, 255)
+        if not subject:
+            raise ValueError("titre manquant : rien n'est créé")
+        if not (self.CALENDAR_AT.fullmatch(str(start or "")) and self.CALENDAR_AT.fullmatch(str(end or ""))):
+            raise ValueError("créneau illisible : rien n'est créé")
+        people = []
+        for a in attendees or []:
+            address = str((a or {}).get("address") or "").strip()
+            if not self.CALENDAR_ADDRESS.fullmatch(address):
+                raise ValueError(f"adresse illisible : {address[:80]}")
+            people.append({"address": address, "name": _one_line((a or {}).get("name"), 120),
+                           "optional": (a or {}).get("optional") is True})
+        if len(people) > 50:
+            raise ValueError("50 participants au plus")
+        res = self._mail_call("calendarcreate", timeout=60, subject=subject, start=start, end=end, attendees=people,
+                              online=bool(online), place=_one_line(place, 200), text=str(text or "")[:4000])
+        event_id = str(res.get("event_id") or "")
+        join = str(res.get("join_url") or "")
+        return {"ok": True, "event_id": event_id if self.CALENDAR_EVENT_ID.fullmatch(event_id) else "",
+                "join_url": join[:2000] if join.startswith("https://") else "",
+                "invited": len(people)}
+
     def _mail_call(self, op: str, timeout: float = 30, **args: Any) -> dict:
         res = self._rpc(op, timeout=timeout, **args)
         if not isinstance(res, dict) or not res.get("ok"):

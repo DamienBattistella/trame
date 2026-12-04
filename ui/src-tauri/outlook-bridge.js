@@ -994,6 +994,59 @@
     if (!r || r.status !== 200 || !r.json || !owaMid.test(String(r.json.Id || ""))) return owaFailure(r, "événement introuvable");
     return owaRespondEvent(r.json, { response, send: sendResponse !== false, comment: text });
   };
+  // Créer un événement depuis le calendrier de Trame (« Nouvelle réunion ») : sujet, créneau UTC,
+  // participants (adresses), réunion Teams ou non, lieu, mot. Avec des participants, Outlook envoie
+  // l'invitation : jamais rejoué. Une réponse perdue est vérifiée dans l'agenda (même sujet, même
+  // début) : trouvé, c'est créé ; sinon « uncertain », à vérifier avant de recommencer.
+  const OWA_NEW_ADDRESS = /^[^@\s<>"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$/;
+  const OWA_NEW_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?Z$/;
+  const owaCalendarCreate = async ({ subject = "", start = "", end = "", attendees = [], online = true, place = "", text = "" } = {}) => {
+    const title = owaCut(subject, 255);
+    if (!title) return { ok: false, reason: "error", error: "titre manquant" };
+    if (!OWA_NEW_AT.test(String(start)) || !OWA_NEW_AT.test(String(end))) return { ok: false, reason: "error", error: "créneau illisible" };
+    const t0 = Date.parse(start), t1 = Date.parse(end);
+    if (!(t1 > t0) || t1 - t0 > 24 * 3600_000) return { ok: false, reason: "error", error: "créneau invalide (fin avant le début, ou plus de 24 h)" };
+    const list = Array.isArray(attendees) ? attendees : [];
+    if (list.length > 50) return { ok: false, reason: "error", error: "50 participants au plus" };
+    const people = [];
+    for (const a of list) {
+      const address = String((a && a.address) || "").trim();
+      if (!OWA_NEW_ADDRESS.test(address)) return { ok: false, reason: "error", error: `adresse illisible : ${owaCut(address, 80)}` };
+      people.push({ EmailAddress: { Address: address, Name: owaCut(a.name, 120) || address }, Type: a.optional === true ? "Optional" : "Required" });
+    }
+    const target = `${OWA_REST}/events`;
+    if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
+    const utc = (iso) => ({ DateTime: String(iso).slice(0, 19).replace(/Z$/, ""), TimeZone: "UTC" });
+    const body = {
+      Subject: title,
+      Start: utc(start),
+      End: utc(end),
+      Attendees: people,
+      Body: { ContentType: "Text", Content: String(text || "").slice(0, 4000) },
+      ...(owaCut(place, 200) ? { Location: { DisplayName: owaCut(place, 200) } } : {}),
+      ...(online ? { IsOnlineMeeting: true, OnlineMeetingProvider: "TeamsForBusiness" } : {}),
+      ResponseRequested: true,
+    };
+    const created = (e) => ({
+      ok: true,
+      event_id: String(e.Id),
+      join_url: OWA_JOIN.test(String(e.OnlineMeetingUrl || (e.OnlineMeeting && e.OnlineMeeting.JoinUrl) || ""))
+        ? String(e.OnlineMeetingUrl || e.OnlineMeeting.JoinUrl).slice(0, 2000) : "",
+      invited: people.length,
+    });
+    const r = await signedWrite(target, "POST", body);
+    if (owaOk(r) && r.json && owaMid.test(String(r.json.Id || ""))) return created(r.json);
+    // Refus net (4xx) : rien n'a été créé.
+    if (r && r.status >= 400 && r.status < 500) return owaFailure(r, "événement non créé");
+    // Réponse perdue ou 5xx : l'événement existe peut-être. Cherché dans l'agenda, jamais recréé.
+    for (let i = 0; i < 3; i++) {
+      await sleep(1000);
+      const around = await owaCalendar(new Date(t0 - 60_000).toISOString(), new Date(t1 + 60_000).toISOString());
+      const same = (around || []).find((e) => owaCut(e.Subject, 255) === title && Date.parse(owaUtc(e.Start)) === t0);
+      if (same) return created(same);
+    }
+    return { ok: false, reason: "uncertain", error: "Outlook n'a pas confirmé la création : vérifie l'agenda avant de recommencer" };
+  };
   const owaRespondEvent = async (event, { response = "", send = true, comment = "" } = {}) => {
     const rsvp = OWA_RSVP[response];
     if (!rsvp) return { ok: false, reason: "error", error: "réponse à l'invitation inconnue" };
@@ -1253,7 +1306,7 @@
     return out;
   };
   // Les ops de la voie B, pour le moteur : lecture, pièces jointes reçues, photos des personnes, et les gestes (lu / non lu, indicateur, archiver, supprimer, brouillon, envoi, transfert).
-  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarrespond: owaCalendarRespond, mailattachment: owaAttachment, mailphotos: owaPhotos };
+  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, mailattachment: owaAttachment, mailphotos: owaPhotos };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {

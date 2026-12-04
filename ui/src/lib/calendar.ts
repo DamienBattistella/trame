@@ -612,3 +612,58 @@ export function workPlace(
   }
   return null;
 }
+
+/** Pas de la sélection d'un créneau vide, comme Teams : la demi-heure. */
+export const SLOT_STEP = 30;
+
+/**
+ * Le créneau choisi à la souris dans une colonne : `y0` où le bouton est enfoncé, `y1` où il est
+ * relâché (pixels depuis le haut de la grille), `hour` la hauteur d'une heure, `from` la première
+ * heure affichée. Arrondi à la demi-heure ; un simple clic donne la demi-heure cliquée. Borné à la
+ * journée affichée (`to`, exclue).
+ */
+export function slotFromDrag(y0: number, y1: number, hour: number, from: number, to: number, step = SLOT_STEP): { start: number; end: number } {
+  const at = (y: number) => from * 60 + (Math.max(0, y) / hour) * 60;
+  const lo = Math.min(at(y0), at(y1));
+  const hi = Math.max(at(y0), at(y1));
+  const max = to * 60;
+  let start = Math.floor(lo / step) * step;
+  let end = Math.ceil(hi / step) * step;
+  if (end - start < step) end = start + step;
+  if (end > max) {
+    end = max;
+    start = Math.min(start, end - step);
+  }
+  return { start: Math.max(from * 60, start), end };
+}
+
+/** « HH:MM » d'un nombre de minutes depuis minuit (24:00 pour la fin de journée). */
+export const hhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+
+/** L'instant UTC (« AAAA-MM-JJTHH:MM:SSZ ») d'une heure locale d'un jour (« AAAA-MM-JJ », « HH:MM »). */
+export function utcInstant(day: string, time: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !/^\d{2}:\d{2}$/.test(time)) return null;
+  const [y, mo, d] = day.split("-").map(Number);
+  const [h, mi] = time.split(":").map(Number);
+  if (h > 24 || mi > 59 || (h === 24 && mi > 0)) return null;
+  const t = new Date(y, mo - 1, d, h, mi, 0, 0);
+  if (Number.isNaN(t.getTime())) return null;
+  return `${t.toISOString().slice(0, 19)}Z`;
+}
+
+/** Une adresse mail plausible, comme le moteur la vérifie. */
+export const isMailAddress = (v: string) => /^[^@\s<>"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$/.test(v.trim());
+
+/**
+ * Le créneau proposé par « Nouvelle réunion » : la prochaine demi-heure d'aujourd'hui quand
+ * aujourd'hui est affiché (et qu'il reste au moins une demi-heure), sinon 9 h le premier jour
+ * affiché. Une demi-heure.
+ */
+export function nextSlot(days: Date[], now: Date, step = SLOT_STEP): { date: string; start: string; end: string } {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const iso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const today = days.find((d) => iso(d) === iso(now));
+  const m = Math.ceil((now.getHours() * 60 + now.getMinutes() + 1) / step) * step;
+  if (today && m + step <= 24 * 60) return { date: iso(today), start: hhmm(m), end: hhmm(m + step) };
+  return { date: iso(days[0] ?? now), start: "09:00", end: hhmm(9 * 60 + step) };
+}
