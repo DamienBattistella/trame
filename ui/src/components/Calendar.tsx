@@ -28,6 +28,7 @@ import {
   RefreshCw,
   Repeat,
   Users,
+  Video,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -38,6 +39,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { JoinMeeting } from "@/components/JoinMeeting";
+import { meetingUrl } from "@/lib/meeting";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { InitialsAvatar, Segment } from "@/components/kit";
@@ -62,6 +64,7 @@ import {
   hourRange,
   isoDay,
   isoWeek,
+  joinState,
   joinCalendar,
   meetingChatId,
   foldDay,
@@ -573,6 +576,12 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
             toneOf={toneOf}
             crOf={crOf}
             onSelect={setSelectedId}
+            onPickDay={(d) => {
+              // Comme Teams : un clic sur un jour de la semaine l'ouvre en vue Jour.
+              setSelectedId(null);
+              setAnchor(d);
+              trame.setCalendarView("day");
+            }}
             detail={detail}
           />
           {shownCount === 0 && (
@@ -601,6 +610,7 @@ function Grid({
   toneOf,
   crOf,
   onSelect,
+  onPickDay,
   detail,
 }: {
   days: Date[];
@@ -613,6 +623,7 @@ function Grid({
   toneOf: (m: Item) => Tone;
   crOf: (m: Item) => CrState | null;
   onSelect: (id: string | null) => void;
+  onPickDay: (d: Date) => void;
   detail: (m: Item) => React.ReactNode;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -675,7 +686,17 @@ function Grid({
             const isToday = iso === today;
             const weekend = d.getDay() === 0 || d.getDay() === 6;
             return (
-              <div key={iso} className={cn("@container flex min-w-0 items-center gap-1.5 border-l px-2 py-2.5 lg:px-3", weekend && "text-muted-foreground")}>
+              <div key={iso} className="flex min-w-0 border-l">
+                {days.length > 1 ? (
+                  <button
+                    type="button"
+                    onClick={() => onPickDay(d)}
+                    aria-label={`Voir ${LONG_WEEKDAY.format(d)} ${d.getDate()} en vue Jour`}
+                    className={cn(
+                      "@container flex min-w-0 flex-1 items-center gap-1.5 px-2 py-2.5 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset lg:px-3",
+                      weekend && "text-muted-foreground"
+                    )}
+                  >
                 <span
                   className={cn(
                     "grid h-7 min-w-7 place-items-center rounded-full px-1 text-lg font-medium tabular-nums",
@@ -693,6 +714,29 @@ function Grid({
                     <span className="truncate text-sm text-muted-foreground first-letter:uppercase @min-[9rem]:hidden">{WEEKDAY_SHORT[(d.getDay() + 6) % 7]}</span>
                     <span className="hidden truncate text-sm text-muted-foreground first-letter:uppercase @min-[9rem]:inline">{LONG_WEEKDAY.format(d)}</span>
                   </>
+                )}
+              </button>
+                ) : (
+                  <div className={cn("@container flex min-w-0 flex-1 items-center gap-1.5 px-2 py-2.5 lg:px-3", weekend && "text-muted-foreground")}>
+                <span
+                  className={cn(
+                    "grid h-7 min-w-7 place-items-center rounded-full px-1 text-lg font-medium tabular-nums",
+                    isToday && "bg-primary font-semibold text-primary-foreground"
+                  )}
+                  aria-current={isToday ? "date" : undefined}
+                >
+                  {d.getDate()}
+                </span>
+                {days.length === 1 ? (
+                  <span className="truncate text-sm text-muted-foreground first-letter:uppercase">{dayLabel(d)}</span>
+                ) : (
+                  <>
+                    {/* Le nom du jour en entier dès que la colonne le permet (grand écran). */}
+                    <span className="truncate text-sm text-muted-foreground first-letter:uppercase @min-[9rem]:hidden">{WEEKDAY_SHORT[(d.getDay() + 6) % 7]}</span>
+                    <span className="hidden truncate text-sm text-muted-foreground first-letter:uppercase @min-[9rem]:inline">{LONG_WEEKDAY.format(d)}</span>
+                  </>
+                )}
+              </div>
                 )}
               </div>
             );
@@ -772,6 +816,8 @@ function Grid({
                   hour={hour}
                   tone={toneOf(p.item)}
                   cr={crOf(p.item)}
+                  join={joinState(p.item.event, now)}
+                  roomy={days.length === 1}
                   selected={selectedId === p.item.key}
                   onSelect={(open) => onSelect(open ? p.item.key : null)}
                   detail={detail(p.item)}
@@ -915,12 +961,17 @@ function EventBlock({
   onSelect,
   detail,
   cr,
+  join,
+  roomy,
 }: {
   placed: Placed<Item>;
   from: number;
   hour: number;
   tone: Tone;
   cr?: CrState | null;
+  join?: "soon" | "live" | null;
+  /** Vue Jour : la colonne est assez large pour écrire « Rejoindre ». */
+  roomy?: boolean;
   selected: boolean;
   onSelect: (open: boolean) => void;
   detail: React.ReactNode;
@@ -938,7 +989,30 @@ function EventBlock({
     height,
     ...columnStyle(p.column, p.span, p.columns),
   };
+  const joinUrl = join ? meetingUrl(m.event?.joinUrl) : null;
+  // Le libellé en vue Jour, sur un bloc assez large ; sinon l'icône seule, pour laisser le titre
+  // lisible (le libellé reste dans l'infobulle et pour les lecteurs d'écran).
+  const joinWide = Boolean(roomy) && p.span / p.columns >= 0.5;
+  const joinButton = joinUrl && (
+    <button
+      type="button"
+      onClick={() => void openExternal(joinUrl).catch((e) => toast.error("Ouverture de la réunion impossible", { description: String(e) }))}
+      aria-label={`Rejoindre ${m.title} dans Teams`}
+      title="Rejoindre dans Teams"
+      style={{ top: top + (short ? 2 : 5), right: `calc(${(1 - (p.column + p.span) / p.columns) * 100}% + 8px)` }}
+      className={cn(
+        "absolute z-[3] inline-flex items-center gap-1 rounded-full font-medium shadow-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60",
+        short ? "h-5 px-1.5 text-2xs" : "h-6 px-2 text-xs",
+        join === "live" ? "bg-primary text-primary-foreground hover:bg-primary/90" : "border bg-background hover:bg-accent"
+      )}
+    >
+      <Video className={short ? "size-3" : "size-3.5"} aria-hidden />
+      {joinWide && "Rejoindre"}
+    </button>
+  );
   return (
+    <>
+    {joinButton}
     <EventPopover open={selected} onOpen={onSelect} detail={detail}>
       <button
         type="button"
@@ -947,6 +1021,7 @@ function EventBlock({
         className={cn(
           "@container absolute z-[1] flex min-w-0 overflow-hidden rounded-lg border px-2 text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60",
           short ? "items-center gap-1.5 py-0" : "flex-col py-1.5",
+          joinUrl && (joinWide ? (short ? "pr-24" : "pr-28") : "pr-9"),
           TONE[tone].block,
           MARK_BLOCK[mark ?? "none"],
           selected && "z-[2] border-2 shadow-md"
@@ -981,6 +1056,7 @@ function EventBlock({
         )}
       </button>
     </EventPopover>
+    </>
   );
 }
 

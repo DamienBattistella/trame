@@ -7,6 +7,7 @@ import {
   isoWeek,
   foldDay,
   crState,
+  joinState,
   layoutDay,
   previousOccurrence,
   relatedMails,
@@ -351,4 +352,18 @@ test("préparer : le fil, sans supprimés ni vides, les derniers dans l'ordre", 
   assert.deepEqual(threadDigest(msgs).map((m) => m.line), ["un", "deux lignes", "📎 support.pdf", "trois"]);
   assert.deepEqual(threadDigest(msgs, 2).map((m) => m.line), ["📎 support.pdf", "trois"]);
   assert.deepEqual(threadDigest([]), []);
+});
+
+test("Rejoindre sur le bloc : 5 minutes avant, pendant, jamais après ni sans lien", () => {
+  const e = { online: true, joinUrl: "https://teams.microsoft.com/l/meetup-join/x", cancelled: false, date: "2026-12-04", start: "10:00", end: "11:00" };
+  const at = (h: number, m: number) => new Date(2026, 11, 4, h, m);
+  assert.equal(joinState(e, at(9, 54)), null);
+  assert.equal(joinState(e, at(9, 55)), "soon");
+  assert.equal(joinState(e, at(10, 30)), "live");
+  assert.equal(joinState(e, at(11, 0)), null);
+  assert.equal(joinState({ ...e, joinUrl: "" }, at(10, 30)), null);
+  assert.equal(joinState({ ...e, online: false }, at(10, 30)), null);
+  assert.equal(joinState({ ...e, cancelled: true }, at(10, 30)), null);
+  assert.equal(joinState({ ...e, allDay: true }, at(10, 30)), null);
+  assert.equal(joinState(null, at(10, 30)), null);
 });

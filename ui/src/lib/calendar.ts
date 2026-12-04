@@ -535,3 +535,23 @@ export function threadDigest<T extends { text: string; deleted?: boolean; files?
     .filter((m) => m.line)
     .slice(-n);
 }
+
+/** Minutes avant le début où le bloc d'une réunion Teams propose « Rejoindre », comme Teams. */
+export const JOIN_LEAD = 5;
+
+/**
+ * « Rejoindre » sur le bloc : réunion Teams avec un lien, ni annulée ni terminée, qui commence
+ * dans `JOIN_LEAD` minutes ou moins (ou a commencé). "live" si elle est en cours, sinon "soon".
+ */
+export function joinState(
+  e: { online: boolean; joinUrl: string; cancelled?: boolean; date: string; start: string | null; end: string | null; allDay?: boolean } | null,
+  now: Date
+): "soon" | "live" | null {
+  if (!e || !e.online || !e.joinUrl || e.cancelled || e.allDay || !e.start || !e.end) return null;
+  const phase = meetingPhase({ title: "", when: "", date: e.date, start: e.start, end: e.end }, now);
+  if (phase === "live") return "live";
+  if (phase !== "upcoming") return null;
+  const day = parseDay(e.date)!;
+  const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, toMinutes(e.start));
+  return start.getTime() - now.getTime() <= JOIN_LEAD * 60_000 ? "soon" : null;
+}
