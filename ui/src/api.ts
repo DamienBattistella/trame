@@ -85,6 +85,7 @@ import { demoSkills } from "@/lib/demoSkills";
 import { demoCreateIssues, demoOutcome, demoPrompt, demoSession, demoTurn } from "@/lib/demoReport";
 import { setPhotos } from "@/lib/photos";
 import { lostAnswer } from "@/lib/mail";
+import type { Availability, PersonSchedule } from "@/lib/calendar";
 
 const BRIEF_RANGES: readonly unknown[] = ["messages", "today", "24h", "7d", "30d"] satisfies BriefRange[];
 
@@ -1093,6 +1094,39 @@ const mapEvent = (e: any): CalendarEvent => ({
     : [],
   attendeesTotal: Number(e.attendees_total) || 0,
 });
+/**
+ * Les disponibilités de démo : moi d'après l'agenda de démo, les autres d'après un motif tiré de
+ * l'adresse (stable d'un affichage à l'autre), une adresse externe illisible comme en vrai.
+ */
+function demoSchedule(addresses: string[], start: string, end: string, interval: number): PersonSchedule[] {
+  const from = Date.parse(start), to = Date.parse(end);
+  const step = interval * 60_000;
+  const count = Math.max(0, Math.round((to - from) / step));
+  const seed = (s: string) => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+  const iso = (t: number) => `${new Date(t).toISOString().slice(0, 19)}Z`;
+  const seen = new Set<string>();
+  return addresses.filter((a) => !seen.has(a.toLowerCase()) && seen.add(a.toLowerCase())).map((address, i) => {
+    if (i > 0 && !address.endsWith("@exemple.fr")) return { address, me: false, error: "Agenda non partagé hors de l'organisation.", view: [], items: [] };
+    const items: PersonSchedule["items"] = [];
+    if (i === 0) {
+      for (const e of demoCalendar(start.slice(0, 10), end.slice(0, 10), demoMeetings())) {
+        if (e.allDay || !e.start || !e.end || e.cancelled || e.showAs === "free") continue;
+        const a = new Date(`${e.date}T${e.start}:00`).getTime(), b = new Date(`${e.date}T${e.end === "24:00" ? "23:59" : e.end}:00`).getTime();
+        if (b > from && a < to) items.push({ status: (["tentative", "oof", "workingElsewhere"].includes(e.showAs) ? e.showAs : "busy") as Availability, start: iso(a), end: iso(b) });
+      }
+    } else {
+      let h = seed(address);
+      for (let k = 0; k < count; ) {
+        h = (h * 1103515245 + 12345) >>> 0;
+        const len = 1 + (h % 3);
+        if (h % 5 < 2) items.push({ status: h % 7 === 0 ? "tentative" : "busy", start: iso(from + k * step), end: iso(from + (k + len) * step) });
+        k += len + (h % 2);
+      }
+    }
+    return { address, me: i === 0, error: "", view: [], items };
+  });
+}
+
 /** Les événements créés en démo (« Nouvelle réunion ») : gardés le temps de la session. */
 const demoCreated: CalendarEvent[] = [];
 /** L'agenda de démo : chaque réunion de démo, une réunion à venir et une absence. */
@@ -2386,6 +2420,28 @@ export function useTrame() {
    * Créer un événement dans l'agenda (« Nouvelle réunion »), par Outlook web. Avec des participants,
    * l'invitation part : jamais rejouée. Une création perdue est « uncertain » : vérifier l'agenda.
    */
+  /**
+   * Les disponibilités des participants (assistant de planification), par Outlook web : moi en
+   * premier, puis chaque adresse. Lecture seule ; ni sujet ni lieu.
+   */
+  const calendarSchedule = async (addresses: string[], start: string, end: string, interval = 30):
+    Promise<Result<{ interval: number; people: PersonSchedule[] }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(450);
+      return { ok: true, interval, people: demoSchedule([DEMO_ME.address, ...addresses], start, end, interval) };
+    }
+    const res = await request<{ interval?: number; people?: any[] }>("POST", "/api/calendar/schedule", { addresses, start, end, interval });
+    if (!res.ok) return res;
+    return {
+      ok: true,
+      interval: Number(res.interval) || interval,
+      people: (res.people ?? []).map((p: any) => ({
+        address: String(p?.address || ""), me: p?.me === true, error: String(p?.error || ""),
+        view: Array.isArray(p?.view) ? p.view : [], items: Array.isArray(p?.items) ? p.items : [],
+      })),
+    };
+  };
   const calendarCreate = async (r: NewCalendarEvent): Promise<Result<{ eventId: string; joinUrl: string; invited: number }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
@@ -3474,6 +3530,7 @@ export function useTrame() {
     calendar,
     calendarRespond,
     calendarCreate,
+    calendarSchedule,
     saveTranscript,
     fileLink,
     openTranscriptsFolder,

@@ -543,3 +543,47 @@ def test_engine_creates_an_event_from_the_calendar_through_outlook_only(make_cli
     t.join()
     assert r.status_code == 409 and r.json()["code"] == "uncertain" and "agenda" in r.json()["error"], r.text
     b._mail_call = orig
+
+
+def test_engine_reads_availability_through_outlook_only(make_client):
+    """Assistant de planification : voie B seulement, plage et adresses vérifiées avant l'appel,
+    seuls l'état et les horaires reviennent."""
+    from tests.test_mail import full_driver, raw
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    body = {"addresses": ["hugo@ex.fr"], "start": "2099-12-11T07:00:00Z", "end": "2099-12-11T19:00:00Z"}
+
+    def via(body, reply):
+        served = {}
+        t = threading.Thread(target=lambda: served.update(cmd=_serve(b, lambda c: reply, wait=5.0)))
+        t.start()
+        r = client.post("/api/calendar/schedule", json=body)
+        t.join()
+        return r, served.get("cmd")
+
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
+    r = client.post("/api/calendar/schedule", json=body)
+    assert r.status_code == 501 and r.json()["code"] == "voie_b_only", r.text
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    assert client.post("/api/calendar/schedule", json={**body, "start": "demain"}).status_code == 422
+    assert client.post("/api/calendar/schedule", json={**body, "addresses": ["Hugo"]}).status_code == 422
+    assert client.post("/api/calendar/schedule", json={**body, "interval": 20}).status_code == 422
+    assert b.next_command(0.1) is None
+    r, cmd = via(body, {"ok": True, "interval": 30, "people": [
+        {"address": "moi@ex.fr", "me": True, "view": ["free", "busy", "weird"],
+         "items": [{"status": "busy", "start": "2099-12-11T07:30:00Z", "end": "2099-12-11T08:00:00Z", "subject": "x"}]},
+        {"address": "hugo@ex.fr", "error": "agenda non partagé", "view": [], "items": []},
+        {"address": "pas une adresse"},
+    ]})
+    assert r.status_code == 200, r.text
+    assert cmd["op"] == "calendarschedule"
+    assert cmd["args"] == {"addresses": ["hugo@ex.fr"], "start": "2099-12-11T07:00:00Z", "end": "2099-12-11T19:00:00Z", "interval": 30}
+    assert r.json() == {"ok": True, "interval": 30, "people": [
+        {"address": "moi@ex.fr", "me": True, "error": "", "view": ["free", "busy"],
+         "items": [{"status": "busy", "start": "2099-12-11T07:30:00Z", "end": "2099-12-11T08:00:00Z"}]},
+        {"address": "hugo@ex.fr", "me": False, "error": "agenda non partagé", "view": [], "items": []},
+    ]}
+    r, _cmd = via(body, {"ok": False, "reason": "forbidden", "error": "disponibilités illisibles : Outlook refuse (403)"})
+    assert r.status_code == 403 and "403" in r.json()["error"], r.text

@@ -34,6 +34,10 @@ import {
   utcInstant,
   isMailAddress,
   nextSlot,
+  availabilityRow,
+  commonFreeSlots,
+  isAvailable,
+  type PersonSchedule,
 } from "../src/lib/calendar.ts";
 
 const m = (title: string, date: string | null, start: string | null = null, end: string | null = null, when = "") =>
@@ -437,4 +441,32 @@ test("nouvelle réunion : la prochaine demi-heure aujourd'hui, sinon 9 h le prem
   assert.deepEqual(nextSlot(week, new Date(2026, 11, 8, 10, 30)), { date: "2026-12-08", start: "11:00", end: "11:30" });
   assert.deepEqual(nextSlot(week, new Date(2026, 11, 8, 23, 45)), { date: "2026-12-07", start: "09:00", end: "09:30" });
   assert.deepEqual(nextSlot(week, new Date(2026, 11, 20, 10, 0)), { date: "2026-12-07", start: "09:00", end: "09:30" });
+});
+
+test("disponibilités : les occupations précises priment sur la vue, la plus forte l'emporte", () => {
+  const from = Date.parse("2099-12-11T08:00:00Z");
+  const p: PersonSchedule = { address: "a@ex.fr", me: false, error: "", view: ["busy", "busy", "busy", "busy"],
+    items: [
+      { status: "tentative", start: "2099-12-11T08:30:00Z", end: "2099-12-11T09:30:00Z" },
+      { status: "oof", start: "2099-12-11T09:00:00Z", end: "2099-12-11T09:15:00Z" },
+    ] };
+  assert.deepEqual(availabilityRow(p, from, 30, 4), ["free", "tentative", "oof", "free"]);
+  // Sans occupations précises : la vue, alignée sur son propre début.
+  const v: PersonSchedule = { ...p, items: [], view: ["free", "busy", "workingElsewhere"] };
+  assert.deepEqual(availabilityRow(v, from + 30 * 60_000, 30, 3, from), ["busy", "workingElsewhere", "free"]);
+  assert.deepEqual(availabilityRow({ ...p, error: "non partagé" }, from, 30, 2), [null, null]);
+  assert.equal(isAvailable("workingElsewhere"), true);
+  assert.equal(isAvailable("tentative"), false);
+});
+
+test("disponibilités : créneaux communs, agenda illisible ignoré, sans chevauchement", () => {
+  const F = "free" as const, B = "busy" as const;
+  const rows = [
+    [F, F, B, F, F, F, F, F],
+    [F, B, F, F, F, F, B, F],
+    [null, null, null, null, null, null, null, null],
+  ];
+  assert.deepEqual(commonFreeSlots(rows, 2, 0, 3), [3]);
+  assert.deepEqual(commonFreeSlots(rows, 1, 0, 5), [0, 3, 4, 5, 7]);
+  assert.deepEqual(commonFreeSlots(rows, 1, 4, 2), [4, 5]);
 });

@@ -667,3 +667,67 @@ export function nextSlot(days: Date[], now: Date, step = SLOT_STEP): { date: str
   if (today && m + step <= 24 * 60) return { date: iso(today), start: hhmm(m), end: hhmm(m + step) };
   return { date: iso(days[0] ?? now), start: "09:00", end: hhmm(9 * 60 + step) };
 }
+
+// --- Assistant de planification -----------------------------------------------------------------
+
+/** L'état d'une personne sur un pas de temps, comme getSchedule le rend. */
+export type Availability = "free" | "tentative" | "busy" | "oof" | "workingElsewhere";
+
+export interface PersonSchedule {
+  address: string;
+  me: boolean;
+  /** Agenda illisible (externe, non partagé) : la ligne reste, sans état. */
+  error: string;
+  /** Un état par pas depuis le début de la plage demandée. */
+  view: Availability[];
+  /** Les occupations précises (UTC), plus fiables que la vue quand elles sont là. */
+  items: { status: Availability; start: string; end: string }[];
+}
+
+const AVAILABILITY_RANK: Record<Availability, number> = { free: 0, workingElsewhere: 0, tentative: 1, busy: 2, oof: 3 };
+
+/** Libre pour une réunion : libre ou « travaille ailleurs » (disponible à distance, comme Teams). */
+export const isAvailable = (a: Availability | null) => a === null || AVAILABILITY_RANK[a] === 0;
+
+/**
+ * L'état de la personne pour chaque pas de `count` pas de `step` minutes à partir de `from` (ms).
+ * Les occupations précises priment ; à défaut, la vue (alignée sur le même début). Plusieurs
+ * occupations sur un pas : la plus forte (absent > occupé > provisoire). Agenda illisible : null.
+ */
+export function availabilityRow(p: PersonSchedule, from: number, step: number, count: number, viewFrom = from): (Availability | null)[] {
+  if (p.error) return Array.from({ length: count }, () => null);
+  const ms = step * 60_000;
+  const spans = p.items
+    .map((i) => ({ status: i.status, a: Date.parse(i.start), b: Date.parse(i.end) }))
+    .filter((i) => Number.isFinite(i.a) && Number.isFinite(i.b) && i.b > i.a);
+  return Array.from({ length: count }, (_, k) => {
+    const a = from + k * ms;
+    const b = a + ms;
+    if (p.items.length) {
+      let worst: Availability = "free";
+      for (const s of spans) if (s.a < b && s.b > a && AVAILABILITY_RANK[s.status] > AVAILABILITY_RANK[worst]) worst = s.status;
+      return worst;
+    }
+    const v = p.view[Math.round((a - viewFrom) / ms)];
+    return v ?? "free";
+  });
+}
+
+/**
+ * Les premiers créneaux où tout le monde est disponible : `need` pas consécutifs, à partir du pas
+ * `after`, au plus `max`, sans chevauchement entre deux propositions.
+ */
+export function commonFreeSlots(rows: (Availability | null)[][], need: number, after = 0, max = 3): number[] {
+  const count = rows.reduce((n, r) => Math.max(n, r.length), 0);
+  const free = (k: number) => rows.every((r) => isAvailable(r[k] ?? null));
+  const out: number[] = [];
+  for (let k = Math.max(0, after); k + need <= count && out.length < max; k++) {
+    let ok = true;
+    for (let j = k; j < k + need && ok; j++) ok = free(j);
+    if (ok) {
+      out.push(k);
+      k += need - 1;
+    }
+  }
+  return out;
+}

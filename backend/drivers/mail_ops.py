@@ -151,6 +151,40 @@ class MailOps:
                 "join_url": join[:2000] if join.startswith("https://") else "",
                 "invited": len(people)}
 
+    SCHEDULE_STATUS = ("free", "tentative", "busy", "oof", "workingElsewhere")
+
+    def calendar_schedule_api(self, addresses: list, start: str, end: str, interval: int = 30) -> dict:
+        """Les disponibilités (assistant de planification) : l'occupation de chaque personne entre
+        `start` et `end` (UTC), moi en premier. Lecture seule ; ni sujet ni lieu. Lève ApiError."""
+        if not (self.CALENDAR_AT.fullmatch(str(start or "")) and self.CALENDAR_AT.fullmatch(str(end or ""))):
+            raise ValueError("plage illisible")
+        wanted = [str(a or "").strip() for a in addresses or []]
+        if len(wanted) > 20:
+            raise ValueError("20 personnes au plus")
+        for a in wanted:
+            if not self.CALENDAR_ADDRESS.fullmatch(a):
+                raise ValueError(f"adresse illisible : {a[:80]}")
+        res = self._mail_call("calendarschedule", timeout=30, addresses=wanted, start=start, end=end, interval=int(interval))
+        at = self.CALENDAR_AT
+        people = []
+        for p in (res.get("people") or [])[:25]:
+            if not isinstance(p, dict) or not self.CALENDAR_ADDRESS.fullmatch(str(p.get("address") or "")):
+                continue
+            people.append({
+                "address": str(p["address"]),
+                "me": p.get("me") is True,
+                "error": _one_line(p.get("error"), 160),
+                "view": [v for v in (p.get("view") or [])[:200] if v in self.SCHEDULE_STATUS],
+                "items": [
+                    {"status": i["status"], "start": i["start"], "end": i["end"]}
+                    for i in (p.get("items") or [])[:100]
+                    if isinstance(i, dict) and i.get("status") in self.SCHEDULE_STATUS
+                    and at.fullmatch(str(i.get("start") or "")) and at.fullmatch(str(i.get("end") or ""))
+                ],
+            })
+        step = res.get("interval")
+        return {"ok": True, "interval": step if step in (15, 30, 60) else 30, "people": people}
+
     def _mail_call(self, op: str, timeout: float = 30, **args: Any) -> dict:
         res = self._rpc(op, timeout=timeout, **args)
         if not isinstance(res, dict) or not res.get("ok"):

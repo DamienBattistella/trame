@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Clock, Loader2, MapPin, Send, Users, Video, X } from "lucide-react";
+import { CalendarSearch, Clock, Loader2, MapPin, Send, Sparkles, Users, Video, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -10,7 +10,15 @@ import { InitialsAvatar } from "@/components/kit";
 import { cn } from "@/lib/utils";
 import { Trame } from "@/api";
 import { MailPerson } from "@/types";
-import { isMailAddress, utcInstant } from "@/lib/calendar";
+import {
+  availabilityRow,
+  commonFreeSlots,
+  hhmm,
+  isMailAddress,
+  utcInstant,
+  type Availability,
+  type PersonSchedule,
+} from "@/lib/calendar";
 import { mailWatchState, subscribeMailWatch } from "@/lib/mailWatch";
 
 /** Le créneau proposé à l'ouverture : un jour local et deux heures « HH:MM ». */
@@ -157,7 +165,7 @@ export function NewEvent({
 
   return (
     <Dialog open={slot !== null} onOpenChange={(o) => !o && !busy && onClose()}>
-      <DialogContent className="flex max-h-[min(44rem,calc(100dvh-4rem))] flex-col gap-0 p-0 sm:max-w-lg">
+      <DialogContent className="flex max-h-[min(44rem,calc(100dvh-4rem))] flex-col gap-0 p-0 sm:max-w-2xl">
         <DialogHeader className="px-5 pt-5 pb-3">
           <DialogTitle>Nouvelle réunion</DialogTitle>
           <DialogDescription>Créée dans ton agenda Outlook. Avec des participants, l'invitation leur est envoyée.</DialogDescription>
@@ -225,6 +233,17 @@ export function NewEvent({
             )}
             {pending && <p className="text-xs text-muted-foreground">{pending}</p>}
           </div>
+          <Planner
+            trame={trame}
+            date={date}
+            start={start}
+            end={end}
+            people={people}
+            onPick={(a, b) => {
+              setStart(a);
+              setEnd(b);
+            }}
+          />
           <label className="flex items-center gap-2 text-sm">
             <Video className="size-4 shrink-0 text-muted-foreground" aria-hidden />
             <span className="flex-1">Réunion Teams</span>
@@ -236,7 +255,7 @@ export function NewEvent({
           </div>
           <Textarea aria-label="Détails" placeholder="Détails pour les participants" value={text} maxLength={4000} rows={3} onChange={(e) => setText(e.target.value)} />
           {error && <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
-          <DialogFooter className="pt-1">
+          <DialogFooter className="sticky bottom-0 -mx-5 -mb-4 border-t bg-background px-5 py-3">
             <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>
               Annuler
             </Button>
@@ -248,5 +267,188 @@ export function NewEvent({
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+// --- Assistant de planification ------------------------------------------------------------------
+
+/** La plage montrée : de 7 h à 20 h, par demi-heure, comme la vue de travail de Teams. */
+const PLAN_FROM = 7 * 60;
+const PLAN_TO = 20 * 60;
+const PLAN_STEP = 30;
+const PLAN_COUNT = (PLAN_TO - PLAN_FROM) / PLAN_STEP;
+
+const CELL: Record<Availability | "unknown", { cell: string; label: string }> = {
+  free: { cell: "bg-muted/40", label: "Libre" },
+  workingElsewhere: { cell: "bg-sky-500/35", label: "Ailleurs" },
+  tentative: { cell: "bg-primary/35 bg-[repeating-linear-gradient(135deg,transparent_0_3px,var(--background)_3px_5px)]", label: "Provisoire" },
+  busy: { cell: "bg-primary/75", label: "Occupé" },
+  oof: { cell: "bg-fuchsia-500/70", label: "Absent" },
+  unknown: { cell: "bg-[repeating-linear-gradient(135deg,var(--muted)_0_2px,transparent_2px_6px)]", label: "Non partagé" },
+};
+
+const toMin = (hm: string) => (/^\d{2}:\d{2}$/.test(hm) ? Number(hm.slice(0, 2)) * 60 + Number(hm.slice(3)) : NaN);
+
+/**
+ * Les disponibilités de chacun sur la journée choisie, moi en premier, et les créneaux où tout le
+ * monde est libre. Un clic sur une case (ou une proposition) déplace le créneau en gardant sa
+ * durée. Relues quand le jour ou la liste change ; une lecture ratée laisse le dialogue utilisable.
+ */
+function Planner({
+  trame,
+  date,
+  start,
+  end,
+  people,
+  onPick,
+}: {
+  trame: Trame;
+  date: string;
+  start: string;
+  end: string;
+  people: MailPerson[];
+  onPick: (start: string, end: string) => void;
+}) {
+  const [data, setData] = useState<PersonSchedule[] | null>(null);
+  const [state, setState] = useState<"idle" | "loading" | "error">("idle");
+  const [error, setError] = useState<string | null>(null);
+  const key = people.map((p) => p.address.toLowerCase()).join(",");
+  const from = utcInstant(date, hhmm(PLAN_FROM));
+  const to = utcInstant(date, hhmm(PLAN_TO));
+
+  useEffect(() => {
+    if (!from || !to) return;
+    let live = true;
+    setState("loading");
+    const t = window.setTimeout(async () => {
+      const res = await trame.calendarSchedule(people.map((p) => p.address), from, to, PLAN_STEP);
+      if (!live) return;
+      if (!res.ok) {
+        setState("error");
+        setError(res.error);
+        return;
+      }
+      setState("idle");
+      setError(null);
+      setData(res.people);
+    }, 300);
+    return () => {
+      live = false;
+      window.clearTimeout(t);
+    };
+  }, [from, to, key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const rows = useMemo(() => {
+    if (!data || !from) return [];
+    const t0 = Date.parse(from);
+    return data.map((p) => {
+      const who = p.me ? "Moi" : people.find((x) => x.address.toLowerCase() === p.address.toLowerCase())?.name || p.address;
+      return { who, schedule: p, cells: availabilityRow(p, t0, PLAN_STEP, PLAN_COUNT) };
+    });
+  }, [data, from, people]);
+
+  const a = toMin(start), b = toMin(end);
+  const need = Number.isFinite(a) && Number.isFinite(b) && b > a ? Math.max(1, Math.ceil((b - a) / PLAN_STEP)) : 1;
+  const today = new Date();
+  const isToday = date === `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  const after = isToday ? Math.max(0, Math.ceil((today.getHours() * 60 + today.getMinutes() - PLAN_FROM) / PLAN_STEP)) : 0;
+  const suggestions = rows.length ? commonFreeSlots(rows.map((r) => r.cells), need, after, 3) : [];
+  const duration = Number.isFinite(a) && Number.isFinite(b) && b > a ? b - a : PLAN_STEP;
+  const pick = (k: number) => {
+    const m = PLAN_FROM + k * PLAN_STEP;
+    onPick(hhmm(m), hhmm(Math.min(24 * 60, m + duration)));
+  };
+  const selLeft = Number.isFinite(a) ? ((Math.max(a, PLAN_FROM) - PLAN_FROM) / (PLAN_TO - PLAN_FROM)) * 100 : -1;
+  const selRight = Number.isFinite(b) ? ((Math.min(b, PLAN_TO) - PLAN_FROM) / (PLAN_TO - PLAN_FROM)) * 100 : -1;
+  const showSel = selLeft >= 0 && selRight > selLeft;
+
+  return (
+    <section aria-label="Assistant de planification" className="flex flex-col gap-2 rounded-xl border p-3">
+      <h3 className="flex items-center gap-2 text-sm font-medium">
+        <CalendarSearch className="size-4 text-link" aria-hidden /> Disponibilités
+        {state === "loading" && <Loader2 className="size-3.5 animate-spin text-muted-foreground" aria-label="Lecture des disponibilités" />}
+      </h3>
+      {state === "error" && !data ? (
+        <p className="text-xs text-muted-foreground">Disponibilités illisibles : {error}</p>
+      ) : (
+        <div className="flex flex-col gap-1 overflow-x-auto">
+          <div className="grid grid-cols-[7rem_1fr] items-end gap-2 text-2xs text-muted-foreground tabular-nums">
+            <span />
+            <div className="grid" style={{ gridTemplateColumns: `repeat(${PLAN_COUNT}, minmax(0.75rem, 1fr))` }}>
+              {Array.from({ length: PLAN_COUNT / 2 }, (_, k) => (
+                <span key={k} className="col-span-2 truncate">{PLAN_FROM / 60 + k}h</span>
+              ))}
+            </div>
+          </div>
+          {rows.map((r) => (
+            <div key={r.schedule.address} className="grid grid-cols-[7rem_1fr] items-center gap-2">
+              <span className="flex min-w-0 items-center gap-1.5 text-xs" title={r.schedule.error || r.schedule.address}>
+                <InitialsAvatar name={r.who === "Moi" ? "Moi" : r.who} className="size-5" />
+                <span className="truncate">{r.who}</span>
+              </span>
+              <div className="relative grid h-6 gap-px" style={{ gridTemplateColumns: `repeat(${PLAN_COUNT}, minmax(0.75rem, 1fr))` }}>
+                {r.cells.map((c, k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => pick(k)}
+                    title={`${hhmm(PLAN_FROM + k * PLAN_STEP)} · ${CELL[c ?? "unknown"].label}`}
+                    aria-label={`${r.who}, ${hhmm(PLAN_FROM + k * PLAN_STEP)}, ${CELL[c ?? "unknown"].label.toLowerCase()}`}
+                    className={cn("h-full first:rounded-l-sm last:rounded-r-sm hover:ring-1 hover:ring-ring", CELL[c ?? "unknown"].cell)}
+                  />
+                ))}
+                {showSel && (
+                  <span
+                    aria-hidden
+                    className="pointer-events-none absolute inset-y-[-2px] rounded-sm border-2 border-foreground/80"
+                    style={{ left: `${selLeft}%`, width: `${selRight - selLeft}%` }}
+                  />
+                )}
+              </div>
+            </div>
+          ))}
+          {rows.some((r) => r.schedule.error) && (
+            <p className="text-2xs text-muted-foreground">Agenda non partagé : la personne n'est pas comptée dans les propositions.</p>
+          )}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-2xs text-muted-foreground">
+            {(["busy", "tentative", "oof", "workingElsewhere", "unknown"] as const).map((k) => (
+              <span key={k} className="inline-flex items-center gap-1">
+                <span aria-hidden className={cn("size-2.5 rounded-sm", CELL[k].cell)} /> {CELL[k].label}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+      {rows.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Sparkles className="size-3.5 text-link" aria-hidden />
+          {suggestions.length ? (
+            <>
+              <span className="text-xs text-muted-foreground">Libres pour tous :</span>
+              {suggestions.map((k) => {
+                const m = PLAN_FROM + k * PLAN_STEP;
+                const on = hhmm(m) === start;
+                return (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => pick(k)}
+                    aria-pressed={on}
+                    className={cn(
+                      "rounded-full border px-2 py-0.5 text-xs tabular-nums transition-colors hover:bg-accent",
+                      on && "border-primary bg-primary/10 text-primary"
+                    )}
+                  >
+                    {hhmm(m)} à {hhmm(Math.min(24 * 60, m + duration))}
+                  </button>
+                );
+              })}
+            </>
+          ) : (
+            <span className="text-xs text-muted-foreground">Aucun créneau de cette durée libre pour tous ce jour-là.</span>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
