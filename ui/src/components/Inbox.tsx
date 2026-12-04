@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { AnimatePresence, motion } from "motion/react";
 import { DndContext, DragOverlay, PointerSensor, useDraggable, useDroppable, useSensor, useSensors, type CollisionDetection, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from "@dnd-kit/core";
 import { Archive, ArchiveRestore, ArrowDown, ArrowUp, AtSign, Bell, BellOff, BellRing, Bot, CheckCheck, ChevronRight, Clock, EllipsisVertical, History, Inbox as InboxIcon, Loader2, PenLine, Search, SquarePen, Star, StarOff, X } from "lucide-react";
@@ -166,7 +167,16 @@ export function Inbox({
   // Première réponse à relire, dans l'ordre de la liste.
   const firstReview = useMemo(() => GROUPS.flatMap((g) => grouped[g.id]).find((c) => draftOf.has(c.threadId)) ?? null, [grouped, draftOf]);
 
-  const all = GROUPS.flatMap((g) => groups[g.id]);
+  // Coyote time : la liste ne bouge pas sous la souris (lib/heldList.ts).
+  const listHold = useListHold();
+  const holdKey = `${query}\n${filter}\n${favorites.join(",")}\n${Object.keys(archived).join(",")}`;
+  const convKey = (c: WatchEntity) => c.threadId;
+  const shownGroups: Record<GroupId, WatchEntity[]> = {
+    favorites: useHeldList(groups.favorites, convKey, listHold.frozen, holdKey),
+    recent: useHeldList(groups.recent, convKey, listHold.frozen, holdKey),
+    archived: useHeldList(groups.archived, convKey, listHold.frozen, holdKey),
+  };
+  const all = GROUPS.flatMap((g) => shownGroups[g.id]);
   const unreadCount = useMemo(() => grouped.recent.filter(pending).length, [grouped, draftOf, followUpOf]); // eslint-disable-line react-hooks/exhaustive-deps
   // Pour Ctrl+K : toutes les conversations, même celles qu'une recherche cache ; favoris d'abord.
   const everything = useMemo(() => GROUPS.flatMap((g) => grouped[g.id]), [grouped]);
@@ -710,9 +720,9 @@ export function Inbox({
             onDragCancel={endDrag}
             accessibility={{ announcements, screenReaderInstructions: { draggable: "" } }}
           >
-          <nav aria-label="Discussions" onKeyDown={onListKey} className="flex flex-col px-2 pb-3">
+          <nav aria-label="Discussions" onKeyDown={onListKey} {...listHold.handlers} className="flex flex-col px-2 pb-3">
             {GROUPS.map((g) => {
-              const list = groups[g.id];
+              const list = shownGroups[g.id];
               // Pendant un glisser, chaque section s'affiche même vide : on peut y déposer.
               // « Discussions » reste visible quand un filtre la vide, pour pouvoir le changer.
               const empty = list.length === 0;
