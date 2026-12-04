@@ -902,7 +902,7 @@ const reportKind = (r: RepoReport) =>
 /** Pastille de la ligne : un compte-rendu de cette réunion est déjà dans un dépôt (quel
  *  qu'en soit l'auteur). Vert : fusionné ; orange : dans une PR ouverte ; pointillé : probable
  *  (même jour, seuls des mots courants du dépôt le rapprochent du titre). Un clic l'ouvre. */
-function RepoReportBadge({ report: r }: { report: RepoReport }) {
+export function RepoReportBadge({ report: r }: { report: RepoReport }) {
   const pr = Boolean(r.prNumber);
   const probable = !pr && r.sure === false;
   const Icon = pr ? GitPullRequest : probable ? BookDashed : BookCheck;

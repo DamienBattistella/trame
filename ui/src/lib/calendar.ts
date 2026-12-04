@@ -300,6 +300,27 @@ export interface ReadMeeting extends MeetingLike {
   saved: unknown;
 }
 
+/**
+ * Compte-rendu d'une réunion, d'après les dépôts GitHub fouillés (même source que l'écran Réunions) :
+ * rédigé (fusionné), en pull request, probable (même jour, nom proche), ou à faire (réunion
+ * terminée, transcription disponible, rien trouvé). null : rien à signaler (pas de réunion Teams,
+ * annulée, pas encore terminée, sans transcription, ou dépôts pas encore fouillés).
+ */
+export type CrState = "merged" | "pr" | "probable" | "todo";
+export function crState(
+  item: { event: { cancelled?: boolean } | null; meeting: (MeetingLike & { transcript: boolean }) | null },
+  cr: { match: { prNumber?: number | null; sure?: boolean } | null } | undefined,
+  searched: boolean,
+  saved: boolean,
+  now: Date
+): CrState | null {
+  const m = item.meeting;
+  if (!m || item.event?.cancelled) return null;
+  if (cr?.match) return cr.match.prNumber ? "pr" : cr.match.sure === false ? "probable" : "merged";
+  if (!searched || meetingPhase(m, now) !== "ended") return null;
+  return m.transcript || saved ? "todo" : null;
+}
+
 /** Ce que le calendrier lit d'un événement de l'agenda, voir CalendarEvent dans types.ts. */
 export interface AgendaEvent {
   id: string;

@@ -6,6 +6,7 @@ import {
   isoDay,
   isoWeek,
   foldDay,
+  crState,
   layoutDay,
   monthGrid,
   rangeLabel,
@@ -266,4 +267,24 @@ test("ce que Teams montre en plus de la couleur : annulée, refusée, sans répo
 test("une réunion annulée reste affichée mais ne prend pas la transcription d'une réunion tenue", () => {
   const items = joinCalendar([event({ cancelled: true })], [meeting({ transcript: true })], false);
   assert.deepEqual(items.map((i) => [i.key, Boolean(i.event), Boolean(i.meeting)]), [["ev:e1|2026-11-25", true, false], ["m:m1", false, true]]);
+});
+
+test("badge CR : rédigé, en PR, probable, à faire, ou rien", () => {
+  const now = new Date(2026, 11, 4, 12, 0);
+  const meeting = { title: "Revue", when: "", date: "2026-12-03", start: "09:00", end: "10:00", transcript: true };
+  const item = { event: null, meeting };
+  const repo = (extra = {}) => ({ match: { prNumber: null, sure: true, ...extra } });
+  assert.equal(crState(item, repo(), true, false, now), "merged");
+  assert.equal(crState(item, repo({ prNumber: 12 }), true, false, now), "pr");
+  assert.equal(crState(item, repo({ sure: false }), true, false, now), "probable");
+  assert.equal(crState(item, { match: null }, true, false, now), "todo");
+  // Dépôts pas encore fouillés : on ne prétend pas qu'il manque un compte-rendu.
+  assert.equal(crState(item, undefined, false, false, now), null);
+  // Sans transcription, rien à rédiger ; une transcription enregistrée sur le poste suffit.
+  assert.equal(crState({ event: null, meeting: { ...meeting, transcript: false } }, { match: null }, true, false, now), null);
+  assert.equal(crState({ event: null, meeting: { ...meeting, transcript: false } }, { match: null }, true, true, now), "todo");
+  // Pas encore terminée, annulée, ou simple événement d'agenda.
+  assert.equal(crState({ event: null, meeting: { ...meeting, date: "2026-12-04", start: "11:30", end: "12:30" } }, { match: null }, true, false, now), null);
+  assert.equal(crState({ event: { cancelled: true }, meeting }, repo(), true, false, now), null);
+  assert.equal(crState({ event: {}, meeting: null }, undefined, true, false, now), null);
 });
