@@ -673,9 +673,20 @@ export function nextSlot(days: Date[], now: Date, step = SLOT_STEP): { date: str
 /** L'état d'une personne sur un pas de temps, comme getSchedule le rend. */
 export type Availability = "free" | "tentative" | "busy" | "oof" | "workingElsewhere";
 
+/** Les horaires de travail déclarés dans Outlook : jours (« monday »…), début et fin, fuseau. */
+export interface WorkingHours {
+  days: string[];
+  start: string;
+  end: string;
+  /** Nom Windows (« Romance Standard Time ») ou IANA ; vide : inconnu. */
+  timeZone: string;
+}
+
 export interface PersonSchedule {
   address: string;
   me: boolean;
+  /** null : pas d'horaires déclarés, la personne compte sur toute la plage. */
+  workingHours?: WorkingHours | null;
   /** Agenda illisible (externe, non partagé) : la ligne reste, sans état. */
   error: string;
   /** Un état par pas depuis le début de la plage demandée. */
@@ -687,7 +698,7 @@ export interface PersonSchedule {
 const AVAILABILITY_RANK: Record<Availability, number> = { free: 0, workingElsewhere: 0, tentative: 1, busy: 2, oof: 3 };
 
 /** Libre pour une réunion : libre ou « travaille ailleurs » (disponible à distance, comme Teams). */
-export const isAvailable = (a: Availability | null) => a === null || AVAILABILITY_RANK[a] === 0;
+export const isAvailable = (a: Availability | "offHours" | null) => a === null || (a !== "offHours" && AVAILABILITY_RANK[a] === 0);
 
 /**
  * L'état de la personne pour chaque pas de `count` pas de `step` minutes à partir de `from` (ms).
@@ -717,7 +728,7 @@ export function availabilityRow(p: PersonSchedule, from: number, step: number, c
  * Les premiers créneaux où tout le monde est disponible : `need` pas consécutifs, à partir du pas
  * `after`, au plus `max`, sans chevauchement entre deux propositions.
  */
-export function commonFreeSlots(rows: (Availability | null)[][], need: number, after = 0, max = 3): number[] {
+export function commonFreeSlots(rows: (Availability | "offHours" | null)[][], need: number, after = 0, max = 3): number[] {
   const count = rows.reduce((n, r) => Math.max(n, r.length), 0);
   const free = (k: number) => rows.every((r) => isAvailable(r[k] ?? null));
   const out: number[] = [];
@@ -733,16 +744,51 @@ export function commonFreeSlots(rows: (Availability | null)[][], need: number, a
 }
 
 /** Les `n` prochains jours ouvrés (lundi à vendredi) à partir de `day` inclus, « AAAA-MM-JJ ». */
-export function workingDays(day: string, n: number): string[] {
+export function workingDays(day: string, n: number, holiday: (day: string) => string | null = frenchHoliday): string[] {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return [];
   const [y, m, d] = day.split("-").map(Number);
   const out: string[] = [];
   for (let k = 0; out.length < n && k < n * 3; k++) {
     const t = new Date(y, m - 1, d + k);
     if (t.getDay() === 0 || t.getDay() === 6) continue;
-    out.push(`${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`);
+    const iso = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+    if (holiday(iso)) continue;
+    out.push(iso);
   }
   return out;
+}
+
+/** Le dimanche de Pâques (calendrier grégorien, algorithme de Meeus/Jones/Butcher). */
+function easter(year: number): Date {
+  const a = year % 19, b = Math.floor(year / 100), c = year % 100;
+  const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31), day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(year, month - 1, day);
+}
+
+/**
+ * Le nom du jour férié français de ce jour (« AAAA-MM-JJ »), ou null : les onze jours fériés
+ * nationaux, dont Lundi de Pâques, Ascension et Lundi de Pentecôte. Ni ceux d'Alsace-Moselle,
+ * ni ceux d'outre-mer.
+ */
+export function frenchHoliday(day: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const [y, m, d] = day.split("-").map(Number);
+  const fixed: Record<string, string> = {
+    "01-01": "Jour de l'an", "05-01": "Fête du Travail", "05-08": "Victoire 1945", "07-14": "Fête nationale",
+    "08-15": "Assomption", "11-01": "Toussaint", "11-11": "Armistice 1918", "12-25": "Noël",
+  };
+  const md = `${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  if (fixed[md]) return fixed[md];
+  const e = easter(y);
+  const shift = (n: number) => new Date(e.getFullYear(), e.getMonth(), e.getDate() + n);
+  const same = (t: Date) => t.getMonth() + 1 === m && t.getDate() === d;
+  if (same(shift(1))) return "Lundi de Pâques";
+  if (same(shift(39))) return "Ascension";
+  if (same(shift(50))) return "Lundi de Pentecôte";
+  return null;
 }
 
 /**
@@ -765,7 +811,7 @@ export function multiDaySlots(
     const at = utcInstant(day, hhmm(o.fromMin));
     if (!at) continue;
     const from = Date.parse(at);
-    const rows = people.map((p) => availabilityRow(p, from, o.step, count, viewFrom));
+    const rows = people.map((p) => planRow(p, from, o.step, count, viewFrom));
     const after = o.notBefore ? Math.max(0, Math.ceil((o.notBefore - from) / (o.step * 60_000))) : 0;
     for (const k of commonFreeSlots(rows, o.need, after, o.perDay ?? 2)) {
       if (out.length >= (o.max ?? 6)) break;
@@ -773,4 +819,81 @@ export function multiDaySlots(
     }
   }
   return out;
+}
+
+/** Les fuseaux Windows les plus courants (ce qu'Outlook rend) vers leur nom IANA. */
+const WINDOWS_ZONES: Record<string, string> = {
+  "romance standard time": "Europe/Paris",
+  "w. europe standard time": "Europe/Berlin",
+  "central europe standard time": "Europe/Budapest",
+  "central european standard time": "Europe/Warsaw",
+  "gmt standard time": "Europe/London",
+  "greenwich standard time": "Atlantic/Reykjavik",
+  "utc": "UTC",
+  "coordinated universal time": "UTC",
+  "e. europe standard time": "Europe/Chisinau",
+  "fle standard time": "Europe/Kiev",
+  "gtb standard time": "Europe/Bucharest",
+  "morocco standard time": "Africa/Casablanca",
+  "w. central africa standard time": "Africa/Lagos",
+  "eastern standard time": "America/New_York",
+  "central standard time": "America/Chicago",
+  "mountain standard time": "America/Denver",
+  "pacific standard time": "America/Los_Angeles",
+  "india standard time": "Asia/Kolkata",
+  "singapore standard time": "Asia/Singapore",
+  "tokyo standard time": "Asia/Tokyo",
+  "china standard time": "Asia/Shanghai",
+  "aus eastern standard time": "Australia/Sydney",
+};
+
+/** Le nom IANA d'un fuseau rendu par Outlook (Windows ou déjà IANA) ; null si inconnu. */
+export function ianaZone(name: string): string | null {
+  const n = name.trim();
+  if (!n) return null;
+  const mapped = WINDOWS_ZONES[n.toLowerCase()];
+  const zone = mapped ?? n;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    return zone;
+  } catch {
+    return null;
+  }
+}
+
+const WEEKDAY_NAMES = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+
+/** Jour de la semaine et minutes depuis minuit d'un instant (ms) dans un fuseau IANA (null : local). */
+function wallClock(t: number, zone: string | null): { day: string; minutes: number } {
+  if (!zone) {
+    const d = new Date(t);
+    return { day: WEEKDAY_NAMES[d.getDay()], minutes: d.getHours() * 60 + d.getMinutes() };
+  }
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone, weekday: "long", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(t));
+  const get = (k: string) => parts.find((p) => p.type === k)?.value ?? "";
+  return { day: get("weekday").toLowerCase(), minutes: Number(get("hour")) * 60 + Number(get("minute")) };
+}
+
+/**
+ * Le pas commençant à `t` (ms) et durant `step` minutes tombe-t-il dans les horaires de travail ?
+ * Lus dans le fuseau déclaré (un fuseau inconnu : l'heure locale de ce poste). Sans horaires : oui.
+ */
+export function withinWorkingHours(wh: WorkingHours | null | undefined, t: number, step: number): boolean {
+  if (!wh || !wh.days.length) return true;
+  if (!/^\d{2}:\d{2}$/.test(wh.start) || !/^\d{2}:\d{2}$/.test(wh.end)) return true;
+  const a = toMinutes(wh.start), b = toMinutes(wh.end);
+  const { day, minutes } = wallClock(t, ianaZone(wh.timeZone));
+  if (!wh.days.includes(day)) return false;
+  // Horaires qui passent minuit (22:00–06:00) : dedans avant la fin ou après le début.
+  return b > a ? minutes >= a && minutes + step <= b : minutes >= a || minutes + step <= b;
+}
+
+/** Un pas pour l'assistant : l'état d'occupation, « hors horaires », ou null (agenda illisible). */
+export type PlanCell = Availability | "offHours" | null;
+
+/** availabilityRow, puis « hors horaires » sur les pas libres en dehors des horaires de travail. */
+export function planRow(p: PersonSchedule, from: number, step: number, count: number, viewFrom = from): PlanCell[] {
+  return availabilityRow(p, from, step, count, viewFrom).map((c, k) =>
+    c !== null && isAvailable(c) && !withinWorkingHours(p.workingHours, from + k * step * 60_000, step) ? "offHours" : c
+  );
 }

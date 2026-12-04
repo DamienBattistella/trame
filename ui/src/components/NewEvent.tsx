@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { CalendarRange, CalendarSearch, Clock, Loader2, MapPin, Send, Sparkles, Users, Video, X } from "lucide-react";
+import { CalendarRange, CalendarSearch, Clock, PartyPopper, Loader2, MapPin, Send, Sparkles, Users, Video, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -11,14 +11,16 @@ import { cn } from "@/lib/utils";
 import { Trame } from "@/api";
 import { MailPerson } from "@/types";
 import {
-  availabilityRow,
+  frenchHoliday,
+  planRow,
   commonFreeSlots,
   hhmm,
   multiDaySlots,
   workingDays,
   isMailAddress,
   utcInstant,
-  type Availability,
+  type PlanCell,
+  type WorkingHours,
   type PersonSchedule,
 } from "@/lib/calendar";
 import { mailWatchState, subscribeMailWatch } from "@/lib/mailWatch";
@@ -281,14 +283,27 @@ const PLAN_TO = 20 * 60;
 const PLAN_STEP = 30;
 const PLAN_COUNT = (PLAN_TO - PLAN_FROM) / PLAN_STEP;
 
-const CELL: Record<Availability | "unknown", { cell: string; label: string }> = {
-  free: { cell: "bg-muted/40", label: "Libre" },
+const CELL: Record<Exclude<PlanCell, null> | "unknown", { cell: string; label: string }> = {
+  // Comme Teams : libre en clair, hors horaires en grisé foncé.
+  offHours: { cell: "bg-foreground/[0.03] ring-1 ring-inset ring-border/60", label: "Hors horaires" },
+  free: { cell: "bg-muted", label: "Libre" },
   workingElsewhere: { cell: "bg-sky-500/35", label: "Ailleurs" },
   tentative: { cell: "bg-primary/35 bg-[repeating-linear-gradient(135deg,transparent_0_3px,var(--background)_3px_5px)]", label: "Provisoire" },
   busy: { cell: "bg-primary/75", label: "Occupé" },
   oof: { cell: "bg-fuchsia-500/70", label: "Absent" },
   unknown: { cell: "bg-[repeating-linear-gradient(135deg,var(--muted)_0_2px,transparent_2px_6px)]", label: "Non partagé" },
 };
+
+const DAY_SHORT: Record<string, string> = { monday: "lun.", tuesday: "mar.", wednesday: "mer.", thursday: "jeu.", friday: "ven.", saturday: "sam.", sunday: "dim." };
+/** « lun.–jeu. 09:00–17:30 (Europe/London) » : les horaires déclarés, en infobulle. */
+function hoursLabel(wh: WorkingHours | null | undefined): string {
+  if (!wh || !wh.days.length) return "";
+  const order = Object.keys(DAY_SHORT);
+  const idx = wh.days.map((d) => order.indexOf(d)).filter((i) => i >= 0).sort((a, b) => a - b);
+  const run = idx.every((v, i) => i === 0 || v === idx[i - 1] + 1);
+  const days = run && idx.length > 2 ? `${DAY_SHORT[order[idx[0]]]}–${DAY_SHORT[order[idx[idx.length - 1]]]}` : idx.map((i) => DAY_SHORT[order[i]]).join(" ");
+  return `Horaires : ${days} ${wh.start}–${wh.end}${wh.timeZone ? ` (${wh.timeZone})` : ""}`;
+}
 
 /** La recherche sur plusieurs jours : deux semaines de travail. */
 const MULTI_DAYS = 10;
@@ -351,7 +366,7 @@ function Planner({
     const t0 = Date.parse(from);
     return data.map((p) => {
       const who = p.me ? "Moi" : people.find((x) => x.address.toLowerCase() === p.address.toLowerCase())?.name || p.address;
-      return { who, schedule: p, cells: availabilityRow(p, t0, PLAN_STEP, PLAN_COUNT) };
+      return { who, schedule: p, cells: planRow(p, t0, PLAN_STEP, PLAN_COUNT) };
     });
   }, [data, from, people]);
 
@@ -398,6 +413,11 @@ function Planner({
         <CalendarSearch className="size-4 text-link" aria-hidden /> Disponibilités
         {state === "loading" && <Loader2 className="size-3.5 animate-spin text-muted-foreground" aria-label="Lecture des disponibilités" />}
       </h3>
+      {frenchHoliday(date) && (
+        <p className="flex items-center gap-1.5 rounded-md bg-warning/10 px-2 py-1 text-xs text-warning">
+          <PartyPopper className="size-3.5 shrink-0" aria-hidden /> Jour férié : {frenchHoliday(date)}. La recherche sur plusieurs jours le saute.
+        </p>
+      )}
       {state === "error" && !data ? (
         <p className="text-xs text-muted-foreground">Disponibilités illisibles : {error}</p>
       ) : (
@@ -412,7 +432,7 @@ function Planner({
           </div>
           {rows.map((r) => (
             <div key={r.schedule.address} className="grid grid-cols-[7rem_1fr] items-center gap-2">
-              <span className="flex min-w-0 items-center gap-1.5 text-xs" title={r.schedule.error || r.schedule.address}>
+              <span className="flex min-w-0 items-center gap-1.5 text-xs" title={r.schedule.error || [r.schedule.address, hoursLabel(r.schedule.workingHours)].filter(Boolean).join(" · ")}>
                 <InitialsAvatar name={r.who === "Moi" ? "Moi" : r.who} className="size-5" />
                 <span className="truncate">{r.who}</span>
               </span>
@@ -441,7 +461,7 @@ function Planner({
             <p className="text-2xs text-muted-foreground">Agenda non partagé : la personne n'est pas comptée dans les propositions.</p>
           )}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-2xs text-muted-foreground">
-            {(["busy", "tentative", "oof", "workingElsewhere", "unknown"] as const).map((k) => (
+            {(["free", "busy", "tentative", "oof", "workingElsewhere", "offHours", "unknown"] as const).map((k) => (
               <span key={k} className="inline-flex items-center gap-1">
                 <span aria-hidden className={cn("size-2.5 rounded-sm", CELL[k].cell)} /> {CELL[k].label}
               </span>

@@ -573,6 +573,7 @@ def test_engine_reads_availability_through_outlook_only(make_client):
     assert b.next_command(0.1) is None
     r, cmd = via(body, {"ok": True, "interval": 30, "people": [
         {"address": "moi@ex.fr", "me": True, "view": ["free", "busy", "weird"],
+         "working_hours": {"days": ["monday", "noday"], "start": "08:30", "end": "17:30", "time_zone": "Romance Standard Time"},
          "items": [{"status": "busy", "start": "2099-12-11T07:30:00Z", "end": "2099-12-11T08:00:00Z", "subject": "x"}]},
         {"address": "hugo@ex.fr", "error": "agenda non partagé", "view": [], "items": []},
         {"address": "pas une adresse"},
@@ -582,8 +583,9 @@ def test_engine_reads_availability_through_outlook_only(make_client):
     assert cmd["args"] == {"addresses": ["hugo@ex.fr"], "start": "2099-12-11T07:00:00Z", "end": "2099-12-11T19:00:00Z", "interval": 30}
     assert r.json() == {"ok": True, "interval": 30, "people": [
         {"address": "moi@ex.fr", "me": True, "error": "", "view": ["free", "busy"],
+         "working_hours": {"days": ["monday"], "start": "08:30", "end": "17:30", "time_zone": "Romance Standard Time"},
          "items": [{"status": "busy", "start": "2099-12-11T07:30:00Z", "end": "2099-12-11T08:00:00Z"}]},
-        {"address": "hugo@ex.fr", "me": False, "error": "agenda non partagé", "view": [], "items": []},
+        {"address": "hugo@ex.fr", "me": False, "working_hours": None, "error": "agenda non partagé", "view": [], "items": []},
     ]}
     r, _cmd = via(body, {"ok": False, "reason": "forbidden", "error": "disponibilités illisibles : Outlook refuse (403)"})
     assert r.status_code == 403 and "403" in r.json()["error"], r.text

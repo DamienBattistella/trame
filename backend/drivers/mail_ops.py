@@ -152,6 +152,7 @@ class MailOps:
                 "invited": len(people)}
 
     SCHEDULE_STATUS = ("free", "tentative", "busy", "oof", "workingElsewhere")
+    WEEKDAYS = ("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday")
 
     def calendar_schedule_api(self, addresses: list, start: str, end: str, interval: int = 30) -> dict:
         """Les disponibilités (assistant de planification) : l'occupation de chaque personne entre
@@ -170,9 +171,18 @@ class MailOps:
         for p in (res.get("people") or [])[:25]:
             if not isinstance(p, dict) or not self.CALENDAR_ADDRESS.fullmatch(str(p.get("address") or "")):
                 continue
+            wh = p.get("working_hours")
+            hm = re.compile(r"\d{2}:\d{2}")
+            working = None
+            if isinstance(wh, dict) and hm.fullmatch(str(wh.get("start") or "")) and hm.fullmatch(str(wh.get("end") or "")):
+                days = [d for d in (wh.get("days") or [])[:7] if d in self.WEEKDAYS]
+                if days:
+                    working = {"days": days, "start": wh["start"], "end": wh["end"],
+                               "time_zone": re.sub(r"[^A-Za-z0-9 ()+/_.-]", "", str(wh.get("time_zone") or ""))[:80]}
             people.append({
                 "address": str(p["address"]),
                 "me": p.get("me") is True,
+                "working_hours": working,
                 "error": _one_line(p.get("error"), 160),
                 "view": [v for v in (p.get("view") or [])[:1400] if v in self.SCHEDULE_STATUS],
                 "items": [

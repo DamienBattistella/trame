@@ -1130,7 +1130,15 @@ function demoSchedule(addresses: string[], start: string, end: string, interval:
         }
       }
     }
-    return { address, me: i === 0, error: "", view: [], items };
+    // Des horaires de travail variés : 4 jours, une autre plage, un collègue à Londres.
+    const h = seed(address) % 4;
+    const week = ["monday", "tuesday", "wednesday", "thursday", "friday"];
+    const workingHours = i === 0
+      ? { days: week, start: "08:30", end: "18:00", timeZone: "Romance Standard Time" }
+      : h === 0 ? { days: week.slice(0, 4), start: "09:00", end: "17:30", timeZone: "Romance Standard Time" }
+        : h === 1 ? { days: week, start: "08:00", end: "16:00", timeZone: "GMT Standard Time" }
+          : { days: week, start: "09:00", end: "18:00", timeZone: "Romance Standard Time" };
+    return { address, me: i === 0, error: "", view: [], items, workingHours };
   });
 }
 
@@ -2466,6 +2474,9 @@ export function useTrame() {
       people: (res.people ?? []).map((p: any) => ({
         address: String(p?.address || ""), me: p?.me === true, error: String(p?.error || ""),
         view: Array.isArray(p?.view) ? p.view : [], items: Array.isArray(p?.items) ? p.items : [],
+        workingHours: p?.working_hours && Array.isArray(p.working_hours.days)
+          ? { days: p.working_hours.days.map(String), start: String(p.working_hours.start || ""), end: String(p.working_hours.end || ""), timeZone: String(p.working_hours.time_zone || "") }
+          : null,
       })),
     };
   };

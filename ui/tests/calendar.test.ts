@@ -39,6 +39,10 @@ import {
   isAvailable,
   workingDays,
   multiDaySlots,
+  frenchHoliday,
+  ianaZone,
+  withinWorkingHours,
+  planRow,
   type PersonSchedule,
 } from "../src/lib/calendar.ts";
 
@@ -499,4 +503,42 @@ test("plusieurs jours : créneaux libres pour tous, jour par jour, rien dans le 
   const later = multiDaySlots([me, hugo], ["2026-12-16"], at("2026-12-14", "09:00"), { ...o, notBefore: Date.parse(at("2026-12-16", "10:10")) });
   assert.deepEqual(later, [{ date: "2026-12-16", start: 10 * 60 + 30 }]);
   assert.equal(multiDaySlots([me, hugo], days, at("2026-12-14", "09:00"), { ...o, perDay: 3, max: 2 }).length, 2);
+});
+
+test("jours fériés : les onze nationaux, Pâques mobile, sautés par la recherche", () => {
+  assert.equal(frenchHoliday("2026-12-25"), "Noël");
+  assert.equal(frenchHoliday("2027-01-01"), "Jour de l'an");
+  // Pâques 2027 : 28 mars → lundi 29 mars, Ascension 6 mai, Pentecôte lundi 17 mai.
+  assert.equal(frenchHoliday("2027-03-29"), "Lundi de Pâques");
+  assert.equal(frenchHoliday("2027-05-06"), "Ascension");
+  assert.equal(frenchHoliday("2027-05-17"), "Lundi de Pentecôte");
+  // Pâques 2026 : 5 avril.
+  assert.equal(frenchHoliday("2026-04-06"), "Lundi de Pâques");
+  assert.equal(frenchHoliday("2026-12-24"), null);
+  // Jeudi 24 décembre 2026 → 24, (25 férié), 28, 29.
+  assert.deepEqual(workingDays("2026-12-24", 3), ["2026-12-24", "2026-12-28", "2026-12-29"]);
+  assert.deepEqual(workingDays("2026-12-24", 2, () => null), ["2026-12-24", "2026-12-25"]);
+});
+
+test("horaires de travail : jours, plage et fuseau déclarés ; hors horaires jamais proposé", () => {
+  assert.equal(ianaZone("Romance Standard Time"), "Europe/Paris");
+  assert.equal(ianaZone("Europe/Lisbon"), "Europe/Lisbon");
+  assert.equal(ianaZone("Martian Standard Time"), null);
+  const paris = { days: ["monday", "tuesday", "wednesday", "thursday"], start: "09:00", end: "17:00", timeZone: "Romance Standard Time" };
+  // Lundi 14 décembre 2026, Paris = UTC+1.
+  const utc = (hm: string, d = "2026-12-14") => Date.parse(`${d}T${hm}:00Z`);
+  assert.equal(withinWorkingHours(paris, utc("08:00"), 30), true); // 09:00 à Paris
+  assert.equal(withinWorkingHours(paris, utc("07:30"), 30), false); // 08:30 à Paris
+  assert.equal(withinWorkingHours(paris, utc("15:30"), 30), true); // 16:30–17:00
+  assert.equal(withinWorkingHours(paris, utc("16:00"), 30), false); // 17:00
+  assert.equal(withinWorkingHours(paris, utc("10:00", "2026-12-18"), 30), false); // vendredi non travaillé
+  assert.equal(withinWorkingHours(null, utc("03:00"), 30), true);
+  const london = { ...paris, timeZone: "GMT Standard Time" };
+  assert.equal(withinWorkingHours(london, utc("16:00"), 30), true, "17:00 à Paris = 16:00 à Londres");
+  // Une case libre hors horaires devient « hors horaires » ; occupée, elle reste occupée.
+  const p: PersonSchedule = { address: "a@ex.fr", me: false, error: "", view: [], workingHours: paris,
+    items: [{ status: "busy", start: "2026-12-14T07:00:00Z", end: "2026-12-14T07:30:00Z" }] };
+  assert.deepEqual(planRow(p, utc("07:00"), 30, 3), ["busy", "offHours", "free"]);
+  const found = multiDaySlots([p], ["2026-12-14"], "2026-12-14T06:00:00Z", { fromMin: 7 * 60, toMin: 20 * 60, step: 30, need: 2, perDay: 1 });
+  assert.equal(utcInstant(found[0].date, hhmm(found[0].start)), "2026-12-14T08:00:00Z", "jamais avant ses 9 h à Paris");
 });
