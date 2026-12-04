@@ -520,3 +520,18 @@ export function relatedMails<T extends { conversationId: string; subject: string
   }
   return [...byConv.values()].sort((a, b) => b.received!.getTime() - a.received!.getTime()).slice(0, limit);
 }
+
+/**
+ * Les derniers messages du fil d'une réunion, pour le bloc « Préparer » : sans les messages
+ * supprimés ni les vides (un fichier seul compte, avec son nom), les `n` plus récents, dans l'ordre.
+ */
+export function threadDigest<T extends { text: string; deleted?: boolean; files?: { name: string }[] }>(
+  messages: T[],
+  n = 5
+): (T & { line: string })[] {
+  return messages
+    .filter((m) => !m.deleted)
+    .map((m) => ({ ...m, line: m.text.replace(/\s+/g, " ").trim() || (m.files?.length ? `📎 ${m.files.map((f) => f.name).join(", ")}` : "") }))
+    .filter((m) => m.line)
+    .slice(-n);
+}
