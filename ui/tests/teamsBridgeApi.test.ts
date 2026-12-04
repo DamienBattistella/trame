@@ -3631,3 +3631,39 @@ test("mailgesture : des fichiers illisibles ou en trop, rien n'est créé", asyn
     assert.ok(!p.fetchCalls.some((c: any) => c.url.includes("/createReply")));
   }
 });
+
+
+test("mailsearch : toute la boîte sur Graph ($search), texte lu pour les mails ouverts seulement", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  p.setResponse((url: string) => {
+    if (url.includes("/messages?$search"))
+      return fakeResponse(JSON.stringify({ value: [
+        graphMail({ id: "m1xxxxxx" }),
+        graphMail({ id: "m2xxxxxx", singleValueExtendedProperties: [{ id: "Integer 0x36", value: "2" }] }),
+        graphMail({ id: "m3xxxxxx", isDraft: true }),
+      ] }));
+    if (url.includes("/messages/m1xxxxxx?")) return fakeResponse(JSON.stringify({ uniqueBody: { contentType: "text", content: "Le devis est parti." } }));
+    if (url.includes("/messages/m2xxxxxx")) throw new Error("corps d'un mail privé demandé");
+    return fakeResponse(JSON.stringify({ displayName: "Moi", mail: "moi@ex.fr" }));
+  });
+  const before = p.fetchCalls.length;
+  const r = (await p.run("mailsearch", { query: 'devis "allée"', top: 3 })).result;
+  assert.equal(r.ok, true);
+  const call = p.fetchCalls[before];
+  assert.match(decodeURIComponent(call.url), /^https:\/\/graph\.microsoft\.com\/v1\.0\/me\/messages\?\$search="devis allée"&/);
+  assert.match(call.url, /\$top=3\b/);
+  assert.match(call.init.headers.Authorization, /GRAPH/);
+  assert.equal(JSON.stringify(r.messages.map((m: any) => m.id)), JSON.stringify(["m1xxxxxx", "m2xxxxxx"]));
+  assert.equal(r.messages[0].body, "Le devis est parti.");
+  assert.equal(r.messages[1].sensitivity, "private");
+  assert.equal(r.messages[1].body, undefined);
+  assert.ok(!/SECRET-ETAG|Bearer/.test(JSON.stringify(r)));
+});
+
+test("mailsearch : sans jeton Graph, rien n'est appelé", async () => {
+  const p = teamsPage();
+  const r = (await p.run("mailsearch", { query: "devis" })).result;
+  assert.equal(r.reason, "no_graph_token");
+  assert.ok(!p.fetchCalls.some((c: any) => c.url.includes("$search")));
+});

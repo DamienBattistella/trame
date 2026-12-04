@@ -694,3 +694,71 @@ test("voie B : photos des personnes, JPEG/PNG en data URL, absence retenue, rien
   assert.equal(asked.find((a) => a.url.includes("userphoto"))!.auth, undefined); // service photo : session de la page seule
   assert.ok(!/OWA-T/.test(JSON.stringify(res)));
 });
+
+
+test("voie B : recherche dans toute la boîte ; texte lu pour les seuls mails ouverts, brouillons écartés", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:damien@dedalus.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  const urls: string[] = [];
+  const prefers: string[] = [];
+  const msg = (over: any) => ({
+    Id: "AAMk0001", ConversationId: "AAQkCONV0001", Subject: "Devis allée", IsDraft: false,
+    From: { EmailAddress: { Name: "Damien", Address: "damien@dedalus.fr" } },
+    ToRecipients: [{ EmailAddress: { Name: "Ana", Address: "ana@client.fr" } }],
+    ReceivedDateTime: "2026-11-28T09:30:00Z", ...over,
+  });
+  p.ctx.fetch = async (url: string, init: any) => {
+    urls.push(url);
+    const json = (o: any) => ({ status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (url.includes("/messages?$search")) return json({ value: [
+      msg({}),
+      msg({ Id: "AAMk0002", SingleValueExtendedProperties: [{ PropertyId: "Integer 0x36", Value: "3" }] }),
+      msg({ Id: "AAMk0003", IsDraft: true }),
+    ] });
+    if (url.includes("/messages/AAMk0001?")) {
+      prefers.push(String(init.headers.Prefer || ""));
+      return json({ UniqueBody: { ContentType: "Text", Content: "Le devis est parti.\r\n" } });
+    }
+    if (url.includes("/messages/AAMk0002")) throw new Error("corps d'un mail confidentiel demandé");
+    if (url.includes("$select=DisplayName,EmailAddress")) return json({ DisplayName: "Damien", EmailAddress: "damien@dedalus.fr" });
+    return json({ value: [] });
+  };
+  const r = await p.ctx.window.__trameOutlookOps.mailsearch({ query: 'devis "allée" \\ ana', top: 99, bodies: 4 });
+  assert.equal(r.ok, true);
+  assert.equal(JSON.stringify(r.messages.map((m: any) => m.id)), JSON.stringify(["AAMk0001", "AAMk0002"]));
+  assert.equal(r.messages[0].body, "Le devis est parti.");
+  assert.equal(r.messages[1].sensitivity, "confidential");
+  assert.equal(r.messages[1].body, undefined);
+  const search = decodeURIComponent(urls.find((u) => u.includes("$search")) || "");
+  assert.match(search, /\/api\/beta\/me\/messages\?\$search="devis allée ana"&/);
+  assert.match(search, /\$top=15\b/);
+  assert.match(prefers[0], /outlook\.body-content-type="text"/);
+  assert.ok(!/OWA-T/.test(JSON.stringify(r)));
+});
+
+test("voie B : recherche refusée avec la sensibilité (400), relue sans elle : tout devient secret, aucun texte lu", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:damien@dedalus.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  const urls: string[] = [];
+  p.ctx.fetch = async (url: string) => {
+    urls.push(url);
+    const res = (status: number, o: any) => ({ status, ok: status < 300, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (url.includes("$search") && url.includes("SingleValueExtendedProperties")) return res(400, {});
+    if (url.includes("$search")) return res(200, { value: [{ Id: "AAMk0001", ConversationId: "AAQkCONV0001", Subject: "Devis" }] });
+    if (url.includes("/messages/AAMk0001")) throw new Error("texte lu sans sensibilité connue");
+    return res(200, {});
+  };
+  const r = await p.ctx.window.__trameOutlookOps.mailsearch({ query: "devis" });
+  assert.equal(r.ok, true);
+  assert.equal(r.messages[0].sensitivity, "unknown");
+  assert.equal(r.messages[0].body, undefined);
+  assert.equal(urls.filter((u) => u.includes("$search")).length, 2);
+  const empty = await p.ctx.window.__trameOutlookOps.mailsearch({ query: '  "" ' });
+  assert.equal(empty.ok, false);
+});

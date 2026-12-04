@@ -21,7 +21,7 @@ class OutlookMailBridge(MailOps):
     can_read_mail = True
     RPC_TIMEOUT = 30.0
     # Toutes les ops mail sont « quiet » : un échec ne dit rien de repères à recontrôler.
-    _QUIET_OPS = frozenset({"maillist", "mailthread", "mailready", "mailme", "mailgesture", "mailattachment", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel"})
+    _QUIET_OPS = frozenset({"maillist", "mailthread", "mailsearch", "mailready", "mailme", "mailgesture", "mailattachment", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel"})
     # Gestes faits en voie B, ouvrir une pièce jointe reçue, transférer et répondre à une invitation compris.
     GESTURES = ("read", "archive", "delete", "flag", "draft", "send", "forward", "attachment", "respond")
     # L'API REST d'Outlook prend un fichier joint en un seul POST : 3 Mo au plus par fichier.
@@ -94,6 +94,9 @@ class OutlookMailBridge(MailOps):
 
     def mail_thread(self, conversation_id: str, *, rich: bool = False) -> list[dict]:
         return self.mail_thread_api(conversation_id, rich=rich)
+
+    def mail_search(self, query: str, top: int = 10, bodies: int = 4) -> list[dict]:
+        return self.mail_search_api(query, top, bodies)
 
     def mail_thread_truncated(self) -> bool:
         return self.mail_thread_truncated_api()

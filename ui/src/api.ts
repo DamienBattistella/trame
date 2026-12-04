@@ -444,6 +444,7 @@ function mapSettings(s: any): Settings {
       mailSource: s?.ui?.mail_source === "teams" ? "teams" : "outlook",
       activityUnreadOnly: s?.ui?.activity_unread_only === true,
       mailWatch: s?.ui?.mail_watch === true,
+      mailKnowledge: s?.ui?.mail_knowledge === true,
       notifications: s?.ui?.notifications !== false,
       notifyScope: toScope(s?.ui?.notify_scope),
       notifyQuiet: s?.ui?.notify_quiet === true,
@@ -723,6 +724,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.mailFocus !== undefined) u.mail_focus = p.ui.mailFocus;
     if (p.ui.mailSource !== undefined) u.mail_source = p.ui.mailSource;
     if (p.ui.mailWatch !== undefined) u.mail_watch = p.ui.mailWatch;
+    if (p.ui.mailKnowledge !== undefined) u.mail_knowledge = p.ui.mailKnowledge;
     if (p.ui.activityUnreadOnly !== undefined) u.activity_unread_only = p.ui.activityUnreadOnly;
     if (p.ui.notifications !== undefined) u.notifications = p.ui.notifications;
     if (p.ui.notifyScope !== undefined) u.notify_scope = p.ui.notifyScope;
@@ -822,7 +824,7 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false, lan: false },
   teamsWeb: { enabled: false },
-  ui: { conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, sendDelay: 5, entourageView: "list", orgDepth: 3, mailFocus: "focused", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
+  ui: { conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, sendDelay: 5, entourageView: "list", orgDepth: 3, mailFocus: "focused", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, mailKnowledge: false, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
 };
 const localBriefs = new Map<string, Brief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).
@@ -1471,6 +1473,8 @@ export function useTrame() {
   const [mailSource, setMailSourceState] = useState<MailSource>(localSettings.ui.mailSource);
   // Veille des mails (nouveaux Prioritaire, compteur du rail), enregistrée dans config.json.
   const [mailWatch, setMailWatchState] = useState<boolean>(localSettings.ui.mailWatch);
+  // Répondre sur Teams avec les mails (recherche dans toute la boîte), enregistré dans config.json.
+  const [mailKnowledge, setMailKnowledgeState] = useState<boolean>(localSettings.ui.mailKnowledge);
   const [activityUnreadOnly, setActivityUnreadOnlyState] = useState<boolean>(localSettings.ui.activityUnreadOnly);
   const soundRef = useRef(notificationSound);
   soundRef.current = notificationSound;
@@ -1492,6 +1496,7 @@ export function useTrame() {
     setMailFocusState(s.ui.mailFocus);
     setMailSourceState(s.ui.mailSource);
     setMailWatchState(s.ui.mailWatch);
+    setMailKnowledgeState(s.ui.mailKnowledge);
     setActivityUnreadOnlyState(s.ui.activityUnreadOnly);
     setNotifyUi(s.ui);
     setConversationSortState(s.ui.conversationSort);
@@ -1887,6 +1892,11 @@ export function useTrame() {
   const setMailWatch = (next: boolean) => {
     setMailWatchState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailWatch: next } });
+  };
+  /** Répondre sur Teams avec les mails : change tout de suite, puis est enregistré. */
+  const setMailKnowledge = (next: boolean) => {
+    setMailKnowledgeState(next);
+    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailKnowledge: next } });
   };
   const setMailFocus = (next: MailFocus) => {
     setMailFocusState(next);
@@ -3627,6 +3637,8 @@ export function useTrame() {
     setMailSource,
     mailWatch,
     setMailWatch,
+    mailKnowledge,
+    setMailKnowledge,
     mailReady,
     activityUnreadOnly,
     setActivityUnreadOnly,
