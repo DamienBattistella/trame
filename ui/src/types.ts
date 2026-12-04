@@ -752,6 +752,17 @@ export type MeetingResponse = "none" | "organizer" | "accepted" | "tentative" | 
 /** Ce que je peux répondre à une invitation. */
 export type MeetingAnswer = "accept" | "tentative" | "decline";
 
+/** « Nouvelle réunion » : ce que le calendrier demande de créer. Instants UTC (« …Z »). */
+export interface NewCalendarEvent {
+  subject: string;
+  start: string;
+  end: string;
+  attendees: { address: string; name?: string; optional?: boolean }[];
+  online: boolean;
+  location: string;
+  text: string;
+}
+
 /** Une réunion vue dans un mail (voie B, Outlook web), d'après l'événement lié de l'agenda. */
 export interface MailMeeting {
   /** request : invitation (ou mise à jour) ; cancelled : annulation ; accepted, tentative, declined : réponse reçue. */

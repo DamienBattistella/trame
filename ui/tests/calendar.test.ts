@@ -29,6 +29,11 @@ import {
   isPersonal,
   meetingChatId,
   eventMark,
+  slotFromDrag,
+  hhmm,
+  utcInstant,
+  isMailAddress,
+  nextSlot,
 } from "../src/lib/calendar.ts";
 
 const m = (title: string, date: string | null, start: string | null = null, end: string | null = null, when = "") =>
@@ -401,4 +406,35 @@ test("lieu de travail : à distance sur la journée ou au moins 4 h", () => {
   assert.equal(workPlace([e("workingElsewhere", null, null, true, true)]), null);
   assert.equal(workPlace([e("busy", null, null, true)]), null);
   assert.equal(workPlace([]), null);
+});
+
+test("nouvel événement : un clic donne la demi-heure, un glissé s'arrondit, borné à la journée affichée", () => {
+  // Grille de 8 h à 20 h, 60 px par heure.
+  assert.deepEqual(slotFromDrag(130, 130, 60, 8, 20), { start: 600, end: 630 }); // clic à 10:10
+  assert.deepEqual(slotFromDrag(130, 250, 60, 8, 20), { start: 600, end: 750 }); // 10:10 → 12:10
+  assert.deepEqual(slotFromDrag(250, 130, 60, 8, 20), { start: 600, end: 750 }); // glissé vers le haut
+  assert.deepEqual(slotFromDrag(715, 715, 60, 8, 20), { start: 1170, end: 1200 }); // dernière demi-heure
+  assert.deepEqual(slotFromDrag(-20, 10, 60, 8, 20), { start: 480, end: 510 });
+  assert.equal(hhmm(570), "09:30");
+  assert.equal(hhmm(1440), "24:00");
+});
+
+test("nouvel événement : heure locale vers instant UTC, adresses vérifiées", () => {
+  const at = utcInstant("2026-12-07", "09:30")!;
+  assert.match(at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00Z$/);
+  assert.equal(new Date(at).getTime(), new Date(2026, 11, 7, 9, 30).getTime());
+  assert.equal(new Date(utcInstant("2026-12-07", "24:00")!).getTime(), new Date(2026, 11, 8, 0, 0).getTime());
+  assert.equal(utcInstant("2026-12-07", "9h"), null);
+  assert.equal(utcInstant("demain", "09:00"), null);
+  assert.equal(isMailAddress(" hugo@ex.fr "), true);
+  assert.equal(isMailAddress("Hugo Lefèvre"), false);
+  assert.equal(isMailAddress("a@b"), false);
+});
+
+test("nouvelle réunion : la prochaine demi-heure aujourd'hui, sinon 9 h le premier jour affiché", () => {
+  const week = [0, 1, 2, 3, 4].map((k) => new Date(2026, 11, 7 + k));
+  assert.deepEqual(nextSlot(week, new Date(2026, 11, 8, 10, 12)), { date: "2026-12-08", start: "10:30", end: "11:00" });
+  assert.deepEqual(nextSlot(week, new Date(2026, 11, 8, 10, 30)), { date: "2026-12-08", start: "11:00", end: "11:30" });
+  assert.deepEqual(nextSlot(week, new Date(2026, 11, 8, 23, 45)), { date: "2026-12-07", start: "09:00", end: "09:30" });
+  assert.deepEqual(nextSlot(week, new Date(2026, 11, 20, 10, 0)), { date: "2026-12-07", start: "09:00", end: "09:30" });
 });

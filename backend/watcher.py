@@ -1158,6 +1158,36 @@ class Watcher:
         self.log("info", f"Invitation {said}{quiet} depuis le calendrier : {label}")
         return out
 
+    def calendar_create(self, subject: str, start: str, end: str, attendees: list, online: bool = True,
+                        place: str = "", text: str = "") -> dict:
+        """Créer un événement depuis le calendrier (« Nouvelle réunion »), par Outlook web (voie B).
+        Avec des participants, Outlook envoie l'invitation : jamais rejouée. Une création perdue
+        répond 409 « uncertain » : l'invitation est peut-être partie, l'agenda le dira."""
+        if self._mail_source() != "outlook":
+            raise ActionError(501, "Créer un événement passe par Outlook web : choisis la source Outlook web "
+                                   "dans les réglages des mails, ou crée-le dans Teams.", "voie_b_only")
+        d = self._mail_driver()
+        if not callable(getattr(d, "calendar_create", None)):
+            raise ActionError(501, "Création d'événements indisponible avec ce pilote.", "voie_b_read_only")
+        label = f"« {str(subject or '')[:60]} »"
+        try:
+            with telemetry.span("outlook.calendar_create", source="outlook"):
+                out = d.calendar_create(subject, start, end, list(attendees or []), bool(online), place, text)
+        except ActionError:
+            raise
+        except ValueError as e:
+            raise ActionError(422, str(e)[:1].upper() + str(e)[1:])
+        except Exception as e:
+            if getattr(e, "dispatched", False):
+                self.log("warn", f"Création de {label} non confirmée : vérifie l'agenda avant de recommencer")
+                raise ActionError(409, "Création non confirmée : Outlook web n'a pas répondu à temps. Vérifie l'agenda "
+                                       "avant de recommencer.", "uncertain")
+            raise self._mail_failed(e, "Création non confirmée" if getattr(e, "reason", None) == "uncertain" else "Événement non créé")
+        n = int(out.get("invited") or 0)
+        self.log("info", f"Événement créé depuis le calendrier : {label}"
+                         + (f", invitation envoyée à {n} personne{'s' if n > 1 else ''}" if n else ""))
+        return out
+
     MAIL_ATTACHMENT_ID = re.compile(r"[A-Za-z0-9+/=_-]{8,600}")
     MAIL_ADDRESS = re.compile(r"[^@\s<>\"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+")
     # Photos des personnes des mails : gardées en mémoire (jamais sur le disque), relues après un jour ;
