@@ -17,6 +17,7 @@ import {
   FolderSearch,
   GitPullRequest,
   Loader2,
+  MessagesSquare,
   Radio,
   Lock,
   MoreHorizontal,
@@ -30,7 +31,8 @@ import {
 import { toast } from "sonner";
 import { Trame } from "@/api";
 import { openExternal } from "@/desktop";
-import { GithubReportState, MeetingReports, MeetingReportsIndex, RepoReport } from "@/types";
+import { GithubReportState, MeetingReports, MeetingReportsIndex, RepoReport, ReportSession } from "@/types";
+import { ReportDialog } from "@/components/ReportDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -93,6 +95,9 @@ export function Meetings({ trame }: { trame: Trame }) {
   const [query, setQuery] = useState("");
   const [batch, setBatch] = useState<{ done: number; total: number } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // L'atelier plein écran du compte-rendu (conception manuelle, en conversation avec le skill).
+  const [designing, setDesigning] = useState<{ session: ReportSession; meetingId: string } | null>(null);
+  const [opening, setOpening] = useState<string | null>(null);
   const stopBatch = useRef(false);
   // « Déjà publié ? » : pour chaque réunion dont le compte-rendu est déjà sur son dépôt lié
   // (fichier fusionné ou PR ouverte), de quoi l'afficher sans relancer le skill.
@@ -260,6 +265,22 @@ export function Meetings({ trame }: { trame: Trame }) {
   // Sans choix, la plus récente de la liste affichée ; un filtre qui la cache passe à la suivante visible.
   const selected = split ? (visible.find((m) => m.meetingId === selectedId) ?? groups[0]?.items[0] ?? null) : null;
 
+  /** « Concevoir » : récupère la transcription si besoin, puis ouvre l'atelier du skill en plein écran. */
+  const design = async (m: Meeting) => {
+    setOpening(m.meetingId);
+    const res = await trame.startReport(m, savedOf(m)?.path);
+    setOpening(null);
+    if (!res.ok) return toast.error("Compte-rendu impossible", { description: res.error });
+    setDesigning({ session: res.report, meetingId: m.meetingId });
+  };
+  const closeDesign = () => {
+    const id = designing?.meetingId;
+    setDesigning(null);
+    reports.refresh();
+    if (id) setReportStates((states) => Object.fromEntries(Object.entries(states).filter(([k]) => k !== id)));
+    setCrTick((tick) => tick + 1);
+  };
+
   const reportAction = (meeting: Meeting, compact = false) => {
     const match = crOf(meeting)?.match;
     const state = reportStates[meeting.meetingId];
@@ -280,6 +301,7 @@ export function Meetings({ trame }: { trame: Trame }) {
 
   return (
     <div className="flex flex-col gap-5 pb-6">
+      {designing && <ReportDialog trame={trame} session={designing.session} onClose={closeDesign} />}
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
         <div className="min-w-0">
           <h1 className="text-lg font-semibold">Réunions</h1>
@@ -406,6 +428,8 @@ export function Meetings({ trame }: { trame: Trame }) {
                     filtered={fold(query) === fold(m.title)}
                     batching={!!batch}
                     onFetch={() => void fetchOne(m)}
+                    onDesign={() => void design(m)}
+                    designing={opening === m.meetingId}
                     onOpen={(p) => void openFile(p)}
                     onReveal={(p) => void openFile(p, true)}
                     onCopy={(p) => void copyPath(p)}
@@ -432,6 +456,8 @@ export function Meetings({ trame }: { trame: Trame }) {
           filtered={fold(query) === fold(selected.title)}
           batching={!!batch}
           onFetch={() => void fetchOne(selected)}
+          onDesign={() => void design(selected)}
+          designing={opening === selected.meetingId}
           onOpen={(p) => void openFile(p)}
           onReveal={(p) => void openFile(p, true)}
           onCopy={(p) => void copyPath(p)}
@@ -537,6 +563,9 @@ type RowProps = {
   filtered: boolean;
   batching: boolean;
   onFetch: () => void;
+  /** Ouvre l'atelier plein écran du compte-rendu (la transcription est récupérée d'abord si besoin). */
+  onDesign: () => void;
+  designing: boolean;
   onOpen: (path: string) => void;
   onReveal: (path: string) => void;
   onCopy: (path: string) => void;
@@ -578,7 +607,7 @@ const STATE_ICON: Record<RowState, { icon: React.ReactNode; label: string }> = {
   error: { icon: <AlertTriangle className="size-4 text-destructive" />, label: "Transcription non récupérée" },
 };
 
-function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, batching, onFetch, onOpen, onReveal, onCopy, onSeries, reportAction, published, cr, selected, onSelect }: RowProps) {
+function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, batching, onFetch, onDesign, designing, onOpen, onReveal, onCopy, onSeries, reportAction, published, cr, selected, onSelect }: RowProps) {
   const state = rowState(m, fetch, saved);
   const { start, end } = slotOf(m);
   const duration = durationLabel(durationMinutes(start, end));
@@ -668,10 +697,25 @@ function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, bat
         {(state === "available" || state === "saved" || state === "partial") && (
           <div className={cn("min-w-0", !selected && reveal)}>{reportAction}</div>
         )}
-        {state === "available" && (
-          <Button variant="ghost" size="sm" className={cn("rounded-full", reveal)} onClick={onFetch} disabled={batching} aria-label={`Récupérer la transcription de ${m.title}`}>
-            <Download className="size-4" /> Récupérer
+        {(state === "available" || state === "saved") && (
+          <Button variant="ghost" size="sm" className={cn("rounded-full", reveal)} onClick={onDesign} disabled={batching || designing}
+            aria-label={`Concevoir le compte-rendu de ${m.title} avec le skill, en plein écran`}>
+            {designing ? <Loader2 className="size-4 animate-spin" /> : <MessagesSquare className="size-4" />} Concevoir
           </Button>
+        )}
+        {state === "available" && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon-sm" className={cn("rounded-full", reveal)} aria-label={`Autres actions pour ${m.title}`}>
+                <MoreHorizontal className="size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={onFetch} disabled={batching}>
+                <Download className="size-4" /> Récupérer la transcription seule
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
         {state === "error" && (
           <Button variant="ghost" size="sm" className="rounded-full" onClick={onFetch} disabled={batching}>
@@ -715,7 +759,7 @@ const longDate = (m: Meeting) => {
 };
 
 /** Fenêtre moyenne ou large : la réunion choisie en entier, titre non tronqué, et ses actions à découvert. */
-function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, onFetch, onOpen, onReveal, onCopy, onSeries, reportAction, published, cr, crRepos, crReason }: Omit<RowProps, "relative" | "selected" | "onSelect">) {
+function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, onFetch, onDesign, designing, onOpen, onReveal, onCopy, onSeries, reportAction, published, cr, crRepos, crReason }: Omit<RowProps, "relative" | "selected" | "onSelect">) {
   const state = rowState(m, fetch, saved);
   const { start, end } = slotOf(m);
   const duration = durationLabel(durationMinutes(start, end));
@@ -792,6 +836,9 @@ function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, 
               </ul>
             )}
             <div className="flex flex-wrap gap-1.5">
+              <Button size="sm" className="rounded-full" onClick={onDesign} disabled={batching || designing}>
+                {designing ? <Loader2 className="size-4 animate-spin" /> : <MessagesSquare className="size-4" />} Concevoir le compte-rendu
+              </Button>
               <Button variant="outline" size="sm" className="rounded-full" onClick={() => onOpen(path)}>
                 <FileText className="size-4" /> Ouvrir
               </Button>
@@ -812,10 +859,16 @@ function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, 
           <>
             <p className="text-sm text-pretty text-muted-foreground">Disponible dans Teams, pas encore enregistrée sur ce poste.</p>
             <div className="flex flex-wrap gap-1.5">
-              <Button size="sm" className="rounded-full" onClick={onFetch} disabled={batching}>
-                <Download className="size-4" /> Récupérer la transcription
+              <Button size="sm" className="rounded-full" onClick={onDesign} disabled={batching || designing}>
+                {designing ? <Loader2 className="size-4 animate-spin" /> : <MessagesSquare className="size-4" />} Concevoir le compte-rendu
+              </Button>
+              <Button variant="ghost" size="sm" className="rounded-full text-muted-foreground hover:text-foreground" onClick={onFetch} disabled={batching}>
+                <Download className="size-4" /> Récupérer la transcription seule
               </Button>
             </div>
+            <p className="text-xs text-pretty text-muted-foreground">
+              « Concevoir » récupère la transcription puis ouvre le skill en plein écran : compte-rendu, questions, issues et règles métier.
+            </p>
           </>
         ) : state === "live" ? (
           <p className="flex items-center gap-2 text-sm text-pretty text-muted-foreground" role="status">

@@ -206,6 +206,17 @@ class ReportAnswerBody(BaseModel):
     text: str = Field(max_length=4000)
 
 
+class ReportFollowupBody(BaseModel):
+    kind: Literal["issues", "rules"]
+    repo: str = Field(max_length=200)
+
+
+class ReportCreateBody(BaseModel):
+    repo: str = Field(max_length=200)
+    keys: list[str] = Field(max_length=20)
+    force: list[str] = Field(default_factory=list, max_length=20)
+
+
 class PublishPlanBody(BaseModel):
     report_id: str = Field(max_length=100)
 
@@ -968,6 +979,21 @@ def create_app(
     @app.post("/api/reports/{report_id}/cancel")
     def cancel_report(report_id: str):
         return {"ok": True, "report": watcher.report_call(watcher.reports.cancel, report_id)}
+
+    @app.post("/api/reports/{report_id}/followups")
+    def report_followups(report_id: str, body: ReportFollowupBody):
+        """Open the issues or rules step of the skill: Trame reads the repo, the brain proposes. No write."""
+        return {"ok": True, "report": watcher.report_followups(report_id, body.kind, body.repo, gh_auth.status())}
+
+    @app.post("/api/reports/{report_id}/issues")
+    def report_issues(report_id: str, body: ReportCreateBody):
+        """Create the follow-up issues the user ticked."""
+        return {"ok": True, **watcher.report_create_issues(report_id, body.repo, body.keys, body.force, gh_auth.status())}
+
+    @app.post("/api/reports/{report_id}/rules")
+    def report_rules(report_id: str, body: ReportCreateBody):
+        """Write the ticked business rules, as drafts, in the report's pull request."""
+        return {"ok": True, **watcher.report_write_rules(report_id, body.repo, body.keys, gh_auth.status())}
 
     @app.post("/api/reports/{report_id}/save")
     def save_report(report_id: str):

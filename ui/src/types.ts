@@ -841,9 +841,10 @@ export interface SavedTranscript {
   organizer: string;
 }
 
-/** Un tour de l'échange d'un compte-rendu : le cerveau (avec le prompt exact envoyé) ou l'utilisateur. */
+/** Un tour de l'échange d'un compte-rendu : le cerveau (avec le prompt exact envoyé), l'utilisateur,
+ *  ou Trame (une étape ouverte, ce qui a été créé). */
 export interface ReportTurn {
-  role: "assistant" | "user";
+  role: "assistant" | "user" | "trame";
   text: string;
   at: string;
   /** Question posée à l'utilisateur (le compte-rendu attend sa réponse). */
@@ -882,4 +883,43 @@ export interface ReportSession {
   startedAt: string;
   rev: number;
   references: string[];
+  /** Étape du skill en cours : le compte-rendu, puis les issues de suivi, puis les règles métier. */
+  phase: ReportPhase;
+  /** Dépôt des suites (issues, règles) choisi par l'utilisateur. */
+  followupRepo: string;
+  issues: IssueProposal[];
+  rules: RuleProposal[];
+}
+
+export type ReportPhase = "report" | "issues" | "rules";
+
+/** Une issue de suivi proposée par le cerveau ; rien n'est créé sans case cochée et clic. */
+export interface IssueProposal {
+  key: string;
+  title: string;
+  body: string;
+  kind: "task" | "bug";
+  labels: string[];
+  source: string;
+  status: "proposed" | "duplicate" | "created" | "error";
+  url: string;
+  number: number | null;
+  message: string;
+  duplicate: { number: number; url: string; title: string } | null;
+}
+
+/** Une règle métier proposée, écrite en brouillon dans docs/domain/ sur la branche de la PR du compte-rendu. */
+export interface RuleProposal {
+  key: string;
+  ruleId: string;
+  title: string;
+  file: string;
+  block: string;
+  context: string;
+  severity: string;
+  header: string;
+  status: "proposed" | "written" | "error";
+  url: string;
+  message: string;
+  newFile: boolean;
 }

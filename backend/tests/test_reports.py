@@ -144,6 +144,7 @@ def test_multi_turn_question_answer_then_report(make_client, fresh_home, transcr
         "Voici.\n<compte-rendu>\n# CR\n- Livraison vendredi\n</compte-rendu>\n"
         "<question>Des issues de suivi ?<options>Oui | Non</options></question>",
         "<compte-rendu>\n# CR\n- Livraison vendredi\n\n## Issues proposées\n- Recette\n</compte-rendu>",
+        "C'est noté, le compte-rendu ne change pas.",
     ])
     client, watcher, _ = setup(make_client, fresh_home, transcripts_dir, brain)
     r = client.post("/api/reports", json=START).json()
@@ -168,7 +169,10 @@ def test_multi_turn_question_answer_then_report(make_client, fresh_home, transcr
     assert "[Utilisateur] Oui" in brain.prompts[2] and "<question>Des issues de suivi ?" in brain.prompts[2]
     assert r["turns"][-1]["prompt"] == brain.prompts[2]
     assert [x["role"] for x in r["turns"]] == ["assistant", "user", "assistant"]
-    assert client.post(f"/api/reports/{rid}/answer", json={"text": "encore"}).status_code == 409
+    # Done is not the end: the workshop stays a conversation (a message without report keeps it).
+    assert client.post(f"/api/reports/{rid}/answer", json={"text": "encore"}).status_code == 200
+    r = wait_for(client, rid, ("done", "error"))
+    assert r["status"] == "done" and "Issues proposées" in r["report"] and r["turns"][-1]["text"].startswith("C'est noté")
     # Saved next to the .vtt, never overwriting.
     r = client.post(f"/api/reports/{rid}/save").json()["report"]
     assert r["savedPath"].endswith("2026-11-24 Point interop HL7.md")
