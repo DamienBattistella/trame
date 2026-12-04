@@ -1050,9 +1050,20 @@
   const owaAttachmentsUrl = (mid) => `${OWA_REST}/messages/${encodeURIComponent(mid)}/attachments`;
   // Les pièces jointes d'un mail telles qu'Outlook les décrit (sans contenu) ; null si Outlook ne
   // les a pas données (le fil reste lisible).
+  // `ContentId` n'existe que sur les pièces jointes « fichier » : sur la liste (type de base),
+  // OData ne l'accepte que qualifié par ce type, et un `ContentId` nu fait refuser la liste
+  // entière (400), donc ni fichiers ni images insérées. Si même la forme qualifiée est refusée,
+  // la liste est relue sans lui (une fois pour toutes) et les images insérées sont reconnues à
+  // la lecture de chacune.
+  const OWA_ATTACHMENT_FIELDS = "Id,Name,ContentType,Size,IsInline";
+  const OWA_ATTACHMENT_CID = "Microsoft.OutlookServices.FileAttachment/ContentId";
+  let owaNoAttachmentCid = false;
   const owaRawAttachments = async (mid) => {
     if (!owaMid.test(String(mid || ""))) return null;
-    const r = await signedGet(`${owaAttachmentsUrl(mid)}?$select=Id,Name,ContentType,Size,IsInline,ContentId&$top=50`, { readBody: true });
+    const list = (fields) => signedGet(`${owaAttachmentsUrl(mid)}?$select=${fields}&$top=50`, { readBody: true });
+    let r = owaNoAttachmentCid ? null : await list(`${OWA_ATTACHMENT_FIELDS},${OWA_ATTACHMENT_CID}`);
+    if (r && r.status === 400) owaNoAttachmentCid = true;
+    if (owaNoAttachmentCid && (!r || r.status === 400)) r = await list(OWA_ATTACHMENT_FIELDS);
     if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return null;
     return r.json.value.filter((a) => a && typeof a === "object" && OWA_ATTACHMENT_ID.test(String(a.Id || ""))).slice(0, 50);
   };
@@ -1088,21 +1099,27 @@
   const owaInlineImages = async (mid, raw, cids, budget) => {
     const images = {};
     const wanted = raw.filter((a) => {
-      const cid = owaCid(a.ContentId);
       const size = Number(a.Size) || 0;
-      return cid && cids.has(cid) && OWA_INLINE_TYPES.test(String(a.ContentType || "").toLowerCase()) && size <= OWA_INLINE_MAX * 1.4;
+      if (!OWA_INLINE_TYPES.test(String(a.ContentType || "").toLowerCase()) || size > OWA_INLINE_MAX * 1.4) return false;
+      // Liste lue sans ContentId : une image insérée (IsInline) est lue, son cid vérifié ensuite.
+      if (!("ContentId" in a)) return a.IsInline === true;
+      const cid = owaCid(a.ContentId);
+      return cid && cids.has(cid);
     });
     const read = await Promise.all(
       wanted.slice(0, OWA_INLINE_PER_MAIL).map((a) => signedGet(`${owaAttachmentsUrl(mid)}/${encodeURIComponent(String(a.Id))}`, { readBody: true }))
     );
     read.forEach((r, i) => {
       const a = wanted[i];
+      // Le cid de la liste, sinon celui que la pièce jointe lue porte ; seulement s'il est affiché.
+      const cid = owaCid("ContentId" in a ? a.ContentId : r && r.json && r.json.ContentId);
+      if (!cid || !cids.has(cid)) return;
       const data = String((r && r.status === 200 && r.json && r.json.ContentBytes) || "");
       if (!data || !B64.test(data) || data.length % 4 !== 0) return;
       const size = b64Size(data);
       if (size > OWA_INLINE_MAX || size > budget.left) return;
       budget.left -= size;
-      images[owaCid(a.ContentId)] = `data:${String(a.ContentType).toLowerCase()};base64,${data}`;
+      images[cid] = `data:${String(a.ContentType).toLowerCase()};base64,${data}`;
     });
     return images;
   };
