@@ -2589,20 +2589,25 @@
         return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
       },
     });
-    const parseHtml = (html) => {
+    const parseHtml = (html, keepOffsets = false) => {
       const root = element("div", {});
       const stack = [root];
       const re = /<!--[\s\S]*?-->|<\/([a-zA-Z0-9-]+)\s*>|<([a-zA-Z0-9-]+)((?:\s+[^\s=>/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)|</g;
-      for (const m of String(html || "").replace(/\r\n?/g, "\n").matchAll(re)) {
+      const source = String(html || "");
+      for (const m of (keepOffsets ? source : source.replace(/\r\n?/g, "\n")).matchAll(re)) {
         const top = stack[stack.length - 1];
         if (m[1]) {
           const at = stack.map((e) => e.tagName).lastIndexOf(m[1].toUpperCase());
-          if (at > 0) stack.length = at;
+          if (at > 0) {
+            if (keepOffsets) stack[at].sourceEnd = m.index + m[0].length;
+            stack.length = at;
+          }
         } else if (m[2]) {
           const attrs = {};
           for (const a of (m[3] || "").matchAll(/([^\s=>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g))
             attrs[a[1].toLowerCase()] = decode(a[2] ?? a[3] ?? a[4] ?? "");
           const el = element(m[2], attrs);
+          if (keepOffsets) el.sourceStart = m.index;
           top.childNodes.push(el);
           if (!m[4] && !VOID.has(m[2].toLowerCase()) && stack.length < 64) stack.push(el);
         } else if (m[5] || m[0] === "<") {
@@ -2734,7 +2739,18 @@
         ts: Number.isFinite(ts) ? ts : null,
       };
     };
-    return { convert, isUser, shown, parseHtml };
+    // Garder le bloc d'origine (lien vers le message, auteur, heure et extrait).
+    // null indique une citation dont la structure ne permet pas une réécriture sûre.
+    const quoteSource = (html) => {
+      const source = String(html || "");
+      const quotes = all(parseHtml(source, true), (el) => /schema\.skype\.com\/Reply/i.test(attr(el, "itemtype")));
+      if (!quotes.length) return "";
+      const [quote] = quotes;
+      return quotes.length === 1 && quote.tagName === "BLOCKQUOTE" && quote.sourceEnd !== undefined
+        ? source.slice(quote.sourceStart, quote.sourceEnd)
+        : null;
+    };
+    return { convert, isUser, shown, parseHtml, quoteSource };
   })();
   // <<< chat-message
 
@@ -3242,10 +3258,8 @@
       if (!w.ok && !w.unknown && w.status >= 400 && w.status < 500) return notSent(`envoi refusé par le service de chat (HTTP ${w.status})`);
       return uncertain("envoi non confirmé : vérifie dans Teams avant de renvoyer");
     };
-    // Modifier un de SES messages, en texte (aperçus de lien compris) : réécrire en texte brut un
-    // message cité, avec mention ou pièce jointe les perdrait. Ce refus est définitif
-    // (attempted : la page ne ferait pas mieux). Prouvé quand la relecture montre le nouveau
-    // texte, marqué « Modifié ».
+    // Modifier le texte d'un de SES messages en conservant la citation et les aperçus utiles.
+    // Les transferts, mentions et pièces jointes nécessitent un éditeur qui les préserve.
     const refused = (error) => ({ ok: false, attempted: true, refused: true, error });
     const edit = async ({ thread, message, text }) => {
       const body = String(text || "").trim();
@@ -3257,10 +3271,14 @@
       if (!me || mriOf(t.raw.from) !== me) return notSent("ce message n'est pas à toi : rien n'a été modifié");
       if ((t.raw.properties || {}).deletetime) return refused("message supprimé : rien n'a été modifié");
       const s = t.seen;
-      if (s.quote || s.mentions.length || s.files.length || s.images.length)
-        return refused("message avec citation, mention ou pièce jointe : modifie-le dans Teams");
-      const want = fold(body);
-      if (fold(s.text) === want) return { ok: true, already: true };
+      if (s.forward || s.mentions.length || s.files.length || s.images.length)
+        return refused("message transféré, avec mention ou pièce jointe : modifie-le dans Teams");
+      const quote = chatMessage.quoteSource(t.raw.content);
+      if (quote === null || (s.quote && !quote))
+        return refused("citation non reconnue : modifie ce message dans Teams");
+      const editText = (value) => value.replace(/\s+/g, " ").trim();
+      const want = editText(body);
+      if (editText(s.text) === want) return { ok: true, already: true };
       // Aperçus de lien : gardés tels que Teams les a faits, comme quand on modifie dans Teams,
       // tant que leur adresse reste dans le nouveau texte ; retirés avec elle.
       let stored = (t.raw.properties || {}).links || [];
@@ -3273,7 +3291,7 @@
       const properties = { importance: "", subject: "" };
       if (links.length) properties.links = JSON.stringify(links);
       const w = await chatsvc.write("edit", thread, t.mid, {
-        content: toHtml(body),
+        content: quote + toHtml(body),
         messagetype: "RichText/Html",
         contenttype: "text",
         amsreferences: [],
@@ -3286,7 +3304,8 @@
         const v = await getMsg(thread, t.mid);
         if (!v.ok) return false;
         const after = convertOf(v.json);
-        return after.edited && fold(after.text) === want;
+        return after.edited && editText(after.text) === want &&
+          (!quote || chatMessage.quoteSource(v.json.content) === quote);
       });
       return ok ? { ok: true } : uncertain("modification non confirmée par le service de chat");
     };
