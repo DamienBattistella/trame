@@ -78,7 +78,9 @@ const page = async (opts: { derived400?: boolean; expandStatus?: number; after?:
     if (method === "POST" && u.endsWith("/calendar/getschedule")) {
       if (opts.schedule === 403) return json({ error: { message: "denied" } }, 403);
       return json({ value: [
-        { scheduleId: "moi@ex.fr", availabilityView: "0220", scheduleItems: [
+        { scheduleId: "moi@ex.fr", availabilityView: "0220",
+          workingHours: { daysOfWeek: ["monday", "tuesday", "Funday"], startTime: "08:30:00.0000000", endTime: "17:30:00.0000000", timeZone: { name: "Romance Standard Time<script>" } },
+          scheduleItems: [
           { status: "busy", subject: "Secret RH", location: "Salle 9", start: { dateTime: "2099-12-11T08:30:00", timeZone: "UTC" }, end: { dateTime: "2099-12-11T09:30:00", timeZone: "UTC" } }] },
         { ScheduleId: "hugo@ex.fr", AvailabilityView: "0x31", ScheduleItems: [
           { Status: "Oof", Start: { DateTime: "2099-12-11T09:00:00", TimeZone: "UTC" }, End: { DateTime: "2099-12-11T09:30:00", TimeZone: "UTC" } },
@@ -338,6 +340,8 @@ test("disponibilités : moi d'abord, l'état et les horaires seulement, agenda i
   assert.deepEqual(JSON.parse(JSON.stringify(hugo.view)), ["free", "oof", "tentative"], "chiffres seulement");
   assert.deepEqual(JSON.parse(JSON.stringify(hugo.items)), [{ status: "oof", start: "2099-12-11T09:00:00Z", end: "2099-12-11T09:30:00Z" }]);
   assert.match(ext.error, /not available/);
+  assert.deepEqual(JSON.parse(JSON.stringify(me.working_hours)), { days: ["monday", "tuesday"], start: "08:30", end: "17:30", time_zone: "Romance Standard Timescript" });
+  assert.equal(hugo.working_hours, null, "sans horaires déclarés : null");
   assert.equal(ext.view.length, 0);
 });
 

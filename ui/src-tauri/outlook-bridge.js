@@ -1052,6 +1052,7 @@
   // sujet, ni lieu, même quand l'agenda de la personne les partage. Moi en premier.
   const OWA_SCHEDULE_STATUS = { free: "free", tentative: "tentative", busy: "busy", oof: "oof", workingelsewhere: "workingElsewhere" };
   const OWA_SCHEDULE_VIEW = ["free", "tentative", "busy", "oof", "workingElsewhere"];
+  const OWA_WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
   const owaCalendarSchedule = async ({ addresses = [], start = "", end = "", interval = 30 } = {}) => {
     if (!OWA_NEW_AT.test(String(start)) || !OWA_NEW_AT.test(String(end))) return { ok: false, reason: "error", error: "plage illisible" };
     const t0 = Date.parse(start), t1 = Date.parse(end);
@@ -1086,9 +1087,20 @@
         const status = OWA_SCHEDULE_STATUS[String(pick(it, "Status") || "").toLowerCase()];
         if (a && b && status && status !== "free") items.push({ status, start: a, end: b });
       }
+      // Les horaires de travail déclarés dans Outlook : jours, début, fin, fuseau (nom Windows ou IANA).
+      const wh = err ? null : pick(v, "WorkingHours");
+      const whTz = wh && pick(wh, "TimeZone");
+      const whDays = wh && Array.isArray(pick(wh, "DaysOfWeek"))
+        ? pick(wh, "DaysOfWeek").map((d) => String(d || "").toLowerCase()).filter((d) => OWA_WEEKDAYS.includes(d)) : [];
+      const whAt = (t) => (/^\d{2}:\d{2}/.test(String(t || "")) ? String(t).slice(0, 5) : "");
+      const working = wh && whDays.length && whAt(pick(wh, "StartTime")) && whAt(pick(wh, "EndTime"))
+        ? { days: whDays, start: whAt(pick(wh, "StartTime")), end: whAt(pick(wh, "EndTime")),
+            time_zone: owaCut(String((whTz && (pick(whTz, "Name") ?? "")) || "").replace(/[^A-Za-z0-9 ()+/_.-]/g, ""), 80) }
+        : null;
       people.push({
         address,
         me: Boolean(me) && address.toLowerCase() === me.toLowerCase(),
+        working_hours: working,
         // Agenda illisible (personne externe, agenda non partagé) : dit, sans détail.
         error: err ? owaCut((err && (err.Message || err.message)) || "agenda non partagé", 160) : "",
         view: err ? [] : view.split("").map((d) => OWA_SCHEDULE_VIEW[Number(d)]),
