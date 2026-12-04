@@ -1,7 +1,8 @@
 import { Suspense, lazy, useEffect, useId, useRef, useState } from "react";
 import type { PaletteCommand } from "@/lib/commandPalette";
+import { startTour } from "@/lib/tour";
 import { AnimatePresence, motion, useAnimationControls } from "motion/react";
-import { Brain, HeartPulse, AlertTriangle, BellRing, BookOpenText, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, Plug, Puzzle, SlidersHorizontal, Trash2, Users, X } from "lucide-react";
+import { Brain, Compass, HeartPulse, AlertTriangle, BellRing, BookOpenText, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, Plug, Puzzle, SlidersHorizontal, Trash2, Users, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { GithubLogo } from "@/brands";
@@ -816,6 +817,18 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
             </div>
             <Button variant="outline" size="sm" className="rounded-full" onClick={onRestartSetup}>
               Reprendre
+            </Button>
+          </div>
+          <div className="flex min-h-14 items-center gap-3 px-4 py-2.5">
+            <span className="grid size-8 shrink-0 place-items-center rounded-full bg-secondary">
+              <Compass className="size-4" />
+            </span>
+            <div className="flex min-w-0 flex-1 flex-col">
+              <span className="text-sm font-medium">Visite guidée</span>
+              <span className="text-xs text-muted-foreground">Refaire le tour de Trame : les sections, la recherche, la zone de réponse.</span>
+            </div>
+            <Button variant="outline" size="sm" className="rounded-full" onClick={startTour}>
+              Lancer
             </Button>
           </div>
           <DiagnosticRow trame={trame} />

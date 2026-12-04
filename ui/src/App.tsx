@@ -36,6 +36,8 @@ import { ENGINE_LOST_MS, connectionBadgeState } from "@/lib/connectionBadge";
 import { UndoAutoToasts } from "@/components/UndoAuto";
 import { MailWatch } from "@/components/MailWatch";
 import { OutlookWebRelay } from "@/components/OutlookWebRelay";
+import { Tour, tourDone } from "@/components/Tour";
+import { startTour } from "@/lib/tour";
 
 // Chargés à part : le wizard ne sert qu'au premier lancement. Les deux téléchargements
 // partent dès le démarrage, pendant l'écran de chargement, pour ne jamais faire attendre.
@@ -240,6 +242,7 @@ export default function App() {
     { id: "agent:pause", group: "Agent", label: paused ? "Reprendre l'agent" : "Mettre l'agent en pause", keys: ["Alt", "P"], keywords: ["pause", "reprise"], run: () => void togglePause(!paused) },
     { id: "ui:theme", group: "Affichage", label: "Thème clair / sombre", keys: ["Alt", "D"], keywords: ["mode sombre", "dark"], run: () => trame.toggleTheme() },
     { id: "ui:help", group: "Aide", label: "Raccourcis clavier", keys: ["Ctrl", "/"], run: openShortcutsHelp },
+    { id: "help:tour", group: "Aide", label: "Visite guidée de Trame", keywords: ["tour", "découvrir", "présentation", "aide", "prise en main"], run: startTour },
     { id: "help:feedback", group: "Aide", label: "Signaler un problème ou une idée", keys: ["Ctrl", "Maj", "S"], keywords: ["bug", "issue", "suggestion", "retour"], run: () => openFeedback() },
   ];
 
@@ -305,7 +308,13 @@ export default function App() {
                         setView("wizard");
                       }}
                     />
-                  ) : <Wizard trame={trame} onStart={() => setView((v) => v ?? "wizard")} onFinish={() => { setView("panel"); if (firstRun.current) setAutostart(true); }} />}
+                  ) : <Wizard trame={trame} onStart={() => setView((v) => v ?? "wizard")} onFinish={() => {
+                    setView("panel");
+                    if (!firstRun.current) return;
+                    setAutostart(true);
+                    // Premier lancement : la visite guidée, une seule fois par poste.
+                    if (!tourDone()) startTour();
+                  }} />}
                 </Suspense>
                 </div>
               </motion.div>
@@ -319,6 +328,7 @@ export default function App() {
       <Toaster richColors position="bottom-right" />
       <UndoAutoToasts trame={trame} />
       <ShortcutsHelp />
+      <Tour ready={railShown} onTab={setPanelTab} />
       <FeedbackDialog trame={trame} screen={configured ? SCREEN_LABEL[panelTab] ?? panelTab : "Assistant de démarrage"} />
     </TooltipProvider>
     </MotionConfig>
