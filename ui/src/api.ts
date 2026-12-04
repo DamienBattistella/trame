@@ -81,7 +81,7 @@ import { filterLogs, isFiltered, logParams } from "@/lib/logFilters";
 import { demoCorrect } from "@/lib/demoCorrect";
 import { playDemoReflection, type DemoPlan } from "@/lib/demoReflection";
 import { demoSkills } from "@/lib/demoSkills";
-import { demoPrompt, demoSession, demoTurn } from "@/lib/demoReport";
+import { demoCreateIssues, demoOutcome, demoPrompt, demoSession, demoTurn } from "@/lib/demoReport";
 import { setPhotos } from "@/lib/photos";
 import { lostAnswer } from "@/lib/mail";
 
@@ -2550,6 +2550,8 @@ export function useTrame() {
     const turn = demoTurn(s, prompt, runId);
     s.turns = [...s.turns, turn];
     if (turn.report) s.report = turn.report;
+    if (turn.issues) s.issues = turn.issues;
+    if (turn.rules) s.rules = turn.rules;
     s.status = turn.question ? "waiting" : "done";
     s.rev++;
   };
@@ -2643,6 +2645,54 @@ export function useTrame() {
       return { ok: true, report: { ...s } };
     }
     return reportCall("POST", `/api/reports/${encodeURIComponent(id)}/save`);
+  };
+  /** Ouvre l'étape « issues » ou « règles métier » du skill : Trame lit le dépôt, le cerveau propose. N'écrit rien. */
+  const reportFollowups = async (id: string, kind: "issues" | "rules", repo: string): Promise<Result<{ report: ReportSession }>> => {
+    if (!connectedRef.current) {
+      const s = demoReports.current.get(id);
+      if (!s) return { ok: false, error: OFFLINE };
+      await wait(500);
+      s.phase = kind;
+      s.followupRepo = repo;
+      s.turns = [...s.turns, { role: "trame", text: `Étape suivante demandée par l'utilisateur : ${kind === "issues" ? "les issues de suivi" : "les règles métier (docs/domain/, en brouillon)"}, dépôt ${repo}.`, at: new Date().toTimeString().slice(0, 8), question: "", options: [], report: "", prompt: "", runId: "" }];
+      s.status = "running";
+      s.rev++;
+      void demoReportTurn(s);
+      return { ok: true, report: { ...s } };
+    }
+    return reportCall("POST", `/api/reports/${encodeURIComponent(id)}/followups`, { kind, repo });
+  };
+  /** Crée les issues cochées (une issue ouverte semblable arrête la création, sauf si elle est dans `force`). */
+  const createReportIssues = async (id: string, repo: string, keys: string[], force: string[] = []): Promise<Result<{ report: ReportSession }>> => {
+    if (!connectedRef.current) {
+      const s = demoReports.current.get(id);
+      if (!s) return { ok: false, error: OFFLINE };
+      await wait(900);
+      s.issues = demoCreateIssues(s.issues, repo, keys, force);
+      s.turns = [...s.turns, demoOutcome(s.issues.filter((i) => keys.includes(i.key)), repo)];
+      s.rev++;
+      return { ok: true, report: { ...s } };
+    }
+    return reportCall("POST", `/api/reports/${encodeURIComponent(id)}/issues`, { repo, keys, force });
+  };
+  /** Écrit les règles cochées, en brouillon, dans la PR du compte-rendu (publié d'abord s'il ne l'est pas). */
+  const writeReportRules = async (id: string, repo: string, keys: string[]): Promise<Result<{ report: ReportSession }>> => {
+    if (!connectedRef.current) {
+      const s = demoReports.current.get(id);
+      if (!s) return { ok: false, error: OFFLINE };
+      await wait(1200);
+      if (!s.published) {
+        const plan = demoPublishPlan(s.id, s.meetingId, s.title, /20\d\d-\d\d-\d\d/.exec(s.vttPath)?.[0] ?? null);
+        s.published = { url: `https://github.com/${repo}/pull/231`, number: 231, draft: false, repo, path: plan.path, branch: plan.branch };
+        demoPublishedReports[s.id] = s.published;
+      }
+      const branch = s.published.branch;
+      s.rules = s.rules.map((r) => keys.includes(r.key) ? { ...r, status: "written", url: `https://github.com/${repo}/blob/${branch}/${r.file}` } : r);
+      s.turns = [...s.turns, { role: "trame", text: `Règles écrites en brouillon dans la pull request #${s.published.number} : ${s.rules.filter((r) => keys.includes(r.key)).map((r) => `${r.ruleId} (${r.file})`).join(", ")}.`, at: new Date().toTimeString().slice(0, 8), question: "", options: [], report: "", prompt: "", runId: "" }];
+      s.rev++;
+      return { ok: true, report: { ...s } };
+    }
+    return reportCall("POST", `/api/reports/${encodeURIComponent(id)}/rules`, { repo, keys });
   };
   const openReportFolder = async (id: string): Promise<Result<{ directory: string }>> => {
     if (!connectedRef.current) return demo(300, { directory: DEMO_TRANSCRIPTS_DIR });
@@ -3278,6 +3328,9 @@ export function useTrame() {
     answerReport,
     cancelReport,
     saveReport,
+    reportFollowups,
+    createReportIssues,
+    writeReportRules,
     openReportFolder,
     setSkillEnabled,
     setSkillDirs,

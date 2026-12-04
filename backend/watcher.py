@@ -35,6 +35,7 @@ from drivers import rail_label
 import settings as settingsmod
 from github import context as gh
 from github import knowledge as ghknow
+from github import followups as ghfollow
 from github import publish as ghpublish
 from github import reports_index as ghreports
 from models import (DELETED_TEXT, REACTION_KEY, REACTIONS, reaction_emoji, AppState, Archived, Brief, BriefSources, Capabilities, CardRef, Claim, Draft, FactCheck,
@@ -189,6 +190,7 @@ class Watcher:
         # par défaut). Jamais appelée par le cerveau ni un script : sur un clic, ou par le
         # compte-rendu automatique quand l'utilisateur l'a activé.
         self.github_writer = ghpublish.GithubWriter()
+        self._followup_lock = threading.Lock()
         # État « déjà publié ? » d'une réunion, mis en cache court (évite d'interroger gh à
         # chaque rendu de la liste des réunions).
         self._report_state_cache: dict[str, tuple[float, dict]] = {}
@@ -4407,6 +4409,108 @@ class Watcher:
         self.log("info", f"Compte-rendu de « {s.title} » publié sur {repo} : pull request #{result.get('number')}"
                          f"{' (brouillon)' if result['draft'] else ''}")
         return {"published": published, "report": self.reports.snapshot(report_id)}
+
+    # --- the report's follow-ups: issues (skill step 12), business rules (step 13) ---
+    _HEXAGONE = re.compile(r"alliage|hexagone", re.IGNORECASE)
+
+    def _followup_repo(self, s, repo: str, gh_status) -> str:
+        w, _raw = self._write_cfg()
+        blocked = self._publish_blocked(w, gh_status, bool(s.report))
+        if blocked:
+            raise ActionError(403 if "jeton" in blocked or "Connecte" in blocked else 409, blocked)
+        return self._authorized_report_repo(w, repo)
+
+    def report_followups(self, report_id: str, kind: str, repo: str, gh_status=None) -> dict:
+        """Open the issues or rules step of a written report: read what the step needs from
+        the repo (labels and issue types; the docs/domain/ rules and their ids), then let the
+        brain propose. Nothing is written here."""
+        s = self._report(report_id)
+        if kind not in ("issues", "rules"):
+            raise ActionError(422, "Étape inconnue.")
+        repo = self._followup_repo(s, repo, gh_status)
+        if kind == "rules" and s.published and s.published["repo"].lower() != repo.lower():
+            raise ActionError(409, f"Le compte-rendu est publié sur {s.published['repo']} : les règles vont dans "
+                                   "sa pull request, choisis ce dépôt.")
+        try:
+            if kind == "issues":
+                context = ghfollow.issue_context(self.github_writer, repo)
+            else:
+                kb = ghfollow.load_kb(self.github_writer, repo, s.published["branch"] if s.published else None)
+                if not kb.exists and not self._HEXAGONE.search(repo):
+                    raise ActionError(409, f"Aucune règle métier proposée : {repo} n'a pas de base de connaissance "
+                                           "docs/domain/ (le skill n'en crée une que sur le projet Hexagone).")
+                context = kb.prompt_block()
+        except ghpublish.PublishError as e:
+            raise ActionError(e.status, e.message)
+        return self.report_call(self.reports.start_phase, report_id, kind, repo, context)
+
+    def report_create_issues(self, report_id: str, repo: str, keys: list[str], force: list[str],
+                             gh_status=None) -> dict:
+        """Create the proposals the user ticked (a similar open issue stops one unless forced)."""
+        s = self._report(report_id)
+        repo = self._followup_repo(s, repo, gh_status)
+        chosen = [c for c in s.issues if c.key in keys and c.status in ("proposed", "duplicate", "error")]
+        if not chosen:
+            raise ActionError(422, "Aucune issue à créer : coche au moins une proposition.")
+        if not self._followup_lock.acquire(blocking=False):
+            raise ActionError(409, "Une création est déjà en cours.")
+        try:
+            ref = s.published["url"] if s.published else f"réunion « {s.title} » (compte-rendu non publié)"
+            for c in chosen:
+                ghfollow.create_issue(self.github_writer, repo, c, ref, force=c.key in force)
+        finally:
+            self._followup_lock.release()
+        created = [c for c in chosen if c.status == "created"]
+        lines = [f"#{c.number} « {c.title} »" for c in created]
+        dups = [c for c in chosen if c.status == "duplicate"]
+        errors = [c for c in chosen if c.status == "error"]
+        note = (f"Issues créées sur {repo} : " + ", ".join(lines) + "." if lines else f"Aucune issue créée sur {repo}.")
+        if dups:
+            note += " En attente (doublon possible) : " + ", ".join(f"« {c.title} »" for c in dups) + "."
+        if errors:
+            note += " Échec : " + ", ".join(f"« {c.title} » ({c.message})" for c in errors) + "."
+        self.reports.note(report_id, note)
+        if created:
+            self.log("info", f"Compte-rendu « {s.title} » : {len(created)} issue(s) créée(s) sur {repo}")
+        return {"report": self.reports.touch(report_id)}
+
+    def report_write_rules(self, report_id: str, repo: str, keys: list[str], gh_status=None) -> dict:
+        """Write the ticked rules, as drafts, on the report's pull request branch (the report
+        is published first when it is not yet)."""
+        s = self._report(report_id)
+        repo = self._followup_repo(s, repo, gh_status)
+        chosen = [c for c in s.rules if c.key in keys and c.status in ("proposed", "error")]
+        if not chosen:
+            raise ActionError(422, "Aucune règle à écrire : coche au moins une proposition.")
+        if s.published and s.published["repo"].lower() != repo.lower():
+            raise ActionError(409, f"Le compte-rendu est publié sur {s.published['repo']} : les règles vont dans "
+                                   "sa pull request.")
+        if not self._followup_lock.acquire(blocking=False):
+            raise ActionError(409, "Une écriture est déjà en cours.")
+        try:
+            if not s.published:
+                w, _raw = self._write_cfg()
+                path, _why = self._repo_path(repo, ghpublish.report_path(w.path_template, self._date_of(s), s.title))
+                self.github_publish(report_id, repo, path, None, gh_status)
+            branch = s.published["branch"]
+            try:
+                kb = ghfollow.load_kb(self.github_writer, repo, branch)
+                ghfollow.write_rules(self.github_writer, repo, branch, chosen, kb, s.title)
+            except ghpublish.PublishError as e:
+                raise ActionError(e.status, e.message)
+        finally:
+            self._followup_lock.release()
+        written = [c for c in chosen if c.status == "written"]
+        errors = [c for c in chosen if c.status == "error"]
+        note = (f"Règles écrites en brouillon dans la pull request #{s.published.get('number')} : "
+                + ", ".join(f"{c.rule_id} ({c.file})" for c in written) + "." if written
+                else "Aucune règle écrite.")
+        if errors:
+            note += " Échec : " + ", ".join(f"{c.rule_id} ({c.message})" for c in errors) + "."
+        self.reports.note(report_id, note)
+        if written:
+            self.log("info", f"Compte-rendu « {s.title} » : {len(written)} règle(s) en brouillon sur {repo}")
+        return {"report": self.reports.touch(report_id)}
 
     def github_report_state(self, meeting_id: str, title: str, date: Optional[str], path: Optional[str], gh_status=None) -> dict:
         if gh_status is not None and (not gh_status.installed or not gh_status.logged_in):
