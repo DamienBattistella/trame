@@ -218,9 +218,16 @@ export function McpSettings({
           </span>
           <GroupList className={cn(g.send && !value.allowSend && "opacity-50")}>
             {g.tools.map(([name, desc]) => (
-              <div key={name} className="flex items-baseline gap-3 px-4 py-2.5">
-                <code className="shrink-0 font-mono text-xs">{name}</code>
-                <span className="text-xs text-muted-foreground">{desc}</span>
+              <div key={name} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2.5">
+                <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                  {name.split(" · ").map((n, i) => (
+                    <code key={n} className="font-mono text-xs whitespace-nowrap">
+                      {i > 0 && <span className="mr-1.5 text-muted-foreground">·</span>}
+                      {n}
+                    </code>
+                  ))}
+                </span>
+                <span className="min-w-[12rem] flex-1 text-xs text-muted-foreground">{desc}</span>
               </div>
             ))}
           </GroupList>
@@ -235,8 +242,9 @@ export function McpSettings({
           Le texte des messages et des mails est présenté aux assistants comme une
           donnée, jamais comme une instruction. Un envoi n'est confirmé que si le message apparaît dans Teams, et si ton
           assistant sait poser une question, Trame te demande de confirmer chaque envoi. En plus des outils : des
-          ressources <code className="font-mono">trame://</code> (état, persona, discussions, réponses à relire), six
-          prompts (trier, répondre, résumer, rattraper, compte-rendu de réunion, diagnostiquer), la complétion des noms,
+          ressources <code className="font-mono">trame://</code> (état, persona, discussions, réponses à relire,
+          relances), sept prompts (trier, répondre, résumer, rattraper, compte-rendu de réunion, ma journée,
+          diagnostiquer), la complétion des noms,
           la progression et le journal en direct.
         </span>
       </p>
