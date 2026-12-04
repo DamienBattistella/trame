@@ -1,6 +1,6 @@
 import { demoHistory } from "@/demoThread";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
+import { SendDelay,
   Brain,
   Brief,
   BriefGithubItem,
@@ -437,6 +437,7 @@ function mapSettings(s: any): Settings {
       calendarView: toCalendarView(s?.ui?.calendar_view),
       calendarPersonal: s?.ui?.calendar_personal === true,
       emojiTone: toneOf(s?.ui?.emoji_tone),
+      sendDelay: ([0, 3, 5, 10] as const).find((d) => d === s?.ui?.send_delay) ?? 5,
       entourageView: s?.ui?.entourage_view === "org" ? "org" : "list",
       orgDepth: orgDepthOf(s?.ui?.org_depth),
       mailFocus: toMailFocus(s?.ui?.mail_focus),
@@ -716,6 +717,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.calendarView !== undefined) u.calendar_view = p.ui.calendarView;
     if (p.ui.calendarPersonal !== undefined) u.calendar_personal = p.ui.calendarPersonal;
     if (p.ui.emojiTone !== undefined) u.emoji_tone = p.ui.emojiTone;
+    if (p.ui.sendDelay !== undefined) u.send_delay = p.ui.sendDelay;
     if (p.ui.entourageView !== undefined) u.entourage_view = p.ui.entourageView;
     if (p.ui.orgDepth !== undefined) u.org_depth = p.ui.orgDepth;
     if (p.ui.mailFocus !== undefined) u.mail_focus = p.ui.mailFocus;
@@ -820,7 +822,7 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false, lan: false },
   teamsWeb: { enabled: false },
-  ui: { conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
+  ui: { conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, sendDelay: 5, entourageView: "list", orgDepth: 3, mailFocus: "focused", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
 };
 const localBriefs = new Map<string, Brief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).
@@ -1456,6 +1458,7 @@ export function useTrame() {
   const [calendarView, setCalendarViewState] = useState<CalendarView>(localSettings.ui.calendarView);
   const [calendarPersonal, setCalendarPersonalState] = useState<boolean>(localSettings.ui.calendarPersonal);
   const [emojiTone, setEmojiToneState] = useState<SkinTone>(localSettings.ui.emojiTone);
+  const [sendDelay, setSendDelayState] = useState<SendDelay>(localSettings.ui.sendDelay);
   const [entourageView, setEntourageViewState] = useState<EntourageView>(localSettings.ui.entourageView);
   const [orgDepth, setOrgDepthState] = useState<number>(localSettings.ui.orgDepth);
   // Onglet de la boîte mail (Prioritaire, Autres, Tous), enregistré dans config.json.
@@ -1478,6 +1481,7 @@ export function useTrame() {
     setCalendarViewState(s.ui.calendarView);
     setCalendarPersonalState(s.ui.calendarPersonal);
     setEmojiToneState(s.ui.emojiTone);
+    setSendDelayState(s.ui.sendDelay);
     setEntourageViewState(s.ui.entourageView);
     setOrgDepthState(s.ui.orgDepth);
     setMailFocusState(s.ui.mailFocus);
@@ -1891,6 +1895,11 @@ export function useTrame() {
   const setActivityUnreadOnly = (next: boolean) => {
     setActivityUnreadOnlyState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { activityUnreadOnly: next } });
+  };
+  /** Délai pour annuler un envoi (Discussions) : enregistré dans config.json. */
+  const setSendDelay = (next: SendDelay) => {
+    setSendDelayState(next);
+    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { sendDelay: next } });
   };
   /** Teinte de peau des emoji, messages et réactions : enregistrée aussi. */
   const setEmojiTone = (next: SkinTone) => {
@@ -3624,6 +3633,8 @@ export function useTrame() {
     mailPhotos,
     emojiTone,
     setEmojiTone,
+    sendDelay,
+    setSendDelay,
     setNotificationSound,
     getBrief,
     generateBrief,

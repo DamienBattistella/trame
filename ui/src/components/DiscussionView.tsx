@@ -40,7 +40,7 @@ import { threadOrder } from "@/lib/channelThreads";
 import { CANCELLED, DELETED_TEXT, Trame } from "@/api";
 import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageForward, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionPeople, teamsEmoticonUrl } from "@/types";
 import { acceptOf, filledData, isImageFile, knownLimits, limitsShort, limitsText, pastedFiles, rememberLimits, rememberSentPreviews, sentMessage, sentPreview, stageFiles } from "@/lib/attachments";
-import { addSent, keepSent, lastRead, onSentChange, queueSend, sentById, sentIn, trailingRun, updateSent, withSent, type SendJob } from "@/lib/sentMessages";
+import { addSent, keepSent, lastRead, onSentChange, queueSend, sentById, sentIn, trailingRun, updateSent, waitHold, withSent, type SendJob } from "@/lib/sentMessages";
 import { refusePastedFiles } from "@/lib/pasteRefusal";
 import { composeOf, keepCompose, quoteKey, quoteToAdopt, sameQuote } from "@/lib/composeDrafts";
 import { ensureReaction, reactOn, sameMessage } from "@/lib/reactions";
@@ -282,8 +282,25 @@ function ReactionIcon({ reaction, emoji }: { reaction: Reaction; emoji?: string 
 
 /** Sous un message envoyé d'ici dont l'issue n'est pas sûre : « Envoi… », ou ce qu'il est
  *  advenu et ce qu'on peut en faire. Jamais « envoyé » avant la preuve. */
-function SendStatus({ message, onRetry, onRestore, onDiscard }: { message: ThreadMessage; onRetry: () => void; onRestore: () => void; onDiscard: () => void }) {
+function SendStatus({ message, onRetry, onRestore, onDiscard, onSendNow }: { message: ThreadMessage; onRetry: () => void; onRestore: () => void; onDiscard: () => void; onSendNow: () => void }) {
   const link = "rounded-sm underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none";
+  const [now, setNow] = useState(() => Date.now());
+  const hold = message.sendState === "sending" ? message.sendHoldUntil ?? 0 : 0;
+  useEffect(() => {
+    if (!hold) return;
+    const t = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(t);
+  }, [hold]);
+  if (hold && hold > now)
+    return (
+      <span role="status" className="mr-1 flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+        <span className="tabular-nums">Part dans {Math.ceil((hold - now) / 1000)} s</span>
+        <span aria-hidden>·</span>
+        <button type="button" className={link} onClick={onSendNow}>Envoyer maintenant</button>
+        <span aria-hidden>·</span>
+        <button type="button" className={cn(link, "font-medium text-foreground")} onClick={onRestore}>Annuler</button>
+      </span>
+    );
   if (message.sendState === "sending")
     return (
       <span role="status" className="mr-1 flex items-center gap-1 text-xs text-muted-foreground">
@@ -1158,7 +1175,10 @@ export function DiscussionView({
     // Le dernier message relu avant l'envoi : ce qui arrive après lui est ce message-ci.
     const after = lastRead(messages);
     const id = `send-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    addSent(c.threadId, { id, state: "sending", job, message: sentMessage(body, files, replyTo), names: files.map((f) => f.name), after, afterRun: trailingRun(messages, after), at: Date.now() });
+    // « Annuler l'envoi » : le message attend quelques secondes dans le fil avant de partir
+    // (Réglages › Général), le temps de le reprendre. Un renvoi demandé ne réattend pas.
+    const hold = !force && trame.sendDelay ? Date.now() + trame.sendDelay * 1000 : undefined;
+    addSent(c.threadId, { id, state: "sending", job, message: sentMessage(body, files, replyTo), names: files.map((f) => f.name), after, afterRun: trailingRun(messages, after), at: Date.now(), ...(hold ? { holdUntil: hold } : {}) });
     // La bulle vient d'entrer dans le fil : il la montre.
     toBottom();
     keepCompose(c.threadId, { text: "", files: [], replyTo: null, chosen: [], base: "" });
@@ -1181,6 +1201,9 @@ export function DiscussionView({
   // finit même si tu es allé voir une autre conversation entre-temps.
   const deliver = (threadId: string, name: string, id: string, force = false) =>
     queueSend(threadId, async () => {
+      // Retenu : il part à son heure, ou plus tôt (« Envoyer maintenant »), ou jamais (« Annuler »).
+      if (!(await waitHold(threadId, id))) return;
+      if (sentById(threadId, id)?.holdUntil) updateSent(threadId, id, { holdUntil: undefined });
       const job = sentById(threadId, id)?.job;
       if (!job) return;
       let files: PendingFile[];
@@ -1793,6 +1816,7 @@ export function DiscussionView({
                           {m.sendState ? (
                             <SendStatus
                               message={m}
+                              onSendNow={() => m.sendId && updateSent(c.threadId, m.sendId, { holdUntil: undefined })}
                               onRetry={() => m.sendId && retrySend(c.threadId, c.displayName, m.sendId, m.sendState === "uncertain")}
                               onRestore={() => m.sendId && restoreSend(m.sendId)}
                               onDiscard={() => m.sendId && updateSent(c.threadId, m.sendId, null)}

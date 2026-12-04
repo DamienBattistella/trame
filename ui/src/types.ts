@@ -139,7 +139,7 @@ export interface Settings {
   mcp: { enabled: boolean; token: string; allowSend: boolean; lan: boolean };
   teamsWeb: { enabled: boolean };
   /** Préférences d'interface, gardées dans config.json : une mise à jour ne les perd pas. */
-  ui: { conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme; notificationSound: NotificationSound; calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone; entourageView: EntourageView; orgDepth: number; mailFocus: MailFocus; mailSource: MailSource; activityUnreadOnly: boolean; mailWatch: boolean; notifications: boolean; notifyScope: "all" | "direct" | "mentions"; notifyQuiet: boolean; notifyQuietFrom: string; notifyQuietTo: string };
+  ui: { conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme; notificationSound: NotificationSound; calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone; sendDelay: SendDelay; entourageView: EntourageView; orgDepth: number; mailFocus: MailFocus; mailSource: MailSource; activityUnreadOnly: boolean; mailWatch: boolean; notifications: boolean; notifyScope: "all" | "direct" | "mentions"; notifyQuiet: boolean; notifyQuietFrom: string; notifyQuietTo: string };
 }
 
 export type ConversationSort = "recent" | "alpha";
@@ -158,6 +158,8 @@ export type NotificationSound = "off" | "Default" | "IM" | "Mail" | "Reminder" |
 export const NOTIFICATION_SOUNDS: readonly NotificationSound[] = ["off", "Default", "IM", "Mail", "Reminder", "SMS"];
 /** Minutes entre deux recherches de mise à jour pendant que Trame tourne (0 : au lancement seulement). */
 export type UpdateCheckMinutes = 0 | 5 | 15 | 60 | 360;
+/** Secondes pendant lesquelles un message envoyé peut encore être annulé (0 : aucune). */
+export type SendDelay = 0 | 3 | 5 | 10;
 export const UPDATE_CHECK_CHOICES: readonly UpdateCheckMinutes[] = [5, 15, 60, 360, 0];
 
 /** Ouverture de pull requests GitHub (écriture). Coupée par défaut : tant qu'elle l'est,
@@ -426,6 +428,8 @@ export interface ThreadMessage {
   sendId?: string;
   /** Pourquoi l'envoi a échoué, tel que le moteur l'a dit. */
   sendError?: string;
+  /** Pas encore parti : il part à cette heure (ms), et s'annule jusque-là. */
+  sendHoldUntil?: number;
 }
 
 /** L'origine d'un message transféré, telle que Teams l'affiche en tête : auteur, heure. */
