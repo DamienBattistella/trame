@@ -3164,15 +3164,31 @@ export function useTrame() {
   };
   /** Marque la conversation comme lue dans Teams, sans l'ouvrir. */
   /** Coupe (ou rétablit) les notifications de la conversation dans Teams. */
+  /** Un champ d'une conversation changé tout de suite dans la liste ; `undo` le remet comme
+   *  avant, sauf si un geste plus récent l'a déjà changé. */
+  const patchEntity = <K extends "muted" | "unread">(threadId: string, key: K, value: WatchEntity[K]) => {
+    const prev = stateRef.current.watchlist.find((w) => w.threadId === threadId)?.[key];
+    setState((s) => ({ ...s, watchlist: s.watchlist.map((w) => (w.threadId === threadId ? { ...w, [key]: value } : w)) }));
+    return () =>
+      setState((s) => ({ ...s, watchlist: s.watchlist.map((w) => (w.threadId === threadId && w[key] === value ? { ...w, [key]: prev } : w)) }));
+  };
+  /** Sourdine dans Teams : optimiste, remise comme avant si le moteur refuse. */
   const setMuted = async (threadId: string, muted: boolean): Promise<Result> => {
+    if (!connectedRef.current && !demoRef.current) return { ok: false, error: OFFLINE };
+    const undo = patchEntity(threadId, "muted", muted);
     if (!connectedRef.current) return demo(200, {});
     const res = await request<{ muted: boolean }>("POST", `/api/mute/${encodeURIComponent(threadId)}`, { muted });
-    if (res.ok) setState((s) => ({ ...s, watchlist: s.watchlist.map((w) => (w.threadId === threadId ? { ...w, muted } : w)) }));
+    if (!res.ok) undo();
     return res;
   };
+  /** Lu : la pastille non lu s'éteint tout de suite, et se rallume si Teams refuse. */
   const markRead = async (threadId: string): Promise<Result> => {
+    if (!connectedRef.current && !demoRef.current) return { ok: false, error: OFFLINE };
+    const undo = patchEntity(threadId, "unread", false);
     if (!connectedRef.current) return demo(200, {});
-    return request("POST", `/api/threads/${encodeURIComponent(threadId)}/read`);
+    const res = await request("POST", `/api/threads/${encodeURIComponent(threadId)}/read`);
+    if (!res.ok) undo();
+    return res;
   };
   /** Vide la zone de saisie de la conversation dans Teams (texte, pièce jointe en attente). */
   const clearCompose = async (threadId: string): Promise<Result> => {

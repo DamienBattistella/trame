@@ -17,8 +17,10 @@ export function withOwnReaction(x: ThreadMessage, reaction: Reaction, remove: bo
  *  affiché (réponses sous leur publication) n'est pas celui de la liste. Le message lui-même
  *  d'abord ; si la liste a été relue entre-temps, le même message (id, sinon auteur et texte).
  *  Un seul message est touché. */
+export const sameMessage = (m: ThreadMessage) => (x: ThreadMessage) => (m.id && x.id ? m.id === x.id : m.text === x.text && m.sender === x.sender);
+
 export function reactOn(list: ThreadMessage[], m: ThreadMessage, reaction: Reaction, remove: boolean, glyph: string): ThreadMessage[] {
-  const same = (x: ThreadMessage) => (m.id && x.id ? m.id === x.id : m.text === x.text && m.sender === x.sender);
+  const same = sameMessage(m);
   const hit = list.includes(m) ? (x: ThreadMessage) => x === m : same;
   let done = false;
   return list.map((x) => {
@@ -26,4 +28,14 @@ export function reactOn(list: ThreadMessage[], m: ThreadMessage, reaction: React
     done = true;
     return withOwnReaction(x, reaction, remove, glyph);
   });
+}
+
+/** Ta réaction telle que voulue (mise, ou retirée avec `remove`), seulement si le message ne
+ *  l'a pas déjà : une relecture qui la montre déjà n'est pas comptée deux fois. Sert à garder
+ *  une réaction en route vers Teams par-dessus les relectures, et à la défaire s'il refuse. */
+export function ensureReaction(list: ThreadMessage[], m: ThreadMessage, reaction: Reaction, remove: boolean, glyph: string): ThreadMessage[] {
+  const same = sameMessage(m);
+  const x = list.includes(m) ? m : list.find(same);
+  if (!x || (x.reactions ?? []).includes(reaction) !== remove) return list;
+  return reactOn(list, x, reaction, remove, glyph);
 }

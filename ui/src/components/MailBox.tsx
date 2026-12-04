@@ -47,7 +47,7 @@ import { isDesktop, openExternal, outlookWebClose, outlookWebOpen } from "@/desk
 import { cn } from "@/lib/utils";
 import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
 import { useMedia } from "@/lib/useMedia";
-import { changeMailInbox, mailWatchState, READ_MS, setMailInbox, staleThreads, subscribeMailWatch } from "@/lib/mailWatch";
+import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
 import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailMatches, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
@@ -157,10 +157,6 @@ export function MailBox({ trame }: { trame: Trame }) {
   const [loaded, setLoaded] = useState<Thread | null>(null);
   const [threadState, setThreadState] = useState<"idle" | "loading" | "error">("idle");
   const [threadError, setThreadError] = useState<string | null>(null);
-  // Un seul geste (lu, indicateur, archive, suppression) à la fois : un second clic ne relance pas la boucle.
-  const [acting, setActing] = useState<null | "read" | "flag" | "archive" | "delete">(null);
-  // Le fil visé par ce geste : sa ligne garde ses actions visibles (et le sablier) le temps qu'il dure.
-  const [actingOn, setActingOn] = useState<string | null>(null);
   // Répondre, répondre à tous ou transférer : choisi dans la barre du fil ou dans la zone de réponse.
   const [mode, setMode] = useState<ComposeMode>("reply");
   // Un clic sur Répondre / Transférer amène la zone de réponse et y met le curseur.
@@ -169,6 +165,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     setMode(next);
     setFocusKey((k) => k + 1);
   };
+  // Une réponse à une invitation à la fois (jamais rejouée) : elle seule attend Outlook.
   const actingRef = useRef(false);
   // Le fil suivant peut finir de charger pendant que le précédent attend encore Outlook.
   const automaticRead = useRef(Promise.resolve());
@@ -323,32 +320,57 @@ export function MailBox({ trame }: { trame: Trame }) {
   const inboxOf = (conv: string) => (inbox ?? []).filter((m) => m.conversationId === conv);
   // Les cibles d'un geste se prennent dans la boîte du moment, pas dans celle du dernier rendu.
   const liveOf = (conv: string) => (mailWatchState().inbox ?? []).filter((m) => m.conversationId === conv);
-  // Un mail à la fois, chacun vérifié puis prouvé par la page. Ce qui a réussi est reporté dans la
-  // boîte même si un mail suivant échoue : liste, rail et Outlook restent d'accord.
-  const setRead = async (conv: string, read: boolean, opened?: { selection: number; ids: Set<string> }) => {
-    if (actingRef.current) return;
-    const targets = liveOf(conv).filter((m) => m.read !== read && (!opened || (!m.draft && opened.ids.has(m.id))));
-    if (!targets.length) return;
-    actingRef.current = true;
-    setActing("read");
-    setActingOn(conv);
-    const done = new Set<string>();
-    try {
-      for (const m of targets) {
-        if (opened && selection.current !== opened.selection) break;
-        const res = await trame.mailGesture({ action: "read", messageId: m.id, conversationId: conv, read, subject: m.subject });
-        if (!res.ok) {
-          toast.error(read ? "Pas marqué comme lu" : "Pas marqué comme non lu", { description: `${res.error} ${mailHint(res)}` });
-          break;
+  // Gestes optimistes : la boîte change au clic (startMailGesture) ; Outlook traite ensuite un mail
+  // à la fois, chacun vérifié puis prouvé par la page, et les gestes passent l'un après l'autre.
+  // Ce qui échoue revient comme avant (endMailGesture), en le disant ; ce qui a réussi reste.
+  type Refusal = { ok: false; error: string; status?: number; code?: string };
+  const gestures = useRef<Promise<unknown>>(Promise.resolve());
+  const runGestures = (
+    token: number,
+    targets: MailMessage[],
+    call: (m: MailMessage) => Promise<{ ok: true } | Refusal>,
+    onFail: (res: Refusal, done: number) => void,
+    still: () => boolean = () => true
+  ): Promise<boolean> => {
+    const run = gestures.current.then(async () => {
+      const failed = new Set<string>();
+      let refused: Refusal | null = null;
+      let done = 0;
+      try {
+        for (const m of targets) {
+          if (refused || failed.size || !still()) {
+            failed.add(m.id);
+            continue;
+          }
+          const res = await call(m);
+          if (res.ok) done += 1;
+          else {
+            failed.add(m.id);
+            refused = res;
+          }
         }
-        done.add(m.id);
+      } catch {
+        for (const m of targets) failed.add(m.id);
       }
-    } finally {
-      if (done.size) changeMailInbox((list) => list.map((m) => (done.has(m.id) ? { ...m, read } : m)));
-      actingRef.current = false;
-      setActing(null);
-      setActingOn(null);
-    }
+      endMailGesture(token, failed);
+      if (refused) onFail(refused, done);
+      return failed.size === 0;
+    });
+    gestures.current = run.catch(() => {});
+    return run;
+  };
+  const setRead = (conv: string, read: boolean, opened?: { selection: number; ids: Set<string> }) => {
+    const targets = liveOf(conv).filter((m) => m.read !== read && (!opened || (!m.draft && opened.ids.has(m.id))));
+    if (!targets.length) return Promise.resolve(true);
+    const token = startMailGesture(targets.map((m) => m.id), { read });
+    return runGestures(
+      token,
+      targets,
+      (m) => trame.mailGesture({ action: "read", messageId: m.id, conversationId: conv, read, subject: m.subject }),
+      (res) => void toast.error(read ? "Pas marqué comme lu" : "Pas marqué comme non lu", { description: `${res.error} ${mailHint(res)}` }),
+      // Lecture automatique à l'ouverture : abandonnée si tu es passé à un autre fil.
+      () => !opened || selection.current === opened.selection
+    );
   };
   const openThread = (conversationId: string) => {
     if (conversationId !== wanted.current) setMode("reply");
@@ -358,73 +380,46 @@ export function MailBox({ trame }: { trame: Trame }) {
     void readThread(conversationId).then((messages) => {
       if (!messages || !unreadIds.size || selection.current !== opened) return;
       const ids = new Set(messages.filter((m) => !m.draft && unreadIds.has(m.id)).map((m) => m.id));
-      automaticRead.current = automaticRead.current.then(() => {
-        if (selection.current === opened) return setRead(conversationId, true, { selection: opened, ids });
+      automaticRead.current = automaticRead.current.then(async () => {
+        if (selection.current === opened) await setRead(conversationId, true, { selection: opened, ids });
       });
     });
   };
   // L'indicateur de suivi du fil : posé sur son dernier mail reçu, retiré de tous ceux qui l'ont.
-  const setFlag = async (conv: string, flagged: boolean) => {
-    if (actingRef.current) return;
+  const setFlag = (conv: string, flagged: boolean) => {
     const live = liveOf(conv);
     const targets = flagged ? live.slice(0, 1) : live.filter((m) => m.flagged);
     if (!targets.length) return;
-    actingRef.current = true;
-    setActing("flag");
-    setActingOn(conv);
-    const done = new Set<string>();
-    try {
-      for (const m of targets) {
-        const res = await trame.mailGesture({ action: "flag", messageId: m.id, conversationId: conv, flagged, subject: m.subject });
-        if (!res.ok) {
-          toast.error(flagged ? "Indicateur non posé" : "Indicateur non retiré", { description: `${res.error} ${mailHint(res)}` });
-          break;
-        }
-        done.add(m.id);
-      }
-    } finally {
-      if (done.size) changeMailInbox((list) => list.map((m) => (done.has(m.id) ? { ...m, flagged } : m)));
-      actingRef.current = false;
-      setActing(null);
-      setActingOn(null);
-    }
+    const token = startMailGesture(targets.map((m) => m.id), { flagged });
+    void runGestures(
+      token,
+      targets,
+      (m) => trame.mailGesture({ action: "flag", messageId: m.id, conversationId: conv, flagged, subject: m.subject }),
+      (res) => void toast.error(flagged ? "Indicateur non posé" : "Indicateur non retiré", { description: `${res.error} ${mailHint(res)}` })
+    );
   };
-  // Archiver ou supprimer : chaque mail du fil est déplacé (Archive, ou Éléments supprimés,
-  // récupérable depuis Outlook), vérifié puis prouvé par la page.
+  // Archiver ou supprimer : le fil quitte la liste au clic ; chaque mail est ensuite déplacé
+  // (Archive, ou Éléments supprimés, récupérable depuis Outlook), vérifié puis prouvé par la page.
+  // Un mail qui n'a pas pu l'être revient dans la liste, à réessayer.
   const MOVES = {
     archive: { failed: "Pas archivé", moved: "archivé", done: "Archivé dans Outlook" },
     delete: { failed: "Pas supprimé", moved: "supprimé", done: "Mis dans Éléments supprimés" },
   } as const;
-  const move = async (conv: string, action: "archive" | "delete") => {
-    if (actingRef.current) return;
-    actingRef.current = true;
-    setActing(action);
-    setActingOn(conv);
+  const move = (conv: string, action: "archive" | "delete") => {
+    const targets = liveOf(conv);
+    if (!targets.length) return;
     const words = MOVES[action];
-    const done = new Set<string>();
-    let failed = false;
-    try {
-      for (const m of liveOf(conv)) {
-        const res = await trame.mailGesture({ action, messageId: m.id, conversationId: conv, subject: m.subject });
-        if (!res.ok) {
-          const n = done.size;
-          const already = n ? ` ${n} mail${n > 1 ? "s" : ""} du fil ${n > 1 ? "sont" : "est"} déjà ${words.moved}${n > 1 ? "s" : ""}.` : "";
-          toast.error(words.failed, { description: `${res.error} ${mailHint(res)}${already}` });
-          failed = true;
-          break;
-        }
-        done.add(m.id);
-      }
-    } finally {
-      // Seuls les mails vraiment déplacés quittent la liste : celui qui a échoué reste, à réessayer.
-      if (done.size) changeMailInbox((list) => list.filter((m) => !done.has(m.id)));
-      actingRef.current = false;
-      setActing(null);
-      setActingOn(null);
-    }
-    if (failed) return;
+    const token = startMailGesture(targets.map((m) => m.id), null);
     if (wanted.current === conv) setOpen(null);
-    toast.success(words.done, action === "delete" ? { description: "Il se récupère depuis Outlook." } : undefined);
+    void runGestures(
+      token,
+      targets,
+      (m) => trame.mailGesture({ action, messageId: m.id, conversationId: conv, subject: m.subject }),
+      (res, n) => {
+        const already = n ? ` ${n} mail${n > 1 ? "s" : ""} du fil ${n > 1 ? "sont" : "est"} déjà ${words.moved}${n > 1 ? "s" : ""}.` : "";
+        toast.error(words.failed, { description: `${res.error} ${mailHint(res)}${already} Le reste du fil est revenu dans la liste.` });
+      }
+    ).then((ok) => ok && toast.success(words.done, action === "delete" ? { description: "Il se récupère depuis Outlook." } : undefined));
   };
 
   // Répondre à une invitation (accepter, provisoire, refuser) : une seule réponse à la fois, jamais
@@ -511,7 +506,7 @@ export function MailBox({ trame }: { trame: Trame }) {
             <ExternalLink className="size-4" /> {owa ? "Fermer Outlook web" : "Outlook web"}
           </Button>
         )}
-        <Button variant="ghost" size="sm" className={isDesktop() ? "" : "ml-auto"} onClick={() => void load()} disabled={loading || acting !== null} aria-label="Relire la boîte de réception">
+        <Button variant="ghost" size="sm" className={isDesktop() ? "" : "ml-auto"} onClick={() => void load()} disabled={loading} aria-label="Relire la boîte de réception">
           {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
           Relire
         </Button>
@@ -589,7 +584,7 @@ export function MailBox({ trame }: { trame: Trame }) {
               const conv = m.conversationId || m.id;
               const isUnread = unreadOf(conv);
               const invite = inviteInInbox(conv);
-              const busy = acting !== null || answering !== null;
+              const busy = answering !== null;
               const several = m.to.length + m.cc.length > 1;
               return (
                 <ContextMenu key={m.id}>
@@ -637,20 +632,19 @@ export function MailBox({ trame }: { trame: Trame }) {
                       aria-label={`Actions rapides sur « ${m.subject || "(sans objet)"} »`}
                       className={cn(
                         "absolute top-2 right-3 hidden items-center gap-0.5 rounded-md bg-accent pl-2 group-focus-within/row:flex group-hover/row:flex",
-                        actingOn === conv && "flex",
                       )}
                     >
                       <RowAction label="Archiver" disabled={busy} onClick={() => void move(conv, "archive")}
-                        icon={actingOn === conv && acting === "archive" ? <Loader2 className="animate-spin" /> : <Archive />} />
+                        icon={<Archive />} />
                       {voieB && (
                         <RowAction label="Supprimer" disabled={busy} onClick={() => void move(conv, "delete")} danger
-                          icon={actingOn === conv && acting === "delete" ? <Loader2 className="animate-spin" /> : <Trash2 />} />
+                          icon={<Trash2 />} />
                       )}
                       <RowAction label={isUnread ? "Marquer comme lu" : "Marquer comme non lu"} disabled={busy} onClick={() => void setRead(conv, isUnread)}
-                        icon={actingOn === conv && acting === "read" ? <Loader2 className="animate-spin" /> : isUnread ? <MailCheck /> : <MailOpen />} />
+                        icon={isUnread ? <MailCheck /> : <MailOpen />} />
                       {voieB && (
                         <RowAction label={flaggedOf(conv) ? "Retirer l'indicateur" : "Assurer un suivi"} disabled={busy} onClick={() => void setFlag(conv, !flaggedOf(conv))}
-                          icon={actingOn === conv && acting === "flag" ? <Loader2 className="animate-spin" /> : flaggedOf(conv) ? <FlagOff /> : <Flag />} />
+                          icon={flaggedOf(conv) ? <FlagOff /> : <Flag />} />
                       )}
                     </div>
                   )}
@@ -762,37 +756,32 @@ export function MailBox({ trame }: { trame: Trame }) {
                         {voieB && (
                           <ToolButton
                             label={flaggedOf(open) ? "Retirer l'indicateur" : "Indicateur"}
-                            icon={acting === "flag" ? <Loader2 className="size-4 animate-spin" /> : flaggedOf(open) ? <FlagOff className="size-4" /> : <Flag className="size-4" />}
-                            disabled={acting !== null}
+                            icon={flaggedOf(open) ? <FlagOff className="size-4" /> : <Flag className="size-4" />}
                             onClick={() => void setFlag(open, !flaggedOf(open))}
                           />
                         )}
                         {unreadOf(open) ? (
                           <ToolButton
                             label="Marquer comme lu"
-                            icon={acting === "read" ? <Loader2 className="size-4 animate-spin" /> : <MailCheck className="size-4" />}
-                            disabled={acting !== null}
+                            icon={<MailCheck className="size-4" />}
                             onClick={() => void setRead(open, true)}
                           />
                         ) : (
                           <ToolButton
                             label="Marquer comme non lu"
-                            icon={acting === "read" ? <Loader2 className="size-4 animate-spin" /> : <MailOpen className="size-4" />}
-                            disabled={acting !== null}
+                            icon={<MailOpen className="size-4" />}
                             onClick={() => void setRead(open, false)}
                           />
                         )}
                         <ToolButton
                           label="Archiver"
-                          icon={acting === "archive" ? <Loader2 className="size-4 animate-spin" /> : <Archive className="size-4" />}
-                          disabled={acting !== null}
+                          icon={<Archive className="size-4" />}
                           onClick={() => void move(open, "archive")}
                         />
                         {voieB && (
                           <ToolButton
                             label="Supprimer"
-                            icon={acting === "delete" ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-                            disabled={acting !== null}
+                            icon={<Trash2 className="size-4" />}
                             onClick={() => void move(open, "delete")}
                           />
                         )}

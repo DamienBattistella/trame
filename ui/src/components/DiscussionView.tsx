@@ -43,7 +43,7 @@ import { acceptOf, filledData, isImageFile, knownLimits, limitsShort, limitsText
 import { addSent, keepSent, lastRead, onSentChange, queueSend, sentById, sentIn, trailingRun, updateSent, withSent, type SendJob } from "@/lib/sentMessages";
 import { refusePastedFiles } from "@/lib/pasteRefusal";
 import { composeOf, keepCompose, quoteKey, quoteToAdopt, sameQuote } from "@/lib/composeDrafts";
-import { reactOn } from "@/lib/reactions";
+import { ensureReaction, reactOn, sameMessage } from "@/lib/reactions";
 import { PendingFiles } from "@/components/PendingFiles";
 import type { BriefTarget } from "@/components/BriefSheet";
 
@@ -343,10 +343,13 @@ function ReactionChip({ tally, canReact, busy, pending, onReact }: {
             // Fond opaque : la pastille chevauche le bas de la bulle, comme dans Teams.
             "bg-popover shadow-xs",
             disabled ? "cursor-default" : "hover:bg-muted",
-            mine ? "border-primary/60" : "border-border"
+            mine ? "border-primary/60" : "border-border",
+            // En route vers Teams : atténuée jusqu'à sa confirmation.
+            pending && "opacity-60"
           )}
+          aria-busy={pending || undefined}
         >
-          {pending ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <ReactionIcon reaction={key} emoji={emoji} />}
+          <ReactionIcon reaction={key} emoji={emoji} />
           {count > 1 && <span className="tabular-nums text-muted-foreground">{count}</span>}
         </motion.button>
       </TooltipTrigger>
@@ -692,7 +695,13 @@ export function DiscussionView({
   // Vérification des faits : à part de `busy`, elle ne bloque jamais l'envoi.
   const [check, setCheck] = useState<{ result: FactCheck; text: string } | null>(null);
   const [checking, setChecking] = useState(false);
-  const [reacting, setReacting] = useState<{ index: number; reaction: Reaction } | null>(null);
+  // Réactions envoyées d'ici que Teams n'a pas encore confirmées : montrées au clic, gardées
+  // par-dessus les relectures, défaites si Teams refuse.
+  type InFlight = { threadId: string; m: ThreadMessage; reaction: Reaction; remove: boolean; glyph: string };
+  const inFlight = useRef<InFlight[]>([]);
+  const [, setFlights] = useState(0);
+  const threadNow = useRef(c.threadId);
+  threadNow.current = c.threadId;
   // Message dont la proposition est en cours (« Proposer une réponse à ce message »).
   const [proposingFor, setProposingFor] = useState<MessageRef | null>(null);
   // Suppression d'un de tes messages : à confirmer dans un dialogue, jamais en un clic.
@@ -765,7 +774,9 @@ export function DiscussionView({
         setMessages((m) => (again.ok ? withMine(again.messages) : m ? withMine(m) : m));
       }, r.tries ? 20000 : 5000);
     }
-    return res.messages;
+    return inFlight.current
+      .filter((r) => r.threadId === c.threadId)
+      .reduce((list, r) => ensureReaction(list, r.m, r.reaction, r.remove, r.glyph), res.messages);
   };
   useEffect(() => {
     mounted.current = true;
@@ -854,7 +865,6 @@ export function DiscussionView({
     // Une réponse préparée pour un message précis arrive avec sa citation (retirable).
     setReplyTo(caps.reply ? kept?.replyTo ?? draft?.replyTo ?? null : null);
     setCheck(null);
-    setReacting(null);
     setEdge(null);
     want.current = PAGE;
     const unread = c.unread;
@@ -1260,18 +1270,31 @@ export function DiscussionView({
   );
 
   // Un clic sur une réaction déjà mise la retire (comme dans Teams) ; l'état voulu est
-  // envoyé explicitement au moteur, qui ne bascule jamais à l'aveugle.
-  const react = async (m: ThreadMessage, index: number, reaction: Reaction, emoji?: string) => {
-    if (reacting) return;
+  // envoyé explicitement au moteur, qui ne bascule jamais à l'aveugle. Optimiste : la pastille
+  // change au clic (atténuée tant que Teams n'a pas confirmé), et revient si Teams refuse.
+  // Les réactions d'une conversation partent l'une après l'autre, dans l'ordre des clics.
+  const react = (m: ThreadMessage, _index: number, reaction: Reaction, emoji?: string) => {
+    const threadId = c.threadId;
     const remove = (m.reactions ?? []).includes(reaction);
     const glyph = emoji || reactionGlyph(reaction, tallyOf(m).find((r) => r.key === reaction)?.emoji);
-    setReacting({ index, reaction });
-    const res = await trame.reactInThread(c.threadId, refOf(m), reaction, remove);
-    setReacting(null);
-    if (!res.ok) return toast.error(`${remove ? "Retrait de la réaction" : "Réaction"} ${glyph} impossible`, { description: res.error });
+    const flight: InFlight = { threadId, m, reaction, remove, glyph };
+    inFlight.current = [...inFlight.current, flight];
+    setFlights((n) => n + 1);
     // Par le message lui-même, pas par sa place : dans un canal l'ordre affiché n'est pas celui de la liste.
     setMessages((list) => reactOn(list ?? [], m, reaction, remove, glyph));
+    void queueSend(`react:${threadId}`, async () => {
+      const res = await trame.reactInThread(threadId, refOf(m), reaction, remove);
+      inFlight.current = inFlight.current.filter((r) => r !== flight);
+      if (!mounted.current) return void (!res.ok && toast.error(`${remove ? "Retrait de la réaction" : "Réaction"} ${glyph} impossible`, { description: res.error }));
+      setFlights((n) => n + 1);
+      if (res.ok) return;
+      // Refusé : la pastille revient comme avant, sauf si un clic plus récent l'a déjà changée.
+      const later = inFlight.current.some((r) => r.threadId === threadId && r.reaction === reaction && sameMessage(m)(r.m));
+      if (!later && threadNow.current === threadId) setMessages((list) => (list ? ensureReaction(list, m, reaction, !remove, glyph) : list));
+      toast.error(`${remove ? "Retrait de la réaction" : "Réaction"} ${glyph} impossible`, { description: res.error });
+    });
   };
+  const flyingOn = (m: ThreadMessage) => inFlight.current.filter((r) => r.threadId === c.threadId && sameMessage(m)(r.m)).map((r) => r.reaction);
 
   const deleteMessage = async () => {
     const m = toDelete;
@@ -1634,7 +1657,7 @@ export function DiscussionView({
                 const canPropose = live && Boolean(m.text.trim() || m.files?.length || m.images?.length);
                 const targeted = sameRef(replyTo, m);
                 const isFound = i === foundIndex;
-                const pending = reacting?.index === i ? reacting.reaction : null;
+                const flying = flyingOn(m);
                 const edited = Boolean(m.edited && !m.deleted);
                 // Images collées ou jointes en fichier (capture) : dans les deux cas, pas de bulle.
                 const pictures = (m.images?.length ?? 0) + (m.files ?? []).filter((f) => isImageFile(f.name) && (f.url || (m.mine && sentPreviewFor(m)(f.name)))).length;
@@ -1695,13 +1718,13 @@ export function DiscussionView({
                           key={t.key}
                           tally={t}
                           canReact={canReact}
-                          busy={Boolean(reacting)}
-                          pending={pending === t.key}
+                          busy={false}
+                          pending={flying.includes(t.key)}
                           onReact={() => react(m, i, t.key)}
                         />
                       ))}
                     </AnimatePresence>
-                    {canReact && <AddReaction mine={m.reactions ?? []} disabled={Boolean(reacting)} tone={trame.emojiTone} onTone={trame.setEmojiTone} onReact={(r, e) => react(m, i, r, e)} />}
+                    {canReact && <AddReaction mine={m.reactions ?? []} disabled={false} tone={trame.emojiTone} onTone={trame.setEmojiTone} onReact={(r, e) => react(m, i, r, e)} />}
                   </div>
                 );
                 return (
@@ -1736,7 +1759,7 @@ export function DiscussionView({
                         canEdit={canEdit}
                         canDelete={canDelete}
                         propose={canPropose ? { busy: busy === "suggest" && sameRef(proposingFor, m), blocked: proposeBlocked } : null}
-                        pending={pending}
+                        pending={null}
                         tone={trame.emojiTone}
                         onTone={trame.setEmojiTone}
                         onReact={(r, e) => react(m, i, r, e)}
