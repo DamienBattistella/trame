@@ -701,10 +701,12 @@ function PublishDialog({ trame, s, onPublished, onClose }: { trame: Trame; s: Re
                     <span className="text-center font-mono text-xs font-semibold text-success" title="Ajout">+</span>
                     <span className="font-mono break-all">{plan.path}</span>
                   </div>
-                  <div className="grid grid-cols-[1.25rem_minmax(0,1fr)] items-center gap-2 px-1 py-1 text-sm">
-                    <span className="text-center font-mono text-xs font-semibold text-success" title="Ajout">+</span>
-                    <span className="font-mono break-all">{plan.htmlPath || plan.path.replace(/\.md$/, ".html")}</span>
-                  </div>
+                  {plan.htmlPath ? (
+                    <div className="grid grid-cols-[1.25rem_minmax(0,1fr)] items-center gap-2 px-1 py-1 text-sm">
+                      <span className="text-center font-mono text-xs font-semibold text-success" title="Ajout, rendu par le générateur du dépôt">+</span>
+                      <span className="font-mono break-all">{plan.htmlPath}</span>
+                    </div>
+                  ) : null}
                 </div>
                 {plan.pathReason && <p className="text-xs text-muted-foreground">{plan.pathReason}.</p>}
               </Field>

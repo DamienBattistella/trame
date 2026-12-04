@@ -309,3 +309,17 @@ def test_report_click_on_a_manual_report_still_starts_a_new_one(make_client, fre
     assert wait_for(client, first)["status"] == "done"
     second = client.post("/api/reports", json=START).json()["report"]["id"]
     assert second != first and wait_for(client, second)["report"] == "# CR 2"
+
+
+def test_the_report_template_is_read_from_the_first_turn(make_client, fresh_home, transcripts_dir):
+    # The report's shape (« Compte-rendu — … », « Organisateur ») is what repos read: the
+    # skill's template goes in the very first prompt instead of waiting for the brain to ask.
+    ref = fresh_home / "skills" / "meeting-report" / "reference"
+    ref.mkdir(parents=True)
+    (ref / "report-template.md").write_text("# Gabarit fictif du compte-rendu", encoding="utf-8")
+    brain = Scripted(["<compte-rendu>\n# Compte-rendu — Point\n</compte-rendu>"])
+    client, _watcher, _ = setup(make_client, fresh_home, transcripts_dir, brain)
+    r = client.post("/api/reports", json=START).json()
+    assert r["ok"], r
+    wait_for(client, r["report"]["id"], ("done", "error"))
+    assert "# Gabarit fictif du compte-rendu" in brain.prompts[0]

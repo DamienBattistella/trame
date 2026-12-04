@@ -37,6 +37,7 @@ from github import context as gh
 from github import knowledge as ghknow
 from github import followups as ghfollow
 from github import publish as ghpublish
+from github import repo_conventions as ghconv
 from github import reports_index as ghreports
 from models import (DELETED_TEXT, REACTION_KEY, REACTIONS, reaction_emoji, AppState, Archived, Brief, BriefSources, Capabilities, CardRef, Claim, Draft, FactCheck,
                     FactCheckSources, FollowUp, IncomingMessage, LinkRef, LogItem, MessageRef, Notice, QueuedSend, ReportNotice, QuoteRef, ForwardRef, Surface,
@@ -4212,7 +4213,8 @@ class Watcher:
                 state = self.github_writer.report_state(repo, path).as_dict()
             except ghpublish.PublishError as e:
                 raise ActionError(e.status, e.message)
-            return {"repo": repo, "repoConfident": True, "path": path, "state": state}
+            return {"repo": repo, "repoConfident": True, "path": path, "state": state,
+                    "htmlPath": ghpublish.html_path(path) if self._has_renderer(repo) else ""}
 
         repo_map = raw.get("repo_map", {}) if isinstance(raw.get("repo_map"), dict) else {}
         guess = ghpublish.resolve_repo(s.title, s.vtt, self._match_repos(w), repo_map, self._series(s.meeting_id))
@@ -4238,12 +4240,13 @@ class Watcher:
                     state = self.github_writer.report_state(guess.repo, path)
                 except ghpublish.PublishError:
                     state = None
+        html_path = ghpublish.html_path(path) if guess is not None and self._has_renderer(guess.repo) else ""
         plan = ghpublish.PublishPlan(
             report_id=s.id, write_enabled=w.enabled,
             repo=guess.repo if guess else None, repo_reason=guess.reason if guess else "",
             repo_confident=bool(guess and guess.confident), path=path,
             branch=ghpublish.branch_for(path), base="", draft=w.draft, repos=repos, state=state, blocked=blocked,
-            path_reason=path_reason)
+            path_reason=path_reason, html_path=html_path)
         return plan.as_dict()
 
     def meeting_report_targets(self, meetings: list[dict], gh_status) -> dict:
@@ -4390,12 +4393,8 @@ class Watcher:
         # Dit par qui publie (l'auto-rapporteur passe False), pas par `autonomous`, qu'un clic sur
         # « Compte-rendu » bascule pendant que l'auto-rapporteur publie encore.
         reviewed = "relu par l'utilisateur" if reviewed_by_user else "sans relecture humaine"
-        body = (f"Compte-rendu de la réunion « {s.title} », préparé par Trame avec le skill "
-                f"`{s.skill.name}`, {reviewed}.\n\n"
-                f"- Transcription : `{s.vtt_path.name}` ({s.cues} prises de parole)\n"
-                f"- À relire et compléter avant fusion.\n")
         try:
-            result = self.github_writer.create_report_pr(repo, target, s.title, s.report, draft=use_draft, pr_body=body)
+            result = self._publish_with_conventions(s, repo, target, use_draft, reviewed)
         except ghpublish.PublishError as e:
             raise ActionError(e.status, e.message)
         self._remember_repo(s.title, repo, self._series(s.meeting_id))
@@ -4409,6 +4408,93 @@ class Watcher:
         self.log("info", f"Compte-rendu de « {s.title} » publié sur {repo} : pull request #{result.get('number')}"
                          f"{' (brouillon)' if result['draft'] else ''}")
         return {"published": published, "report": self.reports.snapshot(report_id)}
+
+    def _has_renderer(self, repo: str) -> bool:
+        """Whether `repo` renders report HTML with its own generator (cached 10 min)."""
+        now = time.monotonic()
+        cache = self.__dict__.setdefault("_renderer_cache", {})
+        hit = cache.get(repo.lower())
+        if hit is None or now - hit[0] >= 600.0:
+            try:
+                found = bool(self.github_writer.file_url(repo, ghconv.RENDERER, None))
+            except Exception:
+                found = False
+            hit = cache[repo.lower()] = (now, found)
+        return hit[1]
+
+    def _publish_with_conventions(self, s, repo: str, target: str, draft: bool, reviewed: str) -> dict:
+        """Publish the report the way the repo asks: its HTML generator, its PR template (title,
+        sections, linked issue). Whatever cannot follow the repo is said in the PR body."""
+        writer = self.github_writer
+        base = writer.default_branch(repo)
+        sha = writer.head_sha(repo, base)
+        notes: list[str] = []
+        html, html_fact = None, "aucun : le dépôt n'a pas de générateur de pages pour ses comptes-rendus"
+        try:
+            modules = ghconv.renderer_modules(writer, repo, sha)
+            if modules:
+                html = ghconv.render_html(modules, s.report, target)
+                html_fact = (f"`{ghpublish.html_path(target)}` généré par `{ghconv.RENDERER}` (renderReport) "
+                             f"du commit de base {sha[:9]}, exécuté par Trame avec le node du poste")
+        except ghconv.RenderError as e:
+            html_fact = f"NON généré ({e}) : à générer avec `node {ghconv.RENDERER} {target}`"
+            notes.append(f"Jumeau HTML non généré : {e}. À faire : `node {ghconv.RENDERER} {target}`.")
+            self.log("warn", f"Compte-rendu « {s.title} » : jumeau HTML non généré ({e})")
+        template = ghconv.pr_template(writer, repo, sha)
+        date_iso = self._date_of(s) or ""
+        date_fr = "/".join(reversed(date_iso.split("-"))) if re.match(r"^\d{4}-\d{2}-\d{2}$", date_iso) else ""
+        title = ghconv.fallback_title(s.title, date_fr, target, ghconv.wants_conventional(template))
+        refs_line = ""
+        if template and ghconv.wants_issue(template):
+            issue = writer.create_report_issue(repo, title, (
+                f"Publier le compte-rendu de la réunion « {s.title} »"
+                + (f" du {date_fr}" if date_fr else "") + f" dans `{target}`.\n\n"
+                f"Préparé par Trame avec le skill `{s.skill.name}` depuis la transcription Teams "
+                f"({s.cues} prises de parole), {reviewed}."))
+            refs_line = f"Refs: #{issue['number']}"
+        files = [target] + ([ghpublish.html_path(target)] if html else [])
+        body = (f"Compte-rendu de la réunion « {s.title} », préparé par Trame avec le skill "
+                f"`{s.skill.name}`, {reviewed}.\n\n"
+                f"- Transcription : `{s.vtt_path.name}` ({s.cues} prises de parole)\n"
+                f"- À relire et compléter avant fusion.\n"
+                + "".join(f"- {n}\n" for n in notes)
+                + (f"\n{refs_line}\n" if refs_line else ""))
+        if template:
+            facts = {
+                "réunion": s.title, "date": date_fr or "inconnue", "dépôt": repo,
+                "branche de base": base, "commit de base": sha,
+                "fichiers ajoutés (rien d'autre ne change)": files,
+                "rédaction": f"skill {s.skill.name} lancé par Trame sur la transcription Teams, {reviewed}",
+                "transcription": f"{s.vtt_path.name} ({s.cues} prises de parole)",
+                "jumeau HTML": html_fact,
+                "sections du compte-rendu": re.findall(r"^##\s+(.+?)\s*$", s.report, re.MULTILINE)[:30],
+                "début du compte-rendu": s.report[:1500],
+                "issue liée": refs_line or "aucune",
+                "nature": "documentation seule (compte-rendu de réunion interne) : aucun code, aucun écran, "
+                          "aucune migration, aucun effet utilisateur",
+                "comment annuler": "`git revert <sha du squash>` : la PR n'ajoute que ces fichiers",
+                "risque": "faible — ajout de documentation, aucun code exécuté",
+                "statut du livrable": ("done" if reviewed == "relu par l'utilisateur" else
+                                       "partial — rédigé sans relecture humaine, à relire avant fusion"),
+                "points ouverts": notes or "aucun",
+            }
+            parent = target.rsplit("/", 1)[0] if "/" in target else ""
+            subjects = ghconv.recent_subjects(writer, repo, parent) if parent else []
+            prompt = ghconv.build_pr_prompt(template, facts, subjects)
+            filled = None
+            budget = getattr(self.brain, "max_prompt_chars", None)
+            if not budget or len(prompt) <= budget:
+                try:
+                    filled = ghconv.parse_pr_text(self.brain.complete(prompt, timeout=180), template, refs_line)
+                except Exception as e:  # noqa: BLE001 — the plain body below still publishes
+                    self.log("warn", f"Modèle de PR de {repo} non rempli : {e}")
+            if filled:
+                title, body = filled.title, filled.body
+            else:
+                self.log("warn", f"Compte-rendu « {s.title} » : description de PR hors modèle de {repo} "
+                                 "(le cerveau n'a pas rendu un modèle complet), à compléter dans la PR")
+        return writer.create_report_pr(repo, target, title, s.report, draft=draft, base=base, base_sha=sha,
+                                       commit_message=title, pr_body=body, html=html)
 
     # --- the report's follow-ups: issues (skill step 12), business rules (step 13) ---
     _HEXAGONE = re.compile(r"alliage|hexagone", re.IGNORECASE)

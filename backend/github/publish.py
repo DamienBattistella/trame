@@ -4,8 +4,11 @@ This module is reached from two places only: the explicit button of the report d
 the automatic report (`autoreport`) when the user enabled it and the repo is a confident
 match. Never from the brain, a skill script or Auto mode, and never unless the user turned
 write access on in the settings. Even then the only change it ever makes is **one new
-branch + one new file + one pull request** (a draft, or a normal one when the repo refuses
-drafts or the user unticked it):
+branch + the report (Markdown, and its HTML twin when the repo has its own generator) +
+one pull request** (a draft, or a normal one when the repo refuses drafts or the user
+unticked it), plus **one issue** when the repo's pull request template requires a linked
+issue (an open issue with the same title is reused). How the repo wants these to look is
+read from the repo itself (`github.repo_conventions`):
 
 - it never pushes to the base branch (it only opens a PR against it);
 - it never overwrites a file that already exists (it refuses with a 409);
@@ -17,7 +20,6 @@ keeps the credentials in its own store. The process runner is injectable for tes
 from __future__ import annotations
 
 import base64
-import html
 import json
 import re
 import subprocess
@@ -100,11 +102,13 @@ class PublishPlan:
     blocked: str = ""
     # Why the path differs from the configured one (the repo's own reports folder).
     path_reason: str = ""
+    # The HTML twin, only when the repo renders one with its own generator.
+    html_path: str = ""
 
     def as_dict(self) -> dict:
         return {"reportId": self.report_id, "writeEnabled": self.write_enabled, "repo": self.repo,
                 "repoReason": self.repo_reason, "repoConfident": self.repo_confident, "path": self.path,
-                "htmlPath": html_path(self.path), "branch": self.branch, "base": self.base, "draft": self.draft, "repos": self.repos,
+                "htmlPath": self.html_path, "branch": self.branch, "base": self.base, "draft": self.draft, "repos": self.repos,
                 "state": self.state.as_dict() if self.state else None, "blocked": self.blocked,
                 "pathReason": self.path_reason}
 
@@ -133,64 +137,6 @@ def html_path(markdown_path: str) -> str:
     if path.lower().endswith(".md"):
         return path[:-3] + ".html"
     return re.sub(r"\.[^.]*$", ".html", path)
-
-
-def report_html(title: str, markdown: str) -> str:
-    """Self-contained, escaping HTML and a small Markdown subset for a static GitHub Pages-safe report."""
-    escaped_title = html.escape(str(title or "Compte-rendu"), quote=True)
-    lines = str(markdown or "").replace("\r\n", "\n").split("\n")
-    body: list[str] = []
-    i = 0
-    in_list = False
-    while i < len(lines):
-        line = lines[i].strip()
-        if not line:
-            if in_list:
-                body.append("</ul>")
-                in_list = False
-            i += 1
-            continue
-        heading = re.match(r"^(#{1,6})\s+(.+)$", line)
-        if heading:
-            if in_list:
-                body.append("</ul>")
-                in_list = False
-            level = min(len(heading.group(1)), 6)
-            body.append(f"<h{level}>{html_inline(heading.group(2))}</h{level}>")
-            i += 1
-            continue
-        item = re.match(r"^[-*+]\s+(.+)$", line)
-        if item:
-            if not in_list:
-                body.append("<ul>")
-                in_list = True
-            body.append(f"<li>{html_inline(item.group(1))}</li>")
-            i += 1
-            continue
-        if in_list:
-            body.append("</ul>")
-            in_list = False
-        body.append(f"<p>{html_inline(line)}</p>")
-        i += 1
-    if in_list:
-        body.append("</ul>")
-    return "<!doctype html>\n" + (
-        '<html lang="fr"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f'<title>{escaped_title}</title><style>'
-        'body{max-width:760px;margin:48px auto;padding:0 24px;font:16px/1.6 system-ui,sans-serif;color:#1f2328}'
-        'h1,h2,h3{line-height:1.25}li{margin:.25rem 0}code{background:#f6f8fa;padding:.15rem .35rem;border-radius:4px}'
-        '</style></head><body>'
-        f'<h1>{escaped_title}</h1>{"".join(body)}</body></html>\n'
-    )
-
-
-def html_inline(text: str) -> str:
-    """Escape text first, then support bold and inline code without injecting HTML."""
-    escaped = html.escape(str(text), quote=False)
-    escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
-    escaped = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", escaped)
-    return escaped
 
 
 def branch_for(path: str) -> str:
@@ -522,10 +468,28 @@ class GithubWriter:
         return state
 
     # --- the one write ---
+    def create_report_issue(self, repo: str, title: str, body: str) -> dict:
+        """The issue a report's PR links to, when the repo's template requires one. An open
+        issue with the same title (an earlier try) is reused instead of opening a second."""
+        if not _REPO_RE.match(repo or ""):
+            raise PublishError(422, "Dépôt invalide (attendu : owner/nom).")
+        q = quote(f'repo:{repo} is:issue is:open in:title "{title[:120]}"')
+        ok, data, _err = self._api(f"search/issues?q={q}&per_page=10")
+        for it in (data.get("items") if ok and isinstance(data, dict) else None) or []:
+            if isinstance(it, dict) and str(it.get("title") or "").strip() == title.strip():
+                return {"number": it.get("number"), "url": str(it.get("html_url") or ""), "reused": True}
+        ok, data, err = self._api(f"repos/{repo}/issues", "POST", {"title": title, "body": body})
+        if not ok or not isinstance(data, dict) or not data.get("number"):
+            self._raise(err)
+        return {"number": data.get("number"), "url": str(data.get("html_url") or ""), "reused": False}
+
     def create_report_pr(self, repo: str, path: str, pr_title: str, markdown: str,
                          draft: bool = True, base: Optional[str] = None,
-                         commit_message: Optional[str] = None, pr_body: str = "") -> dict:
-        """Branch + Markdown/HTML twins + draft PR. Refuses to overwrite; never pushes to `base`."""
+                         commit_message: Optional[str] = None, pr_body: str = "",
+                         html: Optional[str] = None, base_sha: Optional[str] = None) -> dict:
+        """Branch + Markdown (+ its HTML twin when given) + draft PR. Refuses to overwrite;
+        never pushes to `base`. `base_sha` pins the commit the branch starts from (the one the
+        HTML was rendered at)."""
         if not _REPO_RE.match(repo or ""):
             raise PublishError(422, "Dépôt invalide (attendu : owner/nom).")
         path = (path or "").lstrip("/")
@@ -535,14 +499,14 @@ class GithubWriter:
             raise PublishError(422, "Compte-rendu vide : rien à publier.")
 
         base = base or self.default_branch(repo)
-        sha = self.head_sha(repo, base)
+        sha = base_sha or self.head_sha(repo, base)
         # Never overwrite: if the file is already there, stop and point to it.
         existing = self.file_url(repo, path, base)
         if existing:
             raise PublishError(409, f"Un fichier existe déjà à « {path} » sur {repo} : rien n'est écrasé.",
                                url=existing)
-        twin = html_path(path)
-        existing_twin = self.file_url(repo, twin, base)
+        twin = html_path(path) if html else ""
+        existing_twin = self.file_url(repo, twin, base) if twin else None
         if existing_twin:
             raise PublishError(409, f"Un fichier existe déjà à « {twin} » sur {repo} : rien n'est écrasé.",
                                url=existing_twin)
@@ -566,13 +530,13 @@ class GithubWriter:
         if not ok:
             self._raise(err)
 
-        html_content = report_html(pr_title, markdown)
-        html_encoded = base64.b64encode(html_content.encode("utf-8")).decode("ascii")
-        ok, _data, err = self._api(f"repos/{repo}/contents/{twin}", "PUT",
-                                   {"message": commit_message or f"docs: compte-rendu « {pr_title} »",
-                                    "content": html_encoded, "branch": branch})
-        if not ok:
-            self._raise(err)
+        if twin:
+            html_encoded = base64.b64encode(str(html).encode("utf-8")).decode("ascii")
+            ok, _data, err = self._api(f"repos/{repo}/contents/{twin}", "PUT",
+                                       {"message": commit_message or f"docs: compte-rendu « {pr_title} »",
+                                        "content": html_encoded, "branch": branch})
+            if not ok:
+                self._raise(err)
 
         payload = {"title": pr_title, "head": branch, "base": base, "body": pr_body, "draft": bool(draft)}
         ok, data, err = self._api(f"repos/{repo}/pulls", "POST", payload)
