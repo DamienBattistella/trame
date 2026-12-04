@@ -17,6 +17,8 @@ import { LinkCards } from "@/components/LinkCards";
 import { MessageText } from "@/components/MessageText";
 import { MessageAttachments } from "@/components/MessageAttachments";
 import { ScrollTimeline, type TimelineItem } from "@/components/ScrollTimeline";
+import { JumpToBottom } from "@/components/JumpToBottom";
+import { arrivals, unseenCount } from "@/lib/threadScroll";
 import { FactCheckPanel } from "@/components/FactCheckPanel";
 import { ThreadActivity } from "@/components/ThreadActivity";
 import { OutboxItems } from "@/components/OutboxItems";
@@ -1166,6 +1168,7 @@ export function DiscussionView({
       return fail(`Envoi impossible à ${c.displayName}`, `${res.error} ${kept}`);
     }
     if (draft) trame.removeDraft(draft.id);
+    toBottom();
     if (res.queued) {
       // Teams pas prêt : le message attend dans la file (affichée en bas du fil) et partira seul.
       toast.info("Message en file d'envoi", { description: `${res.queued.reason}. Il partira dès que Teams est prêt.` });
@@ -1399,11 +1402,41 @@ export function DiscussionView({
     if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) el.animate([{ backgroundColor: "color-mix(in oklab, var(--link) 14%, transparent)" }, { backgroundColor: "transparent" }], { duration: 1200, easing: "cubic-bezier(0.16, 1, 0.3, 1)" });
   }, []);
 
+  // Une seule fois par résultat : le refaire à chaque relecture du fil bloquait le suivi
+  // des nouveaux messages pour toute la conversation.
+  const shownHit = useRef("");
   useEffect(() => {
-    if (foundIndex < 0) return;
+    if (foundIndex < 0 || !foundRef.current) return;
+    const hit = `${c.threadId}|${keys[foundIndex]}`;
+    if (shownHit.current === hit) return;
+    shownHit.current = hit;
     scroller.current?.stopScroll();
-    foundRef.current?.scrollIntoView({ block: "center" });
+    foundRef.current.scrollIntoView({ block: "center" });
   }, [found, foundIndex, messages]);
+
+  // Suivi du bas du fil. En bas : chaque arrivée y reste visible (accroche de StickToBottom).
+  // Remonté pour lire : le fil ne bouge pas, les nouveaux messages sont comptés sur le bouton
+  // de retour en bas. Ouvrir une conversation la montre par la fin.
+  const [unseen, setUnseen] = useState(0);
+  const lastKeys = useRef<{ thread: string; keys: string[] }>({ thread: "", keys: [] });
+  const keysSig = messages === null ? null : keys.join("\n");
+  useEffect(() => {
+    if (keysSig === null) return;
+    const prev = lastKeys.current;
+    lastKeys.current = { thread: c.threadId, keys };
+    if (prev.thread !== c.threadId) {
+      setUnseen(0);
+      if (foundIndex < 0) requestAnimationFrame(() => void scroller.current?.scrollToBottom("instant"));
+      return;
+    }
+    const added = arrivals(prev.keys, keys, shown);
+    if (!added?.length) return;
+    if (scroller.current?.state.isAtBottom) return;
+    const n = unseenCount(added);
+    if (n) setUnseen((u) => u + n);
+  }, [keysSig, c.threadId]);
+  // Ton propre envoi te ramène toujours en bas, même si tu lisais plus haut.
+  const toBottom = () => requestAnimationFrame(() => void scroller.current?.scrollToBottom("smooth"));
   const showFresher = !!fresher && !!text && fresher.trim() !== text.trim();
 
   return (
@@ -1716,6 +1749,7 @@ export function DiscussionView({
             </>
           )}
         </StickToBottom.Content>
+        {messages !== null && <JumpToBottom unseen={unseen} onSeen={() => setUnseen(0)} />}
       </StickToBottom>
 
       <motion.div
