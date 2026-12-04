@@ -1432,7 +1432,12 @@ export function useTrame() {
       const n = got.length + 1;
       got.push({ id: `in${n}`, sender: conv.displayName, text: text ?? `Nouveau message n°${n}`, at: new Date().toTimeString().slice(0, 5), mine: false, reactions: [] });
       demoIncoming.set(conv.threadId, got);
-      setState((s) => ({ ...s, threadUpdates: { ...s.threadUpdates, [conv.threadId]: (s.threadUpdates[conv.threadId] ?? 0) + 1 } }));
+      // Comme dans Teams : la conversation remonte en tête et passe en non lu.
+      setState((s) => ({
+        ...s,
+        watchlist: s.watchlist.map((w) => (w.threadId === conv.threadId ? { ...w, rank: 0, unread: true } : { ...w, rank: typeof w.rank === "number" && w.rank >= 0 ? w.rank + 1 : w.rank })),
+        threadUpdates: { ...s.threadUpdates, [conv.threadId]: (s.threadUpdates[conv.threadId] ?? 0) + 1 },
+      }));
       return true;
     };
     return () => {

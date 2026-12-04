@@ -47,6 +47,7 @@ import { isDesktop, openExternal, outlookWebClose, outlookWebOpen } from "@/desk
 import { cn } from "@/lib/utils";
 import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
 import { useMedia } from "@/lib/useMedia";
+import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
 import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailMatches, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
@@ -486,6 +487,10 @@ export function MailBox({ trame }: { trame: Trame }) {
   // L'invitation du fil ouvert : sa carte se montre sur ce mail-là seulement.
   const threadInvite = thread ? inviteOf(thread.messages) : null;
 
+  // Coyote time : les lignes ne bougent pas sous la souris (un mail arrivé attend la fin du geste).
+  const listHold = useListHold();
+  const shownRows = useHeldList(rows, (m) => m.conversationId || m.id, listHold.frozen, `${focus}\n${query}`);
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
@@ -561,7 +566,7 @@ export function MailBox({ trame }: { trame: Trame }) {
               </div>
             </div>
           )}
-          <ul aria-label="Boîte de réception" className="min-h-0 flex-1 overflow-auto">
+          <ul aria-label="Boîte de réception" {...listHold.handlers} className="min-h-0 flex-1 overflow-auto">
             {!inbox && loading && (
               <li className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
                 <Loader2 className="size-4 animate-spin" /> Lecture de la boîte…
@@ -580,7 +585,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                 )}
               </li>
             )}
-            {rows.map((m) => {
+            {shownRows.map((m) => {
               const conv = m.conversationId || m.id;
               const isUnread = unreadOf(conv);
               const invite = inviteInInbox(conv);
