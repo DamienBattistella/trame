@@ -199,13 +199,18 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
     }
     setAgendaState("idle");
     setAgendaError(null);
+    // L'agenda et les réunions lues avec lui vont ensemble dans le cache du module : si l'écran a
+    // été quitté pendant la lecture, le retour retrouve les deux (et non un agenda sans réunions).
     agenda.set(week.start, res.events);
-    setEvents((all) => ({ ...all, [week.start]: res.events }));
+    memory.meetings = res.meetings;
     memory.directory = res.directory;
+    setEvents((all) => ({ ...all, [week.start]: res.events }));
     setMeetings(res.meetings);
   };
   useEffect(() => {
-    if (agendaState === "unavailable" || agenda.has(span.start)) return;
+    // Un agenda en cache sans les réunions lues avec lui (écran quitté pendant la lecture, liste
+    // effacée entre-temps) se relit : sinon chaque réunion s'afficherait sans sa transcription.
+    if (agendaState === "unavailable" || (agenda.has(span.start) && memory.meetings)) return;
     void readAgenda(span);
   }, [span.start]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -220,6 +225,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
     }
     memory.readAt = new Date();
     memory.directory = res.directory;
+    memory.meetings = res.meetings;
     setMeetings(res.meetings);
     setFetches((f) => Object.fromEntries(Object.entries(f).filter(([, x]) => x.state === "error")));
     if (agendaState !== "unavailable") await readAgenda(span);
