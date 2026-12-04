@@ -1055,7 +1055,8 @@
   const owaCalendarSchedule = async ({ addresses = [], start = "", end = "", interval = 30 } = {}) => {
     if (!OWA_NEW_AT.test(String(start)) || !OWA_NEW_AT.test(String(end))) return { ok: false, reason: "error", error: "plage illisible" };
     const t0 = Date.parse(start), t1 = Date.parse(end);
-    if (!(t1 > t0) || t1 - t0 > 36 * 3600_000) return { ok: false, reason: "error", error: "plage invalide (36 h au plus)" };
+    // Jusqu'à 14 jours : la recherche sur plusieurs jours lit la plage d'un coup (getSchedule en accepte 62).
+    if (!(t1 > t0) || t1 - t0 > 14 * 24 * 3600_000) return { ok: false, reason: "error", error: "plage invalide (14 jours au plus)" };
     const step = [15, 30, 60].includes(Number(interval)) ? Number(interval) : 30;
     const list = (Array.isArray(addresses) ? addresses : []).map((a) => String(a || "").trim());
     if (list.length > 20) return { ok: false, reason: "error", error: "20 personnes au plus" };
@@ -1076,9 +1077,9 @@
       const address = String(pick(v, "ScheduleId") || "");
       if (!wanted.some((w) => w.toLowerCase() === address.toLowerCase())) continue;
       const err = pick(v, "Error");
-      const view = String(pick(v, "AvailabilityView") || "").replace(/[^0-4]/g, "").slice(0, 200);
+      const view = String(pick(v, "AvailabilityView") || "").replace(/[^0-4]/g, "").slice(0, 1400);
       const items = [];
-      for (const it of (Array.isArray(pick(v, "ScheduleItems")) ? pick(v, "ScheduleItems") : []).slice(0, 100)) {
+      for (const it of (Array.isArray(pick(v, "ScheduleItems")) ? pick(v, "ScheduleItems") : []).slice(0, 500)) {
         // Outlook rend {DateTime, TimeZone} ou {dateTime, timeZone} selon la version de l'API.
         const at = (x) => owaUtc(x && { DateTime: pick(x, "DateTime"), TimeZone: pick(x, "TimeZone") });
         const a = at(pick(it, "Start")), b = at(pick(it, "End"));

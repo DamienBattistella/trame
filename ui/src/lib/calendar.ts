@@ -731,3 +731,46 @@ export function commonFreeSlots(rows: (Availability | null)[][], need: number, a
   }
   return out;
 }
+
+/** Les `n` prochains jours ouvrés (lundi à vendredi) à partir de `day` inclus, « AAAA-MM-JJ ». */
+export function workingDays(day: string, n: number): string[] {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return [];
+  const [y, m, d] = day.split("-").map(Number);
+  const out: string[] = [];
+  for (let k = 0; out.length < n && k < n * 3; k++) {
+    const t = new Date(y, m - 1, d + k);
+    if (t.getDay() === 0 || t.getDay() === 6) continue;
+    out.push(`${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`);
+  }
+  return out;
+}
+
+/**
+ * Recherche sur plusieurs jours : les créneaux de `need` pas libres pour tous, jour par jour,
+ * dans la plage horaire `fromMin`–`toMin` de chaque jour. Les disponibilités couvrent toute la
+ * période et commencent à `rangeStart` (UTC). Au plus `perDay` propositions par jour et `max`
+ * en tout ; rien avant `notBefore` (ms), pour ne pas proposer d'heure passée.
+ */
+export function multiDaySlots(
+  people: PersonSchedule[],
+  days: string[],
+  rangeStart: string,
+  o: { fromMin: number; toMin: number; step: number; need: number; perDay?: number; max?: number; notBefore?: number }
+): { date: string; start: number }[] {
+  const viewFrom = Date.parse(rangeStart);
+  const count = Math.floor((o.toMin - o.fromMin) / o.step);
+  const out: { date: string; start: number }[] = [];
+  for (const day of days) {
+    if (out.length >= (o.max ?? 6)) break;
+    const at = utcInstant(day, hhmm(o.fromMin));
+    if (!at) continue;
+    const from = Date.parse(at);
+    const rows = people.map((p) => availabilityRow(p, from, o.step, count, viewFrom));
+    const after = o.notBefore ? Math.max(0, Math.ceil((o.notBefore - from) / (o.step * 60_000))) : 0;
+    for (const k of commonFreeSlots(rows, o.need, after, o.perDay ?? 2)) {
+      if (out.length >= (o.max ?? 6)) break;
+      out.push({ date: day, start: o.fromMin + k * o.step });
+    }
+  }
+  return out;
+}

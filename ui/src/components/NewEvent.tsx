@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { CalendarSearch, Clock, Loader2, MapPin, Send, Sparkles, Users, Video, X } from "lucide-react";
+import { CalendarRange, CalendarSearch, Clock, Loader2, MapPin, Send, Sparkles, Users, Video, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -14,6 +14,8 @@ import {
   availabilityRow,
   commonFreeSlots,
   hhmm,
+  multiDaySlots,
+  workingDays,
   isMailAddress,
   utcInstant,
   type Availability,
@@ -239,7 +241,8 @@ export function NewEvent({
             start={start}
             end={end}
             people={people}
-            onPick={(a, b) => {
+            onPick={(a, b, day) => {
+              if (day) setDate(day);
               setStart(a);
               setEnd(b);
             }}
@@ -287,6 +290,10 @@ const CELL: Record<Availability | "unknown", { cell: string; label: string }> = 
   unknown: { cell: "bg-[repeating-linear-gradient(135deg,var(--muted)_0_2px,transparent_2px_6px)]", label: "Non partagé" },
 };
 
+/** La recherche sur plusieurs jours : deux semaines de travail. */
+const MULTI_DAYS = 10;
+const DAY_LABEL = new Intl.DateTimeFormat("fr-FR", { weekday: "short", day: "numeric", month: "short" });
+
 const toMin = (hm: string) => (/^\d{2}:\d{2}$/.test(hm) ? Number(hm.slice(0, 2)) * 60 + Number(hm.slice(3)) : NaN);
 
 /**
@@ -307,7 +314,8 @@ function Planner({
   start: string;
   end: string;
   people: MailPerson[];
-  onPick: (start: string, end: string) => void;
+  /** `day` : un créneau trouvé un autre jour (recherche sur plusieurs jours). */
+  onPick: (start: string, end: string, day?: string) => void;
 }) {
   const [data, setData] = useState<PersonSchedule[] | null>(null);
   const [state, setState] = useState<"idle" | "loading" | "error">("idle");
@@ -354,6 +362,28 @@ function Planner({
   const after = isToday ? Math.max(0, Math.ceil((today.getHours() * 60 + today.getMinutes() - PLAN_FROM) / PLAN_STEP)) : 0;
   const suggestions = rows.length ? commonFreeSlots(rows.map((r) => r.cells), need, after, 3) : [];
   const duration = Number.isFinite(a) && Number.isFinite(b) && b > a ? b - a : PLAN_STEP;
+  // Recherche sur plusieurs jours : les 10 jours ouvrés à partir du jour choisi, lus d'un coup.
+  // Oubliée quand la liste ou la durée change (elle ne vaudrait plus).
+  const [multi, setMulti] = useState<{ state: "loading" | "done" | "error"; found: { date: string; start: number }[]; error?: string } | null>(null);
+  // Le jour n'en fait pas partie : choisir une proposition change le jour, la liste doit rester.
+  const searchKey = `${key}|${duration}`;
+  useEffect(() => setMulti(null), [searchKey]);
+  const searchDays = async () => {
+    const days = workingDays(date, MULTI_DAYS);
+    const rangeStart = days.length ? utcInstant(days[0], hhmm(PLAN_FROM)) : null;
+    const rangeEnd = days.length ? utcInstant(days[days.length - 1], hhmm(PLAN_TO)) : null;
+    if (!rangeStart || !rangeEnd) return;
+    setMulti({ state: "loading", found: [] });
+    const res = await trame.calendarSchedule(people.map((p) => p.address), rangeStart, rangeEnd, PLAN_STEP);
+    if (!res.ok) {
+      setMulti({ state: "error", found: [], error: res.error });
+      return;
+    }
+    const found = multiDaySlots(res.people, days, rangeStart, {
+      fromMin: PLAN_FROM, toMin: PLAN_TO, step: PLAN_STEP, need, perDay: 2, max: 8, notBefore: Date.now(),
+    });
+    setMulti({ state: "done", found });
+  };
   const pick = (k: number) => {
     const m = PLAN_FROM + k * PLAN_STEP;
     onPick(hhmm(m), hhmm(Math.min(24 * 60, m + duration)));
@@ -446,6 +476,56 @@ function Planner({
             </>
           ) : (
             <span className="text-xs text-muted-foreground">Aucun créneau de cette durée libre pour tous ce jour-là.</span>
+          )}
+          {!multi && (
+            <button
+              type="button"
+              onClick={() => void searchDays()}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs transition-colors hover:bg-accent",
+                suggestions.length ? "text-link" : "border border-primary text-primary"
+              )}
+            >
+              <CalendarRange className="size-3.5" aria-hidden /> Chercher sur {MULTI_DAYS} jours ouvrés
+            </button>
+          )}
+        </div>
+      )}
+      {multi && (
+        <div className="flex flex-col gap-1.5 border-t pt-2" aria-live="polite">
+          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <CalendarRange className="size-3.5 text-link" aria-hidden />
+            {multi.state === "loading"
+              ? `Recherche sur ${MULTI_DAYS} jours ouvrés…`
+              : multi.state === "error"
+                ? `Recherche impossible : ${multi.error}`
+                : multi.found.length
+                  ? `Libres pour tous sur ${MULTI_DAYS} jours ouvrés :`
+                  : `Aucun créneau de cette durée libre pour tous sur ${MULTI_DAYS} jours ouvrés.`}
+            {multi.state === "loading" && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
+          </span>
+          {multi.found.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {multi.found.map((f) => {
+                const on = f.date === date && hhmm(f.start) === start;
+                const [y, mo, d] = f.date.split("-").map(Number);
+                return (
+                  <button
+                    key={`${f.date}-${f.start}`}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => onPick(hhmm(f.start), hhmm(Math.min(24 * 60, f.start + duration)), f.date)}
+                    className={cn(
+                      "rounded-full border px-2 py-0.5 text-xs tabular-nums transition-colors hover:bg-accent",
+                      on && "border-primary bg-primary/10 text-primary"
+                    )}
+                  >
+                    <span className="first-letter:uppercase">{DAY_LABEL.format(new Date(y, mo - 1, d))}</span> · {hhmm(f.start)} à{" "}
+                    {hhmm(Math.min(24 * 60, f.start + duration))}
+                  </button>
+                );
+              })}
+            </div>
           )}
         </div>
       )}

@@ -174,10 +174,10 @@ class MailOps:
                 "address": str(p["address"]),
                 "me": p.get("me") is True,
                 "error": _one_line(p.get("error"), 160),
-                "view": [v for v in (p.get("view") or [])[:200] if v in self.SCHEDULE_STATUS],
+                "view": [v for v in (p.get("view") or [])[:1400] if v in self.SCHEDULE_STATUS],
                 "items": [
                     {"status": i["status"], "start": i["start"], "end": i["end"]}
-                    for i in (p.get("items") or [])[:100]
+                    for i in (p.get("items") or [])[:500]
                     if isinstance(i, dict) and i.get("status") in self.SCHEDULE_STATUS
                     and at.fullmatch(str(i.get("start") or "")) and at.fullmatch(str(i.get("end") or ""))
                 ],

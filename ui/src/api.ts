@@ -1100,8 +1100,6 @@ const mapEvent = (e: any): CalendarEvent => ({
  */
 function demoSchedule(addresses: string[], start: string, end: string, interval: number): PersonSchedule[] {
   const from = Date.parse(start), to = Date.parse(end);
-  const step = interval * 60_000;
-  const count = Math.max(0, Math.round((to - from) / step));
   const seed = (s: string) => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
   const iso = (t: number) => `${new Date(t).toISOString().slice(0, 19)}Z`;
   const seen = new Set<string>();
@@ -1115,12 +1113,19 @@ function demoSchedule(addresses: string[], start: string, end: string, interval:
         if (b > from && a < to) items.push({ status: (["tentative", "oof", "workingElsewhere"].includes(e.showAs) ? e.showAs : "busy") as Availability, start: iso(a), end: iso(b) });
       }
     } else {
-      let h = seed(address);
-      for (let k = 0; k < count; ) {
-        h = (h * 1103515245 + 12345) >>> 0;
-        const len = 1 + (h % 3);
-        if (h % 5 < 2) items.push({ status: h % 7 === 0 ? "tentative" : "busy", start: iso(from + k * step), end: iso(from + (k + len) * step) });
-        k += len + (h % 2);
+      // Un motif par personne ET par jour (7 h à 20 h, heure locale) : le même jour donne les
+      // mêmes occupations, qu'on lise la journée seule ou deux semaines d'un coup.
+      const first = new Date(from);
+      for (let day = new Date(first.getFullYear(), first.getMonth(), first.getDate()); day.getTime() < to; day.setDate(day.getDate() + 1)) {
+        const base = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 7).getTime();
+        let h = seed(`${address}|${day.getFullYear()}-${day.getMonth()}-${day.getDate()}`);
+        for (let k = 0; k < 26; ) {
+          h = (h * 1103515245 + 12345) >>> 0;
+          const len = 1 + (h % 3);
+          const a = base + k * 30 * 60_000, b = base + Math.min(26, k + len) * 30 * 60_000;
+          if (h % 5 < 2 && b > from && a < to) items.push({ status: h % 7 === 0 ? "tentative" : "busy", start: iso(a), end: iso(b) });
+          k += len + (h % 2);
+        }
       }
     }
     return { address, me: i === 0, error: "", view: [], items };

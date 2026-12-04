@@ -37,6 +37,8 @@ import {
   availabilityRow,
   commonFreeSlots,
   isAvailable,
+  workingDays,
+  multiDaySlots,
   type PersonSchedule,
 } from "../src/lib/calendar.ts";
 
@@ -469,4 +471,32 @@ test("disponibilités : créneaux communs, agenda illisible ignoré, sans chevau
   assert.deepEqual(commonFreeSlots(rows, 2, 0, 3), [3]);
   assert.deepEqual(commonFreeSlots(rows, 1, 0, 5), [0, 3, 4, 5, 7]);
   assert.deepEqual(commonFreeSlots(rows, 1, 4, 2), [4, 5]);
+});
+
+test("plusieurs jours : jours ouvrés seulement, à partir du jour choisi", () => {
+  // Vendredi 11 décembre 2026 → vendredi, lundi, mardi.
+  assert.deepEqual(workingDays("2026-12-11", 3), ["2026-12-11", "2026-12-14", "2026-12-15"]);
+  assert.deepEqual(workingDays("2026-12-12", 1), ["2026-12-14"]);
+  assert.deepEqual(workingDays("demain", 2), []);
+});
+
+test("plusieurs jours : créneaux libres pour tous, jour par jour, rien dans le passé", () => {
+  const at = (day: string, hm: string) => utcInstant(day, hm)!;
+  const busy = (day: string, a: string, b: string) => ({ status: "busy" as const, start: at(day, a), end: at(day, b) });
+  const me: PersonSchedule = { address: "moi@ex.fr", me: true, error: "", view: [],
+    items: [busy("2026-12-14", "09:00", "12:00"), busy("2026-12-15", "09:00", "17:00")] };
+  const hugo: PersonSchedule = { address: "hugo@ex.fr", me: false, error: "", view: [],
+    items: [busy("2026-12-14", "12:00", "17:00"), busy("2026-12-15", "17:00", "18:00")] };
+  const ext: PersonSchedule = { address: "x@autre.fr", me: false, error: "non partagé", view: [], items: [] };
+  const days = ["2026-12-14", "2026-12-15", "2026-12-16"];
+  const o = { fromMin: 9 * 60, toMin: 18 * 60, step: 30, need: 2, perDay: 1 };
+  const found = multiDaySlots([me, hugo, ext], days, at("2026-12-14", "09:00"), o);
+  assert.deepEqual(found, [
+    { date: "2026-12-14", start: 17 * 60 }, // libre pour les deux après 17 h seulement
+    { date: "2026-12-16", start: 9 * 60 }, // le 15, pas une heure libre pour tous
+  ]);
+  // Rien avant l'instant donné : le 16 à 10 h 10, la première proposition est 10:30.
+  const later = multiDaySlots([me, hugo], ["2026-12-16"], at("2026-12-14", "09:00"), { ...o, notBefore: Date.parse(at("2026-12-16", "10:10")) });
+  assert.deepEqual(later, [{ date: "2026-12-16", start: 10 * 60 + 30 }]);
+  assert.equal(multiDaySlots([me, hugo], days, at("2026-12-14", "09:00"), { ...o, perDay: 3, max: 2 }).length, 2);
 });
