@@ -47,7 +47,7 @@ import { mergeSettings, Result, Trame } from "@/api";
 import { HealthPane } from "@/components/HealthPane";
 import { autostartEnabled, isDesktop, notify, setAutostart } from "@/desktop";
 import { type NotifyPrefs, type NotifyScope } from "@/lib/notifyPrefs";
-import { AutoReportRecord, DraftItem, RepoAnswer, Settings, SettingsPatch, Surface, NotificationSound, Theme, WatchEntity } from "@/types";
+import { AutoReportRecord, DraftItem, RepoAnswer, Settings, SettingsPatch, Surface, NotificationSound, SendDelay, Theme, WatchEntity } from "@/types";
 
 
 type OpenBrief = (t: BriefTarget) => void;
@@ -448,10 +448,15 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
       wide: true,
       label: "Conversations",
       icon: MessagesSquare,
-      desc: "Quelles conversations Trame suit, et qui envoie : toi ou Trame.",
+      desc: "Quelles conversations Trame suit, qui envoie (toi ou Trame), et le temps pour annuler un envoi.",
       state: save.archive,
       body: (
         <div className="flex flex-col gap-6">
+          <div className="max-w-3xl">
+            <GroupList>
+              <SendDelayRow value={trame.sendDelay} onChange={trame.setSendDelay} />
+            </GroupList>
+          </div>
           <motion.div animate={archiveCtl} className="max-w-3xl">
             <ArchiveSettingsBody trame={trame} value={settings.archive} onChange={(archive) => update("archive", { archive: { ...settings.archive, ...archive } })} />
           </motion.div>
@@ -1477,6 +1482,29 @@ function ThemeRow({ value, onChange }: { value: Theme; onChange: (t: Theme) => v
         </span>
       </div>
       <Segment label="Thème de l'interface" value={value} options={THEMES} onChange={onChange} />
+    </div>
+  );
+}
+
+const SEND_DELAYS: { value: string; label: string }[] = [
+  { value: "0", label: "Non" },
+  { value: "3", label: "3\u00a0s" },
+  { value: "5", label: "5\u00a0s" },
+  { value: "10", label: "10\u00a0s" },
+];
+
+/** Réglages › Général › Annuler l'envoi : le temps pendant lequel un message envoyé attend
+ *  dans le fil, annulable, avant de partir vers Teams. */
+function SendDelayRow({ value, onChange }: { value: SendDelay; onChange: (d: SendDelay) => void }) {
+  return (
+    <div className="flex items-center justify-between gap-3 px-4 py-3">
+      <div className="flex min-w-0 flex-col">
+        <span className="text-sm">Annuler un envoi</span>
+        <span className="text-xs text-muted-foreground">
+          {value ? `Le message attend ${value} s dans le fil avant de partir : « Annuler » le remet dans la zone de saisie.` : "Le message part tout de suite."}
+        </span>
+      </div>
+      <Segment label="Délai pour annuler un envoi" value={String(value)} options={SEND_DELAYS} onChange={(v) => onChange(Number(v) as SendDelay)} />
     </div>
   );
 }

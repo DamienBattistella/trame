@@ -204,6 +204,9 @@ MAIL_FOCUS = ("focused", "other", "all")
 MailSource = Literal["teams", "outlook"]
 MAIL_SOURCES = ("teams", "outlook")
 EmojiTone = Literal[0, 1, 2, 3, 4, 5]
+# Discussions : délai (s) pendant lequel un message envoyé peut encore être annulé ; 0 = aucun.
+SendDelay = Literal[0, 3, 5, 10]
+SEND_DELAYS = (0, 3, 5, 10)
 # Réglages › Entourage : la liste alphabétique ou l'organigramme.
 EntourageView = Literal["list", "org"]
 # Organigramme : niveaux affichés sous la personne ouverte.
@@ -224,6 +227,7 @@ class UiSettings(BaseModel):
     calendar_personal: bool = False
     # Teinte de peau des emoji (0 : sans ; 1 à 5 : 🏻 à 🏿), messages et réactions.
     emoji_tone: EmojiTone = 0
+    send_delay: SendDelay = 5
     entourage_view: EntourageView = "list"
     org_depth: OrgDepth = 3
     mail_focus: MailFocus = "focused"
@@ -339,6 +343,7 @@ class UiPatch(_Patch):
     calendar_view: Optional[CalendarView] = None
     calendar_personal: Optional[bool] = None
     emoji_tone: Optional[EmojiTone] = None
+    send_delay: Optional[SendDelay] = None
     entourage_view: Optional[EntourageView] = None
     org_depth: Optional[OrgDepth] = None
     mail_focus: Optional[MailFocus] = None
@@ -491,6 +496,7 @@ def _ui(u: dict) -> UiSettings:
         calendar_view=view if (view := u.get("calendar_view")) in CALENDAR_VIEWS else "week",
         calendar_personal=u.get("calendar_personal") is True,
         emoji_tone=tone if type(tone := u.get("emoji_tone")) is int and 0 <= tone <= 5 else 0,
+        send_delay=delay if type(delay := u.get("send_delay")) is int and delay in SEND_DELAYS else 5,
         entourage_view="org" if u.get("entourage_view") == "org" else "list",
         org_depth=depth if type(depth := u.get("org_depth")) is int and 1 <= depth <= 6 else 3,
         mail_focus=focus if (focus := u.get("mail_focus")) in MAIL_FOCUS else "focused",
