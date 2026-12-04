@@ -29,7 +29,7 @@ const event = (response = "NotResponded", responseRequested = true) => ({
   WebLink: "https://outlook.office365.com/owa/?itemid=EV",
 });
 
-const page = async (opts: { derived400?: boolean; expandStatus?: number; after?: string; status?: number; responseRequested?: boolean; rejectNotification?: boolean; create?: "ok" | "lost" | "lost-found" | 400 } = {}) => {
+const page = async (opts: { derived400?: boolean; expandStatus?: number; after?: string; status?: number; responseRequested?: boolean; rejectNotification?: boolean; create?: "ok" | "lost" | "lost-found" | 400; schedule?: 403 } = {}) => {
   const ctx: any = {
     location: { hostname: "outlook.cloud.microsoft", origin: "https://outlook.cloud.microsoft", pathname: "/mail/" },
     URL,
@@ -74,6 +74,18 @@ const page = async (opts: { derived400?: boolean; expandStatus?: number; after?:
       if (opts.create === "lost" || opts.create === "lost-found") throw new Error("réseau coupé");
       if (opts.create === 400) return json({ error: { message: "bad attendee" } }, 400);
       return json({ Id: "AAMkNEWEVENT01", OnlineMeetingUrl: "https://teams.microsoft.com/l/meetup-join/19%3ameeting_new%40thread.v2/0" }, 201);
+    }
+    if (method === "POST" && u.endsWith("/calendar/getschedule")) {
+      if (opts.schedule === 403) return json({ error: { message: "denied" } }, 403);
+      return json({ value: [
+        { scheduleId: "moi@ex.fr", availabilityView: "0220", scheduleItems: [
+          { status: "busy", subject: "Secret RH", location: "Salle 9", start: { dateTime: "2099-12-11T08:30:00", timeZone: "UTC" }, end: { dateTime: "2099-12-11T09:30:00", timeZone: "UTC" } }] },
+        { ScheduleId: "hugo@ex.fr", AvailabilityView: "0x31", ScheduleItems: [
+          { Status: "Oof", Start: { DateTime: "2099-12-11T09:00:00", TimeZone: "UTC" }, End: { DateTime: "2099-12-11T09:30:00", TimeZone: "UTC" } },
+          { Status: "Free", Start: { DateTime: "2099-12-11T09:30:00", TimeZone: "UTC" }, End: { DateTime: "2099-12-11T10:00:00", TimeZone: "UTC" } }] },
+        { scheduleId: "ext@autre.fr", error: { message: "The user's free/busy information is not available.", responseCode: "ErrorFreeBusy" } },
+        { scheduleId: "intrus@ex.fr", availabilityView: "2222" },
+      ] });
     }
     if (u.includes("/calendarview?"))
       return json({ value: [
@@ -303,4 +315,46 @@ test("calendrier : rien n'est créé sans titre, avec un créneau invalide ou un
     assert.match(r.error, error);
     assert.equal(p.calls.filter((c) => c.method === "POST").length, 0);
   }
+});
+
+const DAY = { start: "2099-12-11T08:00:00Z", end: "2099-12-11T10:00:00Z" };
+
+test("disponibilités : moi d'abord, l'état et les horaires seulement, agenda illisible dit", async () => {
+  const p = await page();
+  const r = await p.ops.calendarschedule({ ...DAY, addresses: ["hugo@ex.fr", "ext@autre.fr", "MOI@ex.fr"] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const post = p.calls.filter((c) => c.method === "POST");
+  assert.equal(post.length, 1);
+  assert.match(post[0].url, /\/api\/beta\/me\/calendar\/getschedule$/);
+  assert.deepEqual(post[0].body.Schedules, ["moi@ex.fr", "hugo@ex.fr", "ext@autre.fr"], "moi en premier, sans doublon");
+  assert.deepEqual(post[0].body.StartTime, { DateTime: "2099-12-11T08:00:00", TimeZone: "UTC" });
+  assert.equal(post[0].body.AvailabilityViewInterval, 30);
+  const [me, hugo, ext] = r.people;
+  assert.equal(r.people.length, 3, "une personne non demandée est écartée");
+  assert.equal(me.me, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(me.view)), ["free", "busy", "busy", "free"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(me.items)), [{ status: "busy", start: "2099-12-11T08:30:00Z", end: "2099-12-11T09:30:00Z" }]);
+  assert.ok(!/Secret RH|Salle 9/.test(JSON.stringify(r)), "ni sujet ni lieu");
+  assert.deepEqual(JSON.parse(JSON.stringify(hugo.view)), ["free", "oof", "tentative"], "chiffres seulement");
+  assert.deepEqual(JSON.parse(JSON.stringify(hugo.items)), [{ status: "oof", start: "2099-12-11T09:00:00Z", end: "2099-12-11T09:30:00Z" }]);
+  assert.match(ext.error, /not available/);
+  assert.equal(ext.view.length, 0);
+});
+
+test("disponibilités : rien ne part pour une plage ou une adresse illisible ; un refus remonte", async () => {
+  for (const [args, error] of [
+    [{ ...DAY, start: "x" }, /illisible/],
+    [{ ...DAY, end: "2099-12-13T08:00:00Z" }, /36 h/],
+    [{ ...DAY, addresses: ["pas une adresse"] }, /adresse/],
+    [{ ...DAY, addresses: Array.from({ length: 21 }, (_, i) => `p${i}@ex.fr`) }, /20/],
+  ] as const) {
+    const p = await page();
+    const r = await p.ops.calendarschedule(args);
+    assert.equal(r.ok, false);
+    assert.match(r.error, error);
+    assert.equal(p.calls.filter((c) => c.method === "POST").length, 0);
+  }
+  const p = await page({ schedule: 403 });
+  const r = await p.ops.calendarschedule({ ...DAY, addresses: ["hugo@ex.fr"] });
+  assert.equal(r.reason, "forbidden");
 });

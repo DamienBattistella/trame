@@ -1188,6 +1188,25 @@ class Watcher:
                          + (f", invitation envoyée à {n} personne{'s' if n > 1 else ''}" if n else ""))
         return out
 
+    def calendar_schedule(self, addresses: list, start: str, end: str, interval: int = 30) -> dict:
+        """Les disponibilités des participants (assistant de planification), par Outlook web.
+        Lecture seule, sans journal : l'interface la relit quand le créneau ou la liste change."""
+        if self._mail_source() != "outlook":
+            raise ActionError(501, "Les disponibilités passent par Outlook web : choisis la source Outlook web "
+                                   "dans les réglages des mails.", "voie_b_only")
+        d = self._mail_driver()
+        if not callable(getattr(d, "calendar_schedule", None)):
+            raise ActionError(501, "Disponibilités indisponibles avec ce pilote.", "voie_b_read_only")
+        try:
+            with telemetry.span("outlook.calendar_schedule", source="outlook"):
+                return d.calendar_schedule(list(addresses or []), start, end, int(interval or 30))
+        except ActionError:
+            raise
+        except ValueError as e:
+            raise ActionError(422, str(e)[:1].upper() + str(e)[1:])
+        except Exception as e:
+            raise self._mail_failed(e, "Disponibilités illisibles", once=True)
+
     MAIL_ATTACHMENT_ID = re.compile(r"[A-Za-z0-9+/=_-]{8,600}")
     MAIL_ADDRESS = re.compile(r"[^@\s<>\"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+")
     # Photos des personnes des mails : gardées en mémoire (jamais sur le disque), relues après un jour ;

@@ -453,6 +453,14 @@ class CalendarCreateBody(BaseModel):
     text: Optional[str] = Field(default=None, max_length=4000)
 
 
+class CalendarScheduleBody(BaseModel):
+    addresses: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=20)
+    # Instants UTC, « AAAA-MM-JJTHH:MM:SSZ ».
+    start: str = Field(max_length=25)
+    end: str = Field(max_length=25)
+    interval: Literal[15, 30, 60] = 30
+
+
 class MailPhotosBody(BaseModel):
     addresses: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=40)
 
@@ -820,6 +828,11 @@ def create_app(
         return {"ok": True, **watcher.calendar_create(body.subject, body.start, body.end,
                                                       [a.model_dump() for a in body.attendees], body.online,
                                                       body.location or "", body.text or "")}
+
+    @app.post("/api/calendar/schedule")
+    def calendar_schedule(body: CalendarScheduleBody):
+        """Les disponibilités des participants (assistant de planification), par Outlook web : lecture seule."""
+        return {"ok": True, **watcher.calendar_schedule(body.addresses, body.start, body.end, body.interval)}
 
     @app.get("/api/mail")
     def mail_inbox():

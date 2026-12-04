@@ -1047,6 +1047,55 @@
     }
     return { ok: false, reason: "uncertain", error: "Outlook n'a pas confirmé la création : vérifie l'agenda avant de recommencer" };
   };
+  // Disponibilités (assistant de planification) : l'occupation de chaque personne sur une plage,
+  // par getSchedule (lecture, même si c'est un POST). Seuls l'état et les horaires sortent : ni
+  // sujet, ni lieu, même quand l'agenda de la personne les partage. Moi en premier.
+  const OWA_SCHEDULE_STATUS = { free: "free", tentative: "tentative", busy: "busy", oof: "oof", workingelsewhere: "workingElsewhere" };
+  const OWA_SCHEDULE_VIEW = ["free", "tentative", "busy", "oof", "workingElsewhere"];
+  const owaCalendarSchedule = async ({ addresses = [], start = "", end = "", interval = 30 } = {}) => {
+    if (!OWA_NEW_AT.test(String(start)) || !OWA_NEW_AT.test(String(end))) return { ok: false, reason: "error", error: "plage illisible" };
+    const t0 = Date.parse(start), t1 = Date.parse(end);
+    if (!(t1 > t0) || t1 - t0 > 36 * 3600_000) return { ok: false, reason: "error", error: "plage invalide (36 h au plus)" };
+    const step = [15, 30, 60].includes(Number(interval)) ? Number(interval) : 30;
+    const list = (Array.isArray(addresses) ? addresses : []).map((a) => String(a || "").trim());
+    if (list.length > 20) return { ok: false, reason: "error", error: "20 personnes au plus" };
+    for (const a of list) if (!OWA_NEW_ADDRESS.test(a)) return { ok: false, reason: "error", error: `adresse illisible : ${owaCut(a, 80)}` };
+    const target = `${OWA_REST}/calendar/getschedule`;
+    if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
+    const me = (await owaMe()).address;
+    const wanted = [];
+    for (const a of me && OWA_NEW_ADDRESS.test(me) ? [me, ...list] : list)
+      if (!wanted.some((w) => w.toLowerCase() === a.toLowerCase())) wanted.push(a);
+    const utc = (iso) => ({ DateTime: String(iso).slice(0, 19).replace(/Z$/, ""), TimeZone: "UTC" });
+    const r = await signedWrite(target, "POST", { Schedules: wanted, StartTime: utc(start), EndTime: utc(end), AvailabilityViewInterval: step });
+    if (!owaOk(r) || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, "disponibilités illisibles");
+    const pick = (o, k) => (o ? o[k] ?? o[k.charAt(0).toLowerCase() + k.slice(1)] : undefined);
+    const people = [];
+    for (const v of r.json.value.slice(0, 25)) {
+      if (!v || typeof v !== "object") continue;
+      const address = String(pick(v, "ScheduleId") || "");
+      if (!wanted.some((w) => w.toLowerCase() === address.toLowerCase())) continue;
+      const err = pick(v, "Error");
+      const view = String(pick(v, "AvailabilityView") || "").replace(/[^0-4]/g, "").slice(0, 200);
+      const items = [];
+      for (const it of (Array.isArray(pick(v, "ScheduleItems")) ? pick(v, "ScheduleItems") : []).slice(0, 100)) {
+        // Outlook rend {DateTime, TimeZone} ou {dateTime, timeZone} selon la version de l'API.
+        const at = (x) => owaUtc(x && { DateTime: pick(x, "DateTime"), TimeZone: pick(x, "TimeZone") });
+        const a = at(pick(it, "Start")), b = at(pick(it, "End"));
+        const status = OWA_SCHEDULE_STATUS[String(pick(it, "Status") || "").toLowerCase()];
+        if (a && b && status && status !== "free") items.push({ status, start: a, end: b });
+      }
+      people.push({
+        address,
+        me: Boolean(me) && address.toLowerCase() === me.toLowerCase(),
+        // Agenda illisible (personne externe, agenda non partagé) : dit, sans détail.
+        error: err ? owaCut((err && (err.Message || err.message)) || "agenda non partagé", 160) : "",
+        view: err ? [] : view.split("").map((d) => OWA_SCHEDULE_VIEW[Number(d)]),
+        items: err ? [] : items,
+      });
+    }
+    return { ok: true, interval: step, start, end, people };
+  };
   const owaRespondEvent = async (event, { response = "", send = true, comment = "" } = {}) => {
     const rsvp = OWA_RSVP[response];
     if (!rsvp) return { ok: false, reason: "error", error: "réponse à l'invitation inconnue" };
@@ -1306,7 +1355,7 @@
     return out;
   };
   // Les ops de la voie B, pour le moteur : lecture, pièces jointes reçues, photos des personnes, et les gestes (lu / non lu, indicateur, archiver, supprimer, brouillon, envoi, transfert).
-  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, mailattachment: owaAttachment, mailphotos: owaPhotos };
+  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarschedule: owaCalendarSchedule, mailattachment: owaAttachment, mailphotos: owaPhotos };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {
