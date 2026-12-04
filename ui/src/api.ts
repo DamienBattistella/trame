@@ -587,6 +587,8 @@ const DEMO_ENTOURAGE: Person[] = [
 ].map((p) => ({ aliases: [], relation: null, tone: null, note: null, ...p }));
 const DEMO_TEAMS_PEOPLE = ["Alice Martin", "Antoine Girard", "Nadia Benali", "Thomas Petit"];
 const demoStarted = new Set<string>();
+/** Démo : messages « reçus » pendant la session (window.__trameDemoIncoming), pour voir le fil suivre. */
+const demoIncoming = new Map<string, ThreadMessage[]>();
 /** Démo : les conversations de réunion ont un lien de réunion, la première est en cours. */
 const demoMeeting = (threadId: string): MeetingLink | null => {
   const m = /^19:meeting_x(\d+)@thread\.v2$/.exec(threadId);
@@ -1390,6 +1392,25 @@ export function useTrame() {
   const demoRef = useRef(demoMode);
   demoRef.current = demoMode;
   const stateRef = useRef(state);
+  // Démo : un message « reçu » à la demande (console : __trameDemoIncoming()), pour voir le fil le suivre.
+  useEffect(() => {
+    const w = window as unknown as { __trameDemoIncoming?: (threadId?: string, text?: string) => boolean };
+    w.__trameDemoIncoming = (threadId, text) => {
+      if (!demoRef.current || connectedRef.current) return false;
+      const list = stateRef.current.watchlist;
+      const conv = threadId ? list.find((x) => x.threadId === threadId || x.displayName === threadId) : list[0];
+      if (!conv) return false;
+      const got = demoIncoming.get(conv.threadId) ?? [];
+      const n = got.length + 1;
+      got.push({ id: `in${n}`, sender: conv.displayName, text: text ?? `Nouveau message n°${n}`, at: new Date().toTimeString().slice(0, 5), mine: false, reactions: [] });
+      demoIncoming.set(conv.threadId, got);
+      setState((s) => ({ ...s, threadUpdates: { ...s.threadUpdates, [conv.threadId]: (s.threadUpdates[conv.threadId] ?? 0) + 1 } }));
+      return true;
+    };
+    return () => {
+      delete w.__trameDemoIncoming;
+    };
+  }, []);
   stateRef.current = state;
   // Copie des réglages du brief, utile aux points d'entrée hors de l'onglet Réglages.
   const [briefPrefs, setBriefPrefs] = useState<BriefPrefs>(prefsOf(localSettings));
@@ -2264,6 +2285,7 @@ export function useTrame() {
             { key: "faceinclouds", emoji: "", count: 1, mine: false },
           ], files: [{ name: "Recette-OBX.pdf", url: "" }, { name: "demo-parcours.mp4", url: "https://example-my.sharepoint.com/:v:/g/personal/demo/IQDemo", kind: "video" }], images: [{ data: null, width: 0, height: 0 }] },
       ];
+      messages.push(...(demoIncoming.get(threadId) ?? []));
       demoArchive.add(threadId, messages);
       return { ok: true, messages, top: true, meeting };
     }
