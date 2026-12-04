@@ -76,7 +76,12 @@ def build_prompt(soul: str, thread_summary: str, incoming: str, github_context: 
     if thread_summary:
         if "[réactions : " in thread_summary:
             parts.append("\nLes réactions Teams sont notées entre crochets après un message : qui a réagi et comment.")
-        parts.append(f"\nContexte du fil (derniers messages) :\n{thread_summary}")
+        parts.append(
+            "\nContexte du fil (échanges récents uniquement) :\n"
+            "Réponds uniquement au dernier message reçu. Si le dernier message ouvre un nouveau sujet, "
+            "ne relance pas un sujet antérieur du fil que ton interlocuteur n'a pas réévoqué.\n"
+            f"{thread_summary}"
+        )
     if images:
         parts.append(f"\n{images_note(images)}")
     if github_context:

@@ -49,11 +49,18 @@ def is_question(text: str) -> bool:
 
 _HM = re.compile(r"(\d{1,2})[:h](\d{2})")
 _DMY = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b")
+_WEEKDAYS = {
+    "lundi": 0, "mardi": 1, "mercredi": 2, "jeudi": 3, "vendredi": 4, "samedi": 5, "dimanche": 6,
+    "lun": 0, "mar": 1, "mer": 2, "jeu": 3, "ven": 4, "sam": 5, "dim": 6,
+    "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4, "saturday": 5, "sunday": 6,
+    "mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6,
+}
+_WEEKDAY_RE = re.compile(r"\b(" + "|".join(_WEEKDAYS) + r")\.?\b")
 
 
 def parse_teams_time(at: str, now: datetime) -> Optional[datetime]:
     """L'heure d'un message telle que Teams l'affiche (« 14:32 », « Hier 09:10 »,
-    « 25/11 16:05 », « 25/11/2026 », ou ISO) ; None quand elle ne se lit pas."""
+    « mardi 10:36 », « 25/11 16:05 », « 25/11/2026 », ou ISO) ; None quand elle ne se lit pas."""
     at = (at or "").strip()
     if not at:
         return None
@@ -84,6 +91,10 @@ def parse_teams_time(at: str, now: datetime) -> Optional[datetime]:
     when = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if "hier" in low or "yesterday" in low:
         return when - timedelta(days=1)
+    wd = _WEEKDAY_RE.search(low)
+    if wd:
+        back = (now.weekday() - _WEEKDAYS[wd.group(1)]) % 7 or 7
+        return when - timedelta(days=back)
     return when - timedelta(days=1) if when > now + timedelta(minutes=5) else when
 
 

@@ -1644,7 +1644,7 @@ class Watcher:
 
             gh_thread = threading.Thread(target=_fetch_github, daemon=True)
             gh_thread.start()
-        summary = self._summary(msg.thread_id, ctx.get("last_messages", 15))
+        summary = self._summary(msg.thread_id, ctx.get("last_messages", 15), anchor=msg)
         images = self._history_images.get(msg.thread_id, []) if summary else []
         if gh_thread is not None:
             gh_thread.join()
@@ -2929,17 +2929,21 @@ class Watcher:
         raw = [m for m in self._read_history_focused(thread_id, entity.display_name, last_n, "Proposition")[0]
                if m.text or m.files or m.images or m.cards]
         reflection.check_cancelled()
-        msgs, images = self._brain_view(raw)
-        self.images_shown[thread_id] = len(images)
-        theirs = [m for m in msgs if not self._is_mine(m.sender)]
-        if not theirs:
+        theirs_raw = [m for m in raw if not self._is_mine(m.sender)]
+        if not theirs_raw:
             raise ActionError(409, "Aucun message à qui répondre dans cette conversation.")
-        last = theirs[-1]
-        idx = max(i for i, m in enumerate(msgs) if m is last)
-        lines = [f"{m.sender}: {m.text}{reactions_note(m.reaction_counts)}" for m in msgs[:idx]]
+        last_raw = theirs_raw[-1]
+        idx_raw = max(i for i, m in enumerate(raw) if m is last_raw)
+        before_raw = self._recent_context(raw[:idx_raw], last_raw)
+        window_raw = before_raw + raw[idx_raw:]
+        msgs, images = self._brain_view(window_raw)
+        self.images_shown[thread_id] = len(images)
+        idx = len(before_raw)
+        last = msgs[idx]
+        lines = [self._context_line(m) for m in msgs[:idx]]
         if msgs[idx + 1:]:
             lines.append("(Messages arrivés après ce message, pour contexte seulement :)")
-            lines += [f"{m.sender}: {m.text}{reactions_note(m.reaction_counts)}" for m in msgs[idx + 1:]]
+            lines += [self._context_line(m) for m in msgs[idx + 1:]]
         summary = "\n".join(lines)
         people = self._people_context(last, summary, entity)
         reflection.step(_gathered(len(msgs), people) + _images_seen(images))
@@ -4901,7 +4905,10 @@ class Watcher:
     def _people_context(self, msg: IncomingMessage, summary: str, entity: Optional[WatchEntity] = None) -> str:
         """Cards of the sender, then of the other people speaking in the thread; plus,
         in a 1:1 chat, a word on the sender being in a meeting (shorter reply)."""
-        names = [msg.sender] + [line.split(":", 1)[0] for line in summary.splitlines() if ":" in line]
+        names = [msg.sender] + [
+            re.sub(r"^\[[^\]]+\]\s*", "", line).split(":", 1)[0]
+            for line in summary.splitlines() if ":" in line
+        ]
         cards = self.people.context(n for n in names if n.strip())
         hint = presencemod.brain_hint(msg.sender, entity.presence) if entity and entity.surface == Surface.dm else ""
         return "\n".join(p for p in (cards, hint) if p)
@@ -5259,6 +5266,60 @@ class Watcher:
     HISTORY_TTL = 120.0
     # How long a reread that lacks the message just sent is not cached.
     JUST_SENT_TTL = 45.0
+    # Au-delà de 24 h (ou après une coupure de plus de 12 h entre deux messages,
+    # typiquement d'une veille au lendemain), un ancien échange ne sert plus de contexte
+    # pour rédiger une réponse.
+    CONTEXT_MAX_AGE_HOURS = 24.0
+    CONTEXT_GAP_HOURS = 12.0
+
+    def _now(self) -> datetime:
+        clock = getattr(self, "_clock", None)
+        return clock() if callable(clock) else datetime.now()
+
+    @staticmethod
+    def _context_line(m: IncomingMessage) -> str:
+        return f"{m.sender}: {m.text}{reactions_note(m.reaction_counts)}"
+
+    @staticmethod
+    def _is_today_only_time(at: str) -> bool:
+        """Teams n'affiche que l'heure (« 14:32 ») pour les messages du jour même ;
+        tout message d'hier ou plus ancien porte un préfixe de jour ou une date."""
+        s = (at or "").strip()
+        return bool(re.fullmatch(r"\d{1,2}[:h]\d{2}", s))
+
+    def _recent_context(self, msgs: list[IncomingMessage], anchor: Optional[IncomingMessage] = None) -> list[IncomingMessage]:
+        """Garde uniquement l'échange en cours : coupe au-delà de CONTEXT_MAX_AGE_HOURS
+        et à toute pause de plus de CONTEXT_GAP_HOURS avant le message de référence.
+        Les horaires sans date (« 16:59 ») désignent aujourd'hui, même dans des tests
+        ou si l'horloge système diffère légèrement."""
+        if not msgs:
+            return []
+        now = self._now()
+        def _when(m: IncomingMessage) -> Optional[datetime]:
+            if self._is_today_only_time(m.received_at):
+                hh, mm = re.split(r"[:h]", m.received_at.strip())
+                h, mi = int(hh), int(mm)
+                if 0 <= h <= 23 and 0 <= mi <= 59:
+                    return now.replace(hour=h, minute=mi, second=0, microsecond=0)
+            return followmod.parse_teams_time(m.received_at, now)
+
+        ref = _when(anchor) if anchor is not None else None
+        ref = ref or now
+        max_age = timedelta(hours=self.CONTEXT_MAX_AGE_HOURS)
+        max_gap = timedelta(hours=self.CONTEXT_GAP_HOURS)
+        kept: list[IncomingMessage] = []
+        cursor = ref
+        for m in reversed(msgs):
+            when = _when(m)
+            if when is not None:
+                if ref - when > max_age:
+                    break
+                if cursor - when > max_gap:
+                    break
+                cursor = min(cursor, when)
+            kept.append(m)
+        kept.reverse()
+        return kept
 
     def _read_context_focused(self, thread_id: str, last_n: int) -> Optional[list[IncomingMessage]]:
         """The last messages read in the page: the conversation is opened just long enough,
@@ -5275,7 +5336,7 @@ class Watcher:
             self._warn_if_not_restored(focus)
             return msgs
 
-    def _summary(self, thread_id: str, last_n: int) -> str:
+    def _summary(self, thread_id: str, last_n: int, anchor: Optional[IncomingMessage] = None) -> str:
         """History for drafting. Opens the conversation just long enough to read it
         and reopens the previous one; reused for HISTORY_TTL so a burst of messages
         doesn't keep switching the user's view. Never switches during a screen share."""
@@ -5297,8 +5358,10 @@ class Watcher:
             return ""
         self.archive.add(thread_id, msgs)
         self._track(thread_id, msgs)
-        seen, images = self._brain_view([m for m in msgs if m.text or m.files or m.images or m.cards])
-        text = "\n".join(f"{m.sender}: {m.text}{reactions_note(m.reaction_counts)}" for m in seen)
+        usable = [m for m in msgs if m.text or m.files or m.images or m.cards]
+        recent = self._recent_context(usable, anchor=anchor)
+        seen, images = self._brain_view(recent)
+        text = "\n".join(self._context_line(m) for m in seen)
         if text:
             self._history[thread_id] = (time.monotonic(), text)
         self._history_images[thread_id] = images if text else []
