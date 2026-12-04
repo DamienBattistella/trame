@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   AlertTriangle,
   BookCheck,
@@ -6,6 +6,7 @@ import {
   CalendarClock,
   CalendarX,
   Check,
+  ClipboardList,
   CircleHelp,
   ChevronLeft,
   ChevronRight,
@@ -19,6 +20,7 @@ import {
   Info,
   Loader2,
   Lock,
+  Mail,
   MapPin,
   MessageSquarePlus,
   MessagesSquare,
@@ -30,7 +32,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { Trame } from "@/api";
-import type { CalendarEvent, Meeting, MeetingAnswer } from "@/types";
+import type { CalendarEvent, MailMessage, Meeting, MeetingAnswer } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
@@ -43,6 +45,8 @@ import { MeetingReportAction, useMeetingReportTargets } from "@/components/Meeti
 import { ReportDialog } from "@/components/ReportDialog";
 import { memory, RepoReportBadge, type Fetch } from "@/components/Meetings";
 import { cn } from "@/lib/utils";
+import { openExternal } from "@/desktop";
+import { mailWatchState, READ_MS, setMailInbox, subscribeMailWatch } from "@/lib/mailWatch";
 import { useMedia } from "@/lib/useMedia";
 import { ANSWERS } from "@/lib/mailMeeting";
 import { durationLabel, durationMinutes, fold, occurrences, shortPath, slotOf } from "@/lib/meetings";
@@ -50,6 +54,8 @@ import {
   addDays,
   byDay,
   crState,
+  previousOccurrence,
+  relatedMails,
   dayLabel,
   eventMark,
   hourRange,
@@ -260,6 +266,43 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   }, [crKey, githubReady, reportNotice]);
   // Dépôts réellement fouillés : sinon, on ne prétend pas qu'un compte-rendu manque.
   const crSearched = Boolean(githubReady && crIndex && !crIndex.reason && crIndex.repos.length);
+  // « Préparer » : la boîte mail partagée avec la veille et la section Mails (une lecture toutes les
+  // 3 min au plus), relue seulement quand le volet d'une réunion à venir s'ouvre et qu'elle est trop vieille.
+  const inbox = useSyncExternalStore(subscribeMailWatch, () => mailWatchState().inbox);
+  const [mailState, setMailState] = useState<"idle" | "loading" | "unavailable">("idle");
+  const readInbox = async () => {
+    const w = mailWatchState();
+    if (mailState === "loading" || (w.inbox && Date.now() - w.readAt < READ_MS)) return;
+    setMailState("loading");
+    const gen = w.gen;
+    const res = await trame.mailInbox();
+    if (res.ok) setMailInbox(res.messages, res.me, res.canSend, gen);
+    setMailState(res.ok || mailWatchState().inbox ? "idle" : "unavailable");
+  };
+  const preparing = (it: Item | undefined) => {
+    const e = it?.event;
+    return Boolean(e && !e.ended && !e.cancelled && e.showAs !== "oof" && !e.private);
+  };
+  useEffect(() => {
+    if (preparing(items.find((x) => x.key === selectedId))) void readInbox();
+  }, [selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const prepareOf = (it: Item) => {
+    if (!preparing(it)) return null;
+    const previous = previousOccurrence(it, meetings ?? [], now);
+    const saved = previous ? savedOf(previous) : null;
+    return (
+      <Prepare
+        previous={previous}
+        cr={previous ? crState({ event: null, meeting: previous }, crIndex?.results[previous.meetingId], crSearched, Boolean(saved), now) : null}
+        crReport={previous ? crIndex?.results[previous.meetingId]?.match ?? null : null}
+        saved={saved}
+        onOpenFile={(path) => void openFile(path)}
+        mails={inbox ? relatedMails(it.title, inbox, now) : null}
+        mailState={mailState}
+      />
+    );
+  };
+
   const crOf = (it: Item): CrState | null =>
     crState(it, it.meeting ? crIndex?.results[it.meeting.meetingId] : undefined, crSearched, Boolean(it.meeting && savedOf(it.meeting)), now);
 
@@ -387,7 +430,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
     const rsvp = e && canAnswer(e) ? (
       <Rsvp event={e} busy={answering?.eventId === e.eventId ? answering.answer : answering ? "other" : null} onAnswer={(a, send, note) => void respond(e, a, send, note)} />
     ) : null;
-    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} rsvp={rsvp} onClose={() => setSelectedId(null)} />;
+    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} rsvp={rsvp} prepare={prepareOf(it)} onClose={() => setSelectedId(null)} />;
     const raw = it.meeting;
     // Le titre et le créneau de l'agenda quand il y en a un ; l'organisateur de l'agenda à défaut.
     const m: Meeting = { ...raw, title: it.title, date: it.date, start: it.start ?? raw.start, end: it.end ?? raw.end, organizer: raw.organizer || e?.organizer || "" };
@@ -1216,7 +1259,7 @@ function Rsvp({ event: e, busy, onAnswer }: { event: CalendarEvent; busy: Meetin
   );
 }
 
-function EventCard({ item, event: e, now, tone, join, chat, rsvp, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; rsvp: React.ReactNode; onClose: () => void }) {
+function EventCard({ item, event: e, now, tone, join, chat, rsvp, prepare, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; rsvp: React.ReactNode; prepare: React.ReactNode; onClose: () => void }) {
   const day = parseDay(item.date);
   const duration = e.allDay ? "" : durationLabel(durationMinutes(e.start, e.end));
   const relative = e.allDay ? null : relativeLabel(item, now);
@@ -1279,8 +1322,101 @@ function EventCard({ item, event: e, now, tone, join, chat, rsvp, onClose }: { i
         {!e.cancelled && RESPONSE_NOTE[e.response] && ` ${RESPONSE_NOTE[e.response]}`}
       </p>
       {rsvp}
+      {prepare}
       {chat && <div className="flex flex-wrap items-center gap-2">{chat}</div>}
     </div>
+  );
+}
+
+/** « Préparer » une réunion à venir : la dernière fois (date, compte-rendu, transcription) et les
+ *  mails du même sujet. Le fil Teams reste derrière « Ouvrir la conversation » : le lire ouvrirait
+ *  la conversation dans la fenêtre Teams. */
+function Prepare({
+  previous,
+  cr,
+  crReport,
+  saved,
+  onOpenFile,
+  mails,
+  mailState,
+}: {
+  previous: Meeting | null;
+  cr: CrState | null;
+  crReport: RepoReport | null;
+  saved: { path: string; name: string } | null;
+  onOpenFile: (path: string) => void;
+  mails: MailMessage[] | null;
+  mailState: "idle" | "loading" | "unavailable";
+}) {
+  const prevDay = parseDay(previous?.date ?? null);
+  return (
+    <section aria-label="Préparer la réunion" className="flex flex-col gap-2.5 rounded-xl border p-3">
+      <h3 className="flex items-center gap-2 text-sm font-medium">
+        <ClipboardList className="size-4 text-link" /> Préparer
+      </h3>
+      <div className="flex flex-col gap-1.5">
+        <span className="text-xs text-muted-foreground">Dernière fois</span>
+        {previous && prevDay ? (
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="first-letter:uppercase tabular-nums">{dayLabel(prevDay)}</span>
+            {crReport ? (
+              <RepoReportBadge report={crReport} />
+            ) : cr === "todo" ? (
+              <span className={cn("inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-2xs font-medium ring-1 ring-border ring-inset", CR.todo.tone)}>
+                <NotebookPen className="size-3" /> {CR.todo.short}
+              </span>
+            ) : null}
+            {saved && (
+              <Chip icon={<FileText className="size-3.5" />} onClick={() => onOpenFile(saved.path)}>
+                Transcription
+              </Chip>
+            )}
+          </div>
+        ) : (
+          <span className="text-sm text-muted-foreground">Première fois : aucune réunion précédente de ce nom.</span>
+        )}
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <span className="text-xs text-muted-foreground">Mails du même sujet</span>
+        {mails === null ? (
+          <span className="flex items-center gap-2 text-sm text-muted-foreground">
+            {mailState === "loading" ? <><Loader2 className="size-3.5 animate-spin" /> Lecture de la boîte…</> : "Boîte mail pas encore lue."}
+          </span>
+        ) : mails.length === 0 ? (
+          <span className="text-sm text-muted-foreground">Aucun dans les 30 derniers jours.</span>
+        ) : (
+          <ul className="flex flex-col gap-0.5">
+            {mails.map((m) => {
+              const body = (
+                <>
+                  <Mail className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate">{m.subject || "(sans objet)"}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                    {m.from.name || m.from.address} · {m.received ? dayLabel(m.received) : ""}
+                  </span>
+                </>
+              );
+              return (
+                <li key={m.id}>
+                  {m.webLink ? (
+                    <button
+                      type="button"
+                      onClick={() => void openExternal(m.webLink)}
+                      title="Ouvrir dans Outlook"
+                      className="-mx-1.5 flex w-[calc(100%+0.75rem)] items-center gap-2 rounded-md px-1.5 py-1 text-left text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60"
+                    >
+                      {body}
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-2 py-1 text-sm">{body}</div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </section>
   );
 }
 

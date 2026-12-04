@@ -8,6 +8,9 @@ import {
   foldDay,
   crState,
   layoutDay,
+  previousOccurrence,
+  relatedMails,
+  subjectMatches,
   monthGrid,
   rangeLabel,
   relativeLabel,
@@ -287,4 +290,50 @@ test("badge CR : rédigé, en PR, probable, à faire, ou rien", () => {
   assert.equal(crState({ event: null, meeting: { ...meeting, date: "2026-12-04", start: "11:30", end: "12:30" } }, { match: null }, true, false, now), null);
   assert.equal(crState({ event: { cancelled: true }, meeting }, repo(), true, false, now), null);
   assert.equal(crState({ event: {}, meeting: null }, undefined, true, false, now), null);
+});
+
+test("préparer : la dernière fois, même conversation ou même titre, terminée avant", () => {
+  // 07:30 : la réunion de 07:00 ce matin est en cours, pas encore « la dernière fois ».
+  const now = new Date(2026, 11, 4, 7, 30);
+  const mk = (title: string, date: string, start: string, threadId = "") =>
+    ({ title, when: "", date, start, end: `${String(Number(start.slice(0, 2)) + 1).padStart(2, "0")}:00`, threadId });
+  const meetings = [
+    mk("Atelier parcours patient", "2026-11-20", "15:00"),
+    mk("Atelier  Parcours patient", "2026-12-03", "15:00"),
+    mk("Autre réunion", "2026-12-03", "16:00", "title-19:meeting_x@thread.v2"),
+    mk("Atelier parcours patient", "2026-12-04", "07:00"),
+    mk("Atelier parcours patient", "2026-12-05", "11:00"),
+  ];
+  const item = { title: "Atelier parcours patient", date: "2026-12-05", start: "11:00", meeting: null };
+  assert.equal(previousOccurrence(item, meetings, now)?.date, "2026-12-03");
+  // Même conversation, autre titre : c'est la même série.
+  const byThread = { title: "Renommée", date: "2026-12-05", start: "11:00", meeting: { threadId: "title-19:meeting_x@thread.v2" } };
+  assert.equal(previousOccurrence(byThread, meetings, now)?.title, "Autre réunion");
+  assert.equal(previousOccurrence({ ...item, title: "Jamais vue" }, meetings, now), null);
+});
+
+test("préparer : un objet de mail parle-t-il de la réunion ?", () => {
+  assert.ok(subjectMatches("Atelier parcours patient", "RE: TR: Atelier parcours patient : support"));
+  assert.ok(subjectMatches("Atelier parcours patient", "Accepté : Atelier parcours patient"));
+  assert.ok(subjectMatches("Comité de pilotage Hexaflux", "Préparation du comité Hexaflux"));
+  assert.ok(!subjectMatches("Point budget", "Les nouveautés de la semaine"));
+  // Un seul mot porteur en commun ne suffit pas.
+  assert.ok(!subjectMatches("Revue de sprint", "Sprint planning équipe B"));
+  assert.ok(!subjectMatches("RH", "RH"));
+});
+
+test("préparer : mails liés, récents, un par conversation, trois au plus", () => {
+  const now = new Date(2026, 11, 4, 8, 0);
+  const mail = (id: string, conversationId: string, subject: string, daysAgo: number) =>
+    ({ id, conversationId, subject, received: new Date(now.getTime() - daysAgo * 86400000) });
+  const mails = [
+    mail("a", "c1", "Atelier parcours patient : support", 3),
+    mail("b", "c1", "RE: Atelier parcours patient : support", 1),
+    mail("c", "c2", "Atelier parcours patient - salle", 2),
+    mail("d", "c3", "Atelier parcours patient", 40),
+    mail("e", "c4", "Devis migration", 0),
+    { id: "f", conversationId: "c5", subject: "Atelier parcours patient", received: null },
+  ];
+  assert.deepEqual(relatedMails("Atelier parcours patient", mails, now).map((m) => m.id), ["b", "c"]);
+  assert.deepEqual(relatedMails("Atelier parcours patient", mails, now, 1).map((m) => m.id), ["b"]);
 });
