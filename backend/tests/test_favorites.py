@@ -68,6 +68,8 @@ def test_mcp_list_conversations_marks_favorites_first(make_client):
     convs = json.loads(_call(client, token, "tools/call", {"name": "list_conversations", "arguments": {}}).json()["result"]["content"][0]["text"])
     assert [c["thread_id"] for c in convs[:2]] == [PROD, CHIARA]
     assert all(c["favorite"] is (c["thread_id"] in (PROD, CHIARA)) for c in convs)
-    # Lecture seule : aucun outil MCP ne change les favoris.
+    # Un seul outil MCP change les favoris : set_favorite, comme le bouton de l’app.
     names = {t["name"] for t in _call(client, token, "tools/list").json()["result"]["tools"]}
-    assert not any("favorite" in n for n in names)
+    assert {n for n in names if "favorite" in n} == {"set_favorite"}
+    r = _call(client, token, "tools/call", {"name": "set_favorite", "arguments": {"thread_id": PROD, "favorite": False}}).json()
+    assert r["result"]["isError"] is False and PROD not in _w.state.favorites

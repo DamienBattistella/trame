@@ -27,6 +27,10 @@ const GROUPS: { title: string; send?: boolean; tools: [string, string][] }[] = [
       ["list_meetings · get_meeting_transcript", "réunions transcrites ; peut enregistrer le .vtt sur ce poste"],
       ["list_mails · read_mail", "boîte de réception Outlook et fil d'un mail"],
       ["ask_repos", "réponse tirée des dépôts GitHub de l'équipe"],
+      ["search_messages", "recherche dans les messages lus par Trame, ou dans Teams"],
+      ["list_members · list_pinned_messages", "membres d'un groupe et leur présence, messages épinglés"],
+      ["get_calendar", "ton agenda Teams, invitations sans réponse"],
+      ["list_follow_ups · list_people", "relances proposées, entourage (sans adresses)"],
     ],
   },
   {
@@ -40,6 +44,9 @@ const GROUPS: { title: string; send?: boolean; tools: [string, string][] }[] = [
       ["catch_up · set_paused", "rattrapage des non-lus, pause"],
       ["set_my_status", "change ton statut Teams ou ton message de statut"],
       ["suggest_mail_reply · draft_mail_reply", "réponse à un mail ; brouillon déposé dans Outlook, rien n'est envoyé"],
+      ["organize_mail", "mail lu ou non lu, indicateur de suivi, archive"],
+      ["set_favorite · set_archived · set_muted", "favori, archive, notifications d'une discussion"],
+      ["handle_follow_up", "repousse ou écarte une relance proposée"],
     ],
   },
   {
@@ -59,6 +66,8 @@ const GROUPS: { title: string; send?: boolean; tools: [string, string][] }[] = [
     tools: [
       ["send_draft", "envoie une réponse à relire"],
       ["send_message", "envoie un message dans une discussion"],
+      ["react_to_message", "pose ou retire une réaction sur un message"],
+      ["respond_to_invitation", "accepte ou refuse une invitation de l'agenda"],
     ],
   },
 ];
