@@ -406,7 +406,7 @@ test("voie B : images insérées (cid:) lues en lecture riche, bornées, jamais 
           ? '<p>Bonjour</p><img src="cid:image001.png@01DB" alt="logo"><img src=cid:Image002.JPG@01DB><img src="cid:big.png@01DB"><img src="cid:doc.svg@01DB">'
           : "Bonjour" } }] });
     }
-    if (u.endsWith("/attachments?$select=Id,Name,ContentType,Size,IsInline,ContentId&$top=50"))
+    if (u.endsWith("/attachments?$select=Id,Name,ContentType,Size,IsInline,Microsoft.OutlookServices.FileAttachment/ContentId&$top=50"))
       return json({ value: [
         { Id: "AAMkATT00001", Name: "image001.png", ContentType: "image/png", Size: 8, IsInline: true, ContentId: "<image001.png@01DB>" },
         { Id: "AAMkATT00002", Name: "image002.jpg", ContentType: "image/jpeg", Size: 8, IsInline: false, ContentId: "image002.jpg@01DB" },
@@ -432,6 +432,47 @@ test("voie B : images insérées (cid:) lues en lecture riche, bornées, jamais 
   assert.ok(!calls.some((c) => /\/attachments\/AAMkATT0000[34]$/.test(c)));
 });
 
+test("voie B : liste des pièces jointes refusée avec ContentId, relue sans lui, le logo (cid:) s'affiche quand même", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:d@ex.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  const calls: string[] = [];
+  const PNG = "iVBORw0KGgo=";
+  p.ctx.fetch = async (url: string, init: any) => {
+    const u = decodeURIComponent(url);
+    calls.push(u);
+    const json = (o: any, status = 200) => ({ status, ok: status === 200, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (u.includes("/messages?$filter")) {
+      const html = /html/.test(String(init?.headers?.Prefer || ""));
+      // Le récapitulatif du Portail des utilisateurs : MJML, logo joint en ligne `cid:portail-mark`.
+      return json({ value: [{ Id: "AAMk00001", ConversationId: "AAQkCONV0001", HasAttachments: false, ReceivedDateTime: "2026-12-03T17:00:00Z",
+        From: { EmailAddress: { Name: "Customer Portal Service Account", Address: "svc@x.fr" } },
+        UniqueBody: { ContentType: html ? "HTML" : "Text", Content: html
+          ? '<img alt="Portail des utilisateurs" src="cid:portail-mark" width="64"><p>Récapitulatif</p>' : "Récapitulatif" } }] });
+    }
+    if (/\/attachments\?\$select=.*ContentId/.test(u)) return json({ error: { code: "RequestBroker--ParseUri" } }, 400);
+    if (u.endsWith("/attachments?$select=Id,Name,ContentType,Size,IsInline&$top=50"))
+      return json({ value: [
+        { Id: "AAMkATT00001", Name: "portail-mark.png", ContentType: "image/png", Size: 6522, IsInline: true },
+        { Id: "AAMkATT00002", Name: "photo.png", ContentType: "image/png", Size: 900, IsInline: false },
+      ] });
+    if (u.endsWith("/attachments/AAMkATT00001")) return json({ ContentId: "portail-mark", ContentBytes: PNG });
+    return json({ DisplayName: "D", EmailAddress: "d@x.fr" });
+  };
+  const ops = p.ctx.window.__trameOutlookOps;
+  const th = await ops.mailthread({ conversationId: "AAQkCONV0001", rich: true });
+  assert.equal(JSON.stringify(th.messages[0].images), JSON.stringify({ "portail-mark": `data:image/png;base64,${PNG}` }));
+  // Jamais de ContentId nu (refusé par OData), et une pièce jointe non insérée n'est pas téléchargée.
+  assert.ok(!calls.some((c) => /\$select=[^&]*(?<!\/)ContentId/.test(c)));
+  assert.ok(!calls.some((c) => c.endsWith("/attachments/AAMkATT00002")));
+  // Le refus est retenu : la lecture suivante ne redemande pas ContentId.
+  calls.length = 0;
+  await ops.mailthread({ conversationId: "AAQkCONV0001", rich: true });
+  assert.ok(!calls.some((c) => /ContentId/.test(c)));
+});
+
 test("voie B : pièces jointes reçues, listées dans le fil puis ouvertes à la demande (mail vérifié, 10 Mo)", async () => {
   const p = outlookPage("outlook.cloud.microsoft");
   await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
@@ -447,7 +488,7 @@ test("voie B : pièces jointes reçues, listées dans le fil puis ouvertes à la
     if (u.includes("/messages?$filter"))
       return json({ value: [{ Id: "AAMk00001", ConversationId: "AAQkCONV0001", HasAttachments: true, ReceivedDateTime: "2026-12-01T08:00:00Z",
         From: { EmailAddress: { Name: "Ana", Address: "ana@x.fr" } }, UniqueBody: { Content: "Ci-joint" } }] });
-    if (u.endsWith("/attachments?$select=Id,Name,ContentType,Size,IsInline,ContentId&$top=50"))
+    if (u.endsWith("/attachments?$select=Id,Name,ContentType,Size,IsInline,Microsoft.OutlookServices.FileAttachment/ContentId&$top=50"))
       return json({ value: [
         { "@odata.type": "#Microsoft.OutlookServices.FileAttachment", Id: "AAMkATT00001", Name: "Devis.pdf", ContentType: "application/pdf", Size: 14, IsInline: false },
         { "@odata.type": "#Microsoft.OutlookServices.FileAttachment", Id: "AAMkATT00002", Name: "logo.png", ContentType: "image/png", Size: 9, IsInline: true },
