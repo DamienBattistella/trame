@@ -1073,7 +1073,8 @@ function demoMeetings(): Meeting[] {
   return DEMO_MEETING_SEEDS.map(([title, daysAgo, start, end, transcript, saved], i) => {
     const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysAgo);
     const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    const m: Meeting = { meetingId: `demo-${i + 1}`, threadId: `19:meeting_demo${i + 1}@thread.v2`, mid: String(i + 1), title,
+    // Comme le moteur : la conversation d'une réunion Teams porte le préfixe « title- », comme son événement d'agenda.
+    const m: Meeting = { meetingId: `demo-${i + 1}`, threadId: `title-19:meeting_demo${i + 1}@thread.v2`, mid: String(i + 1), title,
       when: `${fmt.format(d)} ${start} - ${end}`, date, start, end, chat: title, organizer: saved ? "Sofia Marino" : "",
       transcript, saved: null };
     return saved ? { ...m, saved: { path: `${DEMO_TRANSCRIPTS_DIR}\\${demoFileName(m)}`, name: demoFileName(m) } } : m;
@@ -1098,7 +1099,7 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
   const at = (date: string, hm: string | null) => new Date(`${date}T${hm ?? "00:00"}:00`).getTime();
   const out: CalendarEvent[] = meetings.map((m) => ({
     ...base, id: `ev-${m.meetingId}`, eventId: `ev-${m.meetingId}`, title: m.title, date: m.date ?? today, start: m.start, end: m.end,
-    online: true, chatId: m.threadId, threadId: `title-${m.threadId}`, joinUrl: "",
+    online: true, chatId: m.threadId.replace(/^title-/, ""), threadId: m.threadId, joinUrl: "",
     started: at(m.date ?? today, m.start) <= now.getTime(), ended: at(m.date ?? today, m.end) <= now.getTime(),
   }));
   out.push({ ...base, id: "ev-next", eventId: "ev-next", title: "Revue de sprint", date: tomorrow, start: "10:00", end: "11:00",
