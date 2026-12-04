@@ -159,6 +159,8 @@ export function MailBox({ trame }: { trame: Trame }) {
   const [threadError, setThreadError] = useState<string | null>(null);
   // Un seul geste (lu, indicateur, archive, suppression) à la fois : un second clic ne relance pas la boucle.
   const [acting, setActing] = useState<null | "read" | "flag" | "archive" | "delete">(null);
+  // Le fil visé par ce geste : sa ligne garde ses actions visibles (et le sablier) le temps qu'il dure.
+  const [actingOn, setActingOn] = useState<string | null>(null);
   // Répondre, répondre à tous ou transférer : choisi dans la barre du fil ou dans la zone de réponse.
   const [mode, setMode] = useState<ComposeMode>("reply");
   // Un clic sur Répondre / Transférer amène la zone de réponse et y met le curseur.
@@ -329,6 +331,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     if (!targets.length) return;
     actingRef.current = true;
     setActing("read");
+    setActingOn(conv);
     const done = new Set<string>();
     try {
       for (const m of targets) {
@@ -344,6 +347,7 @@ export function MailBox({ trame }: { trame: Trame }) {
       if (done.size) changeMailInbox((list) => list.map((m) => (done.has(m.id) ? { ...m, read } : m)));
       actingRef.current = false;
       setActing(null);
+      setActingOn(null);
     }
   };
   const openThread = (conversationId: string) => {
@@ -367,6 +371,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     if (!targets.length) return;
     actingRef.current = true;
     setActing("flag");
+    setActingOn(conv);
     const done = new Set<string>();
     try {
       for (const m of targets) {
@@ -381,6 +386,7 @@ export function MailBox({ trame }: { trame: Trame }) {
       if (done.size) changeMailInbox((list) => list.map((m) => (done.has(m.id) ? { ...m, flagged } : m)));
       actingRef.current = false;
       setActing(null);
+      setActingOn(null);
     }
   };
   // Archiver ou supprimer : chaque mail du fil est déplacé (Archive, ou Éléments supprimés,
@@ -393,6 +399,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     if (actingRef.current) return;
     actingRef.current = true;
     setActing(action);
+    setActingOn(conv);
     const words = MOVES[action];
     const done = new Set<string>();
     let failed = false;
@@ -413,6 +420,7 @@ export function MailBox({ trame }: { trame: Trame }) {
       if (done.size) changeMailInbox((list) => list.filter((m) => !done.has(m.id)));
       actingRef.current = false;
       setActing(null);
+      setActingOn(null);
     }
     if (failed) return;
     if (wanted.current === conv) setOpen(null);
@@ -586,7 +594,7 @@ export function MailBox({ trame }: { trame: Trame }) {
               return (
                 <ContextMenu key={m.id}>
                 <ContextMenuTrigger asChild>
-                <li className={cn("border-b transition-colors hover:bg-accent has-[button:focus-visible]:bg-accent", open === conv && "bg-accent")}>
+                <li className={cn("group/row relative border-b transition-colors hover:bg-accent has-[button:focus-visible]:bg-accent", open === conv && "bg-accent")}>
                   <button
                     type="button"
                     onClick={() => openThread(conv)}
@@ -621,6 +629,31 @@ export function MailBox({ trame }: { trame: Trame }) {
                       <span className="line-clamp-2 text-xs text-muted-foreground">{mailPreview(m.preview)}</span>
                     </span>
                   </button>
+                  {inboxOf(conv).length > 0 && (
+                    // Actions rapides au survol, à droite de la ligne comme dans Outlook : elles couvrent la date
+                    // le temps du survol (ou du focus clavier) et restent affichées pendant leur geste.
+                    <div
+                      role="toolbar"
+                      aria-label={`Actions rapides sur « ${m.subject || "(sans objet)"} »`}
+                      className={cn(
+                        "absolute top-2 right-3 hidden items-center gap-0.5 rounded-md bg-accent pl-2 group-focus-within/row:flex group-hover/row:flex",
+                        actingOn === conv && "flex",
+                      )}
+                    >
+                      <RowAction label="Archiver" disabled={busy} onClick={() => void move(conv, "archive")}
+                        icon={actingOn === conv && acting === "archive" ? <Loader2 className="animate-spin" /> : <Archive />} />
+                      {voieB && (
+                        <RowAction label="Supprimer" disabled={busy} onClick={() => void move(conv, "delete")} danger
+                          icon={actingOn === conv && acting === "delete" ? <Loader2 className="animate-spin" /> : <Trash2 />} />
+                      )}
+                      <RowAction label={isUnread ? "Marquer comme lu" : "Marquer comme non lu"} disabled={busy} onClick={() => void setRead(conv, isUnread)}
+                        icon={actingOn === conv && acting === "read" ? <Loader2 className="animate-spin" /> : isUnread ? <MailCheck /> : <MailOpen />} />
+                      {voieB && (
+                        <RowAction label={flaggedOf(conv) ? "Retirer l'indicateur" : "Assurer un suivi"} disabled={busy} onClick={() => void setFlag(conv, !flaggedOf(conv))}
+                          icon={actingOn === conv && acting === "flag" ? <Loader2 className="animate-spin" /> : flaggedOf(conv) ? <FlagOff /> : <Flag />} />
+                      )}
+                    </div>
+                  )}
                   {invite?.meeting && (
                     // Un clic sur le bandeau ouvre le fil, comme la ligne ; le bouton RSVP garde le sien.
                     <div className="-mt-1.5 cursor-pointer pr-4 pb-3 pl-15" onClick={() => openThread(conv)}>
@@ -861,6 +894,25 @@ export function MailBox({ trame }: { trame: Trame }) {
 
 /** Un bouton de la barre du fil : icône seule (libellé au survol) ; libellé affiché à partir de
  *  2xl pour répondre et transférer, sur les très grands écrans pour les autres. */
+// Un bouton d'action rapide d'une ligne de la boîte : icône seule, nom en infobulle et pour les lecteurs d'écran.
+function RowAction({ label, icon, onClick, disabled, danger }: { label: string; icon: React.ReactNode; onClick: () => void; disabled?: boolean; danger?: boolean }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={label}
+      title={label}
+      className={cn(
+        "flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50 [&_svg]:size-4",
+        danger && "hover:text-destructive",
+      )}
+    >
+      {icon}
+    </button>
+  );
+}
+
 function ToolButton({ label, icon, onClick, disabled, pressed, primary }: { label: string; icon: React.ReactNode; onClick: () => void; disabled?: boolean; pressed?: boolean; primary?: boolean }) {
   return (
     <Button variant="ghost" size="sm" disabled={disabled} onClick={onClick} aria-label={label} title={label} aria-pressed={pressed}>
