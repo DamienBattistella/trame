@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import attachments as attachmod
+import feedback as feedbackmod
 import config as cfgmod
 import presence as presencemod
 import journal as journalmod
@@ -212,6 +213,31 @@ class PublishPlanBody(BaseModel):
 
 class AskReposBody(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+
+
+class FeedbackAnswer(BaseModel):
+    question: str = Field(max_length=200)
+    answer: str = Field(max_length=200)
+
+
+class FeedbackDraftBody(BaseModel):
+    kind: Literal["bug", "idea", "unknown"] = "unknown"
+    remark: str = Field(default="", max_length=feedbackmod.MAX_REMARK)
+    screen: str = Field(default="", max_length=60)
+    error: str = Field(default="", max_length=600)
+    images: list[str] = Field(default_factory=list, max_length=feedbackmod.MAX_IMAGES)
+    answers: list[FeedbackAnswer] = Field(default_factory=list, max_length=1)
+
+
+class FeedbackPublishBody(BaseModel):
+    kind: Literal["bug", "idea"]
+    title: str = Field(min_length=3, max_length=120)
+    body: str = Field(min_length=1, max_length=30000)
+    area: str = Field(default="autre", max_length=30)
+    remark: str = Field(default="", max_length=feedbackmod.MAX_REMARK)
+    diagnostics: str = Field(default="", max_length=20000)
+    images: list[str] = Field(default_factory=list, max_length=feedbackmod.MAX_IMAGES)
+    duplicate_of: Optional[int] = Field(default=None, ge=1)
 
 
 class PublishBody(BaseModel):
@@ -1242,6 +1268,84 @@ def create_app(
             # Session du service de chat ouverte dans la page ; None si pas mesurée.
             "chatsvc": h.get("chatsvc"),
         }}
+
+    def _feedback_gh() -> Optional[feedbackmod.FeedbackGithub]:
+        st = gh_auth.status()
+        if not st.installed or not st.logged_in:
+            return None
+        w = watcher.github_writer
+        return feedbackmod.FeedbackGithub(w._api, w._call)
+
+    def _feedback_diag(screen: str) -> str:
+        h = watcher.health()
+        brain = watcher.brain
+        model = getattr(brain, "model", "") or ""
+        logs = [(l.at, l.level, l.text) for l in watcher.state.logs]
+        return feedbackmod.diagnostics(h.get("version", "dev"), type(watcher.driver).__name__,
+                                       f"{brain.label or watcher.state.brain}{f' ({model})' if model else ''}",
+                                       h.get("items", []), logs, screen)
+
+    @app.post("/api/feedback/draft")
+    def feedback_draft(body: FeedbackDraftBody):
+        """Signalement : le cerveau rédige l'issue à partir de la remarque, des captures
+        (masquées par l'interface) et du diagnostic ; cherche les issues qui ressemblent.
+        Rien n'est publié."""
+        for img in body.images:
+            try:
+                feedbackmod.decode_image(img)
+            except feedbackmod.FeedbackError as e:
+                raise ActionError(e.status, e.message)
+        diag = _feedback_diag(body.screen)
+        answers = [(a.question, a.answer) for a in body.answers]
+        prompt = feedbackmod.build_prompt(body.kind, body.remark, body.screen, body.error, diag,
+                                          len(body.images), answers)
+        try:
+            raw = watcher.brain.ask(prompt, timeout=180, images=body.images)
+        except Exception as e:  # noqa: BLE001 — le cerveau peut échouer de mille façons
+            raise ActionError(502, f"Le cerveau n'a pas pu rédiger l'issue : {e}")
+        try:
+            draft = feedbackmod.parse_draft(raw, answered=bool(answers))
+        except feedbackmod.FeedbackError as e:
+            raise ActionError(e.status, e.message)
+        gh = _feedback_gh()
+        similar = gh.similar(draft.search) if gh else []
+        return {"ok": True, "draft": draft.model_dump(), "diagnostics": diag, "similar": similar,
+                "ghReady": gh is not None, "repo": feedbackmod.REPO}
+
+    @app.post("/api/feedback/publish")
+    def feedback_publish(body: FeedbackPublishBody):
+        """Après relecture : captures sur la branche `signalements`, puis l'issue (ou un
+        commentaire sur l'issue existante choisie). Par le gh de l'utilisateur."""
+        gh = _feedback_gh()
+        if gh is None:
+            raise ActionError(403, "Connecte GitHub dans Réglages pour envoyer un signalement.")
+        try:
+            urls = [gh.upload(*feedbackmod.decode_image(img)) for img in body.images]
+            text = feedbackmod.render_body(body.body, urls, body.diagnostics, body.remark)
+            if body.duplicate_of:
+                res = gh.comment(body.duplicate_of, f"**Même problème signalé depuis Trame : {body.title}**\n\n{text}")
+            else:
+                labels = [feedbackmod.LABEL, feedbackmod.KIND_LABELS[body.kind]]
+                if body.area in feedbackmod.AREAS and body.area != "autre":
+                    labels.append(f"zone:{body.area}")
+                res = gh.create_issue(body.title, text, labels)
+        except feedbackmod.FeedbackError as e:
+            raise ActionError(e.status, e.message)
+        watcher.log("info", f"Signalement envoyé sur {feedbackmod.REPO} : "
+                            f"{'commentaire sur ' if body.duplicate_of else ''}#{res.get('number')}")
+        return {"ok": True, "number": res.get("number"), "url": res.get("url"), "comment": bool(body.duplicate_of)}
+
+    @app.get("/api/feedback/mine")
+    def feedback_mine():
+        """Les signalements de l'utilisateur sur le dépôt de Trame et leur état."""
+        gh = _feedback_gh()
+        if gh is None:
+            return {"ok": True, "items": [], "ghReady": False, "repo": feedbackmod.REPO}
+        try:
+            items = gh.mine()
+        except feedbackmod.FeedbackError as e:
+            raise ActionError(e.status, e.message)
+        return {"ok": True, "items": items, "ghReady": True, "repo": feedbackmod.REPO}
 
     @app.get("/api/health")
     def get_health():

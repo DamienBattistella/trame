@@ -52,6 +52,9 @@ class MockBrain(Brain):
     def complete(self, prompt: str, timeout: float | None = None) -> str:
         if prompt.startswith(skillsmod.PROTOCOL):
             return self._skill_turn(prompt)
+        import feedback
+        if prompt.startswith(feedback.MARKER):
+            return feedback.demo_answer(prompt)
         if "### SIGNAUX" in prompt:
             return ("- Réponses d'une ou deux phrases, sans formule d'ouverture.\n"
                     "- Tutoiement avec l'équipe, « Merci ! » pour clore plutôt que « Cordialement ».")

@@ -26,6 +26,7 @@
     "clsx": "^2.1.1",
     "lucide-react": "^1.80.0",
     "mermaid": "^11.17.2",
+    "modern-screenshot": "^4.7.0",
     "motion": "^14.14.0",
     "radix-ui": "^1.8.1",
     "react": "^19.3.1",

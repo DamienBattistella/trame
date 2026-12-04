@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from "motion/react";
-import { CalendarDays, Captions, Mail, MessagesSquare, ScrollText, Settings } from "lucide-react";
+import { CalendarDays, Captions, Mail, MessageSquareWarning, MessagesSquare, ScrollText, Settings } from "lucide-react";
+import { openFeedback } from "@/lib/feedback";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Kbd } from "@/components/ui/kbd";
 import { OwnStatus } from "@/components/OwnStatus";
@@ -169,6 +170,11 @@ export function AppRail({
 
       <div className="flex w-full flex-col items-center gap-1 px-1.5">
         <UpdateLed side="right" />
+        <Tip label="Signaler un problème ou une idée" keys={["Ctrl", "Maj", "S"]}>
+          <button type="button" data-nav="feedback" aria-label="Signaler un problème ou une idée" onClick={() => openFeedback()} className={iconButton}>
+            <MessageSquareWarning className="size-4" />
+          </button>
+        </Tip>
         <Tip label="Réglages" keys={["Ctrl", ","]}>
           <button
             type="button"

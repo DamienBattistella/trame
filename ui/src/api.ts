@@ -1008,7 +1008,7 @@ const DEMO_TEAMS_API: TeamsApiStatus = {
   chatsvc: { ok: true, status: 200, stage: "ok", region: "emea" },
 };
 
-async function request<T = {}>(method: string, path: string, body?: unknown): Promise<Result<T>> {
+export async function request<T = {}>(method: string, path: string, body?: unknown): Promise<Result<T>> {
   try {
     const res = await fetch(HTTP + path, {
       method,
