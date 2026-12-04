@@ -455,3 +455,68 @@ export function joinCalendar<E extends AgendaEvent, M extends ReadMeeting>(
   }
   return out;
 }
+
+// ── Préparer une réunion à venir ─────────────────────────────────────────────
+
+/**
+ * La dernière fois qu'a eu lieu cette réunion : la plus récente des réunions lues, terminée avant
+ * celle-ci, de la même conversation ou du même titre (réunion récurrente). null s'il n'y en a pas.
+ */
+export function previousOccurrence<M extends MeetingLike & { threadId: string }>(
+  item: { title: string; date: string | null; start?: string | null; meeting: { threadId: string } | null },
+  meetings: M[],
+  now: Date
+): M | null {
+  const title = fold(item.title);
+  const thread = item.meeting?.threadId ?? "";
+  const before = `${item.date ?? ""} ${item.start ?? ""}`;
+  let best: M | null = null;
+  for (const m of meetings) {
+    if (!m.date || meetingPhase(m, now) !== "ended") continue;
+    if (!((thread && m.threadId === thread) || fold(m.title) === title)) continue;
+    const at = `${m.date} ${slotOf(m).start ?? ""}`;
+    if (item.date && at >= before) continue;
+    if (!best || at > `${best.date} ${slotOf(best).start ?? ""}`) best = m;
+  }
+  return best;
+}
+
+/** Préfixes de réponse, transfert et invitation, ôtés avant de comparer un objet de mail au titre. */
+const SUBJECT_PREFIX = /^\s*((re|tr|fw|fwd|ref|réf|accepte|accepté|refuse|refusé|provisoire|invitation|mis a jour|mis à jour|annule|annulé|annulation)\s*:\s*)+/i;
+const STOP = new Set(["avec", "pour", "dans", "suivi", "point", "reunion", "sur", "des", "les", "une", "the", "and"]);
+const words = (s: string) => fold(s).split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !STOP.has(w));
+
+/** Un objet de mail parle-t-il de cette réunion ? Titre contenu dans l'objet (ou l'inverse), sinon
+ *  la plupart des mots porteurs du titre (au moins deux) se retrouvent dans l'objet. */
+export function subjectMatches(title: string, subject: string): boolean {
+  const t = fold(title);
+  const s = fold(subject.replace(SUBJECT_PREFIX, ""));
+  if (t.length < 4 || !s) return false;
+  if (s.includes(t) || (s.length >= 8 && t.includes(s))) return true;
+  const tw = words(title);
+  if (tw.length < 2) return false;
+  const sw = new Set(words(s));
+  const common = tw.filter((w) => sw.has(w)).length;
+  return common >= 2 && common / tw.length >= 0.6;
+}
+
+/**
+ * Les mails qui préparent la réunion : même sujet, reçus dans les 30 derniers jours, le plus récent
+ * de chaque conversation, du plus récent au plus ancien, `limit` au plus.
+ */
+export function relatedMails<T extends { conversationId: string; subject: string; received: Date | null }>(
+  title: string,
+  mails: T[],
+  now: Date,
+  limit = 3
+): T[] {
+  const since = now.getTime() - 30 * 24 * 3600 * 1000;
+  const byConv = new Map<string, T>();
+  for (const m of mails) {
+    if (!m.received || m.received.getTime() < since || !subjectMatches(title, m.subject)) continue;
+    const key = m.conversationId || m.subject;
+    const kept = byConv.get(key);
+    if (!kept || kept.received!.getTime() < m.received.getTime()) byConv.set(key, m);
+  }
+  return [...byConv.values()].sort((a, b) => b.received!.getTime() - a.received!.getTime()).slice(0, limit);
+}

@@ -1193,6 +1193,8 @@ const DEMO_MAIL: { conv: string; from: MailPerson; subject: string; body: string
     hoursAgo: 0.5, read: false, focused: true },
   { conv: "demo-conv-devis", from: { name: "Sofia Marino", address: "sofia.marino@exemple.fr" }, subject: "Devis migration Hexaflux : validation avant vendredi",
     body: "Bonjour Damien,\n\nTu trouveras le devis révisé en pièce jointe. Peux-tu me confirmer le périmètre du lot 2 avant vendredi ?\n\nMerci,\nSofia", hoursAgo: 1, read: false, focused: true, attachments: true, importance: "high" },
+  { conv: "demo-conv-atelier", from: { name: "Hugo Lefèvre", address: "hugo.lefevre@exemple.fr" }, subject: "Atelier parcours patient : support et questions ouvertes",
+    body: "Bonjour,\n\nEn pièce jointe le support de l'atelier. Questions ouvertes : circuit des urgences, rôle de l'accueil.\n\nHugo", hoursAgo: 20, read: true, focused: true, attachments: true },
   { conv: "demo-conv-copil", from: { name: "Marc Dupont", address: "marc.dupont@exemple.fr" }, subject: "Compte rendu COPIL du 27/11",
     body: "Bonjour à tous,\n\nVoici le compte rendu du COPIL. Points ouverts : planning de la recette, accès à l'environnement de préproduction.\n\nBonne journée,\nMarc", hoursAgo: 5, read: true, focused: true },
   { conv: "demo-conv-news", from: { name: "Lettre Tech Hebdo", address: "news@lettre-tech.exemple" }, subject: "Les nouveautés de la semaine",
