@@ -140,3 +140,74 @@ def test_brain_switch_drops_the_cached_summaries(make_client):
     current = client.get("/api/settings").json()["settings"]["brain"]
     client.put("/api/settings", json={"brain": "copilot" if current == "claude" else "claude"})
     assert not w._history_images and not w._history
+
+
+# --- stale thread context (>24h or overnight gap >12h) is dropped ---
+class StaleThreadDriver(MockTeamsDriver):
+    def __init__(self, msgs, **kw):
+        super().__init__(**kw)
+        self._msgs = msgs
+
+    def read_context(self, thread_id, last_n):
+        return list(self._msgs)
+
+
+def test_summary_drops_context_older_than_gap_or_24h(make_client):
+    from datetime import datetime
+    from brain.base import build_prompt
+    import follow_ups as fu
+
+    now = datetime(2026, 12, 4, 15, 58)
+    assert fu.parse_teams_time("mardi 10:36", now) == datetime(2026, 12, 1, 10, 36)
+
+    msgs = [
+        IncomingMessage(thread_id=DM, sender="Victor Dumont", text="sshd-session.exe", received_at="Hier 17:12", surface=Surface.dm),
+        IncomingMessage(thread_id=DM, sender="Damien Battistella", text="tu peux tuer ce process et retenter en ssh -v ?", received_at="Hier 17:13", surface=Surface.dm),
+        IncomingMessage(thread_id=DM, sender="Victor Dumont", text="j'ai posé mes RTT pour Noël", received_at="15:58", surface=Surface.dm),
+    ]
+    _client, watcher, _d = make_client(driver=StaleThreadDriver(msgs, interval=9999), brain=BlindBrain())
+    watcher._clock = lambda: now
+
+    summary = watcher._summary(DM, 15, anchor=msgs[-1])
+    assert "ssh -v" not in summary
+    assert "sshd-session" not in summary
+    assert "RTT pour Noël" in summary
+
+    prompt = build_prompt("SOUL", summary, msgs[-1].text, "")
+    assert "nouveau sujet" in prompt
+
+
+def test_suggest_reply_drops_stale_context_before_last_message(make_client):
+    from datetime import datetime
+
+    now = datetime(2026, 12, 4, 15, 58)
+    msgs = [
+        IncomingMessage(thread_id=DM, sender="Victor Dumont", text="Problème SSH hier", received_at="Hier 17:12", surface=Surface.dm),
+        IncomingMessage(thread_id=DM, sender="Damien Battistella", text="Retente en ssh -v", received_at="Hier 17:13", surface=Surface.dm),
+        IncomingMessage(thread_id=DM, sender="Victor Dumont", text="J'ai posé mes congés", received_at="15:58", surface=Surface.dm),
+    ]
+    brain = BlindBrain()
+    _client, watcher, _d = make_client(driver=StaleThreadDriver(msgs, interval=9999), brain=brain)
+    watcher._clock = lambda: now
+
+    watcher.suggest_reply(DM, 15)
+    assert brain.calls == ["J'ai posé mes congés"]
+    assert brain.summaries[0] == ""
+
+
+def test_recent_same_day_context_is_kept(make_client):
+    from datetime import datetime
+
+    now = datetime(2026, 12, 4, 15, 58)
+    msgs = [
+        IncomingMessage(thread_id=DM, sender="Victor Dumont", text="Tu as vu la PR ?", received_at="14:10", surface=Surface.dm),
+        IncomingMessage(thread_id=DM, sender="Damien Battistella", text="Je regarde", received_at="14:15", surface=Surface.dm),
+        IncomingMessage(thread_id=DM, sender="Victor Dumont", text="Merci !", received_at="15:58", surface=Surface.dm),
+    ]
+    brain = BlindBrain()
+    _client, watcher, _d = make_client(driver=StaleThreadDriver(msgs, interval=9999), brain=brain)
+    watcher._clock = lambda: now
+
+    watcher.suggest_reply(DM, 15)
+    assert "Tu as vu la PR ?" in brain.summaries[0]
+    assert "Je regarde" in brain.summaries[0]
