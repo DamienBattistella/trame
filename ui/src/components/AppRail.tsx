@@ -75,7 +75,8 @@ export function AppRail({
   onTab: (t: PanelTab) => void;
 }) {
   const drafts = trame.state.drafts.length;
-  // Fils Prioritaire non lus, à la dernière lecture de la boîte (veille ou section Mails).
+  // Fils Prioritaire non lus, à la dernière lecture de la boîte (veille ou section Mails) : une LED
+  // sur Mails, comme sur Discussions ; le nombre est dans le libellé et l'infobulle.
   const mailUnread = useSyncExternalStore(subscribeMailWatch, () => mailWatchState().unread);
   // Conversations non lues (hors sourdines, comme Teams) : une LED sur Discussions quand aucun
   // brouillon n'attend ; s'il y en a, le compteur des réponses à relire suffit.
@@ -86,12 +87,12 @@ export function AppRail({
         {SECTIONS.map((s) => {
           const Icon = s.icon;
           const active = tab === s.id;
-          const count = s.id === "inbox" ? drafts : s.id === "mail" ? mailUnread : 0;
-          const led = s.id === "inbox" && count === 0 && unread > 0;
+          const count = s.id === "inbox" ? drafts : 0;
+          const led = (s.id === "inbox" && count === 0 && unread > 0) || (s.id === "mail" && mailUnread > 0);
           const label = [
             s.tag ? `${s.label} (${s.tag.toLowerCase()})` : s.label,
             count && s.id === "inbox" ? `${count} réponse${count > 1 ? "s" : ""} à relire` : null,
-            count && s.id === "mail" ? `${count} fil${count > 1 ? "s" : ""} non lu${count > 1 ? "s" : ""}` : null,
+            s.id === "mail" && mailUnread ? `${mailUnread} fil${mailUnread > 1 ? "s" : ""} non lu${mailUnread > 1 ? "s" : ""}` : null,
             s.id === "inbox" && unread ? `${unread} conversation${unread > 1 ? "s" : ""} non lue${unread > 1 ? "s" : ""}` : null,
           ]
             .filter(Boolean)
@@ -104,6 +105,11 @@ export function AppRail({
                     <span className="flex items-center gap-1.5">
                       {s.label}
                       <StageTag>{s.tag}</StageTag>
+                      {s.id === "mail" && mailUnread > 0 && (
+                        <span className="opacity-70">
+                          · {mailUnread} non lu{mailUnread > 1 ? "s" : ""}
+                        </span>
+                      )}
                     </span>
                   ) : (
                     s.label
@@ -142,7 +148,7 @@ export function AppRail({
                       {led && (
                         <motion.span
                           key="led"
-                          data-testid="rail-unread-led"
+                          data-testid={`rail-unread-led-${s.id}`}
                           initial={{ scale: 0 }}
                           animate={{ scale: 1 }}
                           exit={{ scale: 0 }}

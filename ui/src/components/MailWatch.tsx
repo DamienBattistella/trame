@@ -8,10 +8,10 @@ import { arrivalNotice, mailWatchState, newArrivals, newestReceived, READ_MS, se
 const ASK_MS = 60_000;
 
 /**
- * Veille des mails (Réglages : « Me prévenir des nouveaux mails », désactivée par défaut). Tant
- * que Teams n'a pas posé de jeton Graph, elle attend sans rien lire ni journaliser ; ensuite elle
- * relit la boîte, la publie (la section Mails et le rail montrent cette même lecture) et prévient
- * des nouveaux. Rien n'est marqué lu, rien ne part au cerveau.
+ * Veille des mails. Tant que la boîte n'est pas lisible, elle attend sans rien lire ni journaliser ;
+ * ensuite elle relit la boîte et la publie : la section Mails et la LED du rail montrent cette même
+ * lecture, même veille désactivée. « Me prévenir des nouveaux mails » (désactivé par défaut) ne
+ * règle que le toast et la notification Windows. Rien n'est marqué lu, rien ne part au cerveau.
  */
 export function MailWatch({ trame }: { trame: Trame }) {
   const known = useRef<Set<string> | null>(null);
@@ -24,9 +24,12 @@ export function MailWatch({ trame }: { trame: Trame }) {
   notifications.current = trame.notifications;
   const sharing = useRef(trame.state.screenSharing);
   sharing.current = trame.state.screenSharing;
+  // Lu à chaque arrivée : activer ou couper le réglage ne relance pas la veille (pas de fausse arrivée).
+  const announce = useRef(trame.mailWatch);
+  announce.current = trame.mailWatch;
 
   useEffect(() => {
-    if (!trame.mailWatch || !live) {
+    if (!live) {
       known.current = null;
       newest.current = 0;
       return;
@@ -57,7 +60,7 @@ export function MailWatch({ trame }: { trame: Trame }) {
       known.current = new Set(res.messages.map((m) => m.id));
       newest.current = Math.max(newest.current, newestReceived(res.messages));
       // Partage d'écran : ni toast ni notification, l'expéditeur et l'objet ne s'affichent à personne.
-      if (!notice || sharing.current) return;
+      if (!notice || !announce.current || sharing.current) return;
       if (document.hasFocus()) toast.info(notice.title, { description: notice.body });
       else if (notifications.current) void notify(notice.title, notice.body, sound.current);
     };
@@ -67,7 +70,7 @@ export function MailWatch({ trame }: { trame: Trame }) {
       stopped = true;
       window.clearInterval(timer);
     };
-  }, [trame.mailWatch, live]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [live]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return null;
 }
