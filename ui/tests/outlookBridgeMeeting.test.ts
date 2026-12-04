@@ -29,7 +29,7 @@ const event = (response = "NotResponded", responseRequested = true) => ({
   WebLink: "https://outlook.office365.com/owa/?itemid=EV",
 });
 
-const page = async (opts: { derived400?: boolean; expandStatus?: number; after?: string; status?: number; responseRequested?: boolean; rejectNotification?: boolean; create?: "ok" | "lost" | "lost-found" | 400; schedule?: 403 } = {}) => {
+const page = async (opts: { derived400?: boolean; expandStatus?: number; after?: string; status?: number; responseRequested?: boolean; rejectNotification?: boolean; create?: "ok" | "lost" | "lost-found" | 400; schedule?: 403; write?: "lost" | "stuck" | 400; mineAlone?: boolean } = {}) => {
   const ctx: any = {
     location: { hostname: "outlook.cloud.microsoft", origin: "https://outlook.cloud.microsoft", pathname: "/mail/" },
     URL,
@@ -50,6 +50,14 @@ const page = async (opts: { derived400?: boolean; expandStatus?: number; after?:
   });
   const calls: Call[] = [];
   let response = "NotResponded";
+  let mine: any = { Id: "AAMkMINE00001", Subject: "Point projet", IsOrganizer: true, ResponseStatus: { Response: "Organizer" },
+    Start: { DateTime: "2099-12-11T14:00:00", TimeZone: "UTC" }, End: { DateTime: "2099-12-11T14:30:00", TimeZone: "UTC" },
+    Location: { DisplayName: "Salle 3" },
+    Attendees: opts.mineAlone ? [] : [
+      { EmailAddress: { Name: "Hugo Lefèvre", Address: "hugo@ex.fr" }, Type: "Required" },
+      { EmailAddress: { Name: "Léa Roux", Address: "lea@ex.fr" }, Type: "Optional" },
+      { EmailAddress: { Name: "Salle 3", Address: "salle3@ex.fr" }, Type: "Resource" },
+    ] };
   const mail = (id: string, extra: any) => ({ Id: id, ConversationId: CONV, Subject: "Partage IA", From: { EmailAddress: { Name: "Edouard", Address: "edouard@ex.fr" } },
     ReceivedDateTime: "2099-12-02T16:49:30Z", IsRead: false, ...extra });
   ctx.fetch = async (url: string, init: any) => {
@@ -108,7 +116,20 @@ const page = async (opts: { derived400?: boolean; expandStatus?: number; after?:
     }
     if (u.includes(`/events/${EID}?$select=Id,ResponseStatus`)) return json({ Id: EID, ResponseStatus: { Response: response } });
     if (u.includes(`/events/${EID}?$select=Id,Start`)) return json(event(response, opts.responseRequested));
+    if (u.includes(`/events/${EID}?$select=Id,Subject`)) return json(event(response, opts.responseRequested));
     if (u.includes("/events/AAMkMYMEETING?$select=")) return json({ ...event("Organizer"), Id: "AAMkMYMEETING" });
+    // Une réunion que j'organise : modifiée (PATCH), annulée (POST /cancel) ou supprimée (DELETE).
+    if (u.includes("/events/AAMkMINE00001")) {
+      if (method === "GET") return mine ? json(mine) : json({ error: { message: "not found" } }, 404);
+      if (opts.write === 400) return json({ error: { message: "bad request" } }, 400);
+      if (opts.write !== "stuck") {
+        if (method === "PATCH") mine = { ...mine, ...(init.body ? JSON.parse(init.body) : {}) };
+        if (method === "POST" && u.endsWith("/cancel")) mine = null;
+        if (method === "DELETE") mine = null;
+      }
+      if (opts.write === "lost") throw new Error("réseau coupé");
+      return json(null, method === "PATCH" ? 200 : 204);
+    }
     if (u.includes("/events/AAMkGONE00001?$select=")) return json({ error: { message: "not found" } }, 404);
     return json({ value: [] });
   };
@@ -370,4 +391,77 @@ test("disponibilités : deux semaines lues d'un coup pour la recherche sur plusi
   const post = p.calls.filter((c) => c.method === "POST");
   assert.equal(post.length, 1);
   assert.deepEqual(post[0].body.EndTime, { DateTime: "2099-12-24T19:00:00", TimeZone: "UTC" });
+});
+
+const MINE = "AAMkMINE00001";
+
+test("modifier : je dois organiser, seul ce qui change part, prouvé par une relecture", async () => {
+  let p = await page();
+  let r = await p.ops.calendarupdate({ eventId: MINE, subject: "Point projet (déplacé)", start: "2099-12-11T15:00:00Z", end: "2099-12-11T15:30:00Z", place: "Salle 3",
+    addAttendees: [{ address: "nora@ex.fr", name: "Nora Petit" }], removeAttendees: ["Léa Roux"] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.notified, 2, "Hugo et Nora, pas la salle");
+  const patch = p.calls.filter((c) => c.method === "PATCH");
+  assert.equal(patch.length, 1);
+  const b = patch[0].body;
+  assert.equal(b.Subject, "Point projet (déplacé)");
+  assert.deepEqual(b.Start, { DateTime: "2099-12-11T15:00:00", TimeZone: "UTC" });
+  assert.ok(!("Location" in b), "le lieu n'a pas changé : pas envoyé");
+  assert.deepEqual(b.Attendees.map((a: any) => a.EmailAddress.Address), ["hugo@ex.fr", "salle3@ex.fr", "nora@ex.fr"]);
+  // Rien ne change : rien ne part.
+  p = await page();
+  r = await p.ops.calendarupdate({ eventId: MINE, subject: "Point projet", start: "2099-12-11T14:00:00Z", end: "2099-12-11T14:30:00Z" });
+  assert.equal(r.ok, true);
+  assert.equal(p.calls.filter((c) => c.method === "PATCH").length, 0);
+  // Réponse perdue mais modification faite : prouvée ; jamais appliquée : « uncertain », un seul PATCH.
+  p = await page({ write: "lost" });
+  r = await p.ops.calendarupdate({ eventId: MINE, subject: "Autre titre" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  p = await page({ write: "stuck" });
+  r = await p.ops.calendarupdate({ eventId: MINE, subject: "Autre titre" });
+  assert.equal(r.reason, "uncertain");
+  assert.equal(p.calls.filter((c) => c.method === "PATCH").length, 1);
+  p = await page({ write: 400 });
+  r = await p.ops.calendarupdate({ eventId: MINE, subject: "Autre titre" });
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "error");
+});
+
+test("modifier ou annuler : rien ne part pour une réunion d'un autre, un id ou un créneau illisible", async () => {
+  for (const [op, args, error] of [
+    ["calendarupdate", { eventId: EID, subject: "x" }, /organisateur/],
+    ["calendarcancel", { eventId: EID }, /organisateur/],
+    ["calendarupdate", { eventId: "../me", subject: "x" }, /illisible/],
+    ["calendarupdate", { eventId: MINE, start: "demain" }, /illisible/],
+    ["calendarupdate", { eventId: MINE, start: "2099-12-11T16:00:00Z" }, /invalide/],
+    ["calendarupdate", { eventId: MINE, subject: " " }, /titre/],
+    ["calendarupdate", { eventId: MINE, addAttendees: [{ address: "Nora" }] }, /adresse/],
+  ] as const) {
+    const p = await page();
+    const r = await p.ops[op](args);
+    assert.equal(r.ok, false, `${op} ${JSON.stringify(args)}`);
+    assert.match(r.error, error);
+    assert.equal(p.calls.filter((c) => c.method !== "GET").length, 0);
+  }
+});
+
+test("annuler : avec participants, l'annulation part avec le mot ; seul, l'événement est supprimé", async () => {
+  let p = await page();
+  let r = await p.ops.calendarcancel({ eventId: MINE, text: "Reporté à janvier" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.notified, 2);
+  const post = p.calls.filter((c) => c.method === "POST");
+  assert.equal(post.length, 1);
+  assert.match(post[0].url, /\/events\/AAMkMINE00001\/cancel$/);
+  assert.deepEqual(post[0].body, { Comment: "Reporté à janvier" });
+  p = await page({ mineAlone: true });
+  r = await p.ops.calendarcancel({ eventId: MINE });
+  assert.equal(r.ok, true);
+  assert.equal(r.deleted, true);
+  assert.equal(p.calls.filter((c) => c.method === "DELETE").length, 1);
+  assert.equal(p.calls.filter((c) => c.method === "POST").length, 0);
+  p = await page({ write: "stuck" });
+  r = await p.ops.calendarcancel({ eventId: MINE });
+  assert.equal(r.reason, "uncertain");
+  assert.equal(p.calls.filter((c) => c.method === "POST").length, 1, "jamais rejouée");
 });

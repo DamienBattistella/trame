@@ -26,6 +26,7 @@ import {
   MessageSquarePlus,
   MessagesSquare,
   NotebookPen,
+  Pencil,
   RefreshCw,
   Repeat,
   Users,
@@ -38,7 +39,8 @@ import type { CalendarEvent, MailMessage, Meeting, MeetingAnswer, ThreadMessage 
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
-import { NewEvent, type NewEventSlot } from "@/components/NewEvent";
+import { NewEvent, guestsOf, type NewEventSlot } from "@/components/NewEvent";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { JoinMeeting } from "@/components/JoinMeeting";
 import { meetingUrl } from "@/lib/meeting";
@@ -182,6 +184,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   const [report, setReport] = useState<ReportSession | null>(null);
   // « Nouvelle réunion » : le créneau choisi (clic, glissé ou bouton) ; null, dialogue fermé.
   const [newSlot, setNewSlot] = useState<NewEventSlot | null>(null);
+  const [cancelling, setCancelling] = useState<CalendarEvent | null>(null);
   const [now, setNow] = useState(() => new Date());
   const view = trame.calendarView;
   const personal = trame.calendarPersonal;
@@ -465,7 +468,32 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
     const rsvp = e && canAnswer(e) ? (
       <Rsvp event={e} busy={answering?.eventId === e.eventId ? answering.answer : answering ? "other" : null} onAnswer={(a, send, note) => void respond(e, a, send, note)} />
     ) : null;
-    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} people={people} rsvp={rsvp} prepare={prepareOf(it)} onClose={() => setSelectedId(null)} />;
+    // Une réunion que j'organise : la modifier (titre, créneau, lieu, participants) ou l'annuler.
+    const manage = e && canManage(e) ? (
+      <div className="flex flex-wrap items-center gap-2">
+        {canMove(e) && (
+          <Chip
+            icon={<Pencil className="size-3.5" />}
+            onClick={() => {
+              setSelectedId(null);
+              setNewSlot({ date: e.date, start: e.start!, end: e.end!, event: e });
+            }}
+          >
+            Modifier
+          </Chip>
+        )}
+        <Chip
+          icon={<CalendarX className="size-3.5" />}
+          onClick={() => {
+            setSelectedId(null);
+            setCancelling(e);
+          }}
+        >
+          {guestsOf(e).length || e.attendeesTotal ? "Annuler la réunion" : "Supprimer"}
+        </Chip>
+      </div>
+    ) : null;
+    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} people={people} rsvp={rsvp ?? manage} prepare={prepareOf(it)} onClose={() => setSelectedId(null)} />;
     const raw = it.meeting;
     // Le titre et le créneau de l'agenda quand il y en a un ; l'organisateur de l'agenda à défaut.
     const m: Meeting = { ...raw, title: it.title, date: it.date, start: it.start ?? raw.start, end: it.end ?? raw.end, organizer: raw.organizer || e?.organizer || "" };
@@ -481,6 +509,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
         join={join}
         chat={chat}
         people={people}
+        manage={manage}
         onClose={() => setSelectedId(null)}
         onFetch={() => void fetchOne(raw)}
         onOpen={(p) => void openFile(p)}
@@ -502,6 +531,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
     <div className="flex h-full min-h-0 flex-col gap-4 pb-4">
       {report && <ReportDialog trame={trame} session={report} onClose={() => setReport(null)} />}
       <NewEvent trame={trame} slot={newSlot} onClose={() => setNewSlot(null)} onCreated={() => void readAgenda(span)} />
+      <CancelMeeting trame={trame} event={cancelling} onClose={() => setCancelling(null)} onDone={() => void readAgenda(span)} />
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h1 className="text-lg font-semibold">Calendrier</h1>
@@ -596,6 +626,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
             toneOf={toneOf}
             crOf={crOf}
             onNewSlot={(d, slot) => setNewSlot({ date: isoDay(d), start: hhmm(slot.start), end: hhmm(slot.end) })}
+            onMove={(d, it, a, b) => it.event && setNewSlot({ date: isoDay(d), start: hhmm(a), end: hhmm(b), event: it.event })}
             chatOf={(it) => {
               const id = meetingChatId(it);
               return id ? { busy: openingChat === id, open: () => void openChat(id, it.title) } : null;
@@ -638,6 +669,7 @@ function Grid({
   crOf,
   chatOf,
   onNewSlot,
+  onMove,
   onSelect,
   onPickDay,
   absences,
@@ -655,6 +687,8 @@ function Grid({
   crOf: (m: Item) => CrState | null;
   chatOf: (m: Item) => { busy: boolean; open: () => void } | null;
   onNewSlot: (d: Date, slot: { start: number; end: number }) => void;
+  /** Un bloc d'une réunion que j'organise, glissé : le dialogue de modification s'ouvre au nouveau créneau. */
+  onMove: (d: Date, item: Item, start: number, end: number) => void;
   onSelect: (id: string | null) => void;
   onPickDay: (d: Date) => void;
   absences: DayAbsence[];
@@ -928,6 +962,7 @@ function Grid({
                   roomy={days.length === 1}
                   selected={selectedId === p.item.key}
                   onSelect={(open) => onSelect(open ? p.item.key : null)}
+                  onMove={p.item.event && canMove(p.item.event) ? (a, b) => onMove(d, p.item, a, b) : undefined}
                   detail={detail(p.item)}
                 />
               ))}
@@ -1072,7 +1107,10 @@ function EventBlock({
   join,
   roomy,
   chat,
+  onMove,
 }: {
+  /** Glisser le bloc (réunion que j'organise) : nouveau début et fin, en minutes du jour. */
+  onMove?: (start: number, end: number) => void;
   placed: Placed<Item>;
   from: number;
   hour: number;
@@ -1089,10 +1127,15 @@ function EventBlock({
 }) {
   const m = p.item;
   const mark = eventMark(m.event);
-  const top = ((p.start - from * 60) / 60) * hour;
+  // Glisser au quart d'heure, comme Teams ; au-delà de 8 px, ce n'est plus un clic.
+  const [move, setMove] = useState<{ y0: number; dy: number } | null>(null);
+  const moved = useRef(false);
+  const shift = move ? Math.max(-p.start, Math.min(24 * 60 - p.end, Math.round((move.dy / hour) * 4) * 15)) : 0;
+  const top = ((p.start + shift - from * 60) / 60) * hour;
   const height = Math.max(((p.end - p.start) / 60) * hour - 3, 20);
   const short = height < 44;
-  const { start, end } = slotOf(m);
+  const slot = slotOf(m);
+  const { start, end } = shift ? { start: hhmm(p.start + shift), end: hhmm(p.end + shift) } : slot;
   // Lieu, sinon organisation : une ligne de plus quand le bloc est assez haut et assez large.
   const where = m.event?.location || m.event?.organizer || m.meeting?.organizer || "";
   const style: React.CSSProperties = {
@@ -1150,6 +1193,32 @@ function EventBlock({
       <button
         type="button"
         style={style}
+        onPointerDown={(e) => {
+          if (!onMove || e.button !== 0) return;
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+          moved.current = false;
+          setMove({ y0: e.clientY, dy: 0 });
+        }}
+        onPointerMove={(e) => {
+          if (!move) return;
+          const dy = e.clientY - move.y0;
+          if (Math.abs(dy) > 8) moved.current = true;
+          setMove({ ...move, dy: moved.current ? dy : 0 });
+        }}
+        onPointerUp={() => {
+          if (!move) return;
+          setMove(null);
+          if (moved.current && shift && onMove) onMove(p.start + shift, p.end + shift);
+        }}
+        onPointerCancel={() => setMove(null)}
+        onClick={(e) => {
+          // Un glissé n'ouvre pas le volet.
+          if (moved.current) {
+            e.preventDefault();
+            moved.current = false;
+          }
+        }}
+        title={onMove ? "Glisser pour déplacer" : undefined}
         aria-label={markedLabel(`${m.title}, ${start} à ${end}, ${TONE[tone].label.toLowerCase()}${cr ? `, ${CR[cr].label.toLowerCase()}` : ""}`, mark)}
         className={cn(
           "@container absolute z-[1] flex min-w-0 overflow-hidden rounded-lg border px-2 text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60",
@@ -1158,7 +1227,9 @@ function EventBlock({
           !joinUrl && chatShown && "pr-9",
           TONE[tone].block,
           MARK_BLOCK[mark ?? "none"],
-          selected && "z-[2] border-2 shadow-md"
+          selected && "z-[2] border-2 shadow-md",
+          onMove && "cursor-grab",
+          move && moved.current && "z-[4] cursor-grabbing opacity-90 shadow-lg ring-2 ring-primary/60"
         )}
       >
         <MarkDecor mark={mark} />
@@ -1205,6 +1276,7 @@ function MeetingCard({
   join,
   chat,
   people,
+  manage,
   onClose,
   onFetch,
   onOpen,
@@ -1224,6 +1296,7 @@ function MeetingCard({
   join: React.ReactNode;
   chat: React.ReactNode;
   people: React.ReactNode;
+  manage?: React.ReactNode;
   onClose: () => void;
   onFetch: () => void;
   onOpen: (path: string) => void;
@@ -1285,6 +1358,7 @@ function MeetingCard({
           {join}
         </div>
         {people}
+        {manage}
         {reportAction}
       </div>
 
@@ -1453,6 +1527,82 @@ function MarkChip({ mark }: { mark: EventMark }) {
 }
 
 /** Le volet d'un événement de l'agenda sans réunion lue : à venir, jamais lancé, ou perso. */
+/** Une réunion que j'organise, ni annulée ni finie : modifiable et annulable. */
+const canManage = (e: CalendarEvent) => e.response === "organizer" && !e.cancelled && !e.ended && !e.allDay && Boolean(e.eventId);
+/** Son créneau se modifie d'ici : dans la journée (le morceau d'une réunion qui passe minuit, non). */
+const canMove = (e: CalendarEvent) => canManage(e) && Boolean(e.start && e.end) && e.start! < e.end! && e.start !== "00:00";
+
+/**
+ * Annuler une réunion que j'organise : les participants reçoivent l'annulation, avec un mot
+ * facultatif ; sans participant, l'événement est supprimé. Jamais rejouée.
+ */
+function CancelMeeting({ trame, event: e, onClose, onDone }: { trame: Trame; event: CalendarEvent | null; onClose: () => void; onDone: () => void }) {
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setNote("");
+    setError(null);
+  }, [e]);
+  const guests = e ? Math.max(guestsOf(e).length, e.attendeesTotal - e.attendees.filter((a) => a.response === "organizer").length) : 0;
+  const go = async () => {
+    if (!e || busy) return;
+    setBusy(true);
+    setError(null);
+    const res = await trame.calendarCancel({ eventId: e.eventId, text: guests ? note.trim() || undefined : undefined, label: e.title }, e);
+    setBusy(false);
+    if (!res.ok) {
+      if (res.code === "uncertain") {
+        toast.warning("Annulation non confirmée", { description: res.error });
+        onDone();
+        onClose();
+        return;
+      }
+      setError(res.error);
+      return;
+    }
+    toast.success(res.deleted ? "Événement supprimé" : "Réunion annulée", {
+      description: res.notified ? `${e.title} · ${res.notified} participant${res.notified > 1 ? "s" : ""} prévenu${res.notified > 1 ? "s" : ""}` : e.title,
+    });
+    onDone();
+    onClose();
+  };
+  return (
+    <Dialog open={e !== null} onOpenChange={(o) => !o && !busy && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{guests ? "Annuler la réunion ?" : "Supprimer l'événement ?"}</DialogTitle>
+          <DialogDescription>
+            {e && (
+              <>
+                « {e.title} », {e.date && parseDay(e.date) ? dayLabel(parseDay(e.date)!) : e.date}
+                {e.start && e.end ? `, ${e.start} à ${e.end}` : ""}.{" "}
+                {guests
+                  ? `${guests} participant${guests > 1 ? "s" : ""} recevr${guests > 1 ? "ont" : "a"} l'annulation d'Outlook.`
+                  : "Il disparaît de ton agenda."}
+                {e.recurring && " Seule cette occurrence est concernée."}
+              </>
+            )}
+          </DialogDescription>
+        </DialogHeader>
+        {guests > 0 && (
+          <Textarea aria-label="Mot pour les participants" placeholder="Un mot pour les participants (facultatif)" value={note} maxLength={2000} rows={3} onChange={(x) => setNote(x.target.value)} />
+        )}
+        {error && <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
+        <DialogFooter>
+          <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>
+            Garder
+          </Button>
+          <Button type="button" variant="destructive" onClick={() => void go()} disabled={busy}>
+            {busy ? <Loader2 className="size-4 animate-spin" /> : <CalendarX className="size-4" />}
+            {guests ? `Annuler et prévenir ${guests} participant${guests > 1 ? "s" : ""}` : "Supprimer l'événement"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /** Une invitation à laquelle répondre : pas annulée, pas finie, et dont je ne suis pas l'organisateur. */
 const canAnswer = (e: CalendarEvent) =>
   !e.cancelled && !e.ended && ["pending", "tentative", "accepted", "declined"].includes(e.response);

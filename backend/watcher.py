@@ -1188,6 +1188,58 @@ class Watcher:
                          + (f", invitation envoyée à {n} personne{'s' if n > 1 else ''}" if n else ""))
         return out
 
+    def _calendar_write(self, op: str, what: str, failed: str, label: str, call):
+        # Une écriture sur une réunion que j'organise, par Outlook web : jamais rejouée.
+        if self._mail_source() != "outlook":
+            raise ActionError(501, f"{what} une réunion passe par Outlook web : choisis la source Outlook web "
+                                   "dans les réglages des mails, ou fais-le dans Teams.", "voie_b_only")
+        d = self._mail_driver()
+        if not callable(getattr(d, op, None)):
+            raise ActionError(501, f"{what} une réunion : indisponible avec ce pilote.", "voie_b_read_only")
+        try:
+            with telemetry.span(f"outlook.{op}", source="outlook"):
+                return call(getattr(d, op))
+        except ActionError:
+            raise
+        except ValueError as e:
+            raise ActionError(422, str(e)[:1].upper() + str(e)[1:])
+        except Exception as e:
+            if getattr(e, "dispatched", False):
+                self.log("warn", f"{what} {label} : non confirmé, vérifie l'agenda avant de recommencer")
+                raise ActionError(409, "Non confirmé : Outlook web n'a pas répondu à temps. Vérifie l'agenda "
+                                       "avant de recommencer.", "uncertain")
+            raise self._mail_failed(e, "Non confirmé" if getattr(e, "reason", None) == "uncertain" else failed)
+
+    def calendar_update(self, event_id: str, subject=None, start=None, end=None, place=None,
+                        add_attendees=None, remove_attendees=None, label: str = "") -> dict:
+        """Modifier une réunion que j'organise (titre, créneau, lieu, participants), par Outlook web
+        (voie B). Outlook envoie la mise à jour aux participants : jamais rejouée, 409 « uncertain »."""
+        if not self.CALENDAR_EVENT_ID.fullmatch(str(event_id or "")):
+            raise ActionError(422, "Événement illisible.")
+        name = f"« {label[:60]} »" if label else "une réunion"
+        out = self._calendar_write(
+            "calendar_update", "Modifier", "Réunion non modifiée", name,
+            lambda f: f(event_id, subject=subject, start=start, end=end, place=place,
+                        add_attendees=list(add_attendees or []), remove_attendees=list(remove_attendees or [])))
+        if out.get("changed"):
+            n = int(out.get("notified") or 0)
+            self.log("info", f"Réunion modifiée depuis le calendrier : {name}"
+                             + (f", mise à jour envoyée à {n} personne{'s' if n > 1 else ''}" if n else ""))
+        return out
+
+    def calendar_cancel(self, event_id: str, text: str = "", label: str = "") -> dict:
+        """Annuler une réunion que j'organise, par Outlook web (voie B) : les participants reçoivent
+        l'annulation ; sans participant, l'événement est supprimé. Jamais rejouée."""
+        if not self.CALENDAR_EVENT_ID.fullmatch(str(event_id or "")):
+            raise ActionError(422, "Événement illisible.")
+        name = f"« {label[:60]} »" if label else "une réunion"
+        out = self._calendar_write("calendar_cancel", "Annuler", "Réunion non annulée", name,
+                                   lambda f: f(event_id, str(text or "")))
+        n = int(out.get("notified") or 0)
+        self.log("info", (f"Réunion annulée depuis le calendrier : {name}, {n} personne{'s' if n > 1 else ''} prévenue{'s' if n > 1 else ''}"
+                          if n else f"Événement supprimé depuis le calendrier : {name}"))
+        return out
+
     def calendar_schedule(self, addresses: list, start: str, end: str, interval: int = 30) -> dict:
         """Les disponibilités des participants (assistant de planification), par Outlook web.
         Lecture seule, sans journal : l'interface la relit quand le créneau ou la liste change."""
