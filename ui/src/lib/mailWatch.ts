@@ -46,6 +46,8 @@ export const unreadFocused = (messages: MailMessage[]) => new Set(messages.filte
  */
 export function setMailInbox(messages: MailMessage[], me: MailPerson | null, canSend: boolean, gen?: number, now = Date.now()): boolean {
   if (gen !== undefined && gen !== state.gen) return false;
+  // Un geste encore en route vers Outlook reste appliqué : la boîte relue ne le défait pas.
+  messages = withGestures(messages);
   setMailWatch({ inbox: messages, me: me && (me.address || me.name) ? me : state.me, canSend, unread: unreadFocused(messages), ready: true, readAt: now });
   return true;
 }
@@ -95,4 +97,67 @@ export function arrivalNotice(fresh: MailMessage[]): { title: string; body: stri
     title: `${fresh.length} nouveaux mails`,
     body: names.length > 3 ? `${names.slice(0, 3).join(", ")} et ${names.length - 3} autre${names.length - 3 > 1 ? "s" : ""}` : names.join(", "),
   };
+}
+
+// ── Gestes optimistes (lu, indicateur, archive, suppression) ─────────────────────────────
+// Un geste s'applique à la boîte tout de suite ; Outlook travaille ensuite. Tant qu'il n'a pas
+// répondu, une boîte relue garde le geste appliqué. Un refus remet chaque mail non traité
+// comme avant, sauf ce qu'un geste plus récent a changé depuis.
+type Gesture = { token: number; patch: Partial<MailMessage> | null; prev: MailMessage };
+const gestures = new Map<string, Gesture[]>();
+let tokens = 0;
+
+function withGesture(m: MailMessage): MailMessage | null {
+  let out: MailMessage | null = m;
+  for (const g of gestures.get(m.id) ?? []) out = g.patch === null || out === null ? null : { ...out, ...g.patch };
+  return out;
+}
+const withGestures = (messages: MailMessage[]) => (gestures.size ? messages.map(withGesture).filter((m): m is MailMessage => m !== null) : messages);
+
+/** Applique un geste à ces mails, tout de suite : `patch` change leurs champs, `null` les retire
+ *  de la boîte (archivés, supprimés). Rend son jeton, pour `endMailGesture`. */
+export function startMailGesture(ids: Iterable<string>, patch: Partial<MailMessage> | null): number {
+  const token = ++tokens;
+  const wanted = new Set(ids);
+  for (const m of state.inbox ?? []) {
+    if (!wanted.has(m.id)) continue;
+    gestures.set(m.id, [...(gestures.get(m.id) ?? []), { token, patch, prev: m }]);
+  }
+  changeMailInbox((list) => withGestures(list.filter((m) => !wanted.has(m.id) || gestures.has(m.id))));
+  return token;
+}
+
+/** Le geste est fini : réussi pour tous ses mails sauf `failed`, qui reviennent comme avant. */
+export function endMailGesture(token: number, failed: Iterable<string> = []): void {
+  const back = new Set(failed);
+  const restore: MailMessage[] = [];
+  const revert = new Map<string, Partial<MailMessage>>();
+  for (const [id, list] of [...gestures]) {
+    const at = list.findIndex((g) => g.token === token);
+    if (at < 0) continue;
+    const g = list[at];
+    const rest = list.filter((_, i) => i !== at);
+    if (rest.length) gestures.set(id, rest);
+    else gestures.delete(id);
+    if (!back.has(id)) continue;
+    if (g.patch === null) {
+      restore.push(g.prev);
+      continue;
+    }
+    // Seuls les champs qu'aucun geste plus récent n'a repris reviennent à leur valeur d'avant.
+    const later = rest.filter((x) => x.token > token);
+    const keys = (Object.keys(g.patch) as (keyof MailMessage)[]).filter((k) => !later.some((x) => x.patch && k in x.patch));
+    if (keys.length) revert.set(id, Object.fromEntries(keys.map((k) => [k, g.prev[k]])) as Partial<MailMessage>);
+  }
+  if (!restore.length && !revert.size) return;
+  changeMailInbox((list) => {
+    const known = new Set(list.map((m) => m.id));
+    const next = list.map((m) => (revert.has(m.id) ? { ...m, ...revert.get(m.id) } : m));
+    for (const m of restore) {
+      const again = withGesture(m);
+      if (again && !known.has(m.id)) next.push(again);
+    }
+    // Un mail revenu reprend sa place : la plus récente d'abord, comme la boîte.
+    return restore.length ? next.sort((a, b) => receivedAt(b) - receivedAt(a)) : next;
+  });
 }
