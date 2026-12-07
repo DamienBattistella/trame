@@ -69,7 +69,7 @@ def test_brain_failure_clears_after_a_successful_draft(make_client):
     entity = watcher.state.watchlist[0]
     entity.watch, entity.mode = True, "draft"
     watcher._brain_error = "10:02 · délai dépassé"
-    watcher._draft_reply = lambda *a, **k: "Je regarde ça."
+    watcher.brain.reply = "Je regarde ça."
     msg = IncomingMessage(thread_id=entity.thread_id, sender="Ana Martin", text="Tu as vu le ticket ?",
                           received_at="10:05", surface=entity.surface)
     assert watcher._process(msg) == "draft"

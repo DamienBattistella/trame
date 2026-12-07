@@ -21,7 +21,7 @@ def _auto(watcher):
     watcher.cfg.setdefault("reply", {})["fact_check_before_auto_send"] = False
     watcher.cfg["reply"]["auto_send_countdown_seconds"] = 0
     watcher._screen_sharing = lambda: False
-    watcher._draft_reply = lambda *a, **k: "Avec plaisir !"
+    watcher.brain.reply = "Avec plaisir !"
     return entity
 
 
@@ -33,7 +33,7 @@ def test_uncertain_automatic_send_leaves_a_draft_that_is_never_sent_twice(make_c
         raise SendUncertain("pas de réponse de la page")
 
     driver.type_focused = unsure
-    msg = IncomingMessage(thread_id=entity.thread_id, sender="Ana Martin", text="Merci pour ton aide !",
+    msg = IncomingMessage(thread_id=entity.thread_id, sender="Ana Martin", text="Tu peux participer au point ?",
                           received_at="10:00", surface=entity.surface)
     assert watcher._process(msg) == "draft"
     assert entity.thread_id in watcher._unconfirmed

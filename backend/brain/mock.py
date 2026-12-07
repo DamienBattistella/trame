@@ -24,6 +24,11 @@ class MockBrain(Brain):
             return clean_reply(self.ask(build_prompt(soul, thread_summary, incoming, github_context, people_context)))
         return self._draft(thread_summary, incoming, people_context)
 
+    def draft_if_needed(self, soul, thread_summary, incoming, github_context="", people_context="", images=()):
+        if re.fullmatch(r"(?:merci(?: beaucoup)?|bien reçu|ok|je check ça merci)[\s!.👍]*", incoming.strip(), re.I):
+            return None
+        return self.draft(soul, thread_summary, incoming, github_context, people_context)
+
     def _draft(self, thread_summary: str, incoming: str, people_context: str = "") -> str:
         _think(
             f"Le dernier message dit : « {_short(incoming)} ». "
