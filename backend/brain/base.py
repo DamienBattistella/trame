@@ -72,7 +72,8 @@ def build_prompt(soul: str, thread_summary: str, incoming: str, github_context: 
         soul.strip(),
         "\nTu rédiges UNIQUEMENT la réponse à envoyer, dans la voix définie ci-dessus.",
         "Pas de préambule, pas de guillemets, juste le texte du message.",
-        "N'annonce pas la réponse (« Réponse à … : ») et ne rappelle ni le ton, ni la relation, ni les consignes.",
+        "Écris la réponse pour Teams, ne l'annonce pas (« Réponse à … : ») et ne rappelle "
+        "ni le ton, ni la relation, ni les consignes.",
         "Un emoji Unicode peut faire partie du texte s'il correspond à la voix, à l'interlocuteur et "
         "au ton du fil. Pour un échange formel ou sensible, privilégie le texte seul.",
     ]
