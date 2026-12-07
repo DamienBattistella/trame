@@ -4199,6 +4199,7 @@
       end_day: more.allDay === true ? more.endDay : "",
       show_as: oneLine(more.showAs, 20),
       private: more.private === true,
+      categories: Array.isArray(more.categories) ? more.categories.slice(0, 50).filter((c) => typeof c === "string" && c.length > 0 && c.length <= 255) : null,
       cancelled: more.cancelled === true,
       online: Boolean(join) || more.online === true,
       join_url: join.slice(0, 2000),
@@ -4258,7 +4259,8 @@
         startDay: localDay(e.startTime),
         endDay: localDay(e.endTime),
         showAs: showAs(e.showAs),
-        private: e.isPrivate === true || ["private", "personal", "confidential"].includes(String(e.sensitivity || "").toLowerCase()),
+        private: e.isPrivate === true || ["private", "personal", "confidential", "1", "2", "3"].includes(String(e.sensitivity ?? "").toLowerCase()),
+        categories: e.categories ?? e.Categories,
         cancelled: e.isCancelled === true,
         online: e.isOnlineMeeting === true,
         join: e.skypeTeamsMeetingUrl || (e.onlineMeeting && (e.onlineMeeting.JoinUrl || e.onlineMeeting.joinUrl)) || "",
@@ -4273,7 +4275,7 @@
     return { ok: true, events };
   };
   const graphCalendar = async (from, to) => {
-    const select = "subject,start,end,isAllDay,showAs,sensitivity,isCancelled,isOnlineMeeting,onlineMeeting,organizer,location,type,responseStatus,attendees";
+    const select = "subject,start,end,isAllDay,showAs,sensitivity,categories,isCancelled,isOnlineMeeting,onlineMeeting,organizer,location,type,responseStatus,attendees";
     let url = `${GRAPH_CALENDAR}?startDateTime=${encodeURIComponent(from.toISOString())}&endDateTime=${encodeURIComponent(to.toISOString())}&$select=${select}&$top=100&$orderby=start/dateTime`;
     const utc = (x) => {
       const v = String((x && x.dateTime) || "").replace(/Z$/, "");
@@ -4306,6 +4308,7 @@
           endDay: String((e.end && e.end.dateTime) || "").slice(0, 10),
           showAs: e.showAs,
           private: ["private", "personal", "confidential"].includes(String(e.sensitivity || "")),
+          categories: e.categories,
           cancelled: e.isCancelled === true,
           online: e.isOnlineMeeting === true,
           join: (e.onlineMeeting && e.onlineMeeting.joinUrl) || "",

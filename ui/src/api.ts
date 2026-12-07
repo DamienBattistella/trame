@@ -66,6 +66,7 @@ import { SendDelay,
   type MailPerson,
   type EntourageView,
   type CalendarEvent,
+  type CalendarCategory,
   type NewCalendarEvent,
   type CalendarEventUpdate,
   type FileLink,
@@ -1093,6 +1094,7 @@ const mapEvent = (e: any): CalendarEvent => ({
   id: String(e.id), eventId: String(e.event_id || ""), title: String(e.title || "Occupé"), date: String(e.date),
   start: e.start ?? null, end: e.end ?? null, allDay: Boolean(e.all_day), showAs: String(e.show_as || ""),
   private: Boolean(e.private), online: Boolean(e.online), chatId: String(e.chat_id || ""), threadId: String(e.thread_id || ""),
+  categories: Array.isArray(e.categories) ? [...new Set<string>(e.categories.filter((name: unknown) => typeof name === "string" && name.length > 0))] : [],
   joinUrl: String(e.join_url || ""), organizer: String(e.organizer || ""), location: String(e.location || ""),
   recurring: Boolean(e.recurring), response: String(e.response || ""), cancelled: Boolean(e.cancelled),
   started: Boolean(e.started), ended: Boolean(e.ended),
@@ -1149,6 +1151,11 @@ function demoSchedule(addresses: string[], start: string, end: string, interval:
 
 /** Les événements créés en démo (« Nouvelle réunion ») : gardés le temps de la session. */
 const demoCreated: CalendarEvent[] = [];
+const DEMO_CALENDAR_CATEGORIES: CalendarCategory[] = [
+  { name: "Projet", color: "preset7" },
+  { name: "Client", color: "preset1" },
+  { name: "Personnel", color: "preset8" },
+];
 /** Les réunions de démo modifiées (champs changés) ou annulées, le temps de la session. */
 const demoEdits = new Map<string, Partial<CalendarEvent>>();
 const demoGone = new Set<string>();
@@ -1162,7 +1169,7 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
   const people = (names: [string, string, boolean?][]) => names.map(([name, response, optional]) => ({ name, response, optional: Boolean(optional) }));
   const crew = people([["Sofia Marino", "organizer"], ["Hugo Lefèvre", "accepted"], ["Camille Dubois", "accepted"],
     ["Yanis Benali", "tentative"], ["Léa Roux", "declined", true], ["Nora Petit", "pending"], ["Marc Antoine", "pending", true]]);
-  const base = { allDay: false, showAs: "busy", private: false, recurring: false, location: "", organizer: "Sofia Marino", response: "accepted", cancelled: false,
+  const base = { allDay: false, showAs: "busy", private: false, categories: [], recurring: false, location: "", organizer: "Sofia Marino", response: "accepted", cancelled: false,
     attendees: crew, attendeesTotal: crew.length };
   // Comme le moteur : commencée et terminée se lisent à l'horloge, pour qu'une réunion du jour puisse être en cours.
   const at = (date: string, hm: string | null) => new Date(`${date}T${hm ?? "00:00"}:00`).getTime();
@@ -2494,6 +2501,10 @@ export function useTrame() {
       "GET", `/api/calendar?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`);
     return res.ok ? { ok: true, events: res.events.map(mapEvent), meetings: res.meetings.map(mapMeeting), directory: res.directory } : res;
   };
+  const calendarCategories = (): Promise<Result<{ categories: CalendarCategory[] }>> => {
+    if (!connectedRef.current) return demo(150, { categories: DEMO_CALENDAR_CATEGORIES });
+    return request("GET", "/api/calendar/categories");
+  };
   /**
    * Répondre à une invitation depuis le calendrier (accepter, provisoire, refuser), par Outlook web :
    * l'événement est relu avant, la réponse prouvée après. Jamais rejouée : une réponse perdue est
@@ -2558,7 +2569,7 @@ export function useTrame() {
       const joinUrl = r.online ? `https://teams.microsoft.com/l/meetup-join/19%3ameeting_demo_${id}%40thread.v2/0` : "";
       demoCreated.push({
         id, eventId: id, title: r.subject, date: a.date, start: a.hm, end: b.date === a.date ? b.hm : "24:00", allDay: false,
-        showAs: "busy", private: false, online: r.online, chatId: "", threadId: "", joinUrl, organizer: DEMO_ME.name,
+        showAs: "busy", private: r.private, categories: r.categories, online: r.online, chatId: "", threadId: "", joinUrl, organizer: DEMO_ME.name,
         location: r.location, recurring: false, response: "organizer", cancelled: false,
         started: false, ended: false,
         attendees: r.attendees.map((x) => ({ name: x.name || x.address, response: "pending", optional: Boolean(x.optional) })),
@@ -2568,6 +2579,7 @@ export function useTrame() {
     }
     const res = await request<{ event_id?: string; join_url?: string; invited?: number }>("POST", "/api/calendar/create", {
       subject: r.subject, start: r.start, end: r.end, online: r.online, location: r.location || null, text: r.text || null,
+      private: r.private, categories: r.categories,
       attendees: r.attendees.map((x) => ({ address: x.address, name: x.name || null, optional: Boolean(x.optional) })),
     });
     if (res.ok) return { ok: true, eventId: String(res.event_id || ""), joinUrl: String(res.join_url || ""), invited: Number(res.invited) || 0 };
@@ -3730,6 +3742,7 @@ export function useTrame() {
     calendar,
     calendarRespond,
     calendarCreate,
+    calendarCategories,
     calendarUpdate,
     calendarCancel,
     calendarSchedule,

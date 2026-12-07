@@ -765,6 +765,12 @@ export type MeetingResponse = "none" | "organizer" | "accepted" | "tentative" | 
 /** Ce que je peux répondre à une invitation. */
 export type MeetingAnswer = "accept" | "tentative" | "decline";
 
+/** Une catégorie du carnet Outlook et sa couleur prédéfinie (preset0 à preset24, ou none). */
+export interface CalendarCategory {
+  name: string;
+  color: string;
+}
+
 /** « Nouvelle réunion » : ce que le calendrier demande de créer. Instants UTC (« …Z »). */
 export interface NewCalendarEvent {
   subject: string;
@@ -772,6 +778,8 @@ export interface NewCalendarEvent {
   end: string;
   attendees: { address: string; name?: string; optional?: boolean }[];
   online: boolean;
+  private: boolean;
+  categories: string[];
   location: string;
   text: string;
 }
@@ -850,6 +858,7 @@ export interface CalendarEvent {
   /** free, tentative, busy, oof (absent), workingElsewhere. */
   showAs: string;
   private: boolean;
+  categories: string[];
   /** Réunion Teams (lien pour la rejoindre). */
   online: boolean;
   /** Conversation Teams de la réunion (« 19:meeting_… », ou le canal). */

@@ -21,7 +21,7 @@ class OutlookMailBridge(MailOps):
     can_read_mail = True
     RPC_TIMEOUT = 30.0
     # Toutes les ops mail sont « quiet » : un échec ne dit rien de repères à recontrôler.
-    _QUIET_OPS = frozenset({"maillist", "mailthread", "mailsearch", "mailready", "mailme", "mailgesture", "mailattachment", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel"})
+    _QUIET_OPS = frozenset({"maillist", "mailthread", "mailsearch", "mailready", "mailme", "mailgesture", "mailattachment", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel", "calendarcategories", "calendarmetadata"})
     # Gestes faits en voie B, ouvrir une pièce jointe reçue, transférer et répondre à une invitation compris.
     GESTURES = ("read", "archive", "delete", "flag", "draft", "send", "forward", "attachment", "mime", "respond")
     # L'API REST d'Outlook prend un fichier joint en un seul POST : 3 Mo au plus par fichier.
@@ -120,8 +120,25 @@ class OutlookMailBridge(MailOps):
         return self.calendar_respond_api(event_id, response, send_response, text)
 
     def calendar_create(self, subject: str, start: str, end: str, attendees: list, online: bool = True,
-                        place: str = "", text: str = "") -> dict:
-        return self.calendar_create_api(subject, start, end, attendees, online, place, text)
+                        place: str = "", text: str = "", private: bool = False, categories=()) -> dict:
+        return self.calendar_create_api(subject, start, end, attendees, online, place, text, private, categories)
+
+    def calendar_categories(self) -> dict:
+        return {"categories": self._mail_call("calendarcategories", timeout=10).get("categories", [])}
+
+    def calendar_metadata(self, start: str, end: str) -> dict:
+        raw = self._mail_call("calendarmetadata", timeout=8, start=start, end=end).get("events")
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            event_id: {
+                "categories": [c for c in categories[:50] if isinstance(c, str) and 0 < len(c) <= 255]
+                if isinstance(categories := event.get("categories"), list) else [],
+                "private": event.get("private") is True,
+            }
+            for event_id, event in raw.items()
+            if self.CALENDAR_EVENT_ID.fullmatch(event_id) and isinstance(event, dict)
+        }
 
     def calendar_update(self, event_id: str, **changes) -> dict:
         return self.calendar_update_api(event_id, **changes)
