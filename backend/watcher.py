@@ -48,8 +48,9 @@ from models import (DELETED_TEXT, REACTION_KEY, REACTIONS, reaction_emoji, AppSt
                     UndoableSend, WatchEntity, AutoSent, brain_text, reactions_note)
 from drivers.base import DeleteUncertain, EditUncertain, Focus, NeedsView, NotSupported, ReactUncertain, SendUncertain, TeamsDriver, same_message
 from brain import mail_files as mailfiles
+from brain import reply_gifs
 from attachments import Attachment
-from brain.base import Brain, clean_reply
+from brain.base import Brain, NO_REPLY, clean_reply
 from brain import mail_knowledge as mailknow
 from brain.mail import (
     DISCUSSION_SUGGESTIONS_PROMPT,
@@ -224,9 +225,9 @@ class Watcher:
         # File d'envoi : pièces jointes et mentions des messages en attente (hors de l'état
         # diffusé à l'interface), et réveil du renvoi.
         self._outbox_payload: dict[str, dict] = {}
-        # Dernier envoi à la main resté « non confirmé », par conversation : (heure, texte,
-        # noms des fichiers). Un nouvel essai du même contenu relit d'abord la conversation.
-        self._unconfirmed: dict[str, tuple[float, str, tuple[str, ...]]] = {}
+        # Dernier envoi « non confirmé », par conversation : heure, texte, fichiers,
+        # présence d'un GIF Auto. Un nouvel essai relit d'abord la conversation.
+        self._unconfirmed: dict[str, tuple[float, str, tuple[str, ...], bool]] = {}
         # Dernier envoi confirmé par conversation (heure, texte, fichiers) : tant que la
         # relecture du fil ne le montre pas, elle n'est pas gardée en cache.
         self._just_sent: dict[str, tuple[float, str, tuple[str, ...], Optional[frozenset[str]]]] = {}
@@ -1959,15 +1960,19 @@ class Watcher:
                                 f"{', mails' if mails else ''}{_images_seen(images)}")
                 gh_ctx = mailknow.with_mail_knowledge(ghknow.with_knowledge(gh_ctx, knowledge), mails)
                 self._brain_call("vérifier si une réponse est utile et la rédiger")
+                allow_gif = entity.mode == "auto" and not force_draft and self.driver.can_attach
                 proposal = self.brain.draft_if_needed(self.soul, summary, msg.text or self._as_text(msg).text,
                                                       gh_ctx, self._people_context(msg, summary, entity),
-                                                      images=images)
-                if proposal is None:
+                                                      images=images, allow_gif=allow_gif)
+                if proposal is not None and not proposal.strip():
+                    raise RuntimeError("le cerveau a rendu une réponse vide")
+                proposal, gif = reply_gifs.split_reply(proposal or "")
+                if not allow_gif:
+                    gif = None
+                if not proposal or proposal == NO_REPLY:
                     self._brain_error = None
                     reflection.step("Aucune réponse nécessaire")
                     return None
-                if not proposal.strip():
-                    raise RuntimeError("le cerveau a rendu une réponse vide")
                 reflection.step(f"Réponse reçue ({len(proposal)} caractères)")
                 reflection.result(proposal)
             self._brain_error = None  # le cerveau répond à nouveau : la page Santé l'oublie
@@ -2010,13 +2015,26 @@ class Watcher:
                 self._queue_draft(msg, proposal, entity.mode, gh_ref)
                 self.log("warn", f"Envoi à {msg.sender} annulé : réponse gardée en brouillon")
                 return "draft"
-            if self._deliver(msg.thread_id, proposal, send=True, restore=True, auto=True, react=react):
-                self.log("sent", f"Envoyé à {msg.sender} : « {proposal[:60]} »")
-                self._offer_undo(msg.thread_id, entity.display_name, proposal)
-                self._record_auto(msg.thread_id, entity.display_name, proposal)
+            outgoing = proposal
+            animation = None
+            if gif is not None:
+                try:
+                    animation = gif.download()
+                except (OSError, ValueError):
+                    self.log("info", "GIF indisponible : envoi du texte seul.")
+                else:
+                    if gif.credit:
+                        outgoing = f"{proposal}\n\n{gif.credit}"
+            if self._deliver(msg.thread_id, outgoing, send=True, restore=True, auto=True, react=react,
+                             automatic_gif=animation):
+                asset = f" · GIF {animation.name}" if animation else ""
+                self.log("sent", f"Envoyé à {msg.sender} : « {proposal[:60]} »{asset}")
+                self._offer_undo(msg.thread_id, entity.display_name, outgoing)
+                self._record_auto(msg.thread_id, entity.display_name, outgoing)
                 return "sent"
-            self._queue_draft(msg, proposal, entity.mode, gh_ref)
-            if getattr(self._why, "uncertain", False):
+            uncertain = getattr(self._why, "uncertain", False)
+            self._queue_draft(msg, outgoing if uncertain else proposal, entity.mode, gh_ref)
+            if uncertain:
                 self.log("warn", f"Envoi à {msg.sender} non confirmé : peut-être parti. Réponse gardée en brouillon, "
                                  "vérifie dans Teams avant de l'envoyer")
             else:
@@ -2224,11 +2242,15 @@ class Watcher:
         rec = self._unconfirmed.get(thread_id)
         if not rec or time.monotonic() - rec[0] > self.UNCONFIRMED_TTL:
             return
-        _at, before_text, before_names = rec
+        _at, before_text, before_names, had_automatic_gif = rec
         names = tuple(f.name for f in files)
+        # Un brouillon issu d'un envoi Auto incertain ne contient que le texte. Vérifier
+        # quand même la présence du message d'origine, avec son GIF, avant de le renvoyer.
+        if had_automatic_gif and not names:
+            names = before_names
         if before_text != self._same_text(text) or sorted(before_names) != sorted(names):
             return
-        what = ("Ces fichiers semblent déjà partis" if len(names) > 1 else "Ce fichier semble déjà parti") if names \
+        what = ("Ces fichiers semblent déjà partis" if len(files) > 1 else "Ce fichier semble déjà parti") if files \
             else "Ce message semble déjà parti"
         try:
             msgs = self.thread_messages(thread_id, 10, fresh=True)
@@ -2250,14 +2272,19 @@ class Watcher:
 
     def _deliver(self, thread_id: str, text: str, send: bool, restore: bool, auto: bool = False,
                  react: bool = False, reply_to: Optional[MessageRef] = None,
-                 mentions: Sequence[str] = (), files: Sequence[Attachment] = ()) -> bool:
+                 mentions: Sequence[str] = (), files: Sequence[Attachment] = (),
+                 *, automatic_gif: Optional[Attachment] = None) -> bool:
         """Type into thread_id through the driver's guard. False on any doubt or error.
         restore=True puts the user's previous conversation back afterwards. Pause (for
         automatic sends) and screen share are re-checked under the UI lock, right before
         typing: either may have started during the LLM call, the countdown or the wait.
-        files: chosen by the user and sent by their click; never with an automatic send."""
+        files: chosen by the user. Only the GIF chosen from the fixed catalog may travel in Auto."""
         if files and (auto or not send):
             raise ValueError("pièces jointes : envoi manuel uniquement")
+        if automatic_gif is not None:
+            if not (auto and send) or automatic_gif.mime != "image/gif":
+                raise ValueError("GIF du catalogue réservé à l'envoi automatique")
+            files = (automatic_gif,)
         self._why.reason = None
         self._why.uncertain = False
         with self._ui_lock:
@@ -2290,7 +2317,8 @@ class Watcher:
                 self.log("warn", f"Envoi non confirmé, à vérifier dans Teams : {e}")
                 # Noté aussi pour un envoi automatique : le brouillon qu'il laisse ne doit jamais
                 # repartir sans que le fil ait été relu (jamais de doublon).
-                self._unconfirmed[thread_id] = (time.monotonic(), self._same_text(text), tuple(f.name for f in files))
+                self._unconfirmed[thread_id] = (time.monotonic(), self._same_text(text), tuple(f.name for f in files),
+                                                automatic_gif is not None)
                 if auto:
                     self._why.reason = f"non confirmé ({e})"
                     self._why.uncertain = True
@@ -2629,7 +2657,7 @@ class Watcher:
             # trace de l'envoi incertain n'est plus en mémoire). Déjà là : on le dit, sans renvoyer.
             files = self._outbox_payload.get(item_id, {}).get("files", ())
             self._unconfirmed.setdefault(item.thread_id, (time.monotonic(), self._same_text(item.text),
-                                                          tuple(f.name for f in files)))
+                                                          tuple(f.name for f in files), False))
             self._not_sent_already(item.thread_id, item.text, files)
         with self._lock:
             self._outbox_payload.setdefault(item_id, {})["since"] = time.monotonic()

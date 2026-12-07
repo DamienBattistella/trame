@@ -39,7 +39,7 @@ class FakeBrain(Brain):
         self.github.append(github_context)
         return self.reply
 
-    def draft_if_needed(self, soul, thread_summary, incoming, github_context="", people_context="", images=()):
+    def draft_if_needed(self, soul, thread_summary, incoming, github_context="", people_context="", images=(), *, allow_gif=False):
         args = (soul, thread_summary, incoming, github_context, people_context)
         return self.draft(*args, images=images) if images else self.draft(*args)
 
