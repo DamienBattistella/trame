@@ -1,22 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { ExternalLink, Loader2, Search } from "lucide-react";
+import { Loader2, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { openExternal } from "@/desktop";
-import { searchGifs, type CatalogGif, type GifProvider } from "@/lib/gifs";
+import { searchGifs, type CatalogGif } from "@/lib/gifs";
 import giphyDark from "./giphy-attribution-dark.png";
 import giphyLight from "./giphy-attribution-light.png";
 
 const giphyKey = import.meta.env.VITE_TRAME_GIPHY_API_KEY?.trim();
-const providers: { id: GifProvider; label: string }[] = [
-  ...(giphyKey ? [{ id: "giphy" as const, label: "GIPHY" }] : []),
-  { id: "commons", label: "Wikimedia Commons" },
-];
 
-function GifResults({ provider, query, selecting, onPick }: {
-  provider: GifProvider;
+function GifResults({ apiKey, query, selecting, onPick }: {
+  apiKey: string;
   query: string;
   selecting: string | null;
   onPick: (gif: CatalogGif) => void;
@@ -30,7 +26,7 @@ function GifResults({ provider, query, selecting, onPick }: {
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const result = await searchGifs(provider, query, page.offset, controller.signal, giphyKey);
+        const result = await searchGifs(query, page.offset, controller.signal, apiKey);
         if (controller.signal.aborted) return;
         setItems((previous) => {
           const known = new Set(previous.map((gif) => gif.id));
@@ -46,7 +42,7 @@ function GifResults({ provider, query, selecting, onPick }: {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [provider, query, page]);
+  }, [apiKey, query, page]);
 
   const load = (offset: number) => {
     setStatus("loading");
@@ -56,9 +52,9 @@ function GifResults({ provider, query, selecting, onPick }: {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-0.5">
       {items.length > 0 && (
-        <ul aria-label="Résultats GIF" className="grid grid-cols-3 gap-1.5 p-0.5">
+        <ul aria-label={query ? "Résultats GIF" : "GIF tendance"} className="grid grid-cols-3 gap-1.5 p-0.5">
           {items.map((gif) => (
-            <li key={gif.id} className="group relative min-w-0">
+            <li key={gif.id} className="min-w-0">
               <button
                 type="button"
                 aria-label={`Joindre ${gif.title}`}
@@ -74,29 +70,19 @@ function GifResults({ provider, query, selecting, onPick }: {
                   </span>
                 )}
               </button>
-              {gif.source && (
-                <button
-                  type="button"
-                  title="Source et licence"
-                  aria-label={`Source et licence de ${gif.title}`}
-                  onClick={() => void openExternal(gif.source!)}
-                  className="absolute right-1 bottom-1 rounded border bg-background/90 p-1 text-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
-                >
-                  <ExternalLink className="size-3" aria-hidden />
-                </button>
-              )}
             </li>
           ))}
         </ul>
       )}
       {status === "loading" && (
         <div role="status" className="flex justify-center gap-2 py-3 text-sm text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" aria-hidden /> Recherche de GIF…
+          <Loader2 className="size-4 animate-spin" aria-hidden />
+          {query ? "Recherche de GIF…" : "Chargement des tendances…"}
         </div>
       )}
       {status === "error" && (
         <div className="flex flex-wrap items-center justify-center gap-2 py-2 text-sm">
-          <span role="status">Le catalogue GIF est indisponible.</span>
+          <span role="status">Le catalogue GIPHY est indisponible.</span>
           <Button variant="outline" size="sm" onClick={() => load(page.offset)}>Réessayer</Button>
         </div>
       )}
@@ -110,11 +96,11 @@ function GifResults({ provider, query, selecting, onPick }: {
   );
 }
 
-function GifCatalog({ onPick, onAdded }: {
+function GifCatalog({ apiKey, onPick, onAdded }: {
+  apiKey: string;
   onPick: (gif: CatalogGif, signal: AbortSignal) => Promise<boolean>;
   onAdded: () => void;
 }) {
-  const [provider, setProvider] = useState<GifProvider>(providers[0].id);
   const [query, setQuery] = useState("");
   const [selecting, setSelecting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -154,35 +140,16 @@ function GifCatalog({ onPick, onAdded }: {
           className="pl-8"
         />
       </div>
-      {providers.length > 1 && (
-        <div role="group" aria-label="Catalogues GIF" className="flex shrink-0 flex-wrap gap-1">
-          {providers.map(({ id, label }) => (
-            <Button
-              key={id}
-              size="sm"
-              variant={provider === id ? "secondary" : "ghost"}
-              aria-pressed={provider === id}
-              disabled={selecting !== null}
-              onClick={() => { setProvider(id); setError(null); }}
-            >
-              {label}
-            </Button>
-          ))}
-        </div>
-      )}
-      <GifResults key={`${provider}:${query.trim()}`} provider={provider} query={query.trim()} selecting={selecting} onPick={select} />
+      {!query.trim() && <p className="shrink-0 text-xs font-medium text-muted-foreground">GIF tendance</p>}
+      <GifResults key={query.trim()} apiKey={apiKey} query={query.trim()} selecting={selecting} onPick={select} />
       {selecting && <p role="status" className="text-xs text-muted-foreground">Ajout du GIF au brouillon…</p>}
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       <div className="flex shrink-0 justify-between gap-2 border-t pt-2 text-xs text-muted-foreground">
-        {provider === "giphy" ? (
-          <>
-            <img src={giphyLight} alt="Powered by GIPHY" className="w-28 self-center dark:hidden" />
-            <img src={giphyDark} alt="Powered by GIPHY" className="hidden w-28 self-center dark:block" />
-            <button type="button" className="text-link hover:underline" onClick={() => void openExternal("https://giphy.com/terms")}>
-              Conditions
-            </button>
-          </>
-        ) : "Wikimedia Commons"}
+        <img src={giphyLight} alt="Powered by GIPHY" className="w-28 self-center dark:hidden" />
+        <img src={giphyDark} alt="Powered by GIPHY" className="hidden w-28 self-center dark:block" />
+        <button type="button" className="text-link hover:underline" onClick={() => void openExternal("https://giphy.com/terms")}>
+          Conditions
+        </button>
       </div>
     </>
   );
@@ -214,14 +181,18 @@ export function GifPicker({ disabled, onPick, onAdded }: {
         side="top"
         align="start"
         aria-label="Catalogue de GIF"
-        className="flex h-96 max-h-(--radix-popover-content-available-height) w-[22rem] max-w-[calc(100vw-1rem)] flex-col gap-2 p-2.5"
+        className={`flex ${giphyKey ? "h-96" : ""} max-h-(--radix-popover-content-available-height) w-[22rem] max-w-[calc(100vw-1rem)] flex-col gap-2 p-2.5`}
         onCloseAutoFocus={(event) => {
           if (!added.current) return;
           event.preventDefault();
           onAdded();
         }}
       >
-        {open && <GifCatalog onPick={onPick} onAdded={() => { added.current = true; setOpen(false); }} />}
+        {open && (giphyKey ? (
+          <GifCatalog apiKey={giphyKey} onPick={onPick} onAdded={() => { added.current = true; setOpen(false); }} />
+        ) : (
+          <p className="text-sm text-muted-foreground">La clé GIPHY manque dans cette version de Trame.</p>
+        ))}
       </PopoverContent>
     </Popover>
   );
