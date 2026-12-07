@@ -11,7 +11,7 @@ test("GIPHY reçoit la recherche exacte, une position de pagination et aucun fil
     pagination: { offset: 18, count: 18, total_count: 100 },
   }));
 
-  const result = await searchGifs("giphy", "déjà vu + ?", 18, signal, "test-key");
+  const result = await searchGifs("déjà vu + ?", 18, signal, "test-key");
   const [input, init] = fetch.mock.calls[0].arguments;
   const url = new URL(String(input));
   assert.equal(url.pathname, "/v1/gifs/search");
@@ -23,22 +23,26 @@ test("GIPHY reçoit la recherche exacte, une position de pagination et aucun fil
   assert.deepEqual(result.items[0].assets, [{ url: asset, size: 123 }]);
 });
 
-test("Commons conserve le rang et la continuation, et écarte les URL d'image étrangères", async (t) => {
-  const original = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Cat.gif";
-  t.mock.method(globalThis, "fetch", async () => Response.json({
-    query: {
-      pages: [
-        { pageid: 2, index: 2, title: "File:Second.gif", imageinfo: [{ mime: "image/gif", url: original }] },
-        { pageid: 1, index: 1, title: "File:Cat.gif", imageinfo: [{ mime: "image/gif", url: original }] },
-        { pageid: 3, index: 3, title: "File:Third.gif", imageinfo: [{ mime: "image/gif", url: "https://upload.wikimedia.org.example.com/file.gif" }] },
-      ],
-    },
-    continue: { gsroffset: 18 },
+test("sans mot-clé, GIPHY fournit les tendances sans cache ni filtre de classification", async (t) => {
+  const original = "https://media4.giphy.com/media/example/giphy.gif";
+  const fetch = t.mock.method(globalThis, "fetch", async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({
+    data: [
+      { id: "first", title: "Premier", images: { original: { url: original } } },
+      { id: "foreign", title: "Externe", images: { original: { url: "https://media4.giphy.com.example.com/giphy.gif" } } },
+      { id: "second", title: "Deuxième", images: { original: { url: original } } },
+    ],
+    pagination: { offset: 0, count: 3, total_count: 100 },
   }));
 
-  const result = await searchGifs("commons", "cat", 0, signal);
-  assert.deepEqual(result.items.map(({ id, title }) => [id, title]), [["1", "Cat"], ["2", "Second"]]);
-  assert.equal(result.next, 18);
+  const result = await searchGifs("", 0, signal, "test-key");
+  const [input, init] = fetch.mock.calls[0].arguments;
+  const url = new URL(String(input));
+  assert.equal(url.pathname, "/v1/gifs/trending");
+  assert.equal(url.searchParams.has("q"), false);
+  assert.equal(url.searchParams.has("rating"), false);
+  assert.equal(init?.cache, "no-store");
+  assert.deepEqual(result.items.map(({ id }) => id), ["first", "second"]);
+  assert.equal(result.next, 3);
 });
 
 test("le téléchargement choisit un format qui tient dans le brouillon et conserve les octets", async (t) => {
@@ -57,7 +61,7 @@ test("le téléchargement choisit un format qui tient dans le brouillon et conse
 });
 
 test("le téléchargement refuse un flux trop volumineux, même sans taille annoncée", async (t) => {
-  const url = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Cat.gif";
+  const url = "https://media4.giphy.com/media/example/giphy.gif";
   t.mock.method(globalThis, "fetch", async () => new Response("GIF89a0123456", { headers: { "content-type": "image/gif" } }));
   const gif = { id: "1", title: "Chat", preview: url, assets: [{ url, size: 0 }] };
   await assert.rejects(downloadGif(gif, 10, signal), /dépasse la taille/);
