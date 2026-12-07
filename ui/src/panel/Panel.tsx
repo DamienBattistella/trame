@@ -46,7 +46,7 @@ import { cn } from "@/lib/utils";
 import { mergeSettings, Result, Trame } from "@/api";
 import { HealthPane } from "@/components/HealthPane";
 import { autostartEnabled, isDesktop, notify, setAutostart } from "@/desktop";
-import { type NotifyPrefs, type NotifyScope } from "@/lib/notifyPrefs";
+import { type NotifyScope } from "@/lib/notifyPrefs";
 import { AutoReportRecord, DraftItem, RepoAnswer, Settings, SettingsPatch, Surface, NotificationSound, SendDelay, Theme, WatchEntity } from "@/types";
 
 
@@ -392,7 +392,7 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
           <UpdatesRow checkMinutes={trame.updateCheckMinutes} />
           <UpdateFrequencyRow value={trame.updateCheckMinutes} onChange={trame.setUpdateCheckMinutes} />
           <ChangelogRow />
-          <NotificationsRow on={trame.notifications} onChange={trame.setNotifications} prefs={trame.notifyPrefs} onPrefsChange={trame.setNotifyPrefs} sound={trame.notificationSound} onSoundChange={trame.setNotificationSound} />
+          <NotificationsRow trame={trame} />
           <ToggleRow
             label="Me prévenir des nouveaux mails"
             hint="Pour les nouveaux mails non lus de la boîte Prioritaire."
@@ -1521,7 +1521,7 @@ function SendDelayRow({ value, onChange }: { value: SendDelay; onChange: (d: Sen
 }
 
 const SOUNDS: { value: NotificationSound; label: string }[] = [
-  { value: "off", label: "Aucun (muette)" },
+  { value: "off", label: "Aucun son" },
   { value: "Default", label: "Son par défaut de Windows" },
   { value: "IM", label: "Message instantané" },
   { value: "Mail", label: "Courrier" },
@@ -1529,23 +1529,24 @@ const SOUNDS: { value: NotificationSound; label: string }[] = [
   { value: "SMS", label: "SMS" },
 ];
 
+const SOUND_SETTINGS = [
+  { key: "conversationNotificationSound", label: "Nouveaux messages de conversation" },
+  { key: "mailNotificationSound", label: "Nouveaux mails" },
+  { key: "updateNotificationSound", label: "Nouvelle mise à jour" },
+] as const;
+
 /** Réglages › Général › Notifications. Tout est enregistré dans config.json (section ui). */
-function NotificationsRow({ on, onChange, prefs, onPrefsChange: update, sound, onSoundChange }: {
-  on: boolean;
-  onChange: (on: boolean) => void;
-  prefs: NotifyPrefs;
-  onPrefsChange: (p: NotifyPrefs) => void;
-  sound: NotificationSound;
-  onSoundChange: (s: NotificationSound) => void;
-}) {
-  const active = on && isDesktop();
+function NotificationsRow({ trame }: { trame: Trame }) {
+  const [pendingSound, setPendingSound] = useState<{ key: (typeof SOUND_SETTINGS)[number]["key"]; sound: NotificationSound } | null>(null);
+  const { notifyPrefs: prefs, setNotifyPrefs: update } = trame;
+  const active = trame.notifications && isDesktop();
   return (
     <div className="flex flex-col gap-3 px-4 py-3">
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 flex-col">
-          <Label htmlFor="notifications" className="font-normal">Notification Windows à chaque message reçu</Label>
+          <Label htmlFor="notifications" className="font-normal">Notifications Windows</Label>
           <span className="text-xs text-muted-foreground">
-            Rien quand Trame est au premier plan. Plusieurs messages d'affilée sont regroupés.
+            Les messages de conversation sont regroupés et signalés quand Trame est en arrière-plan.
           </span>
         </div>
         <Switch
@@ -1553,8 +1554,8 @@ function NotificationsRow({ on, onChange, prefs, onPrefsChange: update, sound, o
           checked={active}
           disabled={!isDesktop()}
           onCheckedChange={async (v) => {
-            onChange(v);
-            if (v && !(await notify("Trame", "Les notifications sont activées.", sound))) {
+            trame.setNotifications(v);
+            if (v && !(await notify("Trame", "Les notifications sont activées."))) {
               toast.error("Notification non affichée", { description: "Windows a refusé la notification. Vérifie Paramètres › Système › Notifications." });
             }
           }}
@@ -1562,7 +1563,7 @@ function NotificationsRow({ on, onChange, prefs, onPrefsChange: update, sound, o
       </div>
       <div className={cn("flex flex-col gap-2 pl-1 text-sm", !active && "opacity-60")}>
         <label className="flex items-center justify-between gap-3">
-          <span className="text-muted-foreground">Pour</span>
+          <span className="text-muted-foreground">Messages à signaler</span>
           <select
             aria-label="Messages qui donnent une notification"
             value={prefs.scope}
@@ -1577,27 +1578,36 @@ function NotificationsRow({ on, onChange, prefs, onPrefsChange: update, sound, o
             ))}
           </select>
         </label>
-        <label className="flex items-center justify-between gap-3">
-          <span className="text-muted-foreground">Son</span>
-          <select
-            aria-label="Son des notifications"
-            value={sound}
-            disabled={!active}
-            onChange={(e) => {
-              const next = e.target.value as NotificationSound;
-              onSoundChange(next);
-              // Aperçu : on entend tout de suite le son choisi.
-              if (next !== "off") void notify("Trame", "Voici le son des notifications.", next);
-            }}
-            className="h-8 min-w-0 max-w-72 flex-1 rounded-md border bg-background px-2 text-sm"
-          >
-            {SOUNDS.map((s) => (
-              <option key={s.value} value={s.value}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <fieldset className="flex min-w-0 flex-col gap-2">
+          <legend className="mb-2 text-sm font-medium">Sons des notifications</legend>
+          {SOUND_SETTINGS.map(({ key, label }) => (
+            <label key={key} className="flex items-center justify-between gap-3">
+              <span className="text-muted-foreground">{label}</span>
+              <select
+                value={pendingSound?.key === key ? pendingSound.sound : trame[key]}
+                aria-busy={pendingSound?.key === key || undefined}
+                disabled={!active || pendingSound !== null}
+                onChange={async (e) => {
+                  const sound = e.target.value as NotificationSound;
+                  setPendingSound({ key, sound });
+                  try {
+                    const res = await trame.updateSettings({ ui: { [key]: sound } });
+                    if (!res.ok) {
+                      toast.error("Son non enregistré", { description: res.error });
+                      return;
+                    }
+                    if (sound !== "off") void notify("Trame", label, sound);
+                  } finally {
+                    setPendingSound(null);
+                  }
+                }}
+                className="h-8 min-w-0 max-w-72 flex-1 rounded-md border bg-background px-2 text-sm aria-busy:opacity-60"
+              >
+                {SOUNDS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+              </select>
+            </label>
+          ))}
+        </fieldset>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="flex items-center gap-2 text-muted-foreground">
             <Switch
@@ -1606,7 +1616,7 @@ function NotificationsRow({ on, onChange, prefs, onPrefsChange: update, sound, o
               disabled={!active}
               onCheckedChange={(v) => update({ ...prefs, quiet: { ...prefs.quiet, on: v } })}
             />
-            Heures calmes, aucune notification
+            Heures calmes pour les notifications Windows
           </label>
           <span className="flex items-center gap-1.5 text-muted-foreground">
             de

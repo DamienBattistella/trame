@@ -367,6 +367,7 @@ function mapSettings(s: any): Settings {
   const g = s?.github ?? {};
   const f = s?.safety ?? {};
   const b = s?.brief ?? {};
+  const legacySound = toSound(s?.ui?.notification_sound);
   return {
     onboarded: Boolean(s?.onboarded),
     brain: s?.brain === "copilot" ? "copilot" : "claude",
@@ -434,7 +435,10 @@ function mapSettings(s: any): Settings {
       conversationSort: toSort(s?.ui?.conversation_sort),
       updateCheckMinutes: toCheckMinutes(s?.ui?.update_check_minutes),
       theme: s?.ui?.theme === "light" ? "light" : "dark",
-      notificationSound: toSound(s?.ui?.notification_sound),
+      notificationSound: legacySound,
+      conversationNotificationSound: toSound(s?.ui?.conversation_notification_sound, legacySound),
+      mailNotificationSound: toSound(s?.ui?.mail_notification_sound, legacySound),
+      updateNotificationSound: toSound(s?.ui?.update_notification_sound),
       calendarView: toCalendarView(s?.ui?.calendar_view),
       calendarPersonal: s?.ui?.calendar_personal === true,
       emojiTone: toneOf(s?.ui?.emoji_tone),
@@ -463,7 +467,8 @@ export const ORG_DEPTH_MAX = 6;
 export const orgDepthOf = (v: unknown): number =>
   typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= ORG_DEPTH_MAX ? v : 3;
 const toneOf = (v: unknown): SkinTone => (typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 5 ? (v as SkinTone) : 0);
-const toSound = (v: unknown): NotificationSound => (NOTIFICATION_SOUNDS.includes(v as NotificationSound) ? (v as NotificationSound) : "off");
+const toSound = (v: unknown, fallback: NotificationSound = "off"): NotificationSound =>
+  NOTIFICATION_SOUNDS.includes(v as NotificationSound) ? (v as NotificationSound) : fallback;
 const toSort = (v: unknown): ConversationSort => (v === "alpha" ? v : "recent");
 const toCheckMinutes = (v: unknown): UpdateCheckMinutes =>
   UPDATE_CHECK_CHOICES.includes(v as UpdateCheckMinutes) ? (v as UpdateCheckMinutes) : 15;
@@ -716,6 +721,9 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.updateCheckMinutes !== undefined) u.update_check_minutes = p.ui.updateCheckMinutes;
     if (p.ui.theme !== undefined) u.theme = p.ui.theme;
     if (p.ui.notificationSound !== undefined) u.notification_sound = p.ui.notificationSound;
+    if (p.ui.conversationNotificationSound !== undefined) u.conversation_notification_sound = p.ui.conversationNotificationSound;
+    if (p.ui.mailNotificationSound !== undefined) u.mail_notification_sound = p.ui.mailNotificationSound;
+    if (p.ui.updateNotificationSound !== undefined) u.update_notification_sound = p.ui.updateNotificationSound;
     if (p.ui.calendarView !== undefined) u.calendar_view = p.ui.calendarView;
     if (p.ui.calendarPersonal !== undefined) u.calendar_personal = p.ui.calendarPersonal;
     if (p.ui.emojiTone !== undefined) u.emoji_tone = p.ui.emojiTone;
@@ -825,7 +833,13 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false, lan: false },
   teamsWeb: { enabled: false },
-  ui: { conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, sendDelay: 5, entourageView: "list", orgDepth: 3, mailFocus: "focused", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
+  ui: {
+    conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off",
+    conversationNotificationSound: "off", mailNotificationSound: "off", updateNotificationSound: "off",
+    calendarView: "week", calendarPersonal: false, emojiTone: 0, sendDelay: 5, entourageView: "list", orgDepth: 3,
+    mailFocus: "focused", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,
+    notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00",
+  },
 };
 const localBriefs = new Map<string, Brief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).
@@ -1493,8 +1507,6 @@ export function useTrame() {
     document.documentElement.classList.toggle("dark", theme === "dark");
     localStorage.setItem(THEME_KEY, theme);
   }, [theme]);
-  // Son des notifications Windows, enregistré dans config.json ; lu par une ref à l'arrivée des messages.
-  const [notificationSound, setNotificationSoundState] = useState<NotificationSound>(localSettings.ui.notificationSound);
   // Vue du calendrier (semaine ou jour), enregistrée dans config.json.
   const [calendarView, setCalendarViewState] = useState<CalendarView>(localSettings.ui.calendarView);
   const [calendarPersonal, setCalendarPersonalState] = useState<boolean>(localSettings.ui.calendarPersonal);
@@ -1510,17 +1522,14 @@ export function useTrame() {
   // Répondre sur Teams avec les mails (recherche dans toute la boîte), enregistré dans config.json.
   const [mailKnowledge, setMailKnowledgeState] = useState<boolean>(localSettings.ui.mailKnowledge);
   const [activityUnreadOnly, setActivityUnreadOnlyState] = useState<boolean>(localSettings.ui.activityUnreadOnly);
-  const soundRef = useRef(notificationSound);
-  soundRef.current = notificationSound;
   // Notifications Windows (interrupteur, portée, heures calmes), enregistrées dans config.json.
   // Tant que l'ancien stockage local n'a pas été repris, c'est lui qui vaut au démarrage.
-  const [notifyUi, setNotifyUi] = useState<NotifyUi>(() => ({ ...localSettings.ui, ...legacyNotify() }));
+  const [notifyUi, setNotifyUi] = useState(() => ({ ...localSettings.ui, ...legacyNotify() }));
   const notifyRef = useRef(notifyUi);
   notifyRef.current = notifyUi;
   const applyPrefs = (s: Settings) => {
     setBriefPrefs(prefsOf(s));
     setThemeState(s.ui.theme);
-    setNotificationSoundState(s.ui.notificationSound);
     setCalendarViewState(s.ui.calendarView);
     setCalendarPersonalState(s.ui.calendarPersonal);
     setEmojiToneState(s.ui.emojiTone);
@@ -1597,7 +1606,7 @@ export function useTrame() {
       if (document.hasFocus()) {
         for (const t of shown) toast.info(t.title, { description: t.body });
       } else if (notifyRef.current.notifications) {
-        for (const t of shown) notify(t.title, t.body, soundRef.current);
+        for (const t of shown) notify(t.title, t.body, notifyRef.current.notificationSound);
       }
     };
     const announce = (next: TrameState) => {
@@ -1607,7 +1616,9 @@ export function useTrame() {
       // Trame au premier plan : la liste montre déjà le message.
       if (!fresh.length || !notifyRef.current.notifications || document.hasFocus()) return;
       // Filtrées (portée, heures calmes) et regroupées selon les réglages de notification.
-      for (const t of toasts(fresh.reverse(), prefsOfUi(notifyRef.current), new Date(), next.screenSharing)) notify(t.title, t.body, soundRef.current);
+      for (const t of toasts(fresh.reverse(), prefsOfUi(notifyRef.current), new Date(), next.screenSharing)) {
+        notify(t.title, t.body, notifyRef.current.conversationNotificationSound);
+      }
     };
 
     // Le moteur démarre en même temps que l'interface : on réessaie vite au début (250 ms),
@@ -1886,11 +1897,6 @@ export function useTrame() {
   const setTheme = (next: Theme) => {
     setThemeState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { theme: next } });
-  };
-  /** Optimiste, comme le thème : le son vaut dès la prochaine notification, puis est enregistré. */
-  const setNotificationSound = (next: NotificationSound) => {
-    setNotificationSoundState(next);
-    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { notificationSound: next } });
   };
   /** Notifications : le choix vaut tout de suite, puis est enregistré. Un ancien stockage local
    *  pas encore repris part dans le même enregistrement, pour ne pas revenir par-dessus. */
@@ -3667,7 +3673,9 @@ export function useTrame() {
     theme,
     setTheme,
     toggleTheme,
-    notificationSound,
+    conversationNotificationSound: notifyUi.conversationNotificationSound,
+    mailNotificationSound: notifyUi.mailNotificationSound,
+    updateNotificationSound: notifyUi.updateNotificationSound,
     notifications: notifyUi.notifications,
     setNotifications,
     notifyPrefs: prefsOfUi(notifyUi),
@@ -3701,7 +3709,6 @@ export function useTrame() {
     setEmojiTone,
     sendDelay,
     setSendDelay,
-    setNotificationSound,
     getBrief,
     generateBrief,
     githubStatus,

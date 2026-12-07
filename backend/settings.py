@@ -222,6 +222,9 @@ class UiSettings(BaseModel):
     update_check_minutes: UpdateCheckMinutes = 15
     theme: Theme = "dark"
     notification_sound: NotificationSound = "off"
+    conversation_notification_sound: NotificationSound = "off"
+    mail_notification_sound: NotificationSound = "off"
+    update_notification_sound: NotificationSound = "off"
     calendar_view: CalendarView = "week"
     # Absences, événements privés et événements sans réunion Teams dans le calendrier.
     calendar_personal: bool = False
@@ -343,6 +346,9 @@ class UiPatch(_Patch):
     update_check_minutes: Optional[UpdateCheckMinutes] = None
     theme: Optional[Theme] = None
     notification_sound: Optional[NotificationSound] = None
+    conversation_notification_sound: Optional[NotificationSound] = None
+    mail_notification_sound: Optional[NotificationSound] = None
+    update_notification_sound: Optional[NotificationSound] = None
     calendar_view: Optional[CalendarView] = None
     calendar_personal: Optional[bool] = None
     emoji_tone: Optional[EmojiTone] = None
@@ -452,7 +458,11 @@ def normalize_notification_prefs(cfg: dict) -> tuple[dict, bool]:
     if not isinstance(ui_value, dict):
         return out, False
     ui = ui_value
+    legacy_sound = _notification_sound(ui.get("notification_sound"))
     defaults = {
+        "conversation_notification_sound": legacy_sound,
+        "mail_notification_sound": legacy_sound,
+        "update_notification_sound": "off",
         "notifications": True,
         "notify_scope": "all",
         "notify_quiet": False,
@@ -489,14 +499,23 @@ def _github_write(w: dict) -> GithubWriteSettings:
         return GithubWriteSettings()
 
 
+def _notification_sound(value, fallback: NotificationSound = "off") -> NotificationSound:
+    return value if value in NOTIFICATION_SOUNDS else fallback
+
+
 def _ui(u: dict) -> UiSettings:
     u = u if isinstance(u, dict) else {}
     sort, every = u.get("conversation_sort"), u.get("update_check_minutes")
+    legacy_sound = _notification_sound(u.get("notification_sound"))
     return UiSettings(
         conversation_sort=sort if sort in ("recent", "alpha") else "recent",
         update_check_minutes=every if type(every) is int and every in UPDATE_CHECK_CHOICES else 15,
         theme="light" if u.get("theme") == "light" else "dark",
-        notification_sound=sound if (sound := u.get("notification_sound")) in NOTIFICATION_SOUNDS else "off",
+        # Le son historique reste utilisé pour les comptes-rendus automatiques.
+        notification_sound=legacy_sound,
+        conversation_notification_sound=_notification_sound(u.get("conversation_notification_sound"), legacy_sound),
+        mail_notification_sound=_notification_sound(u.get("mail_notification_sound"), legacy_sound),
+        update_notification_sound=_notification_sound(u.get("update_notification_sound")),
         calendar_view=view if (view := u.get("calendar_view")) in CALENDAR_VIEWS else "week",
         calendar_personal=u.get("calendar_personal") is True,
         emoji_tone=tone if type(tone := u.get("emoji_tone")) is int and 0 <= tone <= 5 else 0,
