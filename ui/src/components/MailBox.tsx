@@ -42,21 +42,17 @@ import { Textarea } from "@/components/ui/textarea";
 import { BadgedAvatar, Segment } from "@/components/kit";
 import { ImageViewer } from "@/components/ImageViewer";
 import { PendingFiles } from "@/components/PendingFiles";
-import { isDesktop, openExternal, outlookWebClose, outlookWebOpen } from "@/desktop";
+import { isDesktop, openExternal, outlookWebOpen } from "@/desktop";
 import { cn } from "@/lib/utils";
 import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
 import { useMedia } from "@/lib/useMedia";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
-import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailMatches, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine, emlFileName } from "@/lib/mail";
+import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailMatches, mailNeedsOutlookSignIn, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine, emlFileName } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
 import { MAIL_TEXT, MailLegal, MailRichBody, TeamsDetails } from "@/components/MailRichBody";
 
-const SOURCES: readonly { value: "teams" | "outlook"; label: string }[] = [
-  { value: "teams", label: "Teams" },
-  { value: "outlook", label: "Outlook web" },
-];
 const FOCUS: readonly { value: MailFocus; label: string }[] = [
   { value: "focused", label: "Prioritaire" },
   { value: "other", label: "Autres" },
@@ -82,31 +78,13 @@ const memory: {
   unproven: Map<string, "draft" | "send">;
   /** Les destinataires saisis pour un transfert, par conversation. */
   forwardTo: Map<string, string>;
-  owa: boolean;
 } = {
   unproven: new Map(),
   forwardTo: new Map(),
   threads: new Map(),
   drafts: new Map(),
   files: new Map(),
-  owa: false,
 };
-
-/**
- * La fenêtre Outlook web existe-t-elle ? Lu sur la liste des fenêtres de Tauri (aucune commande
- * native) ; null quand on ne peut pas le savoir (navigateur, API absente).
- */
-async function owaWindowOpen(): Promise<boolean | null> {
-  type Win = { label?: string };
-  type Api = { webviewWindow?: { getAllWebviewWindows?: () => Win[] | Promise<Win[]> }; window?: { getAllWindows?: () => Win[] | Promise<Win[]> } };
-  const t = (window as unknown as { __TAURI__?: Api }).__TAURI__;
-  try {
-    const all = t?.webviewWindow?.getAllWebviewWindows ? await t.webviewWindow.getAllWebviewWindows() : t?.window?.getAllWindows ? await t.window.getAllWindows() : null;
-    return Array.isArray(all) ? all.some((w) => w?.label === "outlook-web") : null;
-  } catch {
-    return null;
-  }
-}
 
 type Failure = { message: string; status?: number; code?: string };
 
@@ -133,9 +111,7 @@ function MailAvatar({ person, me, myPhoto, className }: { person: MailPerson; me
 }
 
 /**
- * Mails : la boîte de réception Outlook lue sur Graph dans la page Teams, avec le jeton que Teams
- * y a posé. Lecture à la demande ; répondre passe par un brouillon dans Outlook (ou un envoi après
- * confirmation), jamais seul. Liste à gauche (Prioritaire, Autres, Tous), fil à droite.
+ * Boîte de réception Outlook, lue à la demande. Liste à gauche (Prioritaire, Autres, Tous), fil à droite.
  */
 export function MailBox({ trame }: { trame: Trame }) {
   // La boîte, mon adresse et le droit d'envoyer : ceux de la dernière lecture, la mienne ou celle de la veille.
@@ -156,7 +132,7 @@ export function MailBox({ trame }: { trame: Trame }) {
   };
   const [loaded, setLoaded] = useState<Thread | null>(null);
   const [threadState, setThreadState] = useState<"idle" | "loading" | "error">("idle");
-  const [threadError, setThreadError] = useState<string | null>(null);
+  const [threadError, setThreadError] = useState<Failure | null>(null);
   // Répondre, répondre à tous ou transférer : choisi dans la barre du fil ou dans la zone de réponse.
   const [mode, setMode] = useState<ComposeMode>("reply");
   // Un clic sur Répondre / Transférer amène la zone de réponse et y met le curseur.
@@ -175,46 +151,16 @@ export function MailBox({ trame }: { trame: Trame }) {
   const now = new Date();
   const focus = trame.mailFocus;
   const thread = threadFor(open, loaded);
-  const [owa, setOwaState] = useState(memory.owa);
-  const setOwa = (next: boolean) => {
-    memory.owa = next;
-    setOwaState(next);
-  };
-  // L'état du bouton suit la fenêtre réelle : relu à l'arrivée dans Mails et quand Trame reprend
-  // la main (fermer Outlook web par sa croix rend le focus à Trame).
-  useEffect(() => {
-    if (!isDesktop()) return;
-    let gone = false;
-    const sync = () => void owaWindowOpen().then((real) => !gone && real !== null && setOwa(real));
-    sync();
-    window.addEventListener("focus", sync);
-    return () => {
-      gone = true;
-      window.removeEventListener("focus", sync);
-    };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  // Outlook intégré (voie B) : pour l'instant un relevé, en lecture seule, de ce qu'Outlook web
-  // appelle ; il passe par le diagnostic (MCP diagnose_outlook).
-  const toggleOwa = async () => {
-    if (owa) {
-      await outlookWebClose();
-      setOwa(false);
-      return;
-    }
-    const err = await outlookWebOpen(true);
-    if (err) {
-      toast.error("Outlook web non ouvert", { description: err });
-      return;
-    }
-    setOwa(true);
-    toast.info("Outlook web ouvert dans Trame", {
-      description: "Connecte-toi si besoin et parcours ta boîte : Trame relève la forme des appels, jamais leur contenu.",
-    });
+  const [openingOutlook, setOpeningOutlook] = useState(false);
+  const reconnectOutlook = async () => {
+    setOpeningOutlook(true);
+    const error = await outlookWebOpen(true, true);
+    setOpeningOutlook(false);
+    if (error) toast.error("Impossible d’ouvrir Outlook", { description: error });
   };
 
   const load = async (again = true): Promise<void> => {
     setLoading(true);
-    setFailure(null);
     const gen = mailWatchState().gen;
     const res = await trame.mailInbox();
     // Un geste fait pendant la lecture : elle est périmée (elle ferait revenir un mail archivé), on relit une fois.
@@ -243,22 +189,6 @@ export function MailBox({ trame }: { trame: Trame }) {
     if (readAt) setFailure(null);
   }, [readAt]);
 
-  // Boîte pas encore lisible (pas de jeton Graph, fenêtre Teams pas prête) : on demande à la page
-  // toutes les 15 s (sans appel à Graph ni journal), et la boîte est lue dès que c'est possible.
-  const waiting = mailWaiting(failure?.code);
-  useEffect(() => {
-    if (!waiting) return;
-    let stopped = false;
-    const timer = window.setInterval(async () => {
-      const r = await trame.mailReady();
-      if (!stopped && r.ok && r.ready) void load();
-    }, 15_000);
-    return () => {
-      stopped = true;
-      window.clearInterval(timer);
-    };
-  }, [waiting]); // eslint-disable-line react-hooks/exhaustive-deps
-
   /**
    * Lit un fil et rend ses mails (null si la lecture a échoué ou si un autre fil a été choisi
    * entre-temps). Un fil déjà lu s'affiche tout de suite, puis est relu en fond : un mail arrivé
@@ -271,14 +201,15 @@ export function MailBox({ trame }: { trame: Trame }) {
       setThreadState("idle");
     } else {
       if (!fresh) setLoaded(null);
-      setThreadState("loading");
+      if (!fresh || threadState !== "error") setThreadState("loading");
     }
     const res = await trame.mailThread(conversationId);
     if (!res.ok) {
-      // Relecture de fond ratée : on garde le fil déjà affiché plutôt qu'une erreur.
-      if (wanted.current !== conversationId || known) return null;
+      if (wanted.current !== conversationId) return null;
+      // Le fil en cache reste lisible, même quand Outlook demande une reconnexion.
+      if (known && (trame.mailSource !== "outlook" || !mailNeedsOutlookSignIn(res.code))) return null;
       setThreadState("error");
-      setThreadError(res.error);
+      setThreadError({ message: res.error, status: res.status, code: res.code });
       return null;
     }
     const next: Thread = { id: conversationId, messages: res.messages, truncated: res.truncated };
@@ -288,6 +219,32 @@ export function MailBox({ trame }: { trame: Trame }) {
     setThreadState("idle");
     return res.messages;
   };
+  const outlookSource = trame.mailSource === "outlook";
+  const reportMailFailure = (res: { error: string; status?: number; code?: string }) => {
+    if (outlookSource && mailNeedsOutlookSignIn(res.code)) {
+      setFailure({ message: res.error, status: res.status, code: res.code });
+    }
+  };
+  const waiting = mailWaiting(failure?.code);
+  const threadNeedsSignIn = threadState === "error" && mailNeedsOutlookSignIn(threadError?.code);
+  const canReconnect = isDesktop() && outlookSource && (mailNeedsOutlookSignIn(failure?.code) || threadNeedsSignIn);
+
+  // Après reconnexion, reprendre les lectures. Les gestes sur les messages restent à relancer.
+  useEffect(() => {
+    if (!waiting && !canReconnect) return;
+    let stopped = false;
+    const timer = window.setInterval(async () => {
+      const ready = await trame.mailReady();
+      if (stopped || !ready.ok || !ready.ready) return;
+      if (waiting) void load();
+      if (outlookSource && threadNeedsSignIn && wanted.current) void readThread(wanted.current, true);
+    }, 15_000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [waiting, canReconnect, outlookSource, threadNeedsSignIn]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // La boîte a changé (ma lecture, celle de la veille) : seuls les fils où elle montre un mail
   // qu'ils n'ont pas sont oubliés ; le fil ouvert est relu sans toucher à la réponse en cours.
   useEffect(() => {
@@ -347,6 +304,7 @@ export function MailBox({ trame }: { trame: Trame }) {
           else {
             failed.add(m.id);
             refused = res;
+            reportMailFailure(res);
           }
         }
       } catch {
@@ -367,7 +325,7 @@ export function MailBox({ trame }: { trame: Trame }) {
       token,
       targets,
       (m) => trame.mailGesture({ action: "read", messageId: m.id, conversationId: conv, read, subject: m.subject }),
-      (res) => void toast.error(read ? "Pas marqué comme lu" : "Pas marqué comme non lu", { description: `${res.error} ${mailHint(res)}` }),
+      (res) => void toast.error(read ? "Pas marqué comme lu" : "Pas marqué comme non lu", { description: `${res.error} ${mailHint(res, trame.mailSource)}` }),
       // Lecture automatique à l'ouverture : abandonnée si tu es passé à un autre fil.
       () => !opened || selection.current === opened.selection
     );
@@ -395,7 +353,7 @@ export function MailBox({ trame }: { trame: Trame }) {
       token,
       targets,
       (m) => trame.mailGesture({ action: "flag", messageId: m.id, conversationId: conv, flagged, subject: m.subject }),
-      (res) => void toast.error(flagged ? "Indicateur non posé" : "Indicateur non retiré", { description: `${res.error} ${mailHint(res)}` })
+      (res) => void toast.error(flagged ? "Indicateur non posé" : "Indicateur non retiré", { description: `${res.error} ${mailHint(res, trame.mailSource)}` })
     );
   };
   // Archiver ou supprimer : le fil quitte la liste au clic ; chaque mail est ensuite déplacé
@@ -417,7 +375,7 @@ export function MailBox({ trame }: { trame: Trame }) {
       (m) => trame.mailGesture({ action, messageId: m.id, conversationId: conv, subject: m.subject }),
       (res, n) => {
         const already = n ? ` ${n} mail${n > 1 ? "s" : ""} du fil ${n > 1 ? "sont" : "est"} déjà ${words.moved}${n > 1 ? "s" : ""}.` : "";
-        toast.error(words.failed, { description: `${res.error} ${mailHint(res)}${already} Le reste du fil est revenu dans la liste.` });
+        toast.error(words.failed, { description: `${res.error} ${mailHint(res, trame.mailSource)}${already} Le reste du fil est revenu dans la liste.` });
       }
     ).then((ok) => ok && toast.success(words.done, action === "delete" ? { description: "Il se récupère depuis Outlook." } : undefined));
   };
@@ -435,7 +393,8 @@ export function MailBox({ trame }: { trame: Trame }) {
       const res = await trame.mailGesture({ action: "respond", messageId: m.id, conversationId: conv, response: a.answer, sendResponse: notify,
         text: notify && a.comment ? a.comment : undefined, subject: m.subject });
       if (!res.ok) {
-        toast.error(res.code === "uncertain" ? "Réponse non confirmée" : "Pas de réponse à l'invitation", { description: `${res.error} ${mailHint(res)}` });
+        reportMailFailure(res);
+        toast.error(res.code === "uncertain" ? "Réponse non confirmée" : "Pas de réponse à l'invitation", { description: `${res.error} ${mailHint(res, trame.mailSource)}` });
         return;
       }
       const showAs = a.answer === "accept" ? "busy" : a.answer === "tentative" ? "tentative" : "free";
@@ -495,19 +454,19 @@ export function MailBox({ trame }: { trame: Trame }) {
       <header className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
         <h1 className="sr-only">Mails</h1>
         <Segment value={focus} onChange={trame.setMailFocus} label="Boîte" options={FOCUS} />
-        {isDesktop() && (
-          <Segment value={trame.mailSource} onChange={trame.setMailSource} label="Source des mails" options={SOURCES} />
-        )}
         {unread > 0 && <span className="text-xs text-muted-foreground">{unread} non lu{unread > 1 ? "s" : ""}</span>}
-        {isDesktop() && (
-          <Button variant="ghost" size="sm" className="ml-auto" onClick={() => void toggleOwa()} aria-pressed={owa}>
-            <ExternalLink className="size-4" /> {owa ? "Fermer Outlook web" : "Outlook web"}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {canReconnect && (
+            <Button variant="outline" size="sm" onClick={() => void reconnectOutlook()} disabled={openingOutlook}>
+              {openingOutlook ? <Loader2 className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
+              Se reconnecter à Outlook
+            </Button>
+          )}
+          <Button variant="ghost" size="sm" onClick={() => void load()} disabled={loading} aria-label="Relire la boîte de réception">
+            {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
+            Relire
           </Button>
-        )}
-        <Button variant="ghost" size="sm" className={isDesktop() ? "" : "ml-auto"} onClick={() => void load()} disabled={loading} aria-label="Relire la boîte de réception">
-          {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
-          Relire
-        </Button>
+        </div>
       </header>
 
       {failure && (
@@ -515,10 +474,10 @@ export function MailBox({ trame }: { trame: Trame }) {
           <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden />
           <div className="flex flex-col gap-1">
             <span className="font-medium">{failure.message}</span>
-            <span className="text-muted-foreground">{mailHint(failure)}</span>
+            <span className="text-muted-foreground">{mailHint(failure, trame.mailSource)}</span>
             {waiting && (
               <span className="flex items-center gap-2 text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" aria-hidden /> {waitingLine(failure.code)}
+                <Loader2 className="size-3.5 animate-spin" aria-hidden /> {waitingLine(failure.code, trame.mailSource)}
               </span>
             )}
           </div>
@@ -797,7 +756,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                 )}
                 {threadState === "error" && (
                   <p role="alert" className="text-sm text-destructive">
-                    {threadError}
+                    {threadError?.message}
                   </p>
                 )}
                 {thread && thread.messages.length > 0 && (
@@ -867,6 +826,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                     focusKey={focusKey}
                     forwardable={voieB}
                     onReread={() => readThread(open, true)}
+                    onFailure={reportMailFailure}
                     onSent={() => {
                       memory.drafts.delete(open);
                       memory.files.delete(open);
@@ -1050,6 +1010,7 @@ function Composer({
   focusKey,
   forwardable,
   onReread,
+  onFailure,
   onSent,
 }: {
   trame: Trame;
@@ -1068,6 +1029,7 @@ function Composer({
   forwardable: boolean;
   /** Relit le fil sans toucher à la réponse en cours ; rend ses mails, null si la lecture a échoué. */
   onReread: () => Promise<MailMessage[] | null>;
+  onFailure: (res: { error: string; status?: number; code?: string }) => void;
   onSent: () => void;
 }) {
   const [text, setTextState] = useState(() => memory.drafts.get(conversationId) ?? "");
@@ -1192,7 +1154,8 @@ function Composer({
     setBusy("idle");
     setConfirm(null);
     if (!res.ok) {
-      const f = gestureFailure(action, res);
+      onFailure(res);
+      const f = gestureFailure(action, res, trame.mailSource);
       toast.error(f.title, { description: f.description, duration: 12000 });
       if (f.disarm) setUnproven(action);
       // Le fil relu montre ce qui existe vraiment : le mail parti, ou le brouillon resté dans Outlook.

@@ -23,7 +23,6 @@ export function OutlookWebRelay() {
     // Voie B : boucle qui réclame les ops mail et les fait exécuter dans la fenêtre Outlook web
     // (ouverte cachée au besoin). La réponse revient par l'événement ci-dessus.
     let stopped = false;
-    let opened = false;
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const runOps = async () => {
       while (!stopped) {
@@ -40,7 +39,8 @@ export function OutlookWebRelay() {
         }
         const cmd = (await res.json().catch(() => null))?.command;
         if (!cmd) continue;
-        if (!opened) opened = (await outlookWebOpen(false)) === null;
+        // La fenêtre de reconnexion a pu être fermée par l’utilisateur depuis la dernière opération.
+        if (await outlookWebOpen(false)) continue;
         await outlookWebRun(JSON.stringify(cmd));
       }
     };

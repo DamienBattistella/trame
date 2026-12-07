@@ -1936,10 +1936,6 @@ export function useTrame() {
     setMailFocusState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailFocus: next } });
   };
-  const setMailSource = (next: MailSource) => {
-    setMailSourceState(next);
-    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailSource: next } });
-  };
   /** « Non lus » du volet Activité Teams : change tout de suite, puis est enregistré. */
   const setActivityUnreadOnly = (next: boolean) => {
     setActivityUnreadOnlyState(next);
@@ -3687,7 +3683,6 @@ export function useTrame() {
     mailFocus,
     setMailFocus,
     mailSource,
-    setMailSource,
     mailWatch,
     setMailWatch,
     mailKnowledge,
