@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 
+from brain.base import NO_REPLY
+from brain.copilot import CopilotBrain
 from conftest import FakeBrain
 from drivers.mock import MockTeamsDriver
 from github import context as gh
@@ -73,6 +75,37 @@ def test_empty_answer_is_never_sent_automatically(make_client):
 def test_empty_suggestion_is_an_error(make_client):
     client, _w, _d = make_client(driver=ScreenshotDriver(interval=9999), brain=FakeBrain(reply=""))
     assert client.post(f"/api/threads/{DM}/suggest").status_code == 502
+
+
+def test_spontaneous_reply_can_skip_an_acknowledgement_but_manual_suggestion_still_works(make_client, monkeypatch):
+    brain = CopilotBrain()
+    prompts = []
+
+    def complete(prompt, timeout=None):
+        prompts.append(prompt)
+        return NO_REPLY if NO_REPLY in prompt else "Parfait, merci."
+
+    monkeypatch.setattr(brain, "complete", complete)
+    client, watcher, driver = make_client(driver=ScreenshotDriver(interval=9999), brain=brain)
+    entity = next(c for c in watcher.state.watchlist if c.thread_id == DM)
+    entity.mode = "auto"
+    assert watcher._process(_incoming(entity, "je check ça merci !")) is None
+    assert len(prompts) == 1 and "une vraie demande appelle une réponse" in prompts[0]
+    assert not watcher.state.drafts and not driver.typed and watcher._brain_error is None
+
+    manual = client.post(f"/api/threads/{DM}/suggest")
+    assert manual.json()["text"] == "Parfait, merci."
+    assert NO_REPLY not in prompts[-1]
+
+
+def test_spontaneous_reply_can_still_queue_a_useful_answer(make_client, monkeypatch):
+    brain = CopilotBrain()
+    monkeypatch.setattr(brain, "complete", lambda *_args, **_kwargs: "Oui, je suis disponible à 15 h.")
+    _client, watcher, _driver = make_client(brain=brain)
+    entity = watcher.state.watchlist[0]
+    entity.mode = "draft"
+    assert watcher._process(_incoming(entity, "Merci ! Tu es disponible à 15 h ?")) == "draft"
+    assert watcher.state.drafts[0].proposal == "Oui, je suis disponible à 15 h."
 
 
 # --- « je vérifie » ---
@@ -175,6 +208,24 @@ def test_summary_drops_context_older_than_gap_or_24h(make_client):
 
     prompt = build_prompt("SOUL", summary, msgs[-1].text, "")
     assert "nouveau sujet" in prompt
+
+
+def test_spontaneous_reply_can_see_the_answer_after_the_message(make_client, monkeypatch):
+    question = IncomingMessage(thread_id=DM, sender="Alice Martin", text="Tu as relu la PR ?",
+                               received_at="10:00", surface=Surface.dm, id="1")
+    answer = question.model_copy(update={"sender": "Damien Battistella", "text": "Oui, c'est approuvé.",
+                                         "received_at": "10:05", "id": "2"})
+    driver = StaleThreadDriver([question, answer], interval=9999)
+    brain = CopilotBrain()
+
+    def complete(prompt, timeout=None):
+        assert "(Messages arrivés après le message à analyser :)\nDamien Battistella: Oui, c'est approuvé." in prompt
+        return NO_REPLY
+
+    monkeypatch.setattr(brain, "complete", complete)
+    _client, watcher, _driver = make_client(driver=driver, brain=brain)
+    assert watcher._process(question) is None
+    assert not watcher.state.drafts and watcher._brain_error is None
 
 
 def test_suggest_reply_drops_stale_context_before_last_message(make_client):

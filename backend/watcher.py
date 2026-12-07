@@ -1958,9 +1958,16 @@ class Watcher:
                                 f"{', GitHub' if gh_ctx else ''}{', dépôts' if knowledge else ''}"
                                 f"{', mails' if mails else ''}{_images_seen(images)}")
                 gh_ctx = mailknow.with_mail_knowledge(ghknow.with_knowledge(gh_ctx, knowledge), mails)
-                self._brain_call("rédiger la réponse")
-                proposal = self._draft_reply(summary, msg.text or self._as_text(msg).text, gh_ctx,
-                                             self._people_context(msg, summary, entity), images)
+                self._brain_call("vérifier si une réponse est utile et la rédiger")
+                proposal = self.brain.draft_if_needed(self.soul, summary, msg.text or self._as_text(msg).text,
+                                                      gh_ctx, self._people_context(msg, summary, entity),
+                                                      images=images)
+                if proposal is None:
+                    self._brain_error = None
+                    reflection.step("Aucune réponse nécessaire")
+                    return None
+                if not proposal.strip():
+                    raise RuntimeError("le cerveau a rendu une réponse vide")
                 reflection.step(f"Réponse reçue ({len(proposal)} caractères)")
                 reflection.result(proposal)
             self._brain_error = None  # le cerveau répond à nouveau : la page Santé l'oublie
@@ -5663,8 +5670,16 @@ class Watcher:
         usable = [m for m in msgs if m.text or m.files or m.images or m.cards]
         recent = self._recent_context(usable, anchor=anchor)
         seen, images = self._brain_view(recent)
-        text = "\n".join(self._context_line(m) for m in seen)
-        if text:
+        lines = [self._context_line(m) for m in seen]
+        later = None
+        if anchor is not None:
+            matches = [i for i, m in enumerate(recent) if (m.id == anchor.id if anchor.id else
+                       (m.sender, m.text, m.received_at) == (anchor.sender, anchor.text, anchor.received_at))]
+            if len(matches) == 1 and matches[0] + 1 < len(lines):
+                later = matches[0] + 1
+                lines.insert(later, "(Messages arrivés après le message à analyser :)")
+        text = "\n".join(lines)
+        if text and later is None:
             self._history[thread_id] = (time.monotonic(), text)
         self._history_images[thread_id] = images if text else []
         return text
