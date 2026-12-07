@@ -2,7 +2,7 @@ import io
 import json
 from urllib.error import HTTPError
 
-import jira
+import jira_links
 
 
 def test_jira_cloud_preview_via_engine(make_client, monkeypatch):
@@ -30,7 +30,7 @@ def test_jira_cloud_preview_via_engine(make_client, monkeypatch):
         assert request.get_header("Authorization").startswith("Basic ")
         return io.BytesIO(json.dumps(payload).encode())
 
-    monkeypatch.setattr(jira._http, "open", read)
+    monkeypatch.setattr(jira_links._http, "open", read)
     client, _, _ = make_client()
     result = client.get("/api/jira/link", params={"site": site, "key": "ABC-12"})
     assert result.json() == {"ok": True, "link": {
@@ -57,10 +57,10 @@ def test_jira_data_center_preview_and_unreadable_issue(monkeypatch):
     def unreadable(request, timeout):
         raise HTTPError(request.full_url, 403, "Forbidden", {}, None)
 
-    monkeypatch.setattr(jira._http, "open", read)
-    assert jira.link_info(site, "ABC-12")["summary"] == "Ligne une. Ligne deux."
-    monkeypatch.setattr(jira._http, "open", unreadable)
-    assert jira.link_info(site, "ABC-12") is None
+    monkeypatch.setattr(jira_links._http, "open", read)
+    assert jira_links.link_info(site, "ABC-12")["summary"] == "Ligne une. Ligne deux."
+    monkeypatch.setattr(jira_links._http, "open", unreadable)
+    assert jira_links.link_info(site, "ABC-12") is None
 
 
 def test_jira_preview_only_requests_the_configured_site_and_valid_keys(monkeypatch):
@@ -70,8 +70,8 @@ def test_jira_preview_only_requests_the_configured_site_and_valid_keys(monkeypat
     monkeypatch.setenv("JIRA_URL", "https://example.atlassian.net")
     monkeypatch.setenv("JIRA_EMAIL", "test@example.com")
     monkeypatch.setenv("JIRA_API_TOKEN", "fixture")
-    monkeypatch.setattr(jira._http, "open", unexpected)
-    assert jira.link_info("https://other.atlassian.net", "ABC-12") is None
-    assert jira.link_info("https://example.atlassian.net", "ABC-12/other") is None
+    monkeypatch.setattr(jira_links._http, "open", unexpected)
+    assert jira_links.link_info("https://other.atlassian.net", "ABC-12") is None
+    assert jira_links.link_info("https://example.atlassian.net", "ABC-12/other") is None
     monkeypatch.delenv("JIRA_API_TOKEN")
-    assert jira.link_info("https://example.atlassian.net", "ABC-12") is None
+    assert jira_links.link_info("https://example.atlassian.net", "ABC-12") is None
