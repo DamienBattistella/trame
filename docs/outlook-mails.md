@@ -208,7 +208,7 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 `draft_mail_reply` (brouillon dans Outlook). **Aucun outil n'envoie un mail**, même avec l'envoi
 autorisé pour Teams. Fil secret ou tronqué : suggestion et brouillon refusés.
 
-**Veille** (« Me prévenir des nouveaux mails », `ui.mail_watch`, **désactivée par défaut**) : une
+**Veille** (Réglages › Général › « Me prévenir des nouveaux mails », `ui.mail_watch`, **désactivée par défaut**) : une
 question à la page par minute ; dès que la boîte est lisible, une lecture au plus toutes les
 3 min. Compteur des fils Prioritaire non lus sur l'entrée Mails du rail ; une seule notification
 par arrivée (toast si Trame est au premier plan, notification Windows sinon, jamais pendant un

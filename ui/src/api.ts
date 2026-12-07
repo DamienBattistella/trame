@@ -444,7 +444,7 @@ function mapSettings(s: any): Settings {
       mailSource: s?.ui?.mail_source === "teams" ? "teams" : "outlook",
       activityUnreadOnly: s?.ui?.activity_unread_only === true,
       mailWatch: s?.ui?.mail_watch === true,
-      mailKnowledge: s?.ui?.mail_knowledge === true,
+      mailKnowledge: s?.ui?.mail_knowledge !== false,
       notifications: s?.ui?.notifications !== false,
       notifyScope: toScope(s?.ui?.notify_scope),
       notifyQuiet: s?.ui?.notify_quiet === true,
@@ -824,7 +824,7 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false, lan: false },
   teamsWeb: { enabled: false },
-  ui: { conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, sendDelay: 5, entourageView: "list", orgDepth: 3, mailFocus: "focused", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, mailKnowledge: false, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
+  ui: { conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, sendDelay: 5, entourageView: "list", orgDepth: 3, mailFocus: "focused", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
 };
 const localBriefs = new Map<string, Brief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).
@@ -1920,10 +1920,10 @@ export function useTrame() {
     setMailWatchState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailWatch: next } });
   };
-  /** Répondre sur Teams avec les mails : change tout de suite, puis est enregistré. */
-  const setMailKnowledge = (next: boolean) => {
-    setMailKnowledgeState(next);
-    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailKnowledge: next } });
+  /** Enregistre le réglage de recherche des mails pour les brouillons Teams. */
+  const setMailKnowledge = async (next: boolean) => {
+    const res = await updateSettings({ ui: { mailKnowledge: next } });
+    if (!res.ok) toast.error("Réglage non enregistré", { description: res.error });
   };
   const setMailFocus = (next: MailFocus) => {
     setMailFocusState(next);

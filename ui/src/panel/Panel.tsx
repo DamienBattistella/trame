@@ -110,8 +110,7 @@ export function Panel({
         "mx-auto flex h-full flex-col overflow-hidden",
         tab === "inbox"
           ? "w-full"
-          : // Le calendrier est une grille, les mails une liste et un fil côte à côte (le fil garde lui-même
-            // une largeur de lecture) : ils prennent toute la largeur, même au-delà de 1600 px.
+          : // Le calendrier et les deux volets de la messagerie prennent toute la largeur.
             cn("w-full px-4 pt-5 sm:px-6 xl:px-8", tab !== "calendar" && tab !== "mail" && "max-w-[100rem]")
       )}
     >
@@ -394,6 +393,18 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
           <UpdateFrequencyRow value={trame.updateCheckMinutes} onChange={trame.setUpdateCheckMinutes} />
           <ChangelogRow />
           <NotificationsRow on={trame.notifications} onChange={trame.setNotifications} prefs={trame.notifyPrefs} onPrefsChange={trame.setNotifyPrefs} sound={trame.notificationSound} onSoundChange={trame.setNotificationSound} />
+          <ToggleRow
+            label="Me prévenir des nouveaux mails"
+            hint="Pour les nouveaux mails non lus de la boîte Prioritaire."
+            checked={trame.mailWatch}
+            onChange={trame.setMailWatch}
+          />
+          <ToggleRow
+            label="Répondre sur Teams avec mes mails"
+            hint="Recherche dans Outlook les mails utiles aux brouillons de réponse Teams."
+            checked={trame.mailKnowledge}
+            onChange={trame.setMailKnowledge}
+          />
           <AutostartRow />
           <div className="px-4 py-2.5 text-xs text-muted-foreground">
             Fermer la fenêtre garde Trame actif dans la barre des tâches. Pour l'arrêter : clic droit sur l'icône, Quitter.
