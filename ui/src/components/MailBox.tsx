@@ -1117,6 +1117,7 @@ function Composer({
   const [busy, setBusy] = useState<"idle" | "propose" | "draft" | "send" | "reread">("idle");
   // Ce que la fenêtre d'envoi montre est figé à son ouverture : le mail visé et ses destinataires.
   const [confirm, setConfirm] = useState<null | { targetId: string; expect: string[]; recipients: MailPerson[]; outside: MailPerson[] }>(null);
+  const cancelSend = useRef<HTMLButtonElement>(null);
   // Le mail auquel le moteur a répondu en proposant : le brouillon ou l'envoi doit viser le même.
   const [proposedId, setProposedId] = useState<string | null>(null);
   // Un envoi ou un brouillon que rien n'a prouvé : il est peut-être parti, on ne le rejoue pas à l'aveugle.
@@ -1376,16 +1377,27 @@ function Composer({
         </p>
       )}
       <Dialog open={confirm !== null} onOpenChange={(o) => busy === "idle" && !o && setConfirm(null)}>
-        <DialogContent>
-          <DialogHeader>
+        <DialogContent
+          className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-xl"
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            cancelSend.current?.focus();
+          }}
+        >
+          <DialogHeader className="shrink-0 pr-6 text-left">
             <DialogTitle>{forward ? "Envoyer ce transfert ?" : "Envoyer cette réponse ?"}</DialogTitle>
-            <DialogDescription>Elle part tout de suite depuis ta boîte Outlook. Un mail envoyé ne se rattrape pas.</DialogDescription>
+            <DialogDescription>Le message sera envoyé immédiatement depuis ta boîte Outlook.</DialogDescription>
           </DialogHeader>
-          <div className="flex flex-col gap-2 text-sm">
-            <span>
+          <div
+            role="region"
+            aria-label="Aperçu du message"
+            tabIndex={0}
+            className="min-h-0 min-w-0 space-y-2 overflow-y-auto rounded-lg text-sm [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          >
+            <p>
               <span className="text-muted-foreground">À : </span>
               {(confirm?.recipients ?? []).map((p) => `${who(p)}${p.address ? ` <${p.address}>` : ""}`).join(", ")}
-            </span>
+            </p>
             {(confirm?.outside.length ?? 0) > 0 && (
               <span className="flex items-start gap-2 text-destructive">
                 <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -1404,10 +1416,12 @@ function Composer({
                 Le texte annonce une pièce jointe, mais aucune n'est jointe.
               </span>
             )}
-            <p className="line-clamp-6 whitespace-pre-wrap rounded-lg bg-muted p-3">{text}</p>
+            <div className="rounded-lg border bg-muted/40 px-4 py-3">
+              <MailBodyText text={text} />
+            </div>
           </div>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setConfirm(null)} disabled={busy !== "idle"}>
+          <DialogFooter className="shrink-0">
+            <Button ref={cancelSend} variant="ghost" onClick={() => setConfirm(null)} disabled={busy !== "idle"}>
               Annuler
             </Button>
             <Button onClick={() => void gesture("send")} disabled={busy !== "idle"}>
