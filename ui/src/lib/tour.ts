@@ -2,7 +2,9 @@
 // (testés par node --test). Le composant Tour.tsx s'occupe de l'affichage.
 
 /** Onglet à ouvrir avant de montrer une étape (mêmes valeurs que PanelTab). */
-export type TourTab = "inbox" | "mail" | "meetings" | "calendar" | "logs" | "settings";
+import type { SectionKey } from "./shortcuts";
+
+export type TourTab = SectionKey;
 
 export type TourStep = {
   id: string;
@@ -86,10 +88,10 @@ export const TOUR_STEPS: TourStep[] = [
     keys: ["Ctrl", "4"],
   },
   {
-    id: "logs",
-    title: "Journal",
-    body: "Tout ce que Trame a fait, et pourquoi : lectures, propositions, envois.",
-    target: '[data-nav="logs"]',
+    id: "organigram",
+    title: "Organigram",
+    body: "L’annuaire de tes collègues et leur organigramme. Importe le fichier ENTOURAGE.json exporté d’Orbite pour retrouver les équipes et leurs responsables.",
+    target: '[data-nav="organigram"]',
     keys: ["Ctrl", "5"],
   },
   {
@@ -102,7 +104,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     id: "settings",
     title: "Réglages",
-    body: "Le cerveau qui rédige, ta façon d'écrire, les notifications… Cette visite se relance depuis Réglages › Avancé ou la palette.",
+    body: "Le cerveau qui rédige, ta façon d'écrire, les notifications et les Journaux d’activité. Cette visite se relance depuis Réglages › Avancé ou la palette.",
     target: '[data-nav="settings"]',
     keys: ["Ctrl", ","],
   },

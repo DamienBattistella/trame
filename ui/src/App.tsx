@@ -15,7 +15,7 @@ import { FeedbackDialog } from "@/components/FeedbackDialog";
 import { installErrorCapture, openFeedback } from "@/lib/feedback";
 import { altLetter, isSwitcherKey, openShortcutsHelp, overlayOpen, requestConversation, requestSwitcher, sectionFromKey } from "@/lib/shortcuts";
 import type { PaletteCommand } from "@/lib/commandPalette";
-import type { PanelTab } from "@/panel/Panel";
+import type { PanelTab, SettingsPane } from "@/panel/Panel";
 import { toast } from "sonner";
 import {
   checkUpdate,
@@ -56,7 +56,7 @@ const SCREEN_LABEL: Record<PanelTab, string> = {
   mail: "Mails",
   meetings: "Réunions",
   calendar: "Calendrier",
-  logs: "Journal",
+  organigram: "Organigram",
   settings: "Réglages",
 };
 
@@ -90,6 +90,7 @@ export default function App() {
   const [view, setView] = useState<"wizard" | "panel" | null>(null);
   const trame = useTrame();
   const [panelTab, setPanelTab] = useState<PanelTab>("inbox");
+  const [settingsPane, setSettingsPane] = useState<SettingsPane>("general");
   const configured = view === "panel";
 
   // Une fois le moteur joint, c'est lui qui dit si le wizard a déjà été fait ; hors ligne, wizard d'abord.
@@ -189,14 +190,19 @@ export default function App() {
     return () => clearTimeout(t);
   }, [trame.connected]);
 
-  // Ctrl+K depuis Journal ou Réglages : retour aux Discussions, où la palette s'ouvre
+  const openSection = (tab: PanelTab) => {
+    if (tab === "settings" && panelTab !== "settings") setSettingsPane("general");
+    setPanelTab(tab);
+  };
+
+  // Ctrl+K depuis une autre section : retour aux Discussions, où la palette s'ouvre
   // (dans l'onglet Discussions, c'est la liste elle-même qui l'écoute).
   const switchToInbox = useRef<() => boolean>(() => false);
-  // Ctrl+1, 2, 3 et Ctrl+, : les sections du rail, une fois le panneau affiché.
+  // Ctrl+1 à 5 et Ctrl+, ouvrent les sections du rail.
   const goToSection = useRef<(t: PanelTab) => boolean>(() => false);
   goToSection.current = (t) => {
     if (!configured || overlayOpen()) return false;
-    setPanelTab(t);
+    openSection(t);
     return true;
   };
   switchToInbox.current = () => {
@@ -237,8 +243,12 @@ export default function App() {
     { id: "go:mail", group: "Aller à", label: "Mails", keys: ["Ctrl", "2"], keywords: ["outlook", "courriel", "boîte"], run: () => setPanelTab("mail") },
     { id: "go:meetings", group: "Aller à", label: "Réunions", keys: ["Ctrl", "3"], keywords: ["comptes-rendus", "transcriptions"], run: () => setPanelTab("meetings") },
     { id: "go:calendar", group: "Aller à", label: "Calendrier", keys: ["Ctrl", "4"], keywords: ["agenda"], run: () => setPanelTab("calendar") },
-    { id: "go:logs", group: "Aller à", label: "Journal", keys: ["Ctrl", "5"], keywords: ["logs"], run: () => setPanelTab("logs") },
-    { id: "go:settings", group: "Aller à", label: "Réglages", keys: ["Ctrl", ","], keywords: ["paramètres", "options"], run: () => setPanelTab("settings") },
+    { id: "go:organigram", group: "Aller à", label: "Organigram", keys: ["Ctrl", "5"], keywords: ["organigramme", "entourage", "annuaire", "équipes"], run: () => setPanelTab("organigram") },
+    { id: "go:logs", group: "Aller à", label: "Réglages › Journaux", keywords: ["journal", "logs", "activité"], run: () => {
+      setSettingsPane("telemetry");
+      setPanelTab("settings");
+    } },
+    { id: "go:settings", group: "Aller à", label: "Réglages", keys: ["Ctrl", ","], keywords: ["paramètres", "options"], run: () => openSection("settings") },
     { id: "agent:pause", group: "Agent", label: paused ? "Reprendre l'agent" : "Mettre l'agent en pause", keys: ["Alt", "P"], keywords: ["pause", "reprise"], run: () => void togglePause(!paused) },
     { id: "ui:theme", group: "Affichage", label: "Thème clair / sombre", keys: ["Alt", "D"], keywords: ["mode sombre", "dark"], run: () => trame.toggleTheme() },
     { id: "ui:help", group: "Aide", label: "Raccourcis clavier", keys: ["Ctrl", "/"], run: openShortcutsHelp },
@@ -288,7 +298,7 @@ export default function App() {
                   <AppRail
                     trame={trame}
                     tab={panelTab}
-                    onTab={setPanelTab}
+                    onTab={openSection}
                   />
                 )}
                 <div className="h-full min-w-0 flex-1">
@@ -297,6 +307,8 @@ export default function App() {
                     <Panel
                       trame={trame}
                       tab={panelTab}
+                      settingsPane={settingsPane}
+                      onSettingsPaneChange={setSettingsPane}
                       appCommands={appCommands}
                       onOpenConversation={(threadId) => {
                         requestConversation(threadId);
