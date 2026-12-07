@@ -26,6 +26,7 @@ export function useListHold() {
   useEffect(() => () => void (timer.current !== null && window.clearTimeout(timer.current)), []);
   return {
     frozen,
+    thaw,
     handlers: {
       onPointerMove: (e: React.PointerEvent) => e.pointerType === "mouse" && hold(HOLD_MS),
       onWheel: () => hold(HOLD_MS),

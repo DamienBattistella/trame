@@ -46,16 +46,22 @@ const GROUPS: { id: GroupId; label: string }[] = [
 ];
 const OPEN_ALL: Record<GroupId, boolean> = { favorites: false, recent: false, archived: false };
 /** Filtre de « Discussions » : n'agit que sur elle, Favoris reste entier. */
-type Filter = "all" | "unread";
+type Filter = "all" | "unread" | "pending";
 const FILTERS: { id: Filter; label: string; tip: string }[] = [
   { id: "all", label: "Tout", tip: "Toutes les discussions" },
-  { id: "unread", label: "Non lus", tip: "Non lus, réponses à relire et relances" },
+  { id: "unread", label: "Non lus", tip: "Discussions avec des messages non lus dans Teams" },
+  { id: "pending", label: "À traiter", tip: "Réponses à relire et relances" },
 ];
+const EMPTY_FILTER: Record<Filter, string> = {
+  all: "Aucune discussion.",
+  unread: "Aucune discussion non lue.",
+  pending: "Aucune réponse ni relance à traiter.",
+};
 const FILTER_KEY = "trame.inboxFilter";
 const savedFilter = (): Filter => {
   try {
     const v = localStorage.getItem(FILTER_KEY);
-    return v === "unread" ? v : "all";
+    return v === "unread" || v === "pending" ? v : "all";
   } catch {
     return "all";
   }
@@ -140,9 +146,6 @@ export function Inbox({
   // monter la conversation dans sa section, il ne la change pas de section.
   // Archivée : seulement dans « Archivées », jusqu'au prochain message reçu (le moteur la ramène).
   const groupOf = (c: WatchEntity): GroupId => (c.threadId in archived ? "archived" : favIndex.has(c.threadId) ? "favorites" : "recent");
-  /** Quelque chose t'attend : non lu, réponse à relire ou relance. */
-  const pending = (c: WatchEntity) => !!c.unread || draftOf.has(c.threadId) || followUpOf.has(c.threadId);
-
   const grouped = useMemo(() => {
     const out: Record<GroupId, WatchEntity[]> = { favorites: [], recent: [], archived: [] };
     for (const c of items) out[groupOf(c)].push(c);
@@ -153,16 +156,21 @@ export function Inbox({
     return out;
   }, [items, draftOf, followUpOf, favIndex, archived]);
 
+  const recentByFilter = useMemo(() => ({
+    all: grouped.recent,
+    unread: grouped.recent.filter((c) => c.unread),
+    pending: grouped.recent.filter((c) => draftOf.has(c.threadId) || followUpOf.has(c.threadId)),
+  }), [grouped.recent, draftOf, followUpOf]);
+
   const groups = useMemo(() => {
     const q = norm(query);
     const keep = (list: WatchEntity[]) => (query ? list.filter((c) => norm(c.displayName).includes(q)) : list);
-    const shown = (c: WatchEntity) => filter === "all" || pending(c);
     return {
       favorites: keep(grouped.favorites),
-      recent: keep(grouped.recent).filter(shown),
+      recent: keep(recentByFilter[filter]),
       archived: keep(grouped.archived),
     };
-  }, [grouped, query, filter]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [grouped, recentByFilter, query, filter]);
   // Première réponse à relire, dans l'ordre de la liste.
   const firstReview = useMemo(() => GROUPS.flatMap((g) => grouped[g.id]).find((c) => draftOf.has(c.threadId)) ?? null, [grouped, draftOf]);
 
@@ -176,7 +184,6 @@ export function Inbox({
     archived: useHeldList(groups.archived, convKey, listHold.frozen, holdKey),
   };
   const all = GROUPS.flatMap((g) => shownGroups[g.id]);
-  const unreadCount = useMemo(() => grouped.recent.filter(pending).length, [grouped, draftOf, followUpOf]); // eslint-disable-line react-hooks/exhaustive-deps
   // Pour Ctrl+K : toutes les conversations, même celles qu'une recherche cache ; favoris d'abord.
   const everything = useMemo(() => GROUPS.flatMap((g) => grouped[g.id]), [grouped]);
   // From every conversation, not the filtered ones: searching must not close the
@@ -268,10 +275,8 @@ export function Inbox({
   /** Ce que font Alt+F, Alt+M et Alt+A, et leurs commandes dans la palette. */
   const runOn = (c: WatchEntity, action: ConversationAction) => {
     if (action === "favorite") toggleFavorite(c);
-    else if (action === "read") {
-      if (c.unread) void markRead(c);
-      else toast.info(`${c.displayName} est déjà lue`);
-    } else void archive(c, !(c.threadId in archived));
+    else if (action === "read") void markRead(c);
+    else void archive(c, !(c.threadId in archived));
   };
   const focusSearch = () => {
     searchInput.current?.focus();
@@ -285,7 +290,7 @@ export function Inbox({
     const g = c.displayName;
     commands.push(
       { id: "conv:favorite", group: g, label: isFavorite(c.threadId) ? "Retirer des favoris" : "Ajouter aux favoris", keys: ["Alt", "F"], keywords: ["épingler"], run: () => runOn(c, "favorite") },
-      ...(c.unread ? [{ id: "conv:read", group: g, label: "Marquer comme lu", keys: ["Alt", "M"], run: () => runOn(c, "read") }] : []),
+      { id: "conv:read", group: g, label: "Marquer comme lu", keys: ["Alt", "M"], run: () => runOn(c, "read") },
       { id: "conv:mute", group: g, label: c.muted ? "Réactiver les notifications Teams" : "Couper les notifications Teams", keywords: ["sourdine", "silence", "muet"], run: () => void mute(c, !c.muted) },
       { id: "conv:archive", group: g, label: c.threadId in archived ? "Désarchiver" : "Archiver", keys: ["Alt", "A"], run: () => runOn(c, "archive") },
       ...(trame.briefPrefs.enabled
@@ -444,8 +449,10 @@ export function Inbox({
     toast.success(on ? `Notifications coupées dans Teams : ${c.displayName}` : `Notifications rétablies dans Teams : ${c.displayName}`);
   };
   const markRead = async (c: WatchEntity) => {
+    listHold.thaw();
     const res = await trame.markRead(c.threadId);
-    if (!res.ok) toast.error("Impossible de marquer comme lu", { description: res.error });
+    if (!res.ok) return void toast.error("Impossible de marquer comme lu", { description: res.error });
+    toast.success("Discussion marquée comme lue");
   };
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
@@ -550,13 +557,11 @@ export function Inbox({
             </>
           )}
           <ContextMenuSeparator />
-          {c.unread && (
-            <ContextMenuItem onSelect={() => void markRead(c)}>
-              <CheckCheck />
-              Marquer comme lu
-              <ContextMenuShortcut>Alt+M</ContextMenuShortcut>
-            </ContextMenuItem>
-          )}
+          <ContextMenuItem onSelect={() => runOn(c, "read")}>
+            <CheckCheck />
+            Marquer comme lu
+            <ContextMenuShortcut>Alt+M</ContextMenuShortcut>
+          </ContextMenuItem>
           <ContextMenuItem onSelect={() => void mute(c, !c.muted)}>
             {c.muted ? <Bell /> : <BellOff />}
             {c.muted ? "Réactiver les notifications Teams" : "Couper les notifications Teams"}
@@ -756,7 +761,7 @@ export function Inbox({
                               )}
                             >
                               {f.label}
-                              {f.id === "unread" && unreadCount > 0 && <span className="ml-1 tabular-nums">{unreadCount}</span>}
+                              {f.id !== "all" && recentByFilter[f.id].length > 0 && <span className="ml-1 tabular-nums">{recentByFilter[f.id].length}</span>}
                             </button>
                           </TooltipTrigger>
                           <TooltipContent>{f.tip}</TooltipContent>
@@ -775,7 +780,7 @@ export function Inbox({
                         {empty && dragging ? (
                           <p className="mx-2 mb-1 rounded-xl border border-dashed px-3 py-3 text-center text-xs text-muted-foreground">Déposer ici</p>
                         ) : empty ? (
-                          <p className="mx-2 mb-1 px-3 py-3 text-center text-xs text-muted-foreground">{filter === "unread" ? "Rien ne t'attend." : "Aucune discussion."}</p>
+                          <p className="mx-2 mb-1 px-3 py-3 text-center text-xs text-muted-foreground">{EMPTY_FILTER[g.id === "recent" ? filter : "all"]}</p>
                         ) : (
                           <ul className="flex flex-col" aria-label={g.id === "favorites" ? "Favoris, dans l'ordre choisi" : undefined}>
                             {list.map((c, i) => (
