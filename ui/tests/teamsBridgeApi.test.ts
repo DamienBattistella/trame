@@ -3561,6 +3561,27 @@ test("mailattachment : le mail vérifié, la taille lue avant, le contenu rendu 
   assert.match(p.fetchCalls[p.fetchCalls.length - 1].init.headers.Authorization, /GRAPH/);
 });
 
+test("mailanalysisfiles : inclut les images insérées et revérifie la sensibilité avant le téléchargement", async () => {
+  const p = await mailPage();
+  let sensitivity = "0";
+  p.setResponse((url: string) => {
+    if (url.includes("/attachments?"))
+      return jsonRes({ value: [{ "@odata.type": "#microsoft.graph.fileAttachment", id: ATT_ID, name: "image001.png", isInline: true }] });
+    if (url.includes("isDraft&"))
+      return jsonRes({ id: MAIL_ID, conversationId: MAIL_CONV, isDraft: false, singleValueExtendedProperties: [
+        { id: "Integer 0x0036", value: sensitivity },
+      ] });
+    return attachmentRoute()(url);
+  });
+  const target = { id: MAIL_ID, conversationId: MAIL_CONV };
+  const listed = (await p.run("mailanalysisfiles", { messages: [target] })).result;
+  assert.equal(listed.files[MAIL_ID][0].name, "image001.png");
+  sensitivity = "3";
+  const refused = (await p.run("mailattachment", { ...target, attachmentId: ATT_ID, analysis: true })).result;
+  assert.equal(refused.reason, "forbidden");
+  assert.equal(contentCalls(p), 0);
+});
+
 test("mailattachment : autre conversation, mail joint ou fichier trop lourd, le contenu n'est jamais lu", async () => {
   for (const [over, why] of [
     [{ conv: "AUTRECONVERSATION" }, /plus dans cette conversation/],

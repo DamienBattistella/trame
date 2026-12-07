@@ -113,7 +113,7 @@ def build_plan_prompt(incoming: str, thread_summary: str, repos: list[tuple[str,
     listing = "\n".join(f"- {name}" + (f" : {desc}" if desc else "") for name, desc in repos)
     return "\n".join([
         "Tu prépares une recherche dans la documentation et le code des dépôts GitHub de l'équipe, "
-        "pour répondre à un message reçu sur Microsoft Teams.",
+        "pour répondre à une question liée à un échange.",
         "",
         "Réponds UNIQUEMENT avec un objet JSON, sans texte autour, de la forme :",
         '{"repos": ["owner/name"], "queries": ["..."]}',

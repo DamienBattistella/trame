@@ -276,7 +276,7 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         return err
 
     # Opérations sans geste dans Teams : leur échec ne dit rien des repères.
-    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailthread", "mailsearch", "mailgesture", "mailready", "mailattachment"})
+    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailthread", "mailsearch", "mailgesture", "mailready", "mailattachment", "mailanalysisfiles"})
 
     def _page_failed(self) -> None:
         hook = self.on_page_failure

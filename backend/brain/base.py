@@ -120,11 +120,11 @@ def images_note(count: int) -> str:
             "au lieu de redemander ce qui y figure déjà.")
 
 
-_DATA_URL = re.compile(r"^data:image/(jpeg|png);base64,([A-Za-z0-9+/]+=*)$")
+_DATA_URL = re.compile(r"^data:image/(jpeg|png|gif|webp);base64,([A-Za-z0-9+/]+=*)$")
 
 
 def image_block(data_url: str) -> Optional[dict]:
-    """A JPEG or PNG data URL as a Messages API image block; None for anything else."""
+    """A supported data URL as a Messages API image block; None for anything else."""
     m = _DATA_URL.match(data_url or "")
     if not m:
         return None

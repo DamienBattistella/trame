@@ -34,6 +34,9 @@ export const waitingLine = (code?: string, source: MailSource = "teams") =>
 export const domainOf = (address: string) => address.split("@")[1]?.toLowerCase() ?? "";
 export const samePerson = (a: MailPerson, b: MailPerson | null) =>
   Boolean(b?.address) && a.address.toLowerCase() === b!.address.toLowerCase();
+export const fullDate = (date: Date | null) =>
+  date ? date.toLocaleString("fr-FR", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "";
+export const who = (person: MailPerson) => person.name || person.address || "Inconnu";
 /**
  * Confidentiel ou privé : même règle que le moteur (mail_secret). Tout ce qui n'est pas
  * explicitement normal ou personnel compte comme secret, une valeur inconnue ou absente aussi.

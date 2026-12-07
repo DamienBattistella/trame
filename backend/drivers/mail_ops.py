@@ -365,11 +365,21 @@ class MailOps:
             })
         return out
 
-    def mail_attachment_api(self, message_id: str, conversation_id: str, attachment_id: str) -> dict:
+    def mail_analysis_files_api(self, messages: list[tuple[str, str]]) -> dict[str, list[dict]]:
+        res = self._mail_call("mailanalysisfiles", timeout=45, messages=[
+            {"id": mid, "conversationId": conv} for mid, conv in messages[:12]
+        ])
+        result = res.get("files")
+        if not isinstance(result, dict):
+            return {}
+        return {mid: files for mid, _ in messages[:12] if (files := self._mail_files(result.get(mid))) is not None}
+
+    def mail_attachment_api(self, message_id: str, conversation_id: str, attachment_id: str, *,
+                            analysis: bool = False) -> dict:
         """Le contenu d'une pièce jointe (10 Mo au plus), lu DANS la page sur Graph : le mail est
         vérifié (même conversation) avant. Rend {name, type, size, data (base64)}."""
         res = self._mail_call("mailattachment", timeout=90, id=str(message_id), conversationId=str(conversation_id),
-                              attachmentId=str(attachment_id))
+                              attachmentId=str(attachment_id), **({"analysis": True} if analysis else {}))
         data = str(res.get("data") or "")
         try:
             raw = base64.b64decode(data, validate=True)

@@ -21,7 +21,7 @@ class OutlookMailBridge(MailOps):
     can_read_mail = True
     RPC_TIMEOUT = 30.0
     # Toutes les ops mail sont « quiet » : un échec ne dit rien de repères à recontrôler.
-    _QUIET_OPS = frozenset({"maillist", "mailthread", "mailsearch", "mailready", "mailme", "mailgesture", "mailattachment", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel", "calendarcategories", "calendarmetadata"})
+    _QUIET_OPS = frozenset({"maillist", "mailthread", "mailsearch", "mailready", "mailme", "mailgesture", "mailattachment", "mailanalysisfiles", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel", "calendarcategories", "calendarmetadata"})
     # Gestes faits en voie B, ouvrir une pièce jointe reçue, transférer et répondre à une invitation compris.
     GESTURES = ("read", "archive", "delete", "flag", "draft", "send", "forward", "attachment", "mime", "respond")
     # L'API REST d'Outlook prend un fichier joint en un seul POST : 3 Mo au plus par fichier.
@@ -152,8 +152,12 @@ class OutlookMailBridge(MailOps):
     def mail_photos(self, addresses: list) -> dict:
         return self.mail_photos_api(addresses)
 
-    def mail_attachment(self, message_id: str, conversation_id: str, attachment_id: str) -> dict:
-        return self.mail_attachment_api(message_id, conversation_id, attachment_id)
+    def mail_analysis_files(self, messages: list[tuple[str, str]]) -> dict[str, list[dict]]:
+        return self.mail_analysis_files_api(messages)
+
+    def mail_attachment(self, message_id: str, conversation_id: str, attachment_id: str, *,
+                        analysis: bool = False) -> dict:
+        return self.mail_attachment_api(message_id, conversation_id, attachment_id, analysis=analysis)
 
     def mail_mime(self, message_id: str, conversation_id: str) -> dict:
         return self.mail_mime_api(message_id, conversation_id)
