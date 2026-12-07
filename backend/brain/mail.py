@@ -1,6 +1,7 @@
 """Réponse à un mail Outlook : le prompt du cerveau, à partir du fil lu sur Graph."""
 from __future__ import annotations
 
+import json
 import re
 
 from brain.base import CAPABILITIES, _QUOTES
@@ -119,7 +120,7 @@ def clean_mail_body(text: str) -> str:
     return out
 
 
-def _part(m: dict, index: int, total: int, mine: str, target_label: str, body_chars: int) -> str:
+def _part(m: dict, index: int, total: int, mine: str, target_label: str, body: str) -> str:
     head = [f"[Mail {index}/{total}{f' : {target_label}' if target_label else ''}]",
             f"De : {_who(m.get('from') or {})}{' (toi)' if _is_mine(m, mine) else ''}"]
     if m.get("to"):
@@ -135,7 +136,6 @@ def _part(m: dict, index: int, total: int, mine: str, target_label: str, body_ch
         head.append(f"Pièces jointes (non lues) : {names}")
     elif m.get("attachments"):
         head.append("(pièce jointe, non lue)")
-    body = clean_mail_body(str(m.get("body") or m.get("preview") or ""))[:body_chars]
     # Chaque ligne du texte est citée : un corps de mail ne peut ainsi produire ni en-tête
     # (« De : »), ni repère « [Mail n/total] » en début de ligne.
     return "\n".join(head + ["> " + line if line.strip() else ">" for line in body.splitlines()])
@@ -150,19 +150,61 @@ def thread_text(messages: list[dict], mine: str = "", target_id: str = "", max_c
     mails = [m for m in messages if not m.get("draft")]
     at = next((i for i, m in enumerate(mails) if target_id and m.get("id") == target_id), None)
     window = mails[-MAX_MAILS:] if at is None or at >= len(mails) - MAX_MAILS else mails[at:at + MAX_MAILS]
+    prepared = [(mail, clean_mail_body(str(mail.get("body") or mail.get("preview") or ""))) for mail in window]
     parts: list[str] = []
     for body_chars in (MAX_MAIL_CHARS, 2000, 1000, 400, 100, 0):
-        kept = list(window)
+        kept = list(prepared)
         while True:
-            parts = [_part(m, i, len(kept), mine, target_label if target_id and m.get("id") == target_id else "", body_chars)
-                     for i, m in enumerate(kept, 1)]
+            parts = [
+                _part(mail, i, len(kept), mine, target_label if target_id and mail.get("id") == target_id else "",
+                      body[:body_chars])
+                for i, (mail, body) in enumerate(kept, 1)
+            ]
             if len("\n\n".join(parts)) <= max_chars:
                 return "\n\n".join(parts)
-            oldest = next((i for i, m in enumerate(kept) if not (target_id and m.get("id") == target_id)), None)
+            oldest = next((i for i, (mail, _) in enumerate(kept) if not (target_id and mail.get("id") == target_id)), None)
             if oldest is None or len(kept) == 1:
                 break
             del kept[oldest]
     return "\n\n".join(parts)[:max(0, max_chars)]
+
+
+DISCUSSION_SUGGESTIONS_PROMPT = (
+    "Formule deux ou trois questions en français que l'utilisateur pourrait te poser pour commencer "
+    "une discussion privée sur le mail sélectionné. Privilégie ce qui l'aide à décider, à préparer la suite "
+    "ou à comprendre un point ambigu. Pour un rendez-vous, pense aux préparatifs ou à ce qu'il reste "
+    "à confirmer. Pour une demande de travail, pense aux décisions, aux échéances ou aux dépendances "
+    "pertinentes. Adapte les angles au mail et cite un détail concret quand il est utile. "
+    "Évite les questions génériques, les doublons et celles dont la réponse est déjà évidente. "
+    "Les noms éventuels des pièces jointes sont fournis, leur contenu est inconnu. N'invente aucun fait. "
+    "Ne propose aucune action à exécuter à la place de l'utilisateur. "
+    "Réponds uniquement par un tableau JSON de deux ou trois questions distinctes, chacune de "
+    "160 caractères maximum, terminée par un point d'interrogation.\n"
+    f"{UNTRUSTED}\n\n"
+)
+
+
+def parse_discussion_suggestions(raw: str) -> list[str]:
+    """Extrait les questions proposées, avec ou sans bloc de code JSON."""
+    text = raw.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.IGNORECASE | re.DOTALL)
+    items = json.loads(fenced[1] if fenced else text)
+    if not isinstance(items, list):
+        return []
+
+    questions = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        question = " ".join(item.split())
+        key = question[:-1].strip().casefold()
+        if 1 < len(question) <= 160 and question.endswith("?") and key and key not in seen:
+            questions.append(question)
+            seen.add(key)
+        if len(questions) == 3:
+            break
+    return questions
 
 
 def build_mail_prompt(soul: str, subject: str, thread: str, me: dict, people_context: str = "",

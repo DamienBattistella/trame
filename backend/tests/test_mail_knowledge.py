@@ -266,17 +266,56 @@ def test_mail_discussion_reads_logs_and_inline_screenshots_from_open_mails(make_
     ([], True, 409),
     ([], False, 404),
 ])
-def test_mail_discussion_rejects_unverified_context_before_research(make_client, mail_knowledge_on, extra, truncated, status):
+@pytest.mark.parametrize("suggestions", [False, True])
+def test_mail_discussion_rejects_unverified_context_before_research(
+    make_client, mail_knowledge_on, extra, truncated, status, suggestions,
+):
     driver = search_driver()
     driver.mail_thread = lambda _: [raw(id="other1234")] + extra
     driver.mail_thread_truncated = lambda: truncated
     brain = FakeBrain()
     client, _watcher, _d = make_client(driver=driver, brain=brain)
-    response = client.post("/api/mail/discuss", json={
-        "conversation_id": CONV, "message_id": "selected123", "question": "Qui a validé ?",
-    })
+    target = {"conversation_id": CONV, "message_id": "selected123"}
+    response = (client.post("/api/mail/discuss/suggestions", json=target) if suggestions
+                else client.post("/api/mail/discuss", json={**target, "question": "Qui a validé ?"}))
     assert response.status_code == status
     assert not brain.prompts and not driver.searches
+
+
+def test_mail_discussion_suggestions_use_the_selected_mail_and_its_thread(make_client, mail_knowledge_on):
+    driver = search_driver()
+    driver.mail_thread = lambda _: [
+        raw(id="previous123", body="Merci de venir avec un justificatif d’identité."),
+        raw(id="selected123", subject="Convocation de suivi", body="Rendez-vous le lundi 12 avril.",
+            files=[{"name": "convocation.pdf"}]),
+        raw(id="draft1234", body="Contenu du brouillon", draft=True),
+    ]
+    driver.mail_analysis_files = lambda _: pytest.fail("les suggestions ne téléchargent pas de pièces jointes")
+    questions = ["Que dois-je préparer pour le rendez-vous du 12 avril ?",
+                 "La convocation précise-t-elle où me présenter ?",
+                 "Faut-il confirmer ma présence à quelqu’un ?"]
+    raw_completion = [questions[0], questions[0].upper(), 42, *questions[1:], "Une quatrième question ?"]
+    brain = FakeBrain(completion="```json\n" + json.dumps(raw_completion) + "\n```")
+    client, _watcher, _d = make_client(driver=driver, brain=brain)
+
+    response = client.post("/api/mail/discuss/suggestions", json={"conversation_id": CONV, "message_id": "selected123"})
+
+    assert response.json() == {"ok": True, "questions": questions}
+    assert not driver.searches
+    assert len(brain.prompts) == 1
+    prompt = brain.prompts[0]
+    assert "[Mail 2/2 : mail sélectionné]" in prompt
+    assert all(text in prompt for text in ("Convocation de suivi", "lundi 12 avril", "justificatif", "convocation.pdf"))
+    assert "Contenu du brouillon" not in prompt
+
+
+@pytest.mark.parametrize("completion", ["Voici des idées :", '["Qui a confirmé le rendez-vous ?"]'])
+def test_mail_discussion_suggestions_report_unusable_model_output(make_client, mail_knowledge_on, completion):
+    driver = search_driver()
+    driver.mail_thread = lambda _: [raw(id="selected123")]
+    client, _watcher, _d = make_client(driver=driver, brain=FakeBrain(completion=completion))
+    response = client.post("/api/mail/discuss/suggestions", json={"conversation_id": CONV, "message_id": "selected123"})
+    assert response.status_code == 502
 
 
 def test_an_automatic_reply_never_reads_the_mails(make_client, mail_knowledge_on):

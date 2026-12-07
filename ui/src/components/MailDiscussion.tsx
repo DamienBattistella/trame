@@ -15,6 +15,7 @@ type Exchange = {
   question: string;
   pending: { id: string; question: string } | null;
   error: string;
+  suggestions?: string[] | null;
 };
 const EMPTY: Exchange = { turns: [], question: "", pending: null, error: "" };
 const QUESTION_STYLE = "ml-auto w-fit max-w-[85%] rounded-2xl bg-secondary px-3 py-2 wrap-anywhere whitespace-pre-wrap";
@@ -31,12 +32,30 @@ export function MailDiscussion({ trame, message, onClose }: {
   const key = message ? JSON.stringify([trame.mailSource, message.conversationId, message.id]) : "";
   const exchange = exchanges[key] ?? EMPTY;
   const pending = exchange.pending;
+  const isStarting = trame.connected && Boolean(key) && !exchange.turns.length;
+  const suggestions = exchange.suggestions;
+  const conversationId = message?.conversationId;
+  const messageId = message?.id;
+  const { mailDiscussionSuggestions } = trame;
   const liveRun = pending && trame.reflections.find((run) =>
     run.action === "mail_discussion" && run.requestId === pending.id);
 
   useEffect(() => {
     if (key) input.current?.focus();
   }, [key]);
+
+  useEffect(() => {
+    if (!isStarting || suggestions !== undefined || !conversationId || !messageId) return;
+    let active = true;
+    void mailDiscussionSuggestions(conversationId, messageId).then((result) => {
+      if (!active) return;
+      setExchanges((old) => ({
+        ...old,
+        [key]: { ...(old[key] ?? EMPTY), suggestions: result.ok ? result.questions : null },
+      }));
+    });
+    return () => { active = false; };
+  }, [conversationId, isStarting, key, mailDiscussionSuggestions, messageId, suggestions]);
 
   if (!message) return null;
 
@@ -123,6 +142,37 @@ export function MailDiscussion({ trame, message, onClose }: {
         onSubmit={(event) => { event.preventDefault(); void ask(); }}
       >
         {exchange.error && <p role="alert" className="text-sm text-destructive">{exchange.error}</p>}
+        {isStarting && !pending && (
+          <div className="max-h-[30dvh] space-y-1.5 overflow-y-auto">
+            {suggestions === undefined && (
+              <p role="status" className="flex items-center gap-2 px-1 py-1 text-xs text-muted-foreground">
+                <Loader2 className="size-3.5 animate-spin" aria-hidden /> Préparation de questions…
+              </p>
+            )}
+            {suggestions === null && (
+              <Button type="button" variant="ghost" size="sm" onClick={() => {
+                update({ suggestions: undefined });
+                input.current?.focus();
+              }}>
+                Relancer les suggestions
+              </Button>
+            )}
+            {suggestions?.map((question) => (
+              <Button
+                key={question}
+                type="button"
+                variant="outline"
+                className="h-auto w-full justify-start px-3 py-2 text-left text-xs wrap-anywhere whitespace-normal"
+                onClick={() => {
+                  update({ question, error: "" });
+                  input.current?.focus();
+                }}
+              >
+                {question}
+              </Button>
+            ))}
+          </div>
+        )}
         <div className="flex items-end gap-2">
           <Textarea
             ref={input}
