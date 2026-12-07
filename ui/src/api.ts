@@ -59,6 +59,7 @@ import { SendDelay,
   type NotificationSound,
   type CalendarView,
   type MailAttachment,
+  type MailCalendarAction,
   type MailFocus,
   type MailSource,
   type MailMessage,
@@ -2737,7 +2738,7 @@ export function useTrame() {
     question: string,
     history: { question: string; answer: string }[],
     requestId: string,
-  ): Promise<Result<{ answer: string; attachment_note?: string; run?: ReflectionRun }>> => {
+  ): Promise<Result<{ answer: string; attachment_note?: string; run?: ReflectionRun; calendar_action?: MailCalendarAction }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       return demo(700, { answer: "En démo, la recherche dans Outlook et les dépôts GitHub n’est pas disponible." });
@@ -2745,6 +2746,10 @@ export function useTrame() {
     return request("POST", "/api/mail/discuss", {
       conversation_id: conversationId, message_id: messageId, question, history, request_id: requestId,
     });
+  };
+  const confirmCalendarAction = async (proposalId: string): Promise<Result<{}>> => {
+    if (!connectedRef.current) return { ok: false, error: OFFLINE };
+    return request("POST", "/api/mail/discuss/calendar/confirm", { proposal_id: proposalId });
   };
   /** Un geste sur un mail dans Outlook (lu / non lu, archive, brouillon de réponse, envoi), vérifié puis prouvé. */
   const mailGesture = async (g: MailGesture): Promise<Result<{ webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string; responseRequested?: boolean }>> => {
@@ -3767,6 +3772,7 @@ export function useTrame() {
     mailPropose,
     mailDiscussionSuggestions,
     discussMail,
+    confirmCalendarAction,
     mailGesture,
     mailAttachment,
     mailMime,

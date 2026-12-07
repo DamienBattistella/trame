@@ -107,6 +107,12 @@ class OutlookMailBridge(MailOps):
     def mail_me(self) -> dict:
         return self.mail_me_api()
 
+    def calendar_prepare(self, target: Optional[dict]) -> dict:
+        return self._rpc("calendarprepare", target=target)
+
+    def calendar_apply(self, command: dict) -> dict:
+        return self._rpc("calendarapply", **command)
+
     def mail_gesture(self, action: str, message_id: str, conversation_id: str, text: str = "",
                      reply_all: bool = False, read: bool = True, **more: Any) -> dict:
         if action not in self.GESTURES or action in ("attachment", "mime", "forward"):

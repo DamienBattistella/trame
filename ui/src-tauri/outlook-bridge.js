@@ -109,12 +109,13 @@
   // Une écriture signée avec le jeton d'Outlook (jamais rendu au moteur), même origine : seulement
   // pour les gestes que l'utilisateur demande (lu / non lu, archiver, brouillon, envoi). Corps
   // JSON (aucun corps quand `body` est null : /send), réponse lue.
-  const signedWrite = async (path, method, body) => {
+  const signedWrite = async (path, method, body, etag = "") => {
     const url = location.origin + path;
     const c = credsFor(url);
     const headers = { Accept: "application/json", "Content-Type": "application/json" };
     if (c && c.authorization) headers.Authorization = c.authorization;
     if (c && c.anchor) headers["X-AnchorMailbox"] = c.anchor;
+    if (etag) headers["If-Match"] = etag;
     let res;
     try {
       const init = { method, credentials: "include", cache: "no-store", headers };
@@ -1051,7 +1052,7 @@
   // Outlook envoie l'invitation dans le POST de création. Toute confirmation manquante
   // est cherchée en lecture, y compris la sensibilité et les catégories demandées.
   const owaCalendarCreate = async ({ subject = "", start = "", end = "", attendees = [], online = true, place = "", text = "",
-    private: privateEvent = false, categories = [] } = {}) => {
+    private: privateEvent = false, categories = [] } = {}, beforeWrite) => {
     const title = owaCut(subject, 255);
     if (!title) return { ok: false, reason: "error", error: "titre manquant" };
     if (!OWA_NEW_AT.test(String(start)) || !OWA_NEW_AT.test(String(end))) return { ok: false, reason: "error", error: "créneau illisible" };
@@ -1093,6 +1094,8 @@
     const hasMetadata = privateEvent === true || labels.length > 0;
     const matchesMetadata = (e) => (privateEvent !== true || owaEventSensitivity(e) === "private") &&
       (!labels.length || (Array.isArray(e.Categories) && labels.every((name) => e.Categories.includes(name))));
+    const rejected = beforeWrite?.();
+    if (rejected) return rejected;
     const r = await signedWrite(target, "POST", body);
     const recorded = owaOk(r) && r.json && owaMid.test(String(r.json.Id || "")) ? r.json : null;
     if (recorded && matchesMetadata(recorded)) return created(recorded);
@@ -1119,11 +1122,12 @@
   // relu avant (je dois en être l'organisateur), la modification prouvée après par une relecture.
   // Avec des participants, Outlook leur envoie la mise à jour ou l'annulation : jamais rejouée.
   const OWA_MINE_FIELDS = "Id,Subject,Start,End,IsOrganizer,ResponseStatus,Attendees,IsCancelled,Location,Type";
-  const owaMine = async (id) => {
+  const owaMine = async (id, withVersion = false) => {
     if (!OWA_EVENT_ID.test(String(id || ""))) return { error: { ok: false, reason: "error", error: "événement illisible" } };
     const target = `${OWA_REST}/events/${encodeURIComponent(id)}`;
     if (!credsFor(location.origin + target)) return { error: OWA_NO_TOKEN };
-    const r = await signedGet(`${target}?$select=${OWA_MINE_FIELDS}`, { readBody: true, headers: OWA_UTC });
+    const fields = withVersion ? `${OWA_MINE_FIELDS},IsAllDay,ChangeKey` : OWA_MINE_FIELDS;
+    const r = await signedGet(`${target}?$select=${fields}`, { readBody: true, headers: OWA_UTC });
     if (r && r.status === 404) return { error: { ok: false, reason: "error", error: "Outlook ne trouve pas cet événement dans ton agenda" } };
     if (!r || r.status !== 200 || !r.json || !owaMid.test(String(r.json.Id || ""))) return { error: owaFailure(r, "événement illisible") };
     const e = r.json;
@@ -1133,8 +1137,8 @@
     return { target, event: e };
   };
   const owaGuests = (e) => (Array.isArray(e.Attendees) ? e.Attendees : []).filter((a) => a && String(a.Type || "").toLowerCase() !== "resource");
-  const owaCalendarUpdate = async ({ eventId = "", subject, start, end, place, addAttendees = [], removeAttendees = [] } = {}) => {
-    const mine = await owaMine(eventId);
+  const owaCalendarUpdate = async ({ eventId = "", subject, start, end, place, addAttendees = [], removeAttendees = [] } = {}, beforeWrite) => {
+    const mine = await owaMine(eventId, Boolean(beforeWrite));
     if (mine.error) return mine.error;
     const { target, event } = mine;
     const patch = {};
@@ -1170,9 +1174,11 @@
       }
       if (kept.length !== all.length || add.length) patch.Attendees = kept;
     }
+    const rejected = beforeWrite?.(event);
+    if (rejected) return rejected;
     if (!Object.keys(patch).length) return { ok: true, changed: [], notified: 0 };
     const notified = owaGuests({ Attendees: patch.Attendees || event.Attendees }).length;
-    const r = await signedWrite(target, "PATCH", patch);
+    const r = await signedWrite(target, "PATCH", patch, beforeWrite ? event["@odata.etag"] : "");
     if (r && r.status >= 400 && r.status < 500) return owaFailure(r, "réunion non modifiée");
     // Prouvée par une relecture, que la réponse soit arrivée ou non.
     for (let i = 0; i < 3; i++) {
@@ -1193,14 +1199,17 @@
   };
   // Annuler : avec des participants, l'annulation leur est envoyée (POST /cancel, avec un mot) ;
   // sans participant, l'événement est supprimé. Prouvé par une relecture (404 ou annulé).
-  const owaCalendarCancel = async ({ eventId = "", text = "" } = {}) => {
-    const mine = await owaMine(eventId);
+  const owaCalendarCancel = async ({ eventId = "", text = "" } = {}, beforeWrite) => {
+    const mine = await owaMine(eventId, Boolean(beforeWrite));
     if (mine.error) return mine.error;
     const { target, event } = mine;
+    const rejected = beforeWrite?.(event);
+    if (rejected) return rejected;
     const notified = owaGuests(event).length;
+    const etag = beforeWrite ? event["@odata.etag"] : "";
     const r = notified
-      ? await signedWrite(`${target}/cancel`, "POST", { Comment: String(text || "").slice(0, 2000) })
-      : await signedWrite(target, "DELETE", null);
+      ? await signedWrite(`${target}/cancel`, "POST", { Comment: String(text || "").slice(0, 2000) }, etag)
+      : await signedWrite(target, "DELETE", null, etag);
     if (r && r.status >= 400 && r.status < 500 && r.status !== 404) return owaFailure(r, "réunion non annulée");
     for (let i = 0; i < 3; i++) {
       const back = await signedGet(`${target}?$select=Id,IsCancelled`, { readBody: true });
@@ -1209,6 +1218,87 @@
       await sleep(1000);
     }
     return { ok: false, reason: "uncertain", error: "Outlook ne montre pas encore l'annulation : vérifie l'agenda avant de recommencer" };
+  };
+  const calendarIssue = (reason, error) => ({ ok: false, reason, error });
+  const CALENDAR_CHANGED = calendarIssue("changed", "L’événement ou le compte Outlook a changé. Demande une nouvelle proposition.");
+  const calendarSnapshot = (event) => {
+    if (!event || !OWA_EVENT_ID.test(String(event.Id || "")) || event.IsCancelled === true) return null;
+    const start = owaUtc(event.Start), end = owaUtc(event.End);
+    if (!start || !end) return null;
+    return {
+      id: event.Id,
+      subject: String(event.Subject || ""),
+      start, end,
+      location: String(event.Location?.DisplayName || ""),
+      all_day: event.IsAllDay === true,
+      meeting: owaGuests(event).length > 0,
+      version: String(event.ChangeKey || ""),
+      etag: String(event["@odata.etag"] || ""),
+      type: String(event.Type || "").toLowerCase(),
+    };
+  };
+  const calendarSubject = (subject) => String(subject || "").trim().normalize("NFC").toLowerCase();
+  const calendarCredentials = () => credsFor(location.origin + OWA_REST);
+  const sameCalendarCredentials = (initial) => {
+    const current = calendarCredentials();
+    return current?.authorization === initial.authorization && current?.anchor === initial.anchor;
+  };
+  const owaCalendarPrepare = async ({ target = null } = {}) => {
+    const credentials = calendarCredentials();
+    if (!credentials?.authorization) return OWA_NO_TOKEN;
+    const account = (await owaMe()).address.toLowerCase();
+    if (!account) return calendarIssue("not_ready", "Le compte Outlook connecté est introuvable.");
+    if (!sameCalendarCredentials(credentials)) return CALENDAR_CHANGED;
+    if (!target) return { ok: true, account };
+    const query = `startDateTime=${encodeURIComponent(target.from)}&endDateTime=${encodeURIComponent(target.to)}`;
+    const r = await signedGet(`${OWA_REST}/calendarview?${query}&$select=Id,Subject,Start,IsCancelled&$top=100`,
+      { readBody: true, headers: OWA_UTC });
+    if (r.status !== 200 || !Array.isArray(r.json?.value)) return owaFailure(r, "agenda Outlook non lu");
+    if (r.json["@odata.nextLink"] || r.json["odata.nextLink"]) {
+      return calendarIssue("ambiguous", "La liste des événements Outlook est incomplète. Ouvre l’événement dans Outlook.");
+    }
+    const matches = r.json.value.filter((e) => {
+      const start = owaUtc(e?.Start);
+      return start && start >= target.from && start < target.to && e.IsCancelled !== true &&
+        calendarSubject(e.Subject) === calendarSubject(target.subject) && (!target.start || start === target.start);
+    });
+    if (!matches.length) return calendarIssue("not_found", "Aucun événement Outlook ne correspond. Précise son titre exact et son jour.");
+    if (matches.length !== 1) return calendarIssue("ambiguous", "Plusieurs événements Outlook correspondent. Précise l’heure de début.");
+    const id = String(matches[0].Id || "");
+    if (!OWA_EVENT_ID.test(id)) return CALENDAR_CHANGED;
+    const found = await owaMine(id, true);
+    if (found.error) return found.error;
+    const event = calendarSnapshot(found.event);
+    if (!sameCalendarCredentials(credentials) || !event || event.id !== id || event.start !== owaUtc(matches[0].Start) ||
+        calendarSubject(event.subject) !== calendarSubject(target.subject) || event.type === "seriesmaster") {
+      return CALENDAR_CHANGED;
+    }
+    return { ok: true, account, event };
+  };
+  const owaCalendarApply = async ({ action, event, account, fields, deadlineMs } = {}) => {
+    const credentials = calendarCredentials();
+    if (!credentials?.authorization) return OWA_NO_TOKEN;
+    if (!account || (await owaMe()).address.toLowerCase() !== account) return CALENDAR_CHANGED;
+    const beforeWrite = (current) => {
+      if (!sameCalendarCredentials(credentials)) return CALENDAR_CHANGED;
+      if (!Number.isFinite(deadlineMs) || Date.now() >= deadlineMs) {
+        return calendarIssue("not_ready", "La demande a expiré avant l’écriture dans Outlook.");
+      }
+      if (event) {
+        const latest = calendarSnapshot(current);
+        if (!latest || Object.keys(latest).some((key) => latest[key] !== event[key])) return CALENDAR_CHANGED;
+      }
+      return null;
+    };
+    const { subject, start, end, location: place } = fields || {};
+    if (action === "create" && !event) {
+      return owaCalendarCreate({ subject, start, end, place, online: false }, beforeWrite);
+    }
+    if (event && action === "update") {
+      return owaCalendarUpdate({ eventId: event.id, subject, start, end, place }, beforeWrite);
+    }
+    if (event && action === "delete") return owaCalendarCancel({ eventId: event.id }, beforeWrite);
+    return calendarIssue("error", "Action d’agenda illisible.");
   };
   // Disponibilités (assistant de planification) : l'occupation de chaque personne sur une plage,
   // par getSchedule (lecture, même si c'est un POST). Seuls l'état et les horaires sortent : ni
@@ -1630,7 +1720,7 @@
     return { ok: true, messages, me: await owaMe() };
   };
   // Les ops de la voie B, pour le moteur : lecture, pièces jointes reçues, photos des personnes, et les gestes (lu / non lu, indicateur, archiver, supprimer, brouillon, envoi, transfert).
-  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarcategories: owaCalendarCategories, calendarmetadata: owaCalendarMetadata, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailanalysisfiles: owaAnalysisFiles, mailmime: owaMime, mailphotos: owaPhotos };
+  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarprepare: owaCalendarPrepare, calendarapply: owaCalendarApply, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarcategories: owaCalendarCategories, calendarmetadata: owaCalendarMetadata, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailanalysisfiles: owaAnalysisFiles, mailmime: owaMime, mailphotos: owaPhotos };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {
@@ -1648,7 +1738,7 @@
       const op = cmd && cmd.op;
       const fn = op && window.__trameOutlookOps[op];
       if (typeof fn !== "function") return reply(false, null, "op inconnue : " + String(op));
-      const result = await fn((cmd && cmd.args) || {});
+      const result = await fn(op === "calendarapply" ? { ...cmd.args, deadlineMs: cmd.deadline_ms } : cmd.args || {});
       reply(true, result, null);
     } catch (e) {
       reply(false, null, String((e && e.message) || e));
