@@ -87,7 +87,8 @@ Trame se met à jour tout seul.
 - **Rien ne part sans toi**, sauf dans les conversations que tu as mises en *Auto*.
 - **Jamais dans la mauvaise conversation** : au moindre doute, Trame garde le brouillon au lieu d'envoyer.
 - **Pause automatique** quand tu partages ton écran.
-- **Ce qui quitte ton poste** : les messages et mails à traiter, envoyés au cerveau que tu as choisi (Claude ou Copilot) pour rédiger la réponse ; et, seulement si tu l'actives, un compte-rendu de réunion publié sur GitHub. Un mail confidentiel ou privé n'est jamais envoyé au cerveau.
+- **Ce qui quitte ton poste** : les messages et mails à traiter, envoyés au cerveau que tu as choisi (Claude ou Copilot) pour rédiger la réponse ; et, seulement si tu l'actives, un compte-rendu de réunion publié sur GitHub. Un mail confidentiel ou privé n'est jamais envoyé au cerveau. Si tu configures Jira, Trame demande le ticket à cette instance quand tu ouvres son infobulle.
+- **Infobulles Jira.** Pour afficher le titre, la description et l'état des tickets, définis `JIRA_URL` dans l’environnement du moteur avant de lancer Trame. Indique l’URL HTTPS de l’instance, avec son chemin de base le cas échéant. Pour Jira Cloud, définis aussi `JIRA_EMAIL` et `JIRA_API_TOKEN`. Pour Jira Data Center, définis `JIRA_PERSONAL_TOKEN`. Les détails sont accessibles selon les droits de ce compte.
 
 ## Pour aller plus loin
 

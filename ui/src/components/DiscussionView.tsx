@@ -1758,8 +1758,9 @@ export function DiscussionView({
                           rich
                           range={isFound ? findFolded(m.text, foundQuery) : null}
                           github={trame.githubLink}
+                          jiraIssue={trame.jiraLink}
                         />
-                        <LinkCards cards={m.cards} />
+                        <LinkCards cards={m.cards} message={m} jira={jira} />
                       </Forwarded>
                     ) : (
                       <>
@@ -1771,8 +1772,9 @@ export function DiscussionView({
                           rich
                           range={isFound ? findFolded(m.text, foundQuery) : null}
                           github={trame.githubLink}
+                          jiraIssue={trame.jiraLink}
                         />
-                        <LinkCards cards={m.cards} />
+                        <LinkCards cards={m.cards} message={m} jira={jira} />
                       </>
                     )}
                   </>

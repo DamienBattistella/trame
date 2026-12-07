@@ -4,6 +4,7 @@ import { SendDelay,
   Brain,
   Brief,
   BriefGithubItem,
+  JiraLinkItem,
   GithubState,
   FactCheck,
   BriefRange,
@@ -80,6 +81,7 @@ import { clearLegacyNotify, hhmm, legacyNotify, prefsOfUi, reportToasts, toasts,
 import { toast } from "sonner";
 import { DemoArchive, demoTeamsSearch } from "@/lib/textSearch";
 import type { GithubRef } from "@/lib/linkify";
+import type { JiraTicketRef } from "@/lib/apps";
 import { DEFAULT_LIMITS } from "@/lib/attachments";
 import { filterLogs, isFiltered, logParams } from "@/lib/logFilters";
 import { demoCorrect } from "@/lib/demoCorrect";
@@ -2489,6 +2491,26 @@ export function useTrame() {
     const res = await request<{ link: any }>("GET", `/api/github/link?${query}`);
     return res.ok && res.link ? mapGithub(res.link) : null;
   };
+  const jiraLink = async (ref: JiraTicketRef): Promise<JiraLinkItem | null> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current || ref.site !== "https://example.atlassian.net") return null;
+      await wait(300);
+      return {
+        key: ref.key,
+        project: ref.key.split("-")[0],
+        title: ref.key === "HL7-12" ? "Typage OBX-2" : "Vérifier le format des résultats HL7",
+        summary: "Contrôler le type et l’unité de chaque résultat et signaler les valeurs inconnues dans le rapport d’import.",
+        status: "En cours",
+        statusCategory: "indeterminate",
+        author: "Lucas Bernard",
+        labels: ["HL7", "recette"],
+        updatedAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
+      };
+    }
+    const query = new URLSearchParams(ref);
+    const res = await request<{ link: JiraLinkItem | null }>("GET", `/api/jira/link?${query}`);
+    return res.ok ? res.link : null;
+  };
   /** Recherche dans les messages déjà lus par le moteur (rien n'est relu dans Teams). */
   const searchMessages = async (q: string): Promise<Result<{ results: MessageHit[]; scope: SearchScope }>> => {
     if (!connectedRef.current) {
@@ -3782,6 +3804,7 @@ export function useTrame() {
     threadMembers,
     threadPinned,
     githubLink,
+    jiraLink,
     searchMessages,
     searchTeams,
     listMeetings,
