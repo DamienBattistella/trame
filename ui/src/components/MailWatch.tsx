@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import type { Trame } from "@/api";
 import { notify } from "@/desktop";
 import { arrivalNotice, mailWatchState, newArrivals, newestReceived, READ_MS, setMailInbox, setMailWatch } from "@/lib/mailWatch";
+import { inQuietHours } from "@/lib/notifyPrefs";
 
 /** Une question à la page par minute (sans appel à Graph) ; une lecture de la boîte au plus toutes les 3 min. */
 const ASK_MS = 60_000;
@@ -18,10 +19,8 @@ export function MailWatch({ trame }: { trame: Trame }) {
   // Date du mail le plus récent déjà vu : un vieux mail qui rentre dans la fenêtre n'est pas annoncé.
   const newest = useRef(0);
   const live = trame.connected || trame.demoMode;
-  const sound = useRef(trame.notificationSound);
-  sound.current = trame.notificationSound;
-  const notifications = useRef(trame.notifications);
-  notifications.current = trame.notifications;
+  const notification = useRef({ enabled: trame.notifications, sound: trame.mailNotificationSound, prefs: trame.notifyPrefs });
+  notification.current = { enabled: trame.notifications, sound: trame.mailNotificationSound, prefs: trame.notifyPrefs };
   const sharing = useRef(trame.state.screenSharing);
   sharing.current = trame.state.screenSharing;
 
@@ -59,7 +58,10 @@ export function MailWatch({ trame }: { trame: Trame }) {
       // Partage d'écran : ni toast ni notification, l'expéditeur et l'objet ne s'affichent à personne.
       if (!notice || sharing.current) return;
       if (document.hasFocus()) toast.info(notice.title, { description: notice.body });
-      else if (notifications.current) void notify(notice.title, notice.body, sound.current);
+      else {
+        const { enabled, sound, prefs } = notification.current;
+        if (enabled && !inQuietHours(prefs, new Date())) void notify(notice.title, notice.body, sound);
+      }
     };
     void tick();
     const timer = window.setInterval(() => void tick(), ASK_MS);

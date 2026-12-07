@@ -139,7 +139,17 @@ export interface Settings {
   mcp: { enabled: boolean; token: string; allowSend: boolean; lan: boolean };
   teamsWeb: { enabled: boolean };
   /** Préférences d'interface, gardées dans config.json : une mise à jour ne les perd pas. */
-  ui: { conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme; notificationSound: NotificationSound; calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone; sendDelay: SendDelay; entourageView: EntourageView; orgDepth: number; mailFocus: MailFocus; mailSource: MailSource; activityUnreadOnly: boolean; mailWatch: boolean; mailKnowledge: boolean; notifications: boolean; notifyScope: "all" | "direct" | "mentions"; notifyQuiet: boolean; notifyQuietFrom: string; notifyQuietTo: string };
+  ui: {
+    conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme;
+    notificationSound: NotificationSound;
+    conversationNotificationSound: NotificationSound;
+    mailNotificationSound: NotificationSound;
+    updateNotificationSound: NotificationSound;
+    calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone; sendDelay: SendDelay; entourageView: EntourageView;
+    orgDepth: number; mailFocus: MailFocus; mailSource: MailSource; activityUnreadOnly: boolean;
+    mailWatch: boolean; mailKnowledge: boolean; notifications: boolean; notifyScope: "all" | "direct" | "mentions";
+    notifyQuiet: boolean; notifyQuietFrom: string; notifyQuietTo: string;
+  };
 }
 
 export type ConversationSort = "recent" | "alpha";
