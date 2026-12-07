@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 import attachments as attachmod
 import feedback as feedbackmod
 import config as cfgmod
-import jira as jiractx
+import jira_links
 import presence as presencemod
 import journal as journalmod
 import lan as lanmod
@@ -1203,7 +1203,7 @@ def create_app(
 
     @app.get("/api/jira/link")
     def jira_link(site: str, key: str):
-        return {"ok": True, "link": jiractx.link_info(site, key)}
+        return {"ok": True, "link": jira_links.link_info(site, key)}
 
     @app.get("/api/github/auto-reports")
     def github_auto_reports():
