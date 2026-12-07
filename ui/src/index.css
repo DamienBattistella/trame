@@ -311,4 +311,18 @@
   }
   .mail-table-scroll :where(th, td) .mail-long-link { overflow-wrap: anywhere; }
   .mail-table-scroll :where(th, td) > :where(p, ul, ol, .mail-table-scroll) { margin-block: 0.15em; }
+  .mail-contact-layout {
+    line-height: 1.35;
+  }
+  .mail-table-scroll .mail-contact-layout :where(td) > p {
+    margin-block: 0;
+  }
+  .mail-contact-icon {
+    display: inline-block;
+    inline-size: 1.2em;
+    block-size: 1.2em;
+    margin-inline-end: 0.25em;
+    vertical-align: middle;
+    color: var(--muted-foreground);
+  }
 }

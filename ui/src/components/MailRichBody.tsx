@@ -1,8 +1,8 @@
 import { createElement, Fragment, useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { ChevronRight, ImageOff } from "lucide-react";
+import { ChevronRight, ImageOff, Mail, Phone } from "lucide-react";
 import { openExternal } from "@/desktop";
 import { isTeamsRule } from "@/lib/mailMeeting";
-import { isTrackingPixel, splitLegal, tidyMail } from "@/lib/mailHtml";
+import { isTrackingPixel, signatureContactIcons, splitLegal, tidyMail, type ContactIcon } from "@/lib/mailHtml";
 import { backgroundColor, cssBorder, cssLength, cssPadding, fontSize, fontTagSize, textColor } from "@/lib/mailCss";
 import { cn } from "@/lib/utils";
 
@@ -22,6 +22,7 @@ const SIDES = ["Top", "Right", "Bottom", "Left"] as const;
 interface TableContext {
   padding?: string;
   bordered: boolean;
+  contactIcons?: ReadonlyMap<Element, ContactIcon>;
 }
 const NO_TABLE: TableContext = { bordered: false };
 
@@ -92,13 +93,19 @@ export function cidKey(source: string): string {
 
 type InlineImages = Readonly<Record<string, string>>;
 
-function MailImage({ source, alt, width, height }: { source: string; alt: string; width?: number; height?: number }) {
+function MailImage({ source, alt, width, height, contact }: {
+  source: string; alt: string; width?: number; height?: number; contact?: ContactIcon;
+}) {
   const [requested, setRequested] = useState(false);
   const [failed, setFailed] = useState(false);
   const embedded = /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z\d+/\s]+=*$/i.test(source);
   const remote = urlFor(source, ["https:"]);
   const label = alt || "Image du message";
   if (failed || (!embedded && !remote)) {
+    if (contact) {
+      const Icon = contact === "email" ? Mail : Phone;
+      return <Icon className="mail-contact-icon" aria-hidden />;
+    }
     const text = failed ? `${label} (indisponible)` : `${label} (Outlook)`;
     // Une petite image de taille connue (logo, icône) : un emplacement à sa taille, comme une
     // image absente dans Outlook, plutôt qu'un texte qui casserait la mise en page.
@@ -142,13 +149,17 @@ function renderMailNode(node: Node, key: number, depth: number, images: InlineIm
     const height = dimension(node, "height");
     if (width && height && isTrackingPixel(width, height)) return null;
     return <MailImage key={`${key}:${raw}`} source={source} alt={node.getAttribute("alt") || ""}
-      width={width} height={height} />;
+      width={width} height={height} contact={table.contactIcons?.get(node)} />;
   }
   // Une suite de lignes vides du mail, ramenée à un seul écart (voir tidyMail).
   if (node.hasAttribute("data-trame-gap")) return <div key={key} className="mail-gap" aria-hidden />;
   // Un tableau donne à ses cellules sa marge intérieure et son cadre ; un tableau imbriqué repart de zéro.
   const inner: TableContext = tag === "table"
-    ? { padding: cssPadding(node.getAttribute("cellpadding")), bordered: Number(node.getAttribute("border")) > 0 }
+    ? {
+        padding: cssPadding(node.getAttribute("cellpadding")),
+        bordered: Number(node.getAttribute("border")) > 0,
+        contactIcons: signatureContactIcons(node as HTMLTableElement),
+      }
     : table;
   const children = Array.from(node.childNodes, (child, index) => renderMailNode(child, index, depth + 1, images, inner));
   // `<font>` et `<center>`, encore écrits par les gabarits de mails : leur couleur, leur taille, leur centrage.
@@ -185,8 +196,14 @@ function renderMailNode(node: Node, key: number, depth: number, images: InlineIm
   if (tag === "ol" && node.hasAttribute("start")) props.start = (node as HTMLOListElement).start;
   if (tag === "br" || tag === "hr" || tag === "col") return createElement(tag, props);
   if (tag === "table" && inner.bordered) props.className = "mail-table-bordered";
+  const signature = tag === "table" && Boolean(inner.contactIcons?.size);
+  if (signature) {
+    props.role = "presentation";
+    props.className = "mail-contact-layout";
+  }
   const element = createElement(tag, props, children);
   if (tag !== "table") return element;
+  if (signature) return <div key={key} className="mail-table-scroll">{element}</div>;
   return <div key={key} className="mail-table-scroll" tabIndex={0} role="region" aria-label="Tableau du message">{element}</div>;
 }
 
