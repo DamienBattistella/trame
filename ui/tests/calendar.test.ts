@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   byDay,
+  canRequestMeetingReport,
   hourRange,
   isoDay,
   isoWeek,
@@ -201,6 +202,22 @@ test("la transcription ne se propose que si Teams en signale une et que la réun
   // Réunion de canal : Graph peut avoir une transcription que le fil ne signale pas, mais pas avant la fin.
   assert.equal(transcriptOffer(meeting(false, "09:00", "10:00", "chan:19:abc"), now), "search");
   assert.equal(transcriptOffer(meeting(false, "13:00", "14:00", "chan:19:abc"), now), "live");
+});
+
+test("le compte-rendu peut être demandé dès la fin d'appel, avant l'heure prévue", () => {
+  const early = new Date(2026, 10, 24, 13, 10);
+  const withinSlot = new Date(2026, 10, 24, 13, 20);
+  const afterSlot = new Date(2026, 10, 24, 14, 5);
+  const meeting = {
+    ...m("x", "2026-11-24", "13:00", "14:00"),
+    mid: String(early.getTime()),
+    transcript: false,
+  };
+  assert.equal(canRequestMeetingReport(meeting, withinSlot), true);
+  assert.equal(canRequestMeetingReport(meeting, afterSlot), true);
+  assert.equal(canRequestMeetingReport({ ...meeting, mid: String(afterSlot.getTime()) }, afterSlot), false);
+  assert.equal(canRequestMeetingReport({ ...meeting, transcript: true }, afterSlot), true);
+  assert.equal(canRequestMeetingReport({ ...meeting, transcript: true }, new Date(2026, 10, 24, 12)), false);
 });
 
 test("semaine de travail : du lundi au vendredi ; l'agenda est lu sur la semaine entière", () => {
