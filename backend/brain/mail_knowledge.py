@@ -29,7 +29,7 @@ _UNSAFE = re.compile(r"[\"\\()<>{}\[\]`]")
 def plan_prompt(incoming: str, summary: str) -> str:
     """Le cerveau choisit quoi chercher dans les mails, ou rien."""
     return (
-        "Tu prépares la réponse de l'utilisateur à un message reçu sur Teams. Ses mails (reçus et envoyés) "
+        "Tu aides l'utilisateur à répondre à une question liée à un échange. Ses mails (reçus et envoyés) "
         "contiennent peut-être la réponse : un mail déjà envoyé, un devis, une date, une décision, une pièce citée.\n"
         "Si le message porte sur quelque chose qui a pu s'échanger par mail, donne 1 à 3 recherches courtes, une par "
         "ligne : 2 à 5 mots-clés chacune (nom de personne, de client ou de projet, objet, numéro), sans guillemets, "

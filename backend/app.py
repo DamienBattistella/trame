@@ -406,6 +406,18 @@ class MailProposeBody(BaseModel):
     reply_all: bool = False
 
 
+class MailDiscussionTurn(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    answer: str = Field(min_length=1, max_length=2000)
+
+
+class MailDiscussionBody(BaseModel):
+    conversation_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
+    message_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
+    question: str = Field(min_length=1, max_length=2000)
+    history: list[MailDiscussionTurn] = Field(default_factory=list, max_length=4)
+
+
 class MailGestureBody(BaseModel):
     action: Literal["read", "archive", "delete", "flag", "draft", "send", "respond"]
     message_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
@@ -913,6 +925,12 @@ def create_app(
     def mail_propose(body: MailProposeBody):
         """Une réponse au dernier mail du fil, rédigée par le cerveau : rien n'est écrit dans Outlook."""
         return {"ok": True, **watcher.mail_propose(body.conversation_id, body.reply_all)}
+
+    @app.post("/api/mail/discuss")
+    def mail_discuss(body: MailDiscussionBody):
+        """Une question privée à propos d'un mail, avec recherche en lecture seule."""
+        return {"ok": True, **watcher.mail_discuss(body.conversation_id, body.message_id, body.question,
+                                                  [turn.model_dump() for turn in body.history])}
 
     @app.post("/api/mail/gesture")
     def mail_gesture(body: MailGestureBody):

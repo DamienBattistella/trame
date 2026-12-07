@@ -1403,16 +1403,34 @@
   };
   // Le contenu d'une pièce jointe, à la demande de l'utilisateur : le mail est vérifié (même
   // conversation), la taille lue avant le contenu (rien de plus de 10 Mo n'est téléchargé).
-  const owaAttachment = async ({ id = "", conversationId = "", attachmentId = "" } = {}) => {
+  const owaAnalysisTarget = (mid) => `${OWA_REST}/messages/${encodeURIComponent(mid)}?$select=Id,ConversationId,IsDraft${OWA_EXPAND}`;
+  const owaAnalysisAllowed = (m, conv) =>
+    m?.ConversationId === conv && m.IsDraft === false && ["normal", "personal"].includes(owaSensitivity(m));
+  const owaAnalysisFiles = async ({ messages = [] } = {}) => {
+    if (!Array.isArray(messages)) return { ok: false, reason: "error", error: "liste de mails illisible" };
+    const targets = messages.slice(0, 12).filter((m) => owaMid.test(m?.id || "") && owaConv.test(m?.conversationId || ""));
+    const files = Object.create(null);
+    for (let i = 0; i < targets.length; i += 4) {
+      await Promise.all(targets.slice(i, i + 4).map(async ({ id, conversationId }) => {
+        const seen = await signedGet(owaAnalysisTarget(id), { readBody: true });
+        if (seen?.status !== 200 || !owaAnalysisAllowed(seen.json, conversationId)) return;
+        const list = await owaRawAttachments(id);
+        if (list) files[id] = list.map(owaAttachmentItem);
+      }));
+    }
+    return { ok: true, files };
+  };
+  const owaAttachment = async ({ id = "", conversationId = "", attachmentId = "", analysis = false } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     const aid = String(attachmentId || "");
     if (!owaMid.test(mid) || !owaConv.test(conv) || !OWA_ATTACHMENT_ID.test(aid)) return { ok: false, reason: "error", error: "pièce jointe illisible" };
     const target = `${OWA_REST}/messages/${encodeURIComponent(mid)}`;
     if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
-    const seen = await signedGet(`${target}?$select=Id,ConversationId`, { readBody: true });
+    const seen = await signedGet(analysis ? owaAnalysisTarget(mid) : `${target}?$select=Id,ConversationId`, { readBody: true });
     if (!seen || seen.status !== 200 || !seen.json) return owaFailure(seen, "mail introuvable");
     if (String(seen.json.ConversationId || "") !== conv) return { ok: false, reason: "error", error: "ce mail n'est plus dans cette conversation" };
+    if (analysis && !owaAnalysisAllowed(seen.json, conv)) return { ok: false, reason: "forbidden", error: "mail exclu de l’analyse" };
     const url = `${owaAttachmentsUrl(mid)}/${encodeURIComponent(aid)}`;
     const meta = await signedGet(`${url}?$select=Id,Name,ContentType,Size,IsInline`, { readBody: true });
     if (!meta || meta.status !== 200 || !meta.json) return owaFailure(meta, "pièce jointe introuvable");
@@ -1612,7 +1630,7 @@
     return { ok: true, messages, me: await owaMe() };
   };
   // Les ops de la voie B, pour le moteur : lecture, pièces jointes reçues, photos des personnes, et les gestes (lu / non lu, indicateur, archiver, supprimer, brouillon, envoi, transfert).
-  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarcategories: owaCalendarCategories, calendarmetadata: owaCalendarMetadata, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailmime: owaMime, mailphotos: owaPhotos };
+  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarcategories: owaCalendarCategories, calendarmetadata: owaCalendarMetadata, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailanalysisfiles: owaAnalysisFiles, mailmime: owaMime, mailphotos: owaPhotos };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {

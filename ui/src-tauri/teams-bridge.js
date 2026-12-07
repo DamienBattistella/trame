@@ -4484,12 +4484,12 @@
   };
   const attachmentsUrl = (messageId) => `${GRAPH_ME}/messages/${encodeURIComponent(messageId)}/attachments`;
   // La liste des pièces jointes d'un mail ; null si Graph ne l'a pas donnée (le fil reste lisible).
-  const mailAttachmentList = async (messageId) => {
+  const mailAttachmentList = async (messageId, includeInline = false) => {
     if (!MAIL_ID.test(String(messageId || ""))) return null;
     const r = await mailGet(`${attachmentsUrl(messageId)}?$select=id,name,contentType,size,isInline&$top=50`);
     if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return null;
     return r.json.value
-      .filter((a) => a && typeof a === "object" && a.isInline !== true && MAIL_ATTACHMENT_ID.test(String(a.id || "")))
+      .filter((a) => a && typeof a === "object" && (includeInline || a.isInline !== true) && MAIL_ATTACHMENT_ID.test(String(a.id || "")))
       .slice(0, 50)
       .map(mailAttachmentItem);
   };
@@ -4498,16 +4498,34 @@
   // Le contenu d'une pièce jointe, à la demande de l'utilisateur : le mail est vérifié (même
   // conversation), la taille lue avant le contenu (rien de plus de 10 Mo n'est téléchargé).
   // Un mail joint ou un lien OneDrive ne se télécharge pas ici : il s'ouvre dans Outlook.
-  const mailAttachment = async ({ id = "", conversationId = "", attachmentId = "" } = {}) => {
+  const mailAnalysisTarget = (mid) => `${GRAPH_ME}/messages/${encodeURIComponent(mid)}?$select=id,conversationId,isDraft&${MAIL_EXPAND}`;
+  const mailAnalysisAllowed = (m, conv) =>
+    m?.conversationId === conv && m.isDraft === false && ["normal", "personal"].includes(mailSensitivity(m));
+  const mailAnalysisFiles = async ({ messages = [] } = {}) => {
+    if (!Array.isArray(messages)) return { ok: false, reason: "error", error: "liste de mails illisible" };
+    const targets = messages.slice(0, 12).filter((m) => MAIL_ID.test(m?.id || "") && MAIL_CONVERSATION.test(m?.conversationId || ""));
+    const files = Object.create(null);
+    for (let i = 0; i < targets.length; i += 4) {
+      await Promise.all(targets.slice(i, i + 4).map(async ({ id, conversationId }) => {
+        const seen = await mailGet(mailAnalysisTarget(id));
+        if (!seen?.ok || !mailAnalysisAllowed(seen.json, conversationId)) return;
+        const list = await mailAttachmentList(id, true);
+        if (list) files[id] = list;
+      }));
+    }
+    return { ok: true, files };
+  };
+  const mailAttachment = async ({ id = "", conversationId = "", attachmentId = "", analysis = false } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     const aid = String(attachmentId || "");
     if (!MAIL_ID.test(mid) || !MAIL_CONVERSATION.test(conv) || !MAIL_ATTACHMENT_ID.test(aid)) return { ok: false, reason: "error", error: "pièce jointe illisible" };
     const target = `${GRAPH_ME}/messages/${encodeURIComponent(mid)}`;
     if (!apiCapture.signable(target)) return NO_GRAPH;
-    const seen = await mailGet(`${target}?$select=id,conversationId`);
+    const seen = await mailGet(analysis ? mailAnalysisTarget(mid) : `${target}?$select=id,conversationId`);
     if (!seen || !seen.ok || !seen.json) return mailFailure(seen, "mail introuvable");
     if (String(seen.json.conversationId || "") !== conv) return { ok: false, reason: "error", error: "ce mail n'est plus dans cette conversation" };
+    if (analysis && !mailAnalysisAllowed(seen.json, conv)) return { ok: false, reason: "forbidden", error: "mail exclu de l’analyse" };
     const url = `${attachmentsUrl(mid)}/${encodeURIComponent(aid)}`;
     const meta = await mailGet(`${url}?$select=id,name,contentType,size,isInline`);
     if (!meta || !meta.ok || !meta.json) return mailFailure(meta, "pièce jointe introuvable");
@@ -5752,6 +5770,7 @@
     // Un geste sur un mail (lu, archive, brouillon de réponse, envoi), vérifié puis prouvé.
     mailgesture: (args) => mailGesture(args || {}),
     mailattachment: (args) => mailAttachment(args || {}),
+    mailanalysisfiles: (args) => mailAnalysisFiles(args || {}),
     // La boîte est-elle lisible maintenant (jeton Graph valide posé par Teams) ? Aucun appel
     // réseau : un booléen lu dans la page, pour attendre le jeton sans rien journaliser.
     mailready: () => ({ ok: true, ready: apiCapture.signable(MAIL_PROBE), can_send: mailCanSend() }),
@@ -6937,7 +6956,7 @@
         const own = op !== probe && op !== ops.mailready;
         // Les opérations mail ne passent que par Graph et ne lisent jamais `late()` : elles
         // n'écrasent pas le délai d'une saisie ou d'un envoi Teams en cours.
-        const graphOnly = op === ops.maillist || op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.mailattachment;
+        const graphOnly = op === ops.maillist || op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.mailattachment || op === ops.mailanalysisfiles;
         if (own && !graphOnly) {
           while (stale()) {
             if (cmd.deadline_ms && Date.now() + 200 > cmd.deadline_ms) throw new Error("geste précédent encore en cours dans Teams");

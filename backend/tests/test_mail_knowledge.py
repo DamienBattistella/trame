@@ -3,6 +3,7 @@ la boîte (reçus, envoyés), le moteur ne garde que des mails ouverts, datés, 
 pour un brouillon (jamais pour une réponse qui partirait toute seule)."""
 from __future__ import annotations
 
+import base64
 import json
 
 import pytest
@@ -152,6 +153,120 @@ def test_a_draft_uses_mail_knowledge_by_default(make_client, fresh_home):
     ctx = brain.github[-1]
     assert "mails de l'utilisateur" in ctx and "> le devis est en pièce jointe." in ctx and "envoyé par moi" in ctx
     assert "Marge interne" not in ctx  # un mail confidentiel ne part jamais au cerveau
+
+
+def test_mail_discussion_researches_both_sources_and_keeps_the_selected_mail(make_client, mail_knowledge_on, monkeypatch):
+    selected = raw(id="selected123", subject="Devis allée", body="On part sur le premier lot.")
+    latest = raw(id="latest123", subject="Devis allée", body="Merci pour le retour.")
+    driver = search_driver([raw(body="Le devis est parti vendredi."),
+                            raw(id="secret123", sensitivity="private", body="À exclure absolument")])
+    driver.mail_thread = lambda _: [selected, latest]
+    driver.mail_gesture = lambda *args, **kwargs: pytest.fail("discussion en lecture seule")
+    brain = FakeBrain(completion="devis allée")
+    client, watcher, _d = make_client(driver=driver, brain=brain)
+    settings = watcher.get_settings()
+    settings.github.enabled = True
+    settings.github.knowledge = True
+    settings.github.all_repos = False
+    settings.github.repos_allowlist = ["exemple/devis"]
+    monkeypatch.setattr(watcher, "get_settings", lambda: settings)
+    searches = []
+
+    def gather(_complete, question, summary, repos, _all_repos):
+        searches.append((question, summary, repos))
+        return "=== exemple/devis — docs/lots.md ===\nRègle de validation du premier lot."
+
+    monkeypatch.setattr("watcher.ghknow.gather", gather)
+    question = "Et qui l'avait validé ?"
+    response = client.post("/api/mail/discuss", json={
+        "conversation_id": CONV, "message_id": selected["id"], "question": question,
+        "history": [{"question": "Quel devis a été envoyé ?", "answer": "Le devis allée."}],
+    })
+    assert response.json() == {"ok": True, "answer": "devis allée"}
+    assert driver.searches == [("devis allée", mk.SEARCH_TOP, mk.BODIES)]
+    assert len(searches) == 1 and searches[0][0] == question and searches[0][2] == ["exemple/devis"]
+    assert "On part sur le premier lot." in searches[0][1] and "Quel devis a été envoyé ?" in searches[0][1]
+    prompt = brain.prompts[-1]
+    assert "[Mail 1/2 : mail sélectionné]" in prompt and "On part sur le premier lot." in prompt
+    assert "Merci pour le retour." in prompt and "Le devis allée." in prompt
+    assert "docs/lots.md" in prompt and "Le devis est parti vendredi." in prompt
+    assert "À exclure absolument" not in prompt and prompt.endswith(question)
+
+
+@pytest.mark.parametrize("vision", [True, False])
+def test_mail_discussion_reads_logs_and_inline_screenshots_from_open_mails(make_client, mail_knowledge_on, vision):
+    other_conv = "relatedConv123"
+    selected = raw(id="selected123", subject="Incident TLS", body="Voir la capture et les logs.")
+    earlier = raw(id="earlier123", subject="Incident TLS", body="J’envoie la capture.")
+    related = raw(id="related123", conversation_id=other_conv, subject="Incident précédent", body="Même erreur.")
+    secret = raw(id="secret123", conversation_id=other_conv, sensitivity="confidential")
+    driver = search_driver([related, secret])
+    driver.mail_thread = lambda _: [earlier, selected]
+    file = lambda fid, name: {"id": fid, "name": name, "kind": "file", "size": 100}
+    expected = [("selected123", CONV), ("earlier123", CONV), ("related123", other_conv)]
+    screenshots = []
+    downloads = {}
+
+    def list_files(messages):
+        assert messages == expected
+        return {"selected123": [file("runner123", "runner.log")],
+                "earlier123": [file("screen123", "image001.png")],
+                "related123": [file("worker123", "worker.txt")]}
+
+    def download(mid, conv, fid, *, analysis):
+        assert analysis is True and (mid, conv) in expected
+        downloads[fid] = mid
+        return {"data": base64.b64encode({
+            "runner123": (b"DEBUG loading configuration\n" * 90
+                          + b"ERROR TLS: certificate expired password=placeholder-credential\n"
+                          + b"DEBUG task complete\n" * 90),
+            "screen123": b"\x89PNG\r\n\x1a\nexample",
+            "worker123": "Renouvellement du certificat".encode("utf-16"),
+        }[fid]).decode("ascii")}
+
+    class FileBrain(FakeBrain):
+        supports_images = vision
+
+        def complete(self, prompt, timeout=None, images=()):
+            screenshots.extend(images)
+            return super().complete(prompt, timeout)
+
+    driver.mail_analysis_files = list_files
+    driver.mail_attachment = download
+    brain = FileBrain(completion="incident TLS")
+    client, _watcher, _d = make_client(driver=driver, brain=brain)
+    response = client.post("/api/mail/discuss", json={
+        "conversation_id": CONV, "message_id": selected["id"], "question": "D'où vient l'erreur ?",
+    })
+    assert response.status_code == 200
+    prompt = brain.prompts[-1]
+    assert "runner.log" in prompt and "ERROR TLS: certificate expired" in prompt
+    assert "worker.txt" in prompt and "Renouvellement du certificat" in prompt and "Incident précédent" in prompt
+    assert "[masqué]" in prompt and "placeholder-credential" not in prompt
+    assert "Les logs longs sont fournis par extraits." in response.json()["attachment_note"]
+    assert ("screen123" in downloads) == vision
+    if vision:
+        assert "[Image 1] « image001.png »" in prompt and screenshots[0].startswith("data:image/png;base64,")
+    else:
+        assert not screenshots and "ne lit pas les images" in response.json()["attachment_note"]
+
+
+@pytest.mark.parametrize(("extra", "truncated", "status"), [
+    ([raw(id="secret123", sensitivity=None)], False, 403),
+    ([], True, 409),
+    ([], False, 404),
+])
+def test_mail_discussion_rejects_unverified_context_before_research(make_client, mail_knowledge_on, extra, truncated, status):
+    driver = search_driver()
+    driver.mail_thread = lambda _: [raw(id="other1234")] + extra
+    driver.mail_thread_truncated = lambda: truncated
+    brain = FakeBrain()
+    client, _watcher, _d = make_client(driver=driver, brain=brain)
+    response = client.post("/api/mail/discuss", json={
+        "conversation_id": CONV, "message_id": "selected123", "question": "Qui a validé ?",
+    })
+    assert response.status_code == status
+    assert not brain.prompts and not driver.searches
 
 
 def test_an_automatic_reply_never_reads_the_mails(make_client, mail_knowledge_on):

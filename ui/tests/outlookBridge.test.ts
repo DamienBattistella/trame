@@ -530,6 +530,34 @@ test("voie B : pièces jointes reçues, listées dans le fil puis ouvertes à la
   assert.ok(!calls.some((c) => /\/attachments/.test(c)));
 });
 
+test("voie B : les fichiers pour la discussion incluent les images insérées des seuls mails ouverts", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:d@ex.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  const id = "AAMk00001", conversationId = "AAQkCONV0001", attachmentId = "AAMkATT00001";
+  const requests: string[] = [];
+  let sensitivity = "0";
+  p.ctx.fetch = async (url: string) => {
+    requests.push(decodeURIComponent(url));
+    const data = url.includes("/attachments?")
+      ? { value: [{ "@odata.type": "#Microsoft.OutlookServices.FileAttachment", Id: attachmentId, Name: "capture.png", IsInline: true }] }
+      : { Id: id, ConversationId: conversationId, IsDraft: false, SingleValueExtendedProperties: [
+        { PropertyId: "Integer 0x0036", Value: sensitivity },
+      ] };
+    return { status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(data) };
+  };
+  const ops = p.ctx.window.__trameOutlookOps;
+  const opened = await ops.mailanalysisfiles({ messages: [{ id, conversationId }] });
+  assert.equal(opened.files[id][0].name, "capture.png");
+  sensitivity = "2";
+  requests.length = 0;
+  const refused = await ops.mailattachment({ id, conversationId, attachmentId, analysis: true });
+  assert.equal(refused.reason, "forbidden");
+  assert.ok(requests.every((url) => !url.includes("/attachments")));
+});
+
 test("voie B : supprimer déplace dans Éléments supprimés (jamais de DELETE), cible vérifiée", async () => {
   const p = outlookPage("outlook.cloud.microsoft");
   await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {

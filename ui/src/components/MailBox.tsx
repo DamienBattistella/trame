@@ -18,6 +18,7 @@ import {
   Mail,
   MailCheck,
   MailOpen,
+  MessageCircle,
   Paperclip,
   PenLine,
   RefreshCw,
@@ -34,6 +35,7 @@ import type { Trame } from "@/api";
 import type { MailAttachment, MailFocus, MailMessage, MailPerson, MeetingAnswer, PendingFile } from "@/types";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { MeetingCard, MeetingStrip, type Answer } from "@/components/MailMeeting";
+import { MailDiscussion } from "@/components/MailDiscussion";
 import { ANSWERS, answerable, inviteOf, RECEIVED_LABEL, splitTeamsFooter, teamsJoinIn } from "@/lib/mailMeeting";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -48,7 +50,7 @@ import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS,
 import { useMedia } from "@/lib/useMedia";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
-import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailMatches, mailNeedsOutlookSignIn, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine, emlFileName } from "@/lib/mail";
+import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailMatches, mailNeedsOutlookSignIn, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine, who, emlFileName } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
 import { MAIL_TEXT, MailLegal, MailRichBody, TeamsDetails } from "@/components/MailRichBody";
@@ -96,9 +98,6 @@ function when(d: Date | null, now: Date): string {
   if (sameDay(d, yesterday)) return "Hier";
   return d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" });
 }
-const fullDate = (d: Date | null) =>
-  d ? d.toLocaleString("fr-FR", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "";
-const who = (p: MailPerson) => p.name || p.address || "Inconnu";
 
 /**
  * L'avatar d'une personne d'un mail : sa photo Outlook (par son adresse), la mienne pour mes
@@ -145,12 +144,17 @@ export function MailBox({ trame }: { trame: Trame }) {
   const actingRef = useRef(false);
   // Le fil suivant peut finir de charger pendant que le précédent attend encore Outlook.
   const automaticRead = useRef(Promise.resolve());
+  const [discussionMail, setDiscussionMail] = useState<MailMessage | null>(null);
+  const discussionTrigger = useRef<HTMLButtonElement>(null);
   // Recherche dans la boîte déjà lue (objet, expéditeur, aperçu) : rien n'est demandé à Outlook.
   const [query, setQuery] = useState("");
   const wide = useMedia("(min-width: 64rem)");
   const now = new Date();
   const focus = trame.mailFocus;
   const thread = threadFor(open, loaded);
+  const discussionBlocked = thread?.truncated
+    ? "Discussion indisponible : le fil n’a pas été lu en entier."
+    : thread?.messages.some(isSecret) ? "Discussion indisponible en raison de la sensibilité du fil." : "";
   const [openingOutlook, setOpeningOutlook] = useState(false);
   const reconnectOutlook = async () => {
     setOpeningOutlook(true);
@@ -784,6 +788,23 @@ export function MailBox({ trame }: { trame: Trame }) {
                         {m.to.length > 0 && <span className="truncate text-xs text-muted-foreground">À : {m.to.map(who).join(", ")}</span>}
                         {m.cc.length > 0 && <span className="truncate text-xs text-muted-foreground">Cc : {m.cc.map(who).join(", ")}</span>}
                       </div>
+                      {!m.draft && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="shrink-0"
+                          aria-label="Discuter de ce mail"
+                          title={discussionBlocked || "Discuter de ce mail"}
+                          onClick={(event) => {
+                            discussionTrigger.current = event.currentTarget;
+                            setDiscussionMail(m);
+                          }}
+                          disabled={Boolean(discussionBlocked)}
+                        >
+                          <MessageCircle className="size-4" />
+                          <span className="hidden sm:inline">Discuter de ce mail</span>
+                        </Button>
+                      )}
                     </header>
                     {m.draft && <span className="text-xs font-medium text-muted-foreground">Brouillon</span>}
                     {m.meeting && m.id === threadInvite?.id && (
@@ -840,6 +861,12 @@ export function MailBox({ trame }: { trame: Trame }) {
           </section>
         )}
       </div>
+      <MailDiscussion
+        trame={trame}
+        message={discussionMail}
+        onClose={() => setDiscussionMail(null)}
+        returnFocus={() => discussionTrigger.current?.focus()}
+      />
     </div>
   );
 }

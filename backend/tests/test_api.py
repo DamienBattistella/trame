@@ -447,11 +447,12 @@ def test_notification_sound_hand_edited_falls_back_to_off():
 def test_notification_sounds_migrate_and_persist_independently(make_client, fresh_home):
     path = fresh_home / "config.json"
     cfg = json.loads(path.read_text(encoding="utf-8"))
-    cfg.setdefault("ui", {}).update({
+    # Importing the app can already migrate the default config in this fixture.
+    cfg["ui"] = {
         "notification_sound": "IM",
         "mail_notification_sound": "off",
         "future_option": 1,
-    })
+    }
     path.write_text(json.dumps(cfg), encoding="utf-8")
 
     client, _watcher, _driver = make_client()

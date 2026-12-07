@@ -1471,9 +1471,14 @@ class WebApiDriver:
     def can_open_mail_attachments(self) -> bool:
         return callable(getattr(self._inner, "mail_attachment_api", None))
 
-    def mail_attachment(self, message_id: str, conversation_id: str, attachment_id: str) -> dict:
+    def mail_analysis_files(self, messages: list[tuple[str, str]]) -> dict[str, list[dict]]:
+        return self._inner.mail_analysis_files_api(messages)
+
+    def mail_attachment(self, message_id: str, conversation_id: str, attachment_id: str, *,
+                        analysis: bool = False) -> dict:
         """Le contenu d'une pièce jointe d'un mail (base64, 10 Mo au plus), lu dans la page."""
-        return self._inner.mail_attachment_api(message_id, conversation_id, attachment_id)
+        return self._inner.mail_attachment_api(message_id, conversation_id, attachment_id,
+                                               **({"analysis": True} if analysis else {}))
 
     # Fil d'une réunion de canal : le canal et la publication qui l'annonce.
     CHANNEL_MEETING = re.compile(r"19:[A-Za-z0-9_.=-]{1,200}@thread\.tacv2;messageid=\d{1,20}")

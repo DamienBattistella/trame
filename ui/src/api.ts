@@ -2684,6 +2684,18 @@ export function useTrame() {
     const res = await request<{ text: string; message_id: string }>("POST", "/api/mail/propose", { conversation_id: conversationId, reply_all: replyAll });
     return res.ok ? { ok: true, text: res.text, messageId: String(res.message_id || "") } : res;
   };
+  const discussMail = async (
+    conversationId: string,
+    messageId: string,
+    question: string,
+    history: { question: string; answer: string }[],
+  ): Promise<Result<{ answer: string; attachment_note?: string }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      return demo(700, { answer: "En démo, la recherche dans Outlook et les dépôts GitHub n’est pas disponible." });
+    }
+    return request("POST", "/api/mail/discuss", { conversation_id: conversationId, message_id: messageId, question, history });
+  };
   /** Un geste sur un mail dans Outlook (lu / non lu, archive, brouillon de réponse, envoi), vérifié puis prouvé. */
   const mailGesture = async (g: MailGesture): Promise<Result<{ webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string; responseRequested?: boolean }>> => {
     if (!connectedRef.current) {
@@ -3701,6 +3713,7 @@ export function useTrame() {
     mailInbox,
     mailThread,
     mailPropose,
+    discussMail,
     mailGesture,
     mailAttachment,
     mailMime,

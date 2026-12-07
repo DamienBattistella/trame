@@ -119,8 +119,8 @@ def clean_mail_body(text: str) -> str:
     return out
 
 
-def _part(m: dict, index: int, total: int, mine: str, target: bool, body_chars: int) -> str:
-    head = [f"[Mail {index}/{total}{' : celui auquel tu réponds' if target else ''}]",
+def _part(m: dict, index: int, total: int, mine: str, target_label: str, body_chars: int) -> str:
+    head = [f"[Mail {index}/{total}{f' : {target_label}' if target_label else ''}]",
             f"De : {_who(m.get('from') or {})}{' (toi)' if _is_mine(m, mine) else ''}"]
     if m.get("to"):
         head.append("À : " + ", ".join(_who(p) for p in m["to"]))
@@ -141,7 +141,8 @@ def _part(m: dict, index: int, total: int, mine: str, target: bool, body_chars: 
     return "\n".join(head + ["> " + line if line.strip() else ">" for line in body.splitlines()])
 
 
-def thread_text(messages: list[dict], mine: str = "", target_id: str = "", max_chars: int = MAX_THREAD_CHARS) -> str:
+def thread_text(messages: list[dict], mine: str = "", target_id: str = "", max_chars: int = MAX_THREAD_CHARS,
+                *, target_label: str = "celui auquel tu réponds") -> str:
     """Les derniers mails du fil, du plus ancien au plus récent, sans les brouillons : expéditeur,
     destinataires, date, texte cité. Le mail `target_id` (celui auquel on répond) y figure toujours ;
     trop long, le fil perd d'abord ses mails les plus anciens, entiers, puis du texte par mail."""
@@ -153,7 +154,7 @@ def thread_text(messages: list[dict], mine: str = "", target_id: str = "", max_c
     for body_chars in (MAX_MAIL_CHARS, 2000, 1000, 400, 100, 0):
         kept = list(window)
         while True:
-            parts = [_part(m, i, len(kept), mine, bool(target_id) and m.get("id") == target_id, body_chars)
+            parts = [_part(m, i, len(kept), mine, target_label if target_id and m.get("id") == target_id else "", body_chars)
                      for i, m in enumerate(kept, 1)]
             if len("\n\n".join(parts)) <= max_chars:
                 return "\n\n".join(parts)
