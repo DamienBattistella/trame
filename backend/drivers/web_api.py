@@ -496,7 +496,8 @@ class WebApiDriver:
                 kinds.setdefault(tid, surface)
             last = r.get("last") or {}
             out.append(WatchEntity(thread_id=tid, display_name=name, surface=surface, rank=start_rank + len(out),
-                                   last_activity=_list_label(last.get("ts")), unread=self._unread(r),
+                                   last_activity=_list_label(last.get("ts")), last_activity_at=last.get("ts"),
+                                   unread=self._unread(r),
                                    is_self=tid == "48:notes"))
             if len(out) >= self.MAX_EXTRA:
                 break
@@ -633,7 +634,8 @@ class WebApiDriver:
             table = getattr(self._inner, attr, None)
             if isinstance(table, dict):
                 table[thread_id] = value
-        return WatchEntity(thread_id=thread_id, display_name=name, surface=surface, last_activity=_list_label(ts))
+        return WatchEntity(thread_id=thread_id, display_name=name, surface=surface,
+                           last_activity=_list_label(ts), last_activity_at=ts or None)
 
     def open_meeting_chat(self, chat_id: str) -> Optional[WatchEntity]:
         """Relie la conversation d'une réunion (« 19:meeting_… ») pour l'ouvrir depuis le calendrier,
@@ -718,6 +720,9 @@ class WebApiDriver:
                 row = st.rows.get(mapped.get(e.thread_id, ""))
                 if row is not None:
                     e.unread = self._unread(row)
+                    ts = (row.get("last") or {}).get("ts")
+                    if ts and (not e.last_activity or _same_when(e.last_activity, ts)):
+                        e.last_activity_at = ts
             self._route("unread", "api")
         if api:
             extra = self._service_entities(entities, len(entities))

@@ -18,6 +18,7 @@ import { MessageSearchResults } from "@/components/MessageSearchResults";
 import { ReflectionPanel } from "@/components/ReflectionPanel";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
+import { compareConversationActivity, compareConversationRank } from "@/lib/conversationOrder";
 import { useMedia } from "@/lib/useMedia";
 import { Trame } from "@/api";
 import { MessageText } from "@/components/MessageText";
@@ -62,9 +63,6 @@ const savedFilter = (): Filter => {
 const KIND = { dm: "Conversation privée", group: "Groupe", channel: "Canal" } as const;
 
 const norm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
-const byRecent = (a: WatchEntity, b: WatchEntity) =>
-  (a.rank ?? Number.MAX_SAFE_INTEGER) - (b.rank ?? Number.MAX_SAFE_INTEGER) ||
-  a.displayName.replace(/^#/, "").localeCompare(b.displayName.replace(/^#/, ""), "fr", { sensitivity: "base" });
 
 /** Discussions : barre latérale regroupée par statut, discussion choisie à droite. */
 export function Inbox({
@@ -148,7 +146,8 @@ export function Inbox({
   const grouped = useMemo(() => {
     const out: Record<GroupId, WatchEntity[]> = { favorites: [], recent: [], archived: [] };
     for (const c of items) out[groupOf(c)].push(c);
-    for (const g of Object.values(out)) g.sort(byRecent);
+    out.recent.sort(compareConversationActivity);
+    out.archived.sort(compareConversationRank);
     // Les favoris gardent l'ordre choisi par l'utilisateur, pas l'activité.
     out.favorites.sort((a, b) => (favIndex.get(a.threadId) ?? 0) - (favIndex.get(b.threadId) ?? 0));
     return out;

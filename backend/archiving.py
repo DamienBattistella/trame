@@ -43,11 +43,25 @@ def label_date(label: Optional[str], today: date) -> Optional[date]:
         if year:
             y = int(year)
             return date(y + 2000 if y < 100 else y, month, day)
-        found = date(today.year, month, day)
+        # Sans année, une date « à venir » est celle de l'an dernier.
+        year = today.year - ((month, day) > (today.month, today.day))
+        return date(year, month, day)
     except ValueError:
         return None
-    # Sans année, une date « à venir » est celle de l'an dernier.
-    return found if found <= today else found.replace(year=today.year - 1)
+
+
+def label_timestamp(label: Optional[str], now: datetime) -> Optional[int]:
+    """Horodatage en millisecondes d'un libellé lu dans la liste Teams."""
+    day = label_date(label, now.date())
+    if day is None:
+        return None
+    text = (label or "").strip()
+    if _TIME.fullmatch(text):
+        hour, minute = map(int, text.split(":"))
+        if hour >= 24 or minute >= 60:
+            return None
+        return int(now.replace(hour=hour, minute=minute, second=0, microsecond=0).timestamp() * 1000)
+    return int(datetime.combine(day, datetime.min.time(), now.tzinfo).timestamp() * 1000)
 
 
 def newer_in_list(old_label: Optional[str], archived_on: Optional[date], new_label: Optional[str], today: date) -> bool:

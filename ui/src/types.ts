@@ -16,10 +16,12 @@ export interface WatchEntity {
   watch: boolean;
   mode: Mode;
   namedPeople: string[];
-  /** Position dans la liste de Teams (0 = activité la plus récente). */
+  /** Position dans la liste de Teams. */
   rank?: number | null;
   /** Heure du dernier message telle que Teams l'affiche (« 04:49 », « 25/11 »). */
   lastActivity?: string | null;
+  /** Date du dernier message, en millisecondes Unix. */
+  lastActivityAt?: number | null;
   unread?: boolean;
   /** Statut lu dans Teams (conversation privée seulement) ; absent quand Teams ne le dit pas. */
   presence?: Presence | null;

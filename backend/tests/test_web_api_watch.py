@@ -282,6 +282,7 @@ def test_recent_conversations_beyond_the_page_stay_in_the_list_tick_after_tick_a
     tick(d)
     assert [e.thread_id for e in seen[0]][-1] == "title-" + far
     assert [e.thread_id for e in seen[1]][-1] == "title-" + far  # toujours là au tour suivant
+    assert seen[1][-1].last_activity_at == now
     page.rows = [row(far, "group", "Équipe lointaine", now + 5000, text="Nouveau message")]
     got = tick(d)
     assert [(m.thread_id, m.text) for m in got] == [("title-" + far, "Nouveau message")]

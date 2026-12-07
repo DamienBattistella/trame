@@ -2,6 +2,9 @@
 pas seulement la connexion (un message reçu dans Teams restait invisible dans Trame)."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
+from archiving import label_timestamp
 from drivers.web_bridge import WebBridgeDriver
 from models import Surface, WatchEntity
 
@@ -34,7 +37,8 @@ def test_engine_follows_the_live_list(make_client):
     watcher.state.watchlist = [
         WatchEntity(thread_id=H10, display_name="Hexagone 10 - Developers", surface=Surface.group, watch=True, mode="auto", rank=0, last_activity="10:43"),
         WatchEntity(thread_id=ISA, display_name="Isabelle Ravet", surface=Surface.dm, rank=1, last_activity="10:45"),
-        WatchEntity(thread_id=OLD, display_name="Ancienne", surface=Surface.group, rank=2, last_activity="20/11", unread=True),
+        WatchEntity(thread_id=OLD, display_name="Ancienne", surface=Surface.group, rank=2,
+                    last_activity="20/11", last_activity_at=1_795_132_800_000, unread=True),
     ]
     watcher._apply_live_list([
         WatchEntity(thread_id=H10, display_name="Hexagone 10 - Developers", surface=Surface.group, rank=0, last_activity="10:54", unread=True),
@@ -49,6 +53,8 @@ def test_engine_follows_the_live_list(make_client):
     # Hors de l'écran : état gardé, rangée après celles qu'on voit.
     assert (by[OLD].unread, by[OLD].rank) == (True, 3)
     assert sorted(watcher.state.watchlist, key=lambda w: w.rank)[:3] == [by[H10], by[VICTOR], by[ISA]]
+    assert by[H10].last_activity_at - by[VICTOR].last_activity_at == 60_000
+    assert by[OLD].last_activity_at == 1_795_132_800_000
 
 
 def test_reading_in_teams_clears_unread(make_client):
@@ -56,3 +62,12 @@ def test_reading_in_teams_clears_unread(make_client):
     watcher.state.watchlist = [WatchEntity(thread_id=H10, display_name="H10", surface=Surface.group, rank=0, unread=True)]
     watcher._apply_live_list([WatchEntity(thread_id=H10, display_name="H10", surface=Surface.group, rank=0, last_activity="10:54")])
     assert watcher.state.watchlist[0].unread is False
+
+
+def test_activity_labels_are_resolved_at_the_time_of_the_refresh():
+    now = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+    assert label_timestamp("11:11", now) == int(now.replace(hour=11, minute=11).timestamp() * 1000)
+    assert label_timestamp("Hier", now) == label_timestamp("1/1/26", now)
+    assert label_timestamp("31/12", now) == int(datetime(2025, 12, 31, tzinfo=timezone.utc).timestamp() * 1000)
+    assert label_timestamp("24:00", now) is None
+    assert label_timestamp(None, now) is None

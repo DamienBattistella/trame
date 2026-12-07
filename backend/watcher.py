@@ -3552,13 +3552,17 @@ class Watcher:
         with self._lock:
             by_id = {w.thread_id: w for w in self.state.watchlist}
             seen = {e.thread_id for e in shown}
+            now = datetime.now()
             added: list[WatchEntity] = []
             for e in shown:
+                activity_at = e.last_activity_at or archiving.label_timestamp(e.last_activity, now)
                 w = by_id.get(e.thread_id)
                 if w is None:
-                    added.append(e.model_copy())
+                    added.append(e.model_copy(update={"last_activity_at": activity_at}))
                     continue
                 w.rank, w.last_activity, w.unread = e.rank, e.last_activity, e.unread
+                if activity_at is not None:
+                    w.last_activity_at = activity_at
                 w.is_self, w.own_preview = e.is_self, e.own_preview
                 w.last_preview = e.last_preview or w.last_preview
                 w.faces = self.group_faces.get(w.thread_id, w.faces)
@@ -3910,7 +3914,7 @@ class Watcher:
     def _persist_watchlist(self) -> None:
         with self._lock:
             cfg = dict(self.cfg)
-            cfg["watchlist"] = [json.loads(w.model_dump_json(exclude={"rank", "last_activity", "unread", "is_self", "own_preview", "presence", "muted", "last_preview", "faces"}))
+            cfg["watchlist"] = [json.loads(w.model_dump_json(exclude={"rank", "last_activity", "last_activity_at", "unread", "is_self", "own_preview", "presence", "muted", "last_preview", "faces"}))
                                 for w in self.state.watchlist]
             listed = {w.thread_id for w in self.state.watchlist}
             cfg["opened"] = sorted(t for t in self._started if t in listed)[:500]
@@ -5607,13 +5611,16 @@ class Watcher:
                     self._started.add(target)
         found = {d.thread_id for d in discovered}
         out: list[WatchEntity] = []
+        now = datetime.now()
         for d in discovered:
             saved = by_id.get(d.thread_id)
+            activity_at = d.last_activity_at or archiving.label_timestamp(d.last_activity, now)
             if saved is None:
-                out.append(d)
+                out.append(d.model_copy(update={"last_activity_at": activity_at}))
             else:
                 out.append(d.model_copy(update={"watch": saved.watch, "mode": saved.mode,
-                                                "named_people": saved.named_people or d.named_people}))
+                                                "named_people": saved.named_people or d.named_people,
+                                                "last_activity_at": activity_at or saved.last_activity_at}))
         legacy = {w.thread_id for w in self.state.watchlist if w.thread_id.startswith("name:")
                   and "name:" + rail_label.parse(w.thread_id[5:]).name != w.thread_id}
         legacy |= {w.thread_id for w in self.state.watchlist
