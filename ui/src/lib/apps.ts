@@ -117,15 +117,23 @@ export function appRef(url: string): AppRef | null {
 export function jiraBases(urls: Iterable<string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const url of urls) {
-    const ref = appRef(url);
-    if (ref?.app !== "jira") continue;
-    const u = new URL(url);
-    const at = u.pathname.indexOf("/browse/");
-    const base = at >= 0 ? `${u.origin}${u.pathname.slice(0, at)}` : u.origin;
-    const project = ref.label.split("-")[0];
-    out[project] ??= base;
+    const ref = jiraTicketRef(url);
+    if (!ref) continue;
+    const project = ref.key.split("-")[0];
+    out[project] ??= ref.site;
   }
   return out;
+}
+
+export type JiraTicketRef = { site: string; key: string };
+
+export function jiraTicketRef(url: string): JiraTicketRef | null {
+  const ref = appRef(url);
+  if (ref?.app !== "jira") return null;
+  const u = new URL(url);
+  const browse = u.pathname.indexOf("/browse/");
+  const context = browse >= 0 && !u.hostname.endsWith(".atlassian.net") ? u.pathname.slice(0, browse) : "";
+  return { site: `${u.origin}${context}`, key: ref.label };
 }
 
 /** Libellé d'un lien nommé Jira (« [ALL-141] Recherche identité - Jira ») : la clé en pastille,

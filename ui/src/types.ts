@@ -340,6 +340,18 @@ export interface BriefGithubItem {
   stateReason?: string;
 }
 
+export interface JiraLinkItem {
+  key: string;
+  project: string;
+  title: string;
+  summary: string;
+  status: string;
+  statusCategory: string;
+  author: string;
+  labels: string[];
+  updatedAt: string | null;
+}
+
 export interface Brief {
   threadId: string;
   displayName: string;

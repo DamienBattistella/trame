@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { linkify } from "../src/lib/linkify.ts";
-import { cardView } from "../src/lib/linkCards.ts";
+import { cardView, visibleCardViews } from "../src/lib/linkCards.ts";
 
 const JIRA = "https://example.atlassian.net/browse/ABC-12";
 const TEXT = "Deux fiches :\n[ABC-12] Recherche patient - Jira\n[ABC-13] Création patient - Jira";
@@ -54,6 +54,21 @@ test("carte Jira : titre cliquable, source, assignée et état", () => {
     url: JIRA,
     detail: "Assigned to Alex Martin · OPEN",
   });
+});
+
+test("un aperçu Jira générique disparaît si le même ticket est cliquable dans le message", () => {
+  const generic = { source: "example.atlassian.net", title: "Jira", url: `${JIRA}?source=teams`, fields: [] };
+  const short = { ...generic, title: "example.atlassian.net/browse/ABC-12" };
+  const detailed = { ...generic, title: "ABC-12: Recherche patient", fields: ["OPEN"] };
+  const otherTicket = { ...generic, url: "https://example.atlassian.net/browse/ABC-14" };
+  const otherSite = { ...generic, url: "https://other.atlassian.net/browse/ABC-12" };
+  const web = { source: "example.com", title: "Documentation", url: "https://example.com/doc", fields: [] };
+  assert.deepEqual(visibleCardViews([generic, short, detailed, otherTicket, otherSite, web], { text: TEXT, links: LINKS }),
+    [detailed, otherTicket, otherSite, web].map(cardView));
+  assert.deepEqual(visibleCardViews([generic], { text: JIRA }), []);
+  assert.deepEqual(visibleCardViews([generic], { text: "ABC-12" }, { ABC: "https://example.atlassian.net" }), []);
+  assert.deepEqual(visibleCardViews([generic], { text: "ABC-12" }), [cardView(generic)]);
+  assert.deepEqual(visibleCardViews([generic], { text: "", links: LINKS }), [cardView(generic)]);
 });
 
 test("aperçu sans titre : l'adresse courte ; adresse non web : pas de lien", () => {

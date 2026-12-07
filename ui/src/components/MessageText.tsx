@@ -2,26 +2,27 @@ import { Fragment, useEffect, useState } from "react";
 import { CircleDot, Cloud, FileText, GitCommitHorizontal, GitPullRequest } from "lucide-react";
 import { openExternal } from "@/desktop";
 import { ConfluenceLogo, FigmaLogo, GithubLogo, GitlabLogo, JiraLogo, TeamsLogo } from "@/brands";
-import { APP_NAME, type App } from "@/lib/apps";
+import { APP_NAME, jiraTicketRef, type App, type JiraTicketRef } from "@/lib/apps";
 import { blocksOf, codeSpans, mentionSpans, type Align } from "@/lib/blocks";
 import { linkify, linkLabel, type GithubRef, type Segment, type TextLink } from "@/lib/linkify";
 import { shortUrl, updatedLabel } from "@/lib/linkPreview";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { GH_ICON, GH_TONE, GithubLabel, GithubStatePill } from "@/components/GithubState";
-import { githubStatus } from "@/lib/githubStatus";
+import { githubStatus, type GithubStatus } from "@/lib/githubStatus";
 import { cn } from "@/lib/utils";
-import type { BriefGithubItem } from "@/types";
+import type { BriefGithubItem, JiraLinkItem } from "@/types";
 
 export type GithubLookup = (ref: GithubRef) => Promise<BriefGithubItem | null>;
+type JiraLookup = (ref: JiraTicketRef) => Promise<JiraLinkItem | null>;
+type LinkInfo = BriefGithubItem | JiraLinkItem;
 
-// Une seule question par PR / issue pour toute la session d'affichage, quel que soit le nombre de bulles.
-// Une réponse vide (GitHub coupé, `gh` injoignable) n'est pas gardée : le survol suivant redemande.
-const lookups = new Map<string, Promise<BriefGithubItem | null>>();
-function lookup(ref: GithubRef, fetch: GithubLookup) {
-  const key = `${ref.kind}/${ref.owner}/${ref.repo}/${ref.number}`.toLowerCase();
+// Les occurrences d'un même lien partagent la requête. Un échec est retenté au survol suivant.
+const lookups = new Map<string, Promise<LinkInfo | null>>();
+
+function lookup(key: string, fetch: () => Promise<LinkInfo | null>) {
   let p = lookups.get(key);
   if (!p) {
-    const asked: Promise<BriefGithubItem | null> = fetch(ref).catch(() => null);
+    const asked = fetch().catch(() => null);
     p = asked;
     lookups.set(key, asked);
     void asked.then((i) => {
@@ -31,30 +32,30 @@ function lookup(ref: GithubRef, fetch: GithubLookup) {
   return p;
 }
 
-/** Titre, état et résumé d'une PR / issue ; `loading` tant que la réponse n'est pas arrivée. */
-function useGithubInfo(ref: GithubRef | null, fetch: GithubLookup | undefined) {
-  const [info, setInfo] = useState<BriefGithubItem | null>(null);
-  const [loading, setLoading] = useState(Boolean(ref && fetch));
-  // Redemande à l'ouverture de l'infobulle quand la première réponse était vide.
-  const [attempt, setAttempt] = useState(0);
+function useLinkInfo(key: string | null, fetch: (() => Promise<LinkInfo | null>) | undefined, eager: boolean) {
+  const [result, setResult] = useState<{ key: string; info: LinkInfo | null } | null>(null);
+  const [request, setRequest] = useState<{ key: string } | null>(null);
+  const enabled = Boolean(key && fetch && (eager || request?.key === key));
+  const current = enabled && result?.key === key ? result : null;
+  const loading = enabled && !current;
   useEffect(() => {
-    if (!ref || !fetch) return;
+    if (!enabled || !key || !fetch) return;
     let alive = true;
-    setLoading(true);
-    lookup(ref, fetch).then((i) => {
-      if (!alive) return;
-      setInfo(i);
-      setLoading(false);
+    void lookup(key, fetch).then((info) => {
+      if (alive) setResult({ key, info });
     });
     return () => {
       alive = false;
     };
-    // `fetch` change à chaque rendu : hors dépendances, la réponse est de toute façon en cache.
-  }, [ref?.kind, ref?.owner, ref?.repo, ref?.number, attempt]);
+    // La clé identifie la requête même si la fonction change à chaque rendu.
+  }, [enabled, key, request]);
   const retry = () => {
-    if (ref && fetch && !info && !loading) setAttempt((n) => n + 1);
+    if (key && fetch && !current?.info && !loading) {
+      setResult(null);
+      setRequest({ key });
+    }
   };
-  return { info, loading, retry };
+  return { info: current?.info ?? null, loading, retry };
 }
 
 /** Icône de l'application d'une pastille ; décorative (le nom de l'application est dans l'infobulle). */
@@ -68,27 +69,40 @@ const APP_ICON: Record<Exclude<App, "github">, React.ComponentType<{ className?:
   figma: FigmaLogo,
 };
 
-/** Infobulle d'une pastille : pour une PR / issue GitHub, dépôt, état, titre, début de la
- *  description, étiquettes, auteur et dernière mise à jour ; sinon l'application, le titre
- *  et l'adresse. Le texte vient de GitHub ou du message : rendu en texte, jamais en HTML. */
-function LinkPreview({ seg, info, loading, icon }: { seg: Extract<Segment, { type: "link" }>; info: BriefGithubItem | null; loading: boolean; icon: React.ReactNode }) {
+function jiraStatus(info: JiraLinkItem): GithubStatus | null {
+  if (!info.status) return null;
+  if (info.statusCategory === "done") return { label: info.status, tone: "done", icon: "issue-done" };
+  if (info.statusCategory === "indeterminate") return { label: info.status, tone: "open", icon: "issue" };
+  return { label: info.status, tone: "neutral", icon: "issue" };
+}
+
+/** Infobulle d'une pastille, avec les métadonnées du ticket lorsqu'elles sont disponibles. */
+function LinkPreview({ seg, github, jira, loading, icon }: {
+  seg: Extract<Segment, { type: "link" }>;
+  github: BriefGithubItem | null;
+  jira: JiraLinkItem | null;
+  loading: boolean;
+  icon: React.ReactNode;
+}) {
   const app = seg.app?.app ?? null;
+  const info = github ?? jira;
   const url = <p className="mt-2 truncate text-[11px] text-muted-foreground/80">{shortUrl(seg.url)}</p>;
   if (info) {
-    const status = githubStatus(info.kind, info);
+    const status = github ? githubStatus(github.kind, github) : jira && jiraStatus(jira);
     const updated = updatedLabel(info.updatedAt, new Date());
+    const identifier = github?.number != null ? `#${github.number}` : jira?.key;
     return (
       <div className="flex flex-col gap-2 text-left">
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <GithubLogo className="size-3.5 shrink-0 text-foreground/70" />
-          <span className="min-w-0 truncate">{info.repo}</span>
+          {github ? <GithubLogo className="size-3.5 shrink-0 text-foreground/70" /> : <JiraLogo className="size-3.5 shrink-0" />}
+          <span className="min-w-0 truncate">{github?.repo ?? jira?.project}</span>
           {status && <GithubStatePill status={status} className="ml-auto" />}
         </div>
         <div className="flex gap-2">
           {icon}
           <p className="line-clamp-3 min-w-0 text-sm leading-snug font-semibold text-foreground">
             {info.title}
-            {info.number !== null && <span className="ml-1 font-normal text-muted-foreground tabular-nums">#{info.number}</span>}
+            {identifier && <span className="ml-1 font-normal text-muted-foreground tabular-nums">{identifier}</span>}
           </p>
         </div>
         {info.summary ? (
@@ -99,7 +113,7 @@ function LinkPreview({ seg, info, loading, icon }: { seg: Extract<Segment, { typ
         {info.labels && info.labels.length > 0 && (
           <div className="flex flex-wrap gap-1">
             {info.labels.map((l, i) => (
-              <GithubLabel key={l} name={l} color={info.labelColors?.[i]} />
+              <GithubLabel key={l} name={l} color={github?.labelColors?.[i]} />
             ))}
           </div>
         )}
@@ -127,7 +141,7 @@ function LinkPreview({ seg, info, loading, icon }: { seg: Extract<Segment, { typ
         <span>{app ? APP_NAME[app] : "Lien"}</span>
       </div>
       <p className="line-clamp-3 text-sm leading-snug font-semibold text-foreground">{seg.title || seg.label}</p>
-      {loading && seg.github && (
+      {loading && (
         <div aria-hidden className="mt-0.5 flex flex-col gap-1.5">
           <span className="h-2.5 w-full animate-pulse rounded bg-muted" />
           <span className="h-2.5 w-2/3 animate-pulse rounded bg-muted" />
@@ -145,17 +159,29 @@ const CHIP =
 
 /** Lien cliquable : ouvert dans le navigateur du système, jamais dans la fenêtre de Trame.
  *  Application reconnue : pastille icône + libellé court ; adresse complète au survol. */
-function Link({ seg, github, interactive }: { seg: Extract<Segment, { type: "link" }>; github?: GithubLookup; interactive: boolean }) {
-  const { info, loading, retry } = useGithubInfo(seg.github, interactive ? github : undefined);
+function Link({ seg, github, jiraIssue, interactive }: {
+  seg: Extract<Segment, { type: "link" }>;
+  github?: GithubLookup;
+  jiraIssue?: JiraLookup;
+  interactive: boolean;
+}) {
+  const githubRef = seg.github;
+  const jiraRef = seg.app?.app === "jira" ? jiraTicketRef(seg.url) : null;
+  const key = githubRef ? `github/${githubRef.kind}/${githubRef.owner}/${githubRef.repo}/${githubRef.number}`.toLowerCase()
+    : jiraRef ? `jira/${jiraRef.site}/browse/${jiraRef.key}` : null;
+  const fetchInfo = githubRef && github ? () => github(githubRef) : jiraRef && jiraIssue ? () => jiraIssue(jiraRef) : undefined;
+  const { info, loading, retry } = useLinkInfo(key, interactive ? fetchInfo : undefined, Boolean(githubRef));
+  const githubInfo = info && "repo" in info ? info : null;
+  const jiraInfo = info && "project" in info ? info : null;
   const ghKind = seg.app?.app === "github" ? seg.app.kind : null;
-  const status = ghKind === "pr" || ghKind === "issue" ? githubStatus(ghKind, info) : null;
+  const status = ghKind === "pr" || ghKind === "issue" ? githubStatus(ghKind, githubInfo) : null;
   const open = (e: React.MouseEvent) => {
     e.preventDefault();
     void openExternal(seg.url);
   };
   const app = seg.app?.app ?? null;
   // Le titre d'une PR / issue (GitHub) ou le résumé d'un ticket nommé (Jira) suit la pastille.
-  const after = info && seg.label === linkLabel(seg.url) ? info.title : seg.title;
+  const after = githubInfo && seg.label === linkLabel(seg.url) ? githubInfo.title : seg.title;
 
   let body: React.ReactNode;
   let icon: React.ReactNode = null;
@@ -207,10 +233,10 @@ function Link({ seg, github, interactive }: { seg: Extract<Segment, { type: "lin
   // Adresse simple : son infobulle native suffit. Pastille : une vraie infobulle, avec le résumé.
   if (!app) return anchor;
   return (
-    <HoverCard onOpenChange={(o) => o && retry()}>
+    <HoverCard onOpenChange={(open) => open && retry()}>
       <HoverCardTrigger asChild>{anchor}</HoverCardTrigger>
       <HoverCardContent>
-        <LinkPreview seg={seg} info={info} loading={loading} icon={icon} />
+        <LinkPreview seg={seg} github={githubInfo} jira={jiraInfo} loading={loading} icon={icon} />
       </HoverCardContent>
     </HoverCard>
   );
@@ -237,12 +263,13 @@ type InlineProps = {
   range?: [number, number] | null;
   interactive: boolean;
   github?: GithubLookup;
+  jiraIssue?: JiraLookup;
   code: boolean;
   mentions?: string[];
 };
 
 /** Texte en ligne : liens et pastilles, mentions, code en ligne (`code`), plage surlignée. */
-function Inline({ text, offset = 0, links, jira, range = null, interactive, github, code, mentions }: InlineProps) {
+function Inline({ text, offset = 0, links, jira, range = null, interactive, github, jiraIssue, code, mentions }: InlineProps) {
   const r: [number, number] | null = range ? [range[0] - offset, range[1] - offset] : null;
   const mark = (s: number, e: number, node: React.ReactNode, key: string | number) =>
     r && s < r[1] && e > r[0] ? (
@@ -255,7 +282,7 @@ function Inline({ text, offset = 0, links, jira, range = null, interactive, gith
   return (
     <>
       {linkify(text, links, jira).map((seg, i) => {
-        if (seg.type === "link") return mark(seg.start, seg.end, <Link key={i} seg={seg} github={github} interactive={interactive} />, i);
+        if (seg.type === "link") return mark(seg.start, seg.end, <Link key={i} seg={seg} github={github} jiraIssue={jiraIssue} interactive={interactive} />, i);
         if (!r || r[1] <= seg.start || r[0] >= seg.end) {
           if (!code) return <span key={i}>{withMentions(seg.text, mentions)}</span>;
           return (
@@ -322,6 +349,7 @@ export function MessageText({
   range = null,
   interactive = true,
   github,
+  jiraIssue,
   links,
   jira,
   rich = false,
@@ -340,11 +368,13 @@ export function MessageText({
   interactive?: boolean;
   /** Titre et état des PR / issues GitHub liées (vue conversation). */
   github?: GithubLookup;
+  /** Détails d'un ticket Jira, chargés à l'ouverture de l'infobulle. */
+  jiraIssue?: JiraLookup;
   /** Vue conversation : tableaux et code en ligne rendus. */
   rich?: boolean;
 }) {
   if (!text) return null;
-  const inline = { links, jira, range, interactive, github, code: rich, mentions };
+  const inline = { links, jira, range, interactive, github, jiraIssue, code: rich, mentions };
   const blocks = rich ? blocksOf(text) : null;
   // Un seul élément : dans une bulle en colonne flex, chaque morceau deviendrait sinon une ligne.
   if (!blocks || !blocks.some((b) => b.type === "table")) {

@@ -1,7 +1,7 @@
 // node --test tests/ : application d'une adresse et libellé court de sa pastille.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appRef, jiraBases, jiraNamed } from "../src/lib/apps.ts";
+import { appRef, jiraBases, jiraNamed, jiraTicketRef } from "../src/lib/apps.ts";
 
 const label = (url: string) => {
   const r = appRef(url);
@@ -49,6 +49,14 @@ test("bases Jira par projet, pour reconnaître les clés seules", () => {
     jiraBases(["https://acme.atlassian.net/browse/ALL-1", "https://jira.example.com/jira/browse/HEX-2", "https://example.com/browse/NOP-3"]),
     { ALL: "https://acme.atlassian.net", HEX: "https://jira.example.com/jira" }
   );
+});
+
+test("référence Jira envoyée au moteur : clé et base de l'instance", () => {
+  assert.deepEqual(jiraTicketRef("https://acme.atlassian.net/jira/software/projects/ALL/boards/1?selectedIssue=ALL-94&source=teams"),
+    { site: "https://acme.atlassian.net", key: "ALL-94" });
+  assert.deepEqual(jiraTicketRef("https://jira.example.com/jira/browse/HEX-12?source=teams"),
+    { site: "https://jira.example.com/jira", key: "HEX-12" });
+  assert.equal(jiraTicketRef("https://acme.atlassian.net/wiki/spaces/H10/pages/123"), null);
 });
 
 test("lien Jira nommé : clé et résumé", () => {
