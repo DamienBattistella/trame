@@ -258,3 +258,17 @@ def test_calendar_days_keeps_attendees_and_their_response():
     assert out[0]["attendees_total"] == 4
     bare = calendar_days([ev()], date(2026, 11, 23), date(2026, 11, 29), NOW)[0]
     assert bare["attendees"] == [] and bare["attendees_total"] == 0
+
+
+def test_api_calendar_completes_outlook_categories_when_teams_omits_them(make_client, monkeypatch):
+    event_id = "AAMkNEWEVENT01"
+    driver = calendar_driver([ev(id=event_id, online=False, thread="")], [])
+    client, w, _ = make_client(driver=driver)
+    monkeypatch.setattr(w.outlook_mail, "relay_connected", lambda: True)
+    monkeypatch.setattr(w.outlook_mail, "_mail_call", lambda op, **args: {
+        "ok": True, "events": {event_id: {"categories": ["Projet R&D"], "private": True}},
+    })
+    res = client.get("/api/calendar", params={"start": "2026-11-23", "end": "2026-11-29"})
+    assert res.status_code == 200, res.text
+    event = res.json()["events"][0]
+    assert event["private"] is True and event["categories"] == ["Projet R&D"]

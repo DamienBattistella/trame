@@ -1,17 +1,19 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { CalendarRange, CalendarSearch, Clock, Info, PartyPopper, Loader2, MapPin, Send, Sparkles, Users, Video, X } from "lucide-react";
+import { CalendarRange, CalendarSearch, Clock, Info, PartyPopper, Loader2, Lock, MapPin, Send, Sparkles, Tag, Users, Video, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { InitialsAvatar } from "@/components/kit";
 import { cn } from "@/lib/utils";
-import { Trame } from "@/api";
-import { MailPerson, type CalendarAttendee, type CalendarEvent, type CalendarEventUpdate } from "@/types";
+import type { Result, Trame } from "@/api";
+import type { CalendarAttendee, CalendarCategory, CalendarEvent, CalendarEventUpdate, MailPerson } from "@/types";
 import {
   frenchHoliday,
+  categoryColor,
   planRow,
   commonFreeSlots,
   hhmm,
@@ -60,12 +62,16 @@ function knownPeople(inbox: { from: MailPerson; to: MailPerson[]; cc: MailPerson
 export function NewEvent({
   trame,
   slot,
+  categoryResult,
+  onReadCategories,
   onClose,
   onCreated,
 }: {
   trame: Trame;
   /** null : fermé. */
   slot: NewEventSlot | null;
+  categoryResult: Result<{ categories: CalendarCategory[] }> | null;
+  onReadCategories: () => void;
   onClose: () => void;
   /** Créé, ou peut-être créé (incertain) : relire l'agenda. */
   onCreated: () => void;
@@ -75,6 +81,8 @@ export function NewEvent({
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
   const [online, setOnline] = useState(true);
+  const [privateEvent, setPrivateEvent] = useState(false);
+  const [categories, setCategories] = useState<string[]>([]);
   const [place, setPlace] = useState("");
   const [text, setText] = useState("");
   const [people, setPeople] = useState<MailPerson[]>([]);
@@ -93,6 +101,8 @@ export function NewEvent({
     setStart(slot.start);
     setEnd(slot.end);
     setOnline(true);
+    setPrivateEvent(false);
+    setCategories([]);
     setPlace(slot.event?.location ?? "");
     setText("");
     setPeople([]);
@@ -199,13 +209,15 @@ export function NewEvent({
       end: to,
       attendees: all.map((p) => ({ address: p.address, name: p.name !== p.address ? p.name : undefined })),
       online,
+      private: privateEvent,
+      categories,
       location: place.trim(),
       text: text.trim(),
     });
     setBusy(false);
     if (!res.ok) {
       if (res.code === "uncertain") {
-        toast.warning("Création non confirmée", { description: res.error });
+        toast.warning("Vérifie l’événement dans Outlook", { description: res.error });
         onCreated();
         onClose();
         return;
@@ -213,8 +225,11 @@ export function NewEvent({
       setError(res.error);
       return;
     }
+    const description = res.invited ? `${subject.trim()} · ${res.invited} participant${res.invited > 1 ? "s" : ""}` : subject.trim();
+    const hidden = (privateEvent || !online) && !trame.calendarPersonal;
     toast.success(res.invited ? "Invitation envoyée" : "Événement créé", {
-      description: res.invited ? `${subject.trim()} · ${res.invited} participant${res.invited > 1 ? "s" : ""}` : subject.trim(),
+      description,
+      action: hidden ? { label: "Afficher", onClick: () => trame.setCalendarPersonal(true) } : undefined,
     });
     onCreated();
     onClose();
@@ -321,11 +336,50 @@ export function NewEvent({
             }}
           />
           {!editing && (
-            <label className="flex items-center gap-2 text-sm">
-              <Video className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-              <span className="flex-1">Réunion Teams</span>
-              <Switch size="sm" checked={online} onCheckedChange={setOnline} aria-label="Réunion Teams" />
-            </label>
+            <>
+              <label className="flex items-center gap-2 text-sm">
+                <Video className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="flex-1">Réunion Teams</span>
+                <Switch size="sm" checked={online} onCheckedChange={setOnline} aria-label="Réunion Teams" />
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <Lock className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="flex-1">Privé</span>
+                <Switch size="sm" checked={privateEvent} onCheckedChange={setPrivateEvent} disabled={busy} aria-label="Privé" />
+              </label>
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button className="w-fit" type="button" variant="outline" size="sm" disabled={busy}>
+                    <Tag aria-hidden />
+                    Catégories{categories.length > 0 && ` (${categories.length})`}
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="start" aria-label="Catégories Outlook" className="max-h-[min(16rem,var(--radix-popover-content-available-height))] overflow-y-auto p-2">
+                  {categoryResult?.ok ? (
+                    categoryResult.categories.length ? categoryResult.categories.map((category) => (
+                      <label key={category.name} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent">
+                        <input
+                          type="checkbox"
+                          checked={categories.includes(category.name)}
+                          disabled={busy}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setCategories((current) => checked ? [...current, category.name] : current.filter((name) => name !== category.name));
+                          }}
+                        />
+                        <CategoryDot color={category.color} />
+                        <span className="min-w-0 break-words">{category.name}</span>
+                      </label>
+                    )) : <p className="p-2 text-sm text-muted-foreground">Aucune catégorie dans Outlook.</p>
+                  ) : categoryResult ? (
+                    <div className="space-y-2 p-2" role="status">
+                      <p className="text-sm">{categoryResult.error}</p>
+                      <Button type="button" variant="outline" size="sm" onClick={onReadCategories}>Réessayer</Button>
+                    </div>
+                  ) : <p className="p-2 text-sm text-muted-foreground" role="status">Lecture des catégories Outlook…</p>}
+                </PopoverContent>
+              </Popover>
+            </>
           )}
           <div className="flex items-center gap-2">
             <MapPin className="size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -358,6 +412,11 @@ export function NewEvent({
       </DialogContent>
     </Dialog>
   );
+}
+
+export function CategoryDot({ color }: { color?: string }) {
+  return <span aria-hidden className="size-2.5 shrink-0 rounded-full border border-foreground/20 bg-muted-foreground/40"
+    style={{ backgroundColor: categoryColor(color) }} />;
 }
 
 // --- Assistant de planification ------------------------------------------------------------------

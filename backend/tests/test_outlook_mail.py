@@ -493,6 +493,21 @@ def test_engine_responds_to_an_invite_from_the_calendar_through_outlook_only(mak
     assert driver.gestures == []
 
 
+def test_engine_reads_calendar_category_names_and_colors(make_client, monkeypatch):
+    client, w, _ = make_client()
+    payload = {"ok": True, "categories": [{"name": "Projet R&D", "color": "preset7"}]}
+    seen = []
+
+    def reply(op, **args):
+        seen.append(op)
+        return payload
+
+    monkeypatch.setattr(w.outlook_mail, "_mail_call", reply)
+    res = client.get("/api/calendar/categories")
+    assert res.status_code == 200 and res.json() == payload
+    assert seen == ["calendarcategories"]
+
+
 def test_engine_creates_an_event_from_the_calendar_through_outlook_only(make_client):
     """« Nouvelle réunion » : voie B seulement, créneau et participants transmis tels quels ;
     titre, créneau ou adresse illisible, rien ne part ; une création perdue est « non
@@ -521,6 +536,7 @@ def test_engine_creates_an_event_from_the_calendar_through_outlook_only(make_cli
     assert client.post("/api/calendar/create", json={**body, "subject": ""}).status_code == 422
     assert client.post("/api/calendar/create", json={**body, "start": "demain"}).status_code == 422
     assert client.post("/api/calendar/create", json={**body, "attendees": [{"address": "pas une adresse"}]}).status_code == 422
+    assert client.post("/api/calendar/create", json={**body, "categories": [""]}).status_code == 422
     assert b.next_command(0.1) is None
     r, cmd = via(body, {"ok": True, "event_id": "AAMkNEWEVENT01", "join_url": "https://teams.microsoft.com/l/meetup-join/x", "invited": 2})
     assert r.status_code == 200, r.text
@@ -529,7 +545,11 @@ def test_engine_creates_an_event_from_the_calendar_through_outlook_only(make_cli
     assert cmd["args"] == {"subject": "Point projet", "start": "2099-12-11T14:00:00Z", "end": "2099-12-11T14:30:00Z",
                            "attendees": [{"address": "hugo@ex.fr", "name": "Hugo Lefèvre", "optional": False},
                                          {"address": "lea@ex.fr", "name": "", "optional": True}],
-                           "online": True, "place": "Salle 3", "text": "Ordre du jour"}
+                           "online": True, "place": "Salle 3", "text": "Ordre du jour", "private": False, "categories": []}
+    r, cmd = via({**body, "private": True, "categories": ["Projet R&D", "Client"]},
+                 {"ok": True, "event_id": "AAMkNEWEVENT01"})
+    assert r.status_code == 200, r.text
+    assert cmd["args"]["private"] is True and cmd["args"]["categories"] == ["Projet R&D", "Client"]
     r, _cmd = via(body, {"ok": False, "reason": "uncertain", "error": "Outlook n'a pas confirmé la création"})
     assert r.status_code == 409 and r.json()["code"] == "uncertain" and "non confirmée" in r.json()["error"], r.text
     r, _cmd = via(body, {"ok": False, "reason": "forbidden", "error": "événement non créé : Outlook refuse (403)"})

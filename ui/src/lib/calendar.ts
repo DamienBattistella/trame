@@ -381,6 +381,20 @@ export function meetingChatId(item: { event: { chatId?: string } | null; meeting
 /** Absence, événement privé ou sans réunion Teams : masqué sauf si l'utilisateur les affiche. */
 export const isPersonal = (e: AgendaEvent) => e.showAs === "oof" || e.private || !e.online;
 
+// Les 25 couleurs prédéfinies du carnet de catégories Outlook, dans l'ordre Preset0 à Preset24.
+const OUTLOOK_CATEGORY_COLORS = [
+  "#e74856", "#f7630c", "#a0522d", "#e1b600", "#168a2f",
+  "#008f87", "#858000", "#1473e6", "#8764b8", "#c23967",
+  "#69797e", "#47545c", "#838383", "#505050", "#222222",
+  "#a4262c", "#b34700", "#6b3c24", "#886d00", "#08632c",
+  "#006666", "#5d5f00", "#004e8c", "#5c2e91", "#8b214d",
+];
+
+export function categoryColor(preset: string | undefined): string | undefined {
+  const index = /^preset(\d+)$/.exec(preset ?? "")?.[1];
+  return index === undefined ? undefined : OUTLOOK_CATEGORY_COLORS[Number(index)];
+}
+
 const rank = (m: ReadMeeting) => (m.saved ? 2 : m.transcript ? 1 : 0);
 const midOf = (m: ReadMeeting) => (/^\d+$/.test(m.mid) ? Number(m.mid) : 0);
 const better = <M extends ReadMeeting>(a: M, b: M) => (rank(b) > rank(a) || (rank(b) === rank(a) && midOf(b) > midOf(a)) ? b : a);

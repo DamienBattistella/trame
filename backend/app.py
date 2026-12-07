@@ -449,6 +449,8 @@ class CalendarCreateBody(BaseModel):
     end: str = Field(max_length=25)
     attendees: list[CalendarAttendeeBody] = Field(default_factory=list, max_length=50)
     online: bool = True
+    private: bool = False
+    categories: list[Annotated[str, Field(min_length=1, max_length=255)]] = Field(default_factory=list, max_length=50)
     location: Optional[str] = Field(default=None, max_length=200)
     text: Optional[str] = Field(default=None, max_length=4000)
 
@@ -846,7 +848,12 @@ def create_app(
         """Créer un événement dans l'agenda (« Nouvelle réunion »), par Outlook web : une seule écriture, jamais rejouée."""
         return {"ok": True, **watcher.calendar_create(body.subject, body.start, body.end,
                                                       [a.model_dump() for a in body.attendees], body.online,
-                                                      body.location or "", body.text or "")}
+                                                      body.location or "", body.text or "", body.private, body.categories)}
+
+    @app.get("/api/calendar/categories")
+    def calendar_categories():
+        """Les catégories de la boîte Outlook, avec leur couleur."""
+        return {"ok": True, **watcher.calendar_categories()}
 
     @app.post("/api/calendar/update")
     def calendar_update(body: CalendarUpdateBody):
