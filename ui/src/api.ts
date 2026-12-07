@@ -73,6 +73,7 @@ import { SendDelay,
 } from "@/types";
 import { demoSoulDetails, mapSoulDetails, SoulDetails } from "@/lib/persona";
 import { setRecentReactions, type SkinTone } from "@/lib/emoji";
+import { countReaction, parseReactionUsage, quickReactionsByUsage, REACTION_USAGE_KEY, type ReactionUsage } from "@/lib/reactionUsage";
 import { mockBrief, mockConversations, mockDrafts, mockFavorites, mockFollowUps, mockLogs } from "@/mockData";
 import { isDesktop, notify, setUpdateCheckMinutes as setDesktopUpdateCheckMinutes } from "@/desktop";
 import { clearLegacyNotify, hhmm, legacyNotify, prefsOfUi, reportToasts, toasts, toScope, type NotifyPrefs, type NotifyUi } from "@/lib/notifyPrefs";
@@ -1512,6 +1513,20 @@ export function useTrame() {
   const [calendarView, setCalendarViewState] = useState<CalendarView>(localSettings.ui.calendarView);
   const [calendarPersonal, setCalendarPersonalState] = useState<boolean>(localSettings.ui.calendarPersonal);
   const [emojiTone, setEmojiToneState] = useState<SkinTone>(localSettings.ui.emojiTone);
+  const [reactionUsage, setReactionUsage] = useState<ReactionUsage>(() => {
+    try {
+      return parseReactionUsage(localStorage.getItem(REACTION_USAGE_KEY));
+    } catch {
+      return {};
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(REACTION_USAGE_KEY, JSON.stringify(reactionUsage));
+    } catch {
+      // Le classement reste disponible en mémoire si le stockage local est indisponible.
+    }
+  }, [reactionUsage]);
   const [sendDelay, setSendDelayState] = useState<SendDelay>(localSettings.ui.sendDelay);
   const [entourageView, setEntourageViewState] = useState<EntourageView>(localSettings.ui.entourageView);
   const [orgDepth, setOrgDepthState] = useState<number>(localSettings.ui.orgDepth);
@@ -3221,17 +3236,19 @@ export function useTrame() {
   /** Réaction en un clic sur un message précis, ou retrait de la sienne (`remove`).
    *  Réussie seulement si Teams l'affiche (ou ne l'affiche plus). */
   const reactInThread = async (threadId: string, target: MessageRef, reaction: Reaction, remove = false): Promise<Result> => {
-    if (!connectedRef.current) {
-      const res = await demo(500, {});
-      if (res.ok && target.id) {
-        const key = `${threadId}/${target.id}`;
-        const mine = demoReactions.get(key) ?? [];
-        if (remove) demoReactions.set(key, mine.filter((r) => r !== reaction));
-        else if (!mine.includes(reaction)) demoReactions.set(key, [...mine, reaction]);
-      }
-      return res;
+    const connected = connectedRef.current;
+    const res = connected
+      ? await request("POST", `/api/threads/${encodeURIComponent(threadId)}/react`, { message: messageRef(target), reaction, remove })
+      : await demo(500, {});
+    if (!res.ok) return res;
+    if (!connected && target.id) {
+      const key = `${threadId}/${target.id}`;
+      const mine = demoReactions.get(key) ?? [];
+      if (remove) demoReactions.set(key, mine.filter((r) => r !== reaction));
+      else if (!mine.includes(reaction)) demoReactions.set(key, [...mine, reaction]);
     }
-    return request("POST", `/api/threads/${encodeURIComponent(threadId)}/react`, { message: messageRef(target), reaction, remove });
+    if (!remove) setReactionUsage((usage) => countReaction(usage, reaction));
+    return res;
   };
   /** Supprime un de tes messages dans Teams. Réussie seulement si Teams le montre supprimé. */
   const deleteInThread = async (threadId: string, target: MessageRef): Promise<Result> => {
@@ -3721,6 +3738,7 @@ export function useTrame() {
     mailPhotos,
     emojiTone,
     setEmojiTone,
+    quickReactions: quickReactionsByUsage(reactionUsage),
     sendDelay,
     setSendDelay,
     getBrief,

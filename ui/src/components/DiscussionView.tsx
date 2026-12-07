@@ -493,6 +493,7 @@ function AddReaction({ mine, disabled, tone, onTone, onReact }: { mine: Reaction
 function MessageActions({
   message,
   canReact,
+  quickReactions,
   canReply,
   canEdit,
   canDelete,
@@ -508,6 +509,7 @@ function MessageActions({
 }: {
   message: ThreadMessage;
   canReact: boolean;
+  quickReactions: typeof REACTIONS;
   canReply: boolean;
   canEdit: boolean;
   canDelete: boolean;
@@ -536,7 +538,7 @@ function MessageActions({
       )}
     >
       {canReact &&
-        REACTIONS.map((r) => (
+        quickReactions.map((r) => (
           <Tooltip key={r.key}>
             <TooltipTrigger asChild>
               <button
@@ -1821,6 +1823,7 @@ export function DiscussionView({
                       {!isEditing && <MessageActions
                         message={m}
                         canReact={canReact}
+                        quickReactions={trame.quickReactions}
                         canReply={canReply}
                         canEdit={canEdit}
                         canDelete={canDelete}
