@@ -423,6 +423,10 @@ class MailDiscussionBody(MailDiscussionTarget):
     request_id: Optional[str] = Field(default=None, min_length=1, max_length=64, pattern=r"^[a-f0-9]+$")
 
 
+class CalendarActionConfirmation(BaseModel):
+    proposal_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
 class MailGestureBody(BaseModel):
     action: Literal["read", "archive", "delete", "flag", "draft", "send", "respond"]
     message_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
@@ -938,10 +942,15 @@ def create_app(
 
     @app.post("/api/mail/discuss")
     def mail_discuss(body: MailDiscussionBody):
-        """Une question privée à propos d'un mail, avec recherche en lecture seule."""
+        """Une question privée à propos d'un mail, avec propositions d’agenda à confirmer."""
         return {"ok": True, **watcher.mail_discuss(body.conversation_id, body.message_id, body.question,
                                                   [turn.model_dump() for turn in body.history],
                                                   request_id=body.request_id)}
+
+    @app.post("/api/mail/discuss/calendar/confirm")
+    def confirm_calendar_action(body: CalendarActionConfirmation):
+        watcher.apply_calendar_action(body.proposal_id)
+        return {"ok": True}
 
     @app.post("/api/mail/gesture")
     def mail_gesture(body: MailGestureBody):

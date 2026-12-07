@@ -2,14 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Loader2, MessageCircle, Send, X } from "lucide-react";
 import { StickToBottom } from "use-stick-to-bottom";
 import type { Trame } from "@/api";
-import type { MailMessage, ReflectionRun } from "@/types";
+import type { MailCalendarAction, MailCalendarEvent, MailMessage, ReflectionRun } from "@/types";
 import { StepLine } from "@/components/ReflectionPanel";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Markdown } from "@/lib/markdown";
 import { fullDate, who } from "@/lib/mail";
 
-type Turn = { question: string; answer: string; attachmentNote?: string; run?: ReflectionRun };
+type Turn = {
+  question: string;
+  answer: string;
+  attachmentNote?: string;
+  run?: ReflectionRun;
+  calendarAction?: MailCalendarAction;
+  calendarState?: { status: "saving" | "done" | "dismissed" | "failed"; message?: string };
+};
 type Exchange = {
   turns: Turn[];
   question: string;
@@ -73,14 +80,20 @@ export function MailDiscussion({ trame, message, onClose }: {
     input.current?.focus();
     const history = exchange.turns.slice(-4).map((turn) => ({
       question: turn.question,
-      answer: turn.answer.slice(0, 2000),
+      answer: [turn.answer, turn.calendarState?.status === "done" && turn.calendarState.message]
+        .filter(Boolean).join("\n").slice(0, 2000),
     }));
     const result = await trame.discussMail(message.conversationId, message.id, question, history, id);
     if (result.ok) {
-      update({
-        turns: [...exchange.turns, { question, answer: result.answer, attachmentNote: result.attachment_note, run: result.run }],
-        pending: null,
-      });
+      setExchanges((old) => ({
+        ...old,
+        [key]: {
+          ...old[key],
+          turns: [...old[key].turns, { question, answer: result.answer, attachmentNote: result.attachment_note,
+            run: result.run, calendarAction: result.calendar_action }],
+          pending: null,
+        },
+      }));
     } else {
       update({ question, pending: null, error: result.error });
     }
@@ -113,7 +126,10 @@ export function MailDiscussion({ trame, message, onClose }: {
       <StickToBottom key={key} className="relative min-h-0 flex-1 overflow-hidden" initial="instant" resize="instant">
         <StickToBottom.Content role="log" aria-label="Discussion avec le modèle" className="space-y-5 px-4 py-4 text-sm">
           {!exchange.turns.length && !pending && (
-            <p className="text-muted-foreground">Pose une question sur ce fil. Trame consulte les pièces jointes et cherche dans GitHub et Outlook selon tes réglages.</p>
+            <p className="text-muted-foreground">
+              Pose une question sur ce fil. Trame consulte les pièces jointes et cherche dans GitHub et Outlook selon tes réglages.
+              {trame.mailSource === "outlook" && " Tu peux aussi lui demander de créer, modifier ou supprimer un événement dans ton agenda."}
+            </p>
           )}
           {exchange.turns.map((turn, index) => (
             <div key={index} className="space-y-2.5">
@@ -121,6 +137,21 @@ export function MailDiscussion({ trame, message, onClose }: {
               {turn.run && <DiscussionSteps run={turn.run} />}
               <Markdown text={turn.answer} className="px-1 wrap-anywhere" />
               {turn.attachmentNote && <p className="px-1 text-xs text-muted-foreground">{turn.attachmentNote}</p>}
+              {turn.calendarAction && (
+                <CalendarConfirmation
+                  key={turn.calendarAction.id}
+                  proposal={turn.calendarAction}
+                  state={turn.calendarState}
+                  confirm={trame.confirmCalendarAction}
+                  onState={(calendarState) => setExchanges((old) => ({
+                    ...old,
+                    [key]: {
+                      ...old[key],
+                      turns: old[key].turns.map((item, i) => i === index ? { ...item, calendarState } : item),
+                    },
+                  }))}
+                />
+              )}
             </div>
           ))}
           {pending && (
@@ -195,6 +226,83 @@ export function MailDiscussion({ trame, message, onClose }: {
         </div>
       </form>
     </aside>
+  );
+}
+
+const CALENDAR_LABELS = {
+  create: ["Créer dans Outlook", "Rendez-vous créé dans Outlook."],
+  update: ["Modifier dans Outlook", "Événement modifié dans Outlook."],
+  delete: ["Supprimer dans Outlook", "Événement supprimé dans Outlook."],
+} as const;
+
+function calendarDate(iso: string, allDay: boolean) {
+  return new Date(iso).toLocaleString("fr-FR", allDay
+    ? { dateStyle: "full" }
+    : { weekday: "short", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
+}
+
+function CalendarEventDetails({ event }: { event: MailCalendarEvent }) {
+  return (
+    <div>
+      <p className="font-medium">{event.subject || "(sans titre)"}</p>
+      <p>{calendarDate(event.start, event.all_day)} {event.all_day ? "· Journée entière" : `→ ${calendarDate(event.end, false)}`}</p>
+      {event.location && <p>{event.location}</p>}
+    </div>
+  );
+}
+
+function CalendarConfirmation({ proposal, state, confirm, onState }: {
+  proposal: MailCalendarAction;
+  state: Turn["calendarState"];
+  confirm: Trame["confirmCalendarAction"];
+  onState: (state: NonNullable<Turn["calendarState"]>) => void;
+}) {
+  const [button, success] = CALENDAR_LABELS[proposal.action];
+  const saving = state?.status === "saving";
+  const apply = async () => {
+    onState({ status: "saving" });
+    const result = await confirm(proposal.id);
+    if (result.ok) {
+      const event = proposal.proposed ?? proposal.previous;
+      onState({ status: "done", message: event
+        ? `${success} « ${event.subject} » · ${calendarDate(event.start, event.all_day)}` : success });
+    } else {
+      onState({ status: "failed", message: result.status ? result.error
+        : `${result.error} Vérifie l’agenda Outlook avant de réessayer.` });
+    }
+  };
+
+  if (state?.status === "dismissed") return <p className="px-1 text-xs text-muted-foreground">Proposition ignorée.</p>;
+  return (
+    <section aria-label="Action d’agenda proposée" className="space-y-2 rounded-lg border bg-muted/30 p-3 text-xs">
+      {proposal.previous && (
+        <div>
+          {proposal.proposed && <p className="text-muted-foreground">Avant</p>}
+          <CalendarEventDetails event={proposal.previous} />
+        </div>
+      )}
+      {proposal.proposed && (
+        <div>
+          {proposal.previous && <p className="text-muted-foreground">Après</p>}
+          <CalendarEventDetails event={proposal.proposed} />
+        </div>
+      )}
+      {proposal.default_duration && <p className="text-muted-foreground">Durée proposée de 30 min.</p>}
+      {proposal.meeting && <p className="text-muted-foreground">Outlook peut notifier les participants.</p>}
+      {state?.status === "done" && <p role="status" className="font-medium">{success}</p>}
+      {state?.status === "failed" && <p role="alert" className="text-destructive">{state.message}</p>}
+      {(!state || saving) && (
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" variant={proposal.action === "delete" ? "destructive" : "default"}
+            disabled={saving} onClick={() => void apply()}>
+            {saving ? <><Loader2 className="size-4 animate-spin" aria-hidden /> Application…</> : button}
+          </Button>
+          <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => onState({ status: "dismissed" })}>
+            Ignorer
+          </Button>
+        </div>
+      )}
+    </section>
   );
 }
 

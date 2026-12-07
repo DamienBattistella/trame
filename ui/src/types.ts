@@ -1007,3 +1007,20 @@ export interface RuleProposal {
   message: string;
   newFile: boolean;
 }
+
+export type MailCalendarEvent = {
+  subject: string;
+  start: string;
+  end: string;
+  location: string;
+  all_day: boolean;
+};
+
+export type MailCalendarAction = {
+  id: string;
+  action: "create" | "update" | "delete";
+  previous: MailCalendarEvent | null;
+  proposed: MailCalendarEvent | null;
+  default_duration: boolean;
+  meeting: boolean;
+};
