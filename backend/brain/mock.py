@@ -24,7 +24,7 @@ class MockBrain(Brain):
             return clean_reply(self.ask(build_prompt(soul, thread_summary, incoming, github_context, people_context)))
         return self._draft(thread_summary, incoming, people_context)
 
-    def draft_if_needed(self, soul, thread_summary, incoming, github_context="", people_context="", images=()):
+    def draft_if_needed(self, soul, thread_summary, incoming, github_context="", people_context="", images=(), *, allow_gif=False):
         if re.fullmatch(r"(?:merci(?: beaucoup)?|bien reçu|ok|je check ça merci)[\s!.👍]*", incoming.strip(), re.I):
             return None
         return self.draft(soul, thread_summary, incoming, github_context, people_context)
