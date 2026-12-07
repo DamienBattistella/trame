@@ -42,7 +42,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { BadgedAvatar, Segment } from "@/components/kit";
 import { ImageViewer } from "@/components/ImageViewer";
 import { PendingFiles } from "@/components/PendingFiles";
-import { isDesktop, openExternal, outlookWebClose, outlookWebOpen } from "@/desktop";
+import { isDesktop, openExternal, outlookWebClose, outlookWebOpen, saveMailEml } from "@/desktop";
 import { cn } from "@/lib/utils";
 import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
 import { useMedia } from "@/lib/useMedia";
@@ -914,26 +914,36 @@ function ToolButton({ label, icon, onClick, disabled, pressed, primary }: { labe
   );
 }
 
-/** Télécharge le mail tel qu'Outlook le garde (.eml : en-têtes, corps, pièces jointes), à ouvrir
- *  dans Outlook, Thunderbird ou à archiver. Lu seulement au clic ; l'icône tourne pendant la lecture. */
+/** Exporte le mail tel qu'Outlook le garde (.eml : en-têtes, corps, pièces jointes). */
 function MailEmlButton({ trame, message, conversationId }: { trame: Trame; message: MailMessage; conversationId: string }) {
   const [busy, setBusy] = useState(false);
+  const desktop = isDesktop();
+  const action = desktop ? "Enregistrer le mail (.eml)…" : "Télécharger le mail (.eml)";
   const save = async () => {
     if (busy) return;
     setBusy(true);
-    const res = await trame.mailMime(message.id, conversationId);
-    setBusy(false);
-    if (!res.ok) {
-      toast.error("Mail non téléchargé", { description: res.error });
-      return;
+    try {
+      const res = await trame.mailMime(message.id, conversationId);
+      if (!res.ok) throw new Error(res.error);
+      const name = emlFileName(message.subject || res.subject, message.received);
+      if (desktop) {
+        const savedName = await saveMailEml(name, res.data);
+        if (savedName !== null) toast.success("Mail enregistré (.eml)", { description: savedName });
+      } else {
+        downloadBase64(name, "message/rfc822", res.data);
+        toast.success("Mail téléchargé (.eml)", { description: name });
+      }
+    } catch (error) {
+      toast.error(desktop ? "Mail non enregistré" : "Mail non téléchargé", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setBusy(false);
     }
-    const name = emlFileName(message.subject || res.subject, message.received);
-    downloadBase64(name, "message/rfc822", res.data);
-    toast.success("Mail téléchargé (.eml)", { description: name });
   };
   return (
     <RowAction
-      label={busy ? "Téléchargement du mail…" : "Télécharger le mail (.eml)"}
+      label={busy ? "Préparation du fichier .eml…" : action}
       icon={busy ? <Loader2 className="animate-spin" /> : <Download />}
       onClick={() => void save()}
       disabled={busy}
