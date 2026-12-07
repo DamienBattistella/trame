@@ -29,7 +29,7 @@ const event = (response = "NotResponded", responseRequested = true) => ({
   WebLink: "https://outlook.office365.com/owa/?itemid=EV",
 });
 
-const page = async (opts: { derived400?: boolean; expandStatus?: number; after?: string; status?: number; responseRequested?: boolean; rejectNotification?: boolean; create?: "ok" | "lost" | "lost-found" | 400; schedule?: 403; write?: "lost" | "stuck" | 400; mineAlone?: boolean } = {}) => {
+const page = async (opts: { derived400?: boolean; expandStatus?: number; after?: string; status?: number; responseRequested?: boolean; rejectNotification?: boolean; create?: "ok" | "lost" | "lost-found" | 400; createMetadata?: "reload" | "ignored"; schedule?: 403; write?: "lost" | "stuck" | 400; mineAlone?: boolean } = {}) => {
   const ctx: any = {
     location: { hostname: "outlook.cloud.microsoft", origin: "https://outlook.cloud.microsoft", pathname: "/mail/" },
     URL,
@@ -83,6 +83,17 @@ const page = async (opts: { derived400?: boolean; expandStatus?: number; after?:
       if (opts.create === 400) return json({ error: { message: "bad attendee" } }, 400);
       return json({ Id: "AAMkNEWEVENT01", OnlineMeetingUrl: "https://teams.microsoft.com/l/meetup-join/19%3ameeting_new%40thread.v2/0" }, 201);
     }
+    if (u.includes("/events/AAMkNEWEVENT01?")) return json(opts.createMetadata === "reload"
+      ? { Sensitivity: 2, Categories: ["Client", "Projet R&D"] }
+      : { Sensitivity: "Normal", Categories: [] });
+    if (u.includes("/masterCategories?")) return u.includes("$skip=")
+      ? json({ value: [{ DisplayName: "Personnel", Color: "None" }], "@odata.nextLink": "https://example.test/masterCategories" })
+      : json({
+        value: [{ DisplayName: "Projet R&D", Color: "Preset7" }, { DisplayName: "Client", Color: 1 }, { DisplayName: "", Color: "Preset2" }],
+        "@odata.nextLink": "/api/beta/me/masterCategories?$skip=3",
+      });
+    if (u.includes("/calendarview?") && u.includes("$select=Id,Sensitivity,Categories"))
+      return json({ value: [{ Id: EID, Sensitivity: "Private", Categories: ["Projet R&D"], Subject: "Non demandé" }] });
     if (method === "POST" && u.endsWith("/calendar/getschedule")) {
       if (opts.schedule === 403) return json({ error: { message: "denied" } }, 403);
       return json({ value: [
@@ -302,6 +313,36 @@ test("calendrier : créer un événement, une seule écriture, invitation Teams 
   const ob = offline.calls.find((c) => c.method === "POST")!.body;
   assert.ok(!("IsOnlineMeeting" in ob) && !("Location" in ob));
   assert.equal(ob.Attendees.length, 0);
+  assert.ok(!("Sensitivity" in ob) && !("Categories" in ob));
+});
+
+test("calendrier : privé et catégories font partie de l'unique création, puis sont vérifiés", async () => {
+  for (const createMetadata of ["reload", "ignored"] as const) {
+    const p = await page({ create: "ok", createMetadata });
+    const r = await p.ops.calendarcreate({ ...NEW, private: true, categories: ["Projet R&D", "Client"] });
+    const writes = p.calls.filter((c) => c.method === "POST");
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].body.Sensitivity, "Private");
+    assert.deepEqual(writes[0].body.Categories, ["Projet R&D", "Client"]);
+    assert.equal(r.ok, createMetadata === "reload");
+    if (!r.ok) assert.equal(r.reason, "uncertain");
+  }
+});
+
+test("calendrier : charge les catégories Outlook et relit les libellés d'événement", async () => {
+  const p = await page();
+  const categories = await p.ops.calendarcategories();
+  assert.deepEqual(JSON.parse(JSON.stringify(categories)), { ok: true, categories: [
+    { name: "Projet R&D", color: "preset7" },
+    { name: "Client", color: "preset1" },
+    { name: "Personnel", color: "none" },
+  ] });
+  const metadata = await p.ops.calendarmetadata({ start: NEW.start, end: NEW.end });
+  assert.deepEqual(JSON.parse(JSON.stringify(metadata)), {
+    ok: true, events: { [EID]: { categories: ["Projet R&D"], private: true } },
+  });
+  assert.equal(p.calls.filter((c) => c.url.includes("/masterCategories?")).length, 2);
+  assert.ok(p.calls.every((c) => c.method === "GET" && !c.url.includes("example.test")));
 });
 
 test("calendrier : création perdue, cherchée dans l'agenda, jamais rejouée", async () => {

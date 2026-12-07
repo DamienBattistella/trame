@@ -2358,7 +2358,7 @@ test("calendarevents : l'agenda de la période, signé avec le jeton Graph de Te
     value: [
       { id: "e1", subject: "Weekly Hexaflux", start: { dateTime: "2026-11-25T08:45:00.0000000" }, end: { dateTime: "2026-11-25T09:15:00.0000000" },
         isOnlineMeeting: true, onlineMeeting: { joinUrl: `https://teams.microsoft.com/l/meetup-join/${encodeURIComponent(MEET)}/0?context=%7b%7d` },
-        organizer: { emailAddress: { name: "Ana Martin", address: "ana@x.test" } }, showAs: "busy", sensitivity: "normal", type: "occurrence", body: { content: "secret" },
+        organizer: { emailAddress: { name: "Ana Martin", address: "ana@x.test" } }, showAs: "busy", sensitivity: "normal", categories: ["Client"], type: "occurrence", body: { content: "secret" },
         attendees: [
           { type: "required", status: { response: "accepted" }, emailAddress: { name: "Hugo Lefèvre", address: "hugo@x.test" } },
           { type: "optional", status: { response: "none" }, emailAddress: { name: "Léa Roux", address: "lea@x.test" } },
@@ -2399,6 +2399,7 @@ test("calendarevents : l'agenda de la période, signé avec le jeton Graph de Te
   assert.equal(weekly.organizer, "Ana Martin");
   assert.equal(weekly.online, true);
   assert.equal(weekly.recurring, true);
+  assert.equal(weekly.categories.join(","), "Client");
   // Les participants : nom, réponse, facultatif ; ni la salle (c'est le lieu) ni une adresse sans nom.
   assert.deepEqual(JSON.parse(JSON.stringify(weekly.attendees)), [
     { name: "Hugo Lefèvre", response: "accepted", optional: false },
@@ -2423,7 +2424,7 @@ const MT_AGENDA = (meet: string) => [
   { objectId: "m1", subject: "Point hebdo", startTime: "2026-11-25T08:45:00Z", endTime: "2026-11-25T09:15:00Z",
     isOnlineMeeting: true, skypeTeamsMeetingUrl: `https://teams.microsoft.com/l/meetup-join/${encodeURIComponent(meet)}/0?context=%7b%7d`,
     organizerName: "Ana Martin", organizerAddress: "ana@x.test", showAs: "Busy", eventType: "Occurrence", myResponseType: "Accepted", location: "Salle 3" },
-  { objectId: "m2", subject: "Congés", startTime: "2026-11-24T23:00:00Z", endTime: "2026-11-25T23:00:00Z", isAllDayEvent: true, showAs: 3, isPrivate: true },
+  { objectId: "m2", subject: "Congés", startTime: "2026-11-24T23:00:00Z", endTime: "2026-11-25T23:00:00Z", isAllDayEvent: true, showAs: 3, sensitivity: 2, categories: ["Congés"] },
   { objectId: "m0", subject: "Annulée", startTime: "2026-11-24T08:00:00Z", endTime: "2026-11-24T09:00:00Z", isCancelled: true, showAs: "Free" },
 ];
 
@@ -2463,6 +2464,7 @@ test("calendarevents : sans jeton Graph dans la page, l'agenda passe par le midd
   assert.equal(off.all_day, true);
   assert.equal(off.show_as, "oof");
   assert.equal(off.private, true);
+  assert.equal(off.categories.join(","), "Congés");
   assert.match(off.start_day, /^2026-11-2[45]$/);
 });
 

@@ -34,12 +34,12 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import type { Trame } from "@/api";
-import type { CalendarEvent, MailMessage, Meeting, MeetingAnswer, ThreadMessage } from "@/types";
+import type { Result, Trame } from "@/api";
+import type { CalendarCategory, CalendarEvent, MailMessage, Meeting, MeetingAnswer, ThreadMessage } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
-import { NewEvent, guestsOf, type NewEventSlot } from "@/components/NewEvent";
+import { CategoryDot, NewEvent, guestsOf, type NewEventSlot } from "@/components/NewEvent";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { JoinMeeting } from "@/components/JoinMeeting";
@@ -184,6 +184,8 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   const [report, setReport] = useState<ReportSession | null>(null);
   // « Nouvelle réunion » : le créneau choisi (clic, glissé ou bouton) ; null, dialogue fermé.
   const [newSlot, setNewSlot] = useState<NewEventSlot | null>(null);
+  const [categoryResult, setCategoryResult] = useState<Result<{ categories: CalendarCategory[] }> | null>(null);
+  const [categoryRefresh, setCategoryRefresh] = useState(0);
   const [cancelling, setCancelling] = useState<CalendarEvent | null>(null);
   const [now, setNow] = useState(() => new Date());
   const view = trame.calendarView;
@@ -193,6 +195,18 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   const [events, setEvents] = useState<Record<string, CalendarEvent[]>>(() => Object.fromEntries(agenda));
   const [agendaState, setAgendaState] = useState<"idle" | "loading" | "unavailable">("idle");
   const [agendaError, setAgendaError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setCategoryResult(null);
+    void trame.calendarCategories().then((result) => {
+      if (active) setCategoryResult(result);
+    });
+    return () => { active = false; };
+  }, [trame.connected, trame.demoMode, trame.mailSource, categoryRefresh]); // eslint-disable-line react-hooks/exhaustive-deps
+  const categoryColors = useMemo(() => new Map(
+    categoryResult?.ok ? categoryResult.categories.map(({ name, color }) => [name, color]) : [],
+  ), [categoryResult]);
 
   useEffect(() => {
     memory.meetings = meetings;
@@ -243,6 +257,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   }, [span.start]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const load = async () => {
+    setCategoryRefresh((count) => count + 1);
     setLoading(true);
     setError(null);
     const res = await trame.listMeetings();
@@ -453,6 +468,16 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
 
   const detail = (it: Item) => {
     const e = it.event;
+    const categories = e?.categories.length ? (
+      <div className="flex flex-wrap gap-1.5" aria-label="Catégories Outlook" role="group">
+        {e.categories.map((name) => (
+          <span key={name} className="inline-flex min-w-0 items-center gap-1.5 rounded-md bg-secondary px-2 py-0.5 text-xs">
+            <CategoryDot color={categoryColors.get(name)} />
+            <span className="break-all">{name}</span>
+          </span>
+        ))}
+      </div>
+    ) : null;
     const chatId = meetingChatId(it);
     const chat = chatId ? (
       <Chip
@@ -493,7 +518,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
         </Chip>
       </div>
     ) : null;
-    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} people={people} rsvp={rsvp ?? manage} prepare={prepareOf(it)} onClose={() => setSelectedId(null)} />;
+    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} people={people} categories={categories} rsvp={rsvp ?? manage} prepare={prepareOf(it)} onClose={() => setSelectedId(null)} />;
     const raw = it.meeting;
     // Le titre et le créneau de l'agenda quand il y en a un ; l'organisateur de l'agenda à défaut.
     const m: Meeting = { ...raw, title: it.title, date: it.date, start: it.start ?? raw.start, end: it.end ?? raw.end, organizer: raw.organizer || e?.organizer || "" };
@@ -509,6 +534,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
         join={join}
         chat={chat}
         people={people}
+        categories={categories}
         manage={manage}
         onClose={() => setSelectedId(null)}
         onFetch={() => void fetchOne(raw)}
@@ -530,7 +556,9 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 pb-4">
       {report && <ReportDialog trame={trame} session={report} onClose={() => setReport(null)} />}
-      <NewEvent trame={trame} slot={newSlot} onClose={() => setNewSlot(null)} onCreated={() => void readAgenda(span)} />
+      <NewEvent trame={trame} slot={newSlot} categoryResult={categoryResult}
+        onReadCategories={() => setCategoryRefresh((count) => count + 1)}
+        onClose={() => setNewSlot(null)} onCreated={() => void readAgenda(span)} />
       <CancelMeeting trame={trame} event={cancelling} onClose={() => setCancelling(null)} onDone={() => void readAgenda(span)} />
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -622,6 +650,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
             range={range}
             placedByDay={placedByDay}
             allDay={allDay}
+            categoryColors={categoryColors}
             selectedId={selectedId}
             toneOf={toneOf}
             crOf={crOf}
@@ -664,6 +693,7 @@ function Grid({
   range,
   placedByDay,
   allDay,
+  categoryColors,
   selectedId,
   toneOf,
   crOf,
@@ -682,6 +712,7 @@ function Grid({
   range: { from: number; to: number };
   placedByDay: Placed<Item>[][];
   allDay: Item[][];
+  categoryColors: ReadonlyMap<string, string>;
   selectedId: string | null;
   toneOf: (m: Item) => Tone;
   crOf: (m: Item) => CrState | null;
@@ -853,7 +884,7 @@ function Grid({
                   <EventPopover key={m.key} open={selectedId === m.key} onOpen={(o) => onSelect(o ? m.key : null)} detail={detail(m)}>
                     <button
                       type="button"
-                      aria-label={markedLabel(m.title, eventMark(m.event))}
+                      aria-label={markedLabel(`${m.title}${eventLabels(m.event)}`, eventMark(m.event))}
                       className={cn(
                         "relative flex min-w-0 items-center gap-1 overflow-hidden rounded-md border px-2 py-1 text-left text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
                         TONE[toneOf(m)].block,
@@ -863,6 +894,8 @@ function Grid({
                     >
                       <MarkDecor mark={eventMark(m.event)} />
                       <MarkIcon mark={eventMark(m.event)} />
+                      {m.event?.private && <Lock className="size-3 shrink-0" aria-hidden />}
+                      <EventCategoryDots event={m.event} colors={categoryColors} />
                       <span className={cn("truncate", MARK_TITLE[eventMark(m.event) ?? "none"])}>{m.title}</span>
                     </button>
                   </EventPopover>
@@ -956,6 +989,7 @@ function Grid({
                   from={range.from}
                   hour={hour}
                   tone={toneOf(p.item)}
+                  categoryColors={categoryColors}
                   cr={crOf(p.item)}
                   chat={days.length === 1 ? chatOf(p.item) : null}
                   join={joinState(p.item.event, now)}
@@ -1095,11 +1129,24 @@ function FoldBlock({
   );
 }
 
+const eventLabels = (event?: CalendarEvent | null) =>
+  `${event?.private ? ", privé" : ""}${event?.categories.length ? `, ${event.categories.join(", ")}` : ""}`;
+
+function EventCategoryDots({ event, colors }: { event?: CalendarEvent | null; colors: ReadonlyMap<string, string> }) {
+  if (!event?.categories.length) return null;
+  return (
+    <span className="flex shrink-0 items-center gap-0.5" title={event.categories.join(", ")}>
+      {event.categories.slice(0, 3).map((name) => <CategoryDot key={name} color={colors.get(name)} />)}
+    </span>
+  );
+}
+
 function EventBlock({
   placed: p,
   from,
   hour,
   tone,
+  categoryColors,
   selected,
   onSelect,
   detail,
@@ -1115,6 +1162,7 @@ function EventBlock({
   from: number;
   hour: number;
   tone: Tone;
+  categoryColors: ReadonlyMap<string, string>;
   cr?: CrState | null;
   join?: "soon" | "live" | null;
   /** Vue Jour : la colonne est assez large pour écrire « Rejoindre ». */
@@ -1219,7 +1267,7 @@ function EventBlock({
           }
         }}
         title={onMove ? "Glisser pour déplacer" : undefined}
-        aria-label={markedLabel(`${m.title}, ${start} à ${end}, ${TONE[tone].label.toLowerCase()}${cr ? `, ${CR[cr].label.toLowerCase()}` : ""}`, mark)}
+        aria-label={markedLabel(`${m.title}, ${start} à ${end}, ${TONE[tone].label.toLowerCase()}${cr ? `, ${CR[cr].label.toLowerCase()}` : ""}${eventLabels(m.event)}`, mark)}
         className={cn(
           "@container absolute z-[1] flex min-w-0 overflow-hidden rounded-lg border px-2 text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60",
           short ? "items-center gap-1.5 py-0" : "flex-col py-1.5",
@@ -1234,8 +1282,9 @@ function EventBlock({
       >
         <MarkDecor mark={mark} />
         <span className={cn("flex min-w-0 items-center gap-1 truncate text-compact leading-tight font-medium @min-[10rem]:text-sm", TONE[tone].title)}>
-          {m.event?.private && <Lock className="size-3 shrink-0" aria-label="Privé" />}
+          {m.event?.private && <Lock className="size-3 shrink-0" aria-hidden />}
           <MarkIcon mark={mark} />
+          <EventCategoryDots event={m.event} colors={categoryColors} />
           <span className={cn("truncate", MARK_TITLE[mark ?? "none"])}>{m.title}</span>
           {short && <CrIcon cr={cr} />}
         </span>
@@ -1276,6 +1325,7 @@ function MeetingCard({
   join,
   chat,
   people,
+  categories,
   manage,
   onClose,
   onFetch,
@@ -1296,6 +1346,7 @@ function MeetingCard({
   join: React.ReactNode;
   chat: React.ReactNode;
   people: React.ReactNode;
+  categories: React.ReactNode;
   manage?: React.ReactNode;
   onClose: () => void;
   onFetch: () => void;
@@ -1341,6 +1392,7 @@ function MeetingCard({
           </Button>
         </div>
         <h2 className="text-xl leading-snug font-semibold text-balance">{m.title}</h2>
+        {categories}
         <p className="flex items-center gap-2 text-sm text-muted-foreground tabular-nums first-letter:uppercase">
           <Clock className="size-4 shrink-0" />
           <span className="first-letter:uppercase">{when}</span>
@@ -1650,7 +1702,7 @@ function Rsvp({ event: e, busy, onAnswer }: { event: CalendarEvent; busy: Meetin
   );
 }
 
-function EventCard({ item, event: e, now, tone, join, chat, people, rsvp, prepare, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; people: React.ReactNode; rsvp: React.ReactNode; prepare: React.ReactNode; onClose: () => void }) {
+function EventCard({ item, event: e, now, tone, join, chat, people, categories, rsvp, prepare, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; people: React.ReactNode; categories: React.ReactNode; rsvp: React.ReactNode; prepare: React.ReactNode; onClose: () => void }) {
   const day = parseDay(item.date);
   const duration = e.allDay ? "" : durationLabel(durationMinutes(e.start, e.end));
   const relative = e.allDay ? null : relativeLabel(item, now);
@@ -1684,6 +1736,7 @@ function EventCard({ item, event: e, now, tone, join, chat, people, rsvp, prepar
         {e.private && <Lock className="size-4 shrink-0 text-muted-foreground" aria-label="Privé" />}
         {item.title}
       </h2>
+      {categories}
       <p className="flex items-center gap-2 text-sm text-muted-foreground tabular-nums">
         <Clock className="size-4 shrink-0" />
         <span className="first-letter:uppercase">{when}</span>

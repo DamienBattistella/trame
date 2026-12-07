@@ -7,7 +7,7 @@ import shutil
 import threading
 import time
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from contextlib import contextmanager
 from typing import Any, Iterator, Callable, Iterable, Optional, Sequence
@@ -1162,7 +1162,7 @@ class Watcher:
         return out
 
     def calendar_create(self, subject: str, start: str, end: str, attendees: list, online: bool = True,
-                        place: str = "", text: str = "") -> dict:
+                        place: str = "", text: str = "", private: bool = False, categories=()) -> dict:
         """Créer un événement depuis le calendrier (« Nouvelle réunion »), par Outlook web (voie B).
         Avec des participants, Outlook envoie l'invitation : jamais rejouée. Une création perdue
         répond 409 « uncertain » : l'invitation est peut-être partie, l'agenda le dira."""
@@ -1172,10 +1172,11 @@ class Watcher:
         d = self._mail_driver()
         if not callable(getattr(d, "calendar_create", None)):
             raise ActionError(501, "Création d'événements indisponible avec ce pilote.", "voie_b_read_only")
-        label = f"« {str(subject or '')[:60]} »"
+        label = "« Privé »" if private else f"« {str(subject or '')[:60]} »"
         try:
             with telemetry.span("outlook.calendar_create", source="outlook"):
-                out = d.calendar_create(subject, start, end, list(attendees or []), bool(online), place, text)
+                out = d.calendar_create(subject, start, end, list(attendees or []), bool(online), place, text,
+                                        private, categories)
         except ActionError:
             raise
         except ValueError as e:
@@ -1242,6 +1243,14 @@ class Watcher:
         self.log("info", (f"Réunion annulée depuis le calendrier : {name}, {n} personne{'s' if n > 1 else ''} prévenue{'s' if n > 1 else ''}"
                           if n else f"Événement supprimé depuis le calendrier : {name}"))
         return out
+
+    def calendar_categories(self) -> dict:
+        if self._mail_source() != "outlook":
+            raise ActionError(501, "Les catégories sont disponibles avec la source Outlook web.", "voie_b_only")
+        try:
+            return self.outlook_mail.calendar_categories()
+        except Exception as e:
+            raise self._mail_failed(e, "Catégories Outlook non lues", once=True)
 
     def calendar_schedule(self, addresses: list, start: str, end: str, interval: int = 30) -> dict:
         """Les disponibilités des participants (assistant de planification), par Outlook web.
@@ -1357,6 +1366,21 @@ class Watcher:
             self.log("warn", f"Agenda non lu : {e}")
             raise ActionError(502, f"Agenda non lu : {e}")
         now = now or datetime.now().astimezone()
+        # Le calendrier Teams peut omettre les catégories. Dans ce cas, compléter par Outlook.
+        if (self._mail_source() == "outlook" and self.outlook_mail.relay_connected()
+                and any(e.get("categories") is None for e in raw)):
+            try:
+                start_at = datetime.combine(first, datetime.min.time()).astimezone(timezone.utc)
+                end_at = datetime.combine(last + timedelta(days=1), datetime.min.time()).astimezone(timezone.utc)
+                metadata = self.outlook_mail.calendar_metadata(
+                    start_at.strftime("%Y-%m-%dT%H:%M:%SZ"), end_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+            except Exception:
+                metadata = {}  # L'agenda Teams reste disponible si Outlook ne répond pas.
+            raw = [
+                {**event, "categories": extra["categories"], "private": bool(event.get("private") or extra["private"])}
+                if event.get("categories") is None and (extra := metadata.get(event.get("id"))) else event
+                for event in raw
+            ]
         events = calendar_days(raw, first, last, now)
         home = cfgmod._home()
         known, read_at = transcriptsmod.load_meetings(home)
@@ -5568,6 +5592,7 @@ def calendar_days(raw: Iterable[dict], first: date, last: date, now: datetime) -
             "title": str(e.get("subject") or "") or ("Privé" if e.get("private") else "Occupé"),
             "show_as": str(e.get("show_as") or ""),
             "private": bool(e.get("private")),
+            "categories": e.get("categories") or [],
             "online": bool(e.get("online")),
             "chat_id": cid,
             "thread_id": f"title-{cid}" if cid.startswith("19:meeting_") else f"chan:{cid}" if ";messageid=" in cid else "",

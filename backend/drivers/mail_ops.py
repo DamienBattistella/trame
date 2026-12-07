@@ -126,7 +126,7 @@ class MailOps:
     CALENDAR_ADDRESS = re.compile(r"[^@\s<>\"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+")
 
     def calendar_create_api(self, subject: str, start: str, end: str, attendees: list, online: bool = True,
-                            place: str = "", text: str = "") -> dict:
+                            place: str = "", text: str = "", private: bool = False, categories=()) -> dict:
         """Créer un événement (« Nouvelle réunion ») dans l'agenda par Outlook web : une seule
         écriture, une réponse perdue cherchée dans l'agenda, jamais rejouée. Lève ApiError."""
         subject = _one_line(subject, 255)
@@ -144,7 +144,8 @@ class MailOps:
         if len(people) > 50:
             raise ValueError("50 participants au plus")
         res = self._mail_call("calendarcreate", timeout=60, subject=subject, start=start, end=end, attendees=people,
-                              online=bool(online), place=_one_line(place, 200), text=str(text or "")[:4000])
+                              online=bool(online), place=_one_line(place, 200), text=str(text or "")[:4000],
+                              private=private, categories=list(categories))
         event_id = str(res.get("event_id") or "")
         join = str(res.get("join_url") or "")
         return {"ok": True, "event_id": event_id if self.CALENDAR_EVENT_ID.fullmatch(event_id) else "",

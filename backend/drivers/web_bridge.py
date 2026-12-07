@@ -883,6 +883,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                 "end_day": _one_line(e.get("end_day"), 10),
                 "show_as": _one_line(e.get("show_as"), 20),
                 "private": e.get("private") is True,
+                "categories": [c for c in categories[:50] if isinstance(c, str) and 0 < len(c) <= 255]
+                if isinstance(categories := e.get("categories"), list) else None,
                 "cancelled": e.get("cancelled") is True,
                 "online": e.get("online") is True,
                 "join_url": str(e.get("join_url") or "")[:2000],
