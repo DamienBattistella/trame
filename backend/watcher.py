@@ -3912,12 +3912,14 @@ class Watcher:
         l'interrupteur `ui.mail_knowledge` est coupé, pour une réponse qui partirait toute seule
         (aucun contenu de mail ne part sans relecture), ou quand la boîte n'est pas lisible.
         Jamais un mail confidentiel ou privé. Ne bloque jamais une rédaction."""
-        if auto or (self.cfg.get("ui") or {}).get("mail_knowledge") is not True or not str(text or "").strip():
+        if auto or (self.cfg.get("ui") or {}).get("mail_knowledge") is False or not str(text or "").strip():
             return ""
         d = self._mail_driver()
         if not getattr(d, "can_read_mail", False) or not callable(getattr(d, "mail_search", None)):
             return ""
         try:
+            if d is self.outlook_mail and not d.relay_connected():
+                return ""
             with telemetry.span("mail.knowledge", source=self._mail_source()) as sp:
                 self._brain_call("choisir quoi chercher dans les mails")
                 queries = mailknow.parse_queries(self.brain.complete(mailknow.plan_prompt(text, summary),

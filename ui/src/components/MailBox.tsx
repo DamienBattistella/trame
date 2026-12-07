@@ -38,7 +38,6 @@ import { ANSWERS, answerable, inviteOf, RECEIVED_LABEL, splitTeamsFooter, teamsJ
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { BadgedAvatar, Segment } from "@/components/kit";
 import { ImageViewer } from "@/components/ImageViewer";
@@ -494,25 +493,12 @@ export function MailBox({ trame }: { trame: Trame }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
-        <h1 className="flex items-center gap-2 text-base font-semibold">
-          <Mail className="size-4" aria-hidden /> Mails
-          {unread > 0 && <span className="text-sm font-normal text-muted-foreground">· {unread} non lu{unread > 1 ? "s" : ""}</span>}
-        </h1>
+        <h1 className="sr-only">Mails</h1>
         <Segment value={focus} onChange={trame.setMailFocus} label="Boîte" options={FOCUS} />
         {isDesktop() && (
           <Segment value={trame.mailSource} onChange={trame.setMailSource} label="Source des mails" options={SOURCES} />
         )}
-        <label className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Switch checked={trame.mailWatch} onCheckedChange={trame.setMailWatch} aria-label="Me prévenir des nouveaux mails" />
-          Me prévenir des nouveaux mails
-        </label>
-        <label
-          className="flex items-center gap-2 text-xs text-muted-foreground"
-          title="Quand on te pose une question sur Teams, Trame cherche la réponse dans tes mails (reçus et envoyés). En brouillon seulement, jamais un mail confidentiel ou privé."
-        >
-          <Switch checked={trame.mailKnowledge} onCheckedChange={trame.setMailKnowledge} aria-label="Répondre sur Teams avec mes mails" />
-          Répondre sur Teams avec mes mails
-        </label>
+        {unread > 0 && <span className="text-xs text-muted-foreground">{unread} non lu{unread > 1 ? "s" : ""}</span>}
         {isDesktop() && (
           <Button variant="ghost" size="sm" className="ml-auto" onClick={() => void toggleOwa()} aria-pressed={owa}>
             <ExternalLink className="size-4" /> {owa ? "Fermer Outlook web" : "Outlook web"}
@@ -541,7 +527,7 @@ export function MailBox({ trame }: { trame: Trame }) {
 
       <div className="flex min-h-0 flex-1">
         {showList && (
-          <div className={cn("flex min-h-0 min-w-0 flex-col", wide ? "w-[clamp(16rem,24vw,30rem)] shrink-0 border-r" : "flex-1")}>
+          <div className={cn("flex min-h-0 min-w-0 flex-col", wide ? "w-[clamp(16rem,24vw,36rem)] shrink-0 border-r" : "flex-1")}>
           {inbox && inbox.length > 0 && (
             <div className="border-b p-2">
               <div className="relative">
@@ -748,7 +734,7 @@ export function MailBox({ trame }: { trame: Trame }) {
               </div>
             )}
             {open && (
-              <div className="mx-auto flex w-full max-w-[56rem] min-w-0 flex-col gap-4 p-4 xl:px-8 xl:py-6 3xl:max-w-[64rem]">
+              <div className="flex w-full min-w-0 flex-col gap-4 p-4 xl:px-6 xl:py-6 3xl:px-8">
                 <div className="flex flex-wrap items-center gap-2">
                   {!wide && (
                     <Button variant="ghost" size="sm" onClick={() => setOpen(null)}>

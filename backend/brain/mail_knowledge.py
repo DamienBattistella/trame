@@ -102,7 +102,7 @@ def excerpts(mails: list[dict], mine: str = "") -> str:
         to = ", ".join(_who(p) for p in (m.get("to") or [])[:5] if isinstance(p, dict)) or "?"
         head = (f"[Mail {i}/{len(ordered)}] {_when(m.get('received'))} · {'envoyé par moi' if sent else 'reçu'} · "
                 f"De : {_who(sender)} · À : {to} · Objet : {_line(m.get('subject')) or '(sans objet)'}")
-        body = clean_mail_body(str(m.get("body") or "")) or _line(m.get("preview"))
+        body = clean_mail_body(str(m.get("body") or "")[:6000]) or _line(m.get("preview"))
         body = body[:min(MAIL_CHARS, max(0, left - len(head)))].rstrip()
         if not body:
             break

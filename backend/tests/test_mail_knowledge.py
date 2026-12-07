@@ -125,7 +125,11 @@ def _msg(thread_id, text="Tu as bien envoyé le devis de l'allée à Ana ?"):
     return IncomingMessage(thread_id=thread_id, sender="Quelqu'un", text=text, received_at="10:00", surface=Surface.dm)
 
 
-def test_off_by_default_no_plan_no_search(make_client):
+def test_disabled_preference_skips_plan_and_search(make_client, fresh_home):
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("ui", {}).update(mail_source="teams", mail_knowledge=False)
+    path.write_text(json.dumps(cfg), encoding="utf-8")
     driver = search_driver([raw(body="parti")])
     brain = FakeBrain(completion="devis allée")
     _client, watcher, _d = make_client(driver=driver, brain=brain)
@@ -134,7 +138,11 @@ def test_off_by_default_no_plan_no_search(make_client):
     assert "mails de l'utilisateur" not in brain.github[-1]
 
 
-def test_a_draft_is_grounded_in_the_mails_found(make_client, mail_knowledge_on):
+def test_a_draft_uses_mail_knowledge_by_default(make_client, fresh_home):
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("ui", {})["mail_source"] = "teams"
+    path.write_text(json.dumps(cfg), encoding="utf-8")
     driver = search_driver([raw(body="Bonjour Ana,\nle devis est en pièce jointe."),
                             raw(id="m2", sensitivity="confidential", body="Marge interne 40 %", preview="Marge interne")])
     brain = FakeBrain(completion="devis allée\nAna Martin devis")
@@ -170,16 +178,16 @@ def test_nothing_to_search_or_a_failing_search_still_drafts(make_client, mail_kn
 
 def test_setting_is_saved_and_kept(make_client, fresh_home):
     client, _w, _d = make_client()
-    assert client.get("/api/settings").json()["settings"]["ui"]["mail_knowledge"] is False
+    assert client.get("/api/settings").json()["settings"]["ui"]["mail_knowledge"] is True
     path = fresh_home / "config.json"
     cfg = json.loads(path.read_text(encoding="utf-8"))
     cfg.setdefault("ui", {})["future_ui_option"] = 7
     path.write_text(json.dumps(cfg), encoding="utf-8")
     client, _w, _d = make_client()
-    assert client.put("/api/settings", json={"ui": {"mail_knowledge": True}}).json()["settings"]["ui"]["mail_knowledge"] is True
+    assert client.put("/api/settings", json={"ui": {"mail_knowledge": False}}).json()["settings"]["ui"]["mail_knowledge"] is False
     assert client.put("/api/settings", json={"ui": {"theme": "light"}}).status_code == 200
     saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
-    assert saved["mail_knowledge"] is True and saved["future_ui_option"] == 7
+    assert saved["mail_knowledge"] is False and saved["future_ui_option"] == 7
 
 
 def test_mcp_search_mails_never_hands_out_a_secret_text(make_client):
