@@ -657,6 +657,7 @@ export type ReflectionAction = "correct" | "check" | "suggest" | "report";
 /** Ce que fait le modèle pendant une action de la zone de réponse. Reste local : jamais envoyé dans Teams. */
 export interface ReflectionRun {
   id: string;
+  requestId?: string;
   action: ReflectionAction | string;
   title: string;
   threadId: string | null;

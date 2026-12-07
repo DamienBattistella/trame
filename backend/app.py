@@ -416,6 +416,7 @@ class MailDiscussionBody(BaseModel):
     message_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
     question: str = Field(min_length=1, max_length=2000)
     history: list[MailDiscussionTurn] = Field(default_factory=list, max_length=4)
+    request_id: Optional[str] = Field(default=None, min_length=1, max_length=64, pattern=r"^[a-f0-9]+$")
 
 
 class MailGestureBody(BaseModel):
@@ -930,7 +931,8 @@ def create_app(
     def mail_discuss(body: MailDiscussionBody):
         """Une question privée à propos d'un mail, avec recherche en lecture seule."""
         return {"ok": True, **watcher.mail_discuss(body.conversation_id, body.message_id, body.question,
-                                                  [turn.model_dump() for turn in body.history])}
+                                                  [turn.model_dump() for turn in body.history],
+                                                  request_id=body.request_id)}
 
     @app.post("/api/mail/gesture")
     def mail_gesture(body: MailGestureBody):

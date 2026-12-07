@@ -178,11 +178,21 @@ def test_mail_discussion_researches_both_sources_and_keeps_the_selected_mail(mak
 
     monkeypatch.setattr("watcher.ghknow.gather", gather)
     question = "Et qui l'avait validé ?"
+    request_id = "4ac7f196"
     response = client.post("/api/mail/discuss", json={
         "conversation_id": CONV, "message_id": selected["id"], "question": question,
         "history": [{"question": "Quel devis a été envoyé ?", "answer": "Le devis allée."}],
+        "request_id": request_id,
     })
-    assert response.json() == {"ok": True, "answer": "devis allée"}
+    result = response.json()
+    run = result.pop("run")
+    assert result == {"ok": True, "answer": "devis allée"}
+    assert run["action"] == "mail_discussion" and run["status"] == "done" and run["requestId"] == request_id
+    assert run == watcher.reflections.changed_since({})[-1]
+    steps = [step["text"] for step in run["steps"]]
+    assert steps[0] == "Fil de mails lu (2 message(s))"
+    assert any("docs/lots.md" in step for step in steps)
+    assert steps[-1] == "Réponse reçue"
     assert driver.searches == [("devis allée", mk.SEARCH_TOP, mk.BODIES)]
     assert len(searches) == 1 and searches[0][0] == question and searches[0][2] == ["exemple/devis"]
     assert "On part sur le premier lot." in searches[0][1] and "Quel devis a été envoyé ?" in searches[0][1]
