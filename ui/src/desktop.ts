@@ -11,6 +11,13 @@ function tauri(): TauriGlobal | null {
 
 export const isDesktop = () => tauri() !== null;
 
+/** Ouvre « Enregistrer sous » et renvoie le nom réellement enregistré, ou null après annulation. */
+export async function saveMailEml(name: string, data: string): Promise<string | null> {
+  const core = tauri()?.core;
+  if (!core) throw new Error("L’enregistrement natif est indisponible.");
+  return (await core.invoke("save_mail_eml", { name, data })) as string | null;
+}
+
 /** Version de l'application installée (celle de la release), null hors application. */
 export async function appVersion(): Promise<string | null> {
   try {
