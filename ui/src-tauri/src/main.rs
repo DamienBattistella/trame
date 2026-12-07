@@ -3,8 +3,10 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
+use base64::Engine;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 use tauri_plugin_updater::UpdaterExt;
@@ -773,6 +775,42 @@ pub(crate) fn quit(app: &AppHandle) {
     app.exit(0);
 }
 
+#[tauri::command]
+async fn save_mail_eml(
+    window: tauri::WebviewWindow,
+    name: String,
+    data: String,
+) -> Result<Option<String>, String> {
+    if !name.ends_with(".eml") || name.contains(['/', '\\', ':', '\0']) {
+        return Err("Nom de fichier .eml invalide.".into());
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|_| "Contenu du mail invalide.".to_string())?;
+        let mut dialog = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("Enregistrer le mail")
+            .add_filter("Message électronique", &["eml"])
+            .set_file_name(name);
+        if let Ok(directory) = window.path().download_dir() {
+            dialog = dialog.set_directory(directory);
+        }
+        let Some(selection) = dialog.blocking_save_file() else {
+            return Ok(None);
+        };
+        let path = selection.into_path().map_err(|e| e.to_string())?;
+        std::fs::write(&path, bytes)
+            .map_err(|e| format!("Impossible d'écrire le fichier : {e}"))?;
+        Ok(path.file_name().map(|name| name.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn main() {
     let context = tauri::generate_context!();
     let trial = context.config().identifier.ends_with(TRIAL_SUFFIX);
@@ -789,6 +827,7 @@ fn main() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(Backend(Mutex::new(None)))
         .manage(OutlookNet::default())
         .manage(tray::Tray::new())
@@ -813,6 +852,7 @@ fn main() {
             outlook_web_run,
             outlook_bridge_reply,
             notify,
+            save_mail_eml,
             tray::set_tray_badge,
             tray::set_tray_status
         ])

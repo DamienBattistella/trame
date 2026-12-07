@@ -21,6 +21,7 @@ fn main() {
             "outlook_web_run",
             "outlook_bridge_reply",
             "notify",
+            "save_mail_eml",
             "set_tray_badge",
             "set_tray_status",
         ]),
