@@ -174,7 +174,7 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 
 **Interface**
 
-- Section **Mails** du rail (Ctrl+2 ; Réunions, Calendrier et Journal passent à Ctrl+3, 4, 5).
+- Section **Mails** du rail (Ctrl+2).
 - Onglets Prioritaire / Autres / Tous, enregistrés dans `config.json` (`ui.mail_focus`).
 - **Rechercher dans la boîte** : un champ en tête de liste filtre les fils déjà lus (objet,
   expéditeur, aperçu ; chaque mot, sans casse ni accents ; Échap efface). Rien n'est demandé à

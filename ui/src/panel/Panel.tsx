@@ -1,8 +1,9 @@
 import { Suspense, lazy, useEffect, useId, useRef, useState } from "react";
 import type { PaletteCommand } from "@/lib/commandPalette";
 import { startTour } from "@/lib/tour";
+import type { SectionKey } from "@/lib/shortcuts";
 import { AnimatePresence, motion, useAnimationControls } from "motion/react";
-import { Brain, Compass, HeartPulse, AlertTriangle, BellRing, BookOpenText, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, Plug, Puzzle, SlidersHorizontal, Trash2, Users, X } from "lucide-react";
+import { Brain, Compass, HeartPulse, AlertTriangle, BellRing, BookOpenText, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, Plug, Puzzle, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { GithubLogo } from "@/brands";
@@ -79,17 +80,21 @@ function ContextButton({ trame, target, onBrief, compact }: { trame: Trame; targ
   );
 }
 
-export type PanelTab = "inbox" | "mail" | "meetings" | "calendar" | "logs" | "settings";
+export type PanelTab = SectionKey;
 
 export function Panel({
   trame,
   tab,
+  settingsPane,
+  onSettingsPaneChange,
   appCommands,
   onRestartSetup,
   onOpenConversation,
 }: {
   trame: Trame;
   tab: PanelTab;
+  settingsPane: SettingsPane;
+  onSettingsPaneChange: (pane: SettingsPane) => void;
   /** Commandes de l'application pour la palette Ctrl+K des discussions. */
   appCommands?: PaletteCommand[];
   onRestartSetup: () => void;
@@ -180,14 +185,20 @@ export function Panel({
             <Calendar trame={trame} onOpenConversation={onOpenConversation} />
           </div>
         )}
-        {tab === "logs" && (
-          <div className="min-h-0 flex-1 overflow-auto">
-            <ActivityLog logs={state.logs} trame={trame} />
-          </div>
+        {tab === "organigram" && (
+          <ScrollArea className="min-h-0 flex-1 [&_[data-radix-scroll-area-viewport]>div]:!block">
+            <section aria-labelledby="organigram-title" className="flex flex-col gap-4 pb-6 pr-3">
+              <header className="flex flex-col gap-1">
+                <h2 id="organigram-title" className="text-xl font-semibold tracking-tight">Organigram</h2>
+                <p className="text-sm text-muted-foreground">Qui est qui au travail, pour adapter chaque réponse.</p>
+              </header>
+              <EntourageSection trame={trame} />
+            </section>
+          </ScrollArea>
         )}
         {tab === "settings" && (
           <div className="min-h-0 flex-1 overflow-hidden">
-            <SettingsView trame={trame} onRestartSetup={onRestartSetup} onBrief={setBriefFor} />
+            <SettingsView trame={trame} pane={settingsPane} onPaneChange={onSettingsPaneChange} onRestartSetup={onRestartSetup} onBrief={setBriefFor} />
           </div>
         )}
       </div>
@@ -289,10 +300,25 @@ function SaveIndicator({ state }: { state: SaveState }) {
   );
 }
 
-type SettingsPane = "general" | "health" | "brain" | "persona" | "conversations" | "people" | "github" | "brief" | "followUps" | "safety" | "telemetry" | "skills" | "mcp" | "advanced";
+export type SettingsPane = "general" | "health" | "brain" | "persona" | "conversations" | "github" | "brief" | "followUps" | "safety" | "telemetry" | "skills" | "mcp" | "advanced";
 
-function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRestartSetup: () => void; onBrief: OpenBrief }) {
-  const [pane, setPane] = useState<SettingsPane>("general");
+type SettingsPaneContent = {
+  id: SettingsPane;
+  label: string;
+  icon: React.ElementType;
+  desc: string;
+  state?: SaveState;
+  wide?: boolean;
+  body: React.ReactNode;
+};
+
+function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
+  trame: Trame;
+  pane: SettingsPane;
+  onPaneChange: (pane: SettingsPane) => void;
+  onRestartSetup: () => void;
+  onBrief: OpenBrief;
+}) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [save, setSave] = useState<Record<Section, SaveState>>({ brain: "idle", github: "idle", safety: "idle", brief: "idle", followUps: "idle", archive: "idle", telemetry: "idle", mcp: "idle" });
@@ -351,23 +377,56 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
     timers.current[section] = setTimeout(() => mark(section, "idle"), 1600);
   };
 
+  const settingsStatus = !settings && (
+    <div className="flex max-w-xl flex-col items-center gap-3 py-16 text-sm text-muted-foreground">
+      {loadError ? (
+        <>
+          <span>Impossible de charger les réglages. {loadError}</span>
+          <Button variant="outline" size="sm" className="rounded-full" onClick={load}>
+            Réessayer
+          </Button>
+        </>
+      ) : (
+        <span className="flex items-center gap-2">
+          <Loader2 className="size-4 animate-spin" /> Chargement des réglages…
+        </span>
+      )}
+    </div>
+  );
+
+  const journals: SettingsPaneContent = {
+    id: "telemetry",
+    wide: true,
+    label: "Journaux",
+    icon: Activity,
+    desc: "Consulte l’activité de Trame et règle l’export des journaux et des traces.",
+    state: save.telemetry,
+    body: (
+      <>
+        <ActivityLog logs={trame.state.logs} trame={trame} />
+        <motion.div animate={telemetryCtl} className="max-w-3xl">
+          <SectionLabel>Paramètres d’export</SectionLabel>
+          {settings ? (
+            <TelemetrySettingsBody
+              trame={trame}
+              value={settings.telemetry}
+              onChange={(telemetry) => update("telemetry", { telemetry: { ...settings.telemetry, ...telemetry } })}
+            />
+          ) : settingsStatus}
+        </motion.div>
+      </>
+    ),
+  };
+
   if (!settings) {
-    return (
-      <div className="flex max-w-xl flex-col items-center gap-3 py-16 text-sm text-muted-foreground">
-        {loadError ? (
-          <>
-            <span>Impossible de charger les réglages. {loadError}</span>
-            <Button variant="outline" size="sm" className="rounded-full" onClick={load}>
-              Réessayer
-            </Button>
-          </>
-        ) : (
-          <span className="flex items-center gap-2">
-            <Loader2 className="size-4 animate-spin" /> Chargement des réglages…
-          </span>
-        )}
-      </div>
-    );
+    const general: SettingsPaneContent = {
+      id: "general",
+      label: "Général",
+      icon: Settings2,
+      desc: "Démarrage et comportement de l'application.",
+      body: settingsStatus,
+    };
+    return <SettingsLayout panes={[general, journals]} pane={pane} onPaneChange={onPaneChange} />;
   }
 
   const { github, safety, brief, followUps } = settings;
@@ -376,7 +435,7 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
   const delays = Array.from(new Set([...FOLLOW_UP_DELAYS, followUps.delayHours])).sort((a, b) => a - b);
 
   // wide : un volet fait d'une liste prend toute la largeur ; les autres, des réglages à lire, gardent une colonne de lecture.
-  const panes: { id: SettingsPane; label: string; icon: React.ElementType; desc: string; state?: SaveState; wide?: boolean; body: React.ReactNode }[] = [
+  const panes: SettingsPaneContent[] = [
     {
       id: "general",
       label: "Général",
@@ -474,14 +533,6 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
           <Watchlist trame={trame} onBrief={onBrief} />
         </div>
       ),
-    },
-    {
-      id: "people",
-      wide: true,
-      label: "Entourage",
-      icon: Users,
-      desc: "Qui est qui au travail, pour adapter chaque réponse.",
-      body: <EntourageSection trame={trame} />,
     },
     {
       id: "github",
@@ -779,22 +830,7 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
       </motion.div>
       ),
     },
-    {
-      id: "telemetry",
-      label: "Journaux",
-      icon: Activity,
-      desc: "Traces et journaux OpenTelemetry pour comprendre ce que fait Trame.",
-      state: save.telemetry,
-      body: (
-        <motion.div animate={telemetryCtl}>
-          <TelemetrySettingsBody
-            trame={trame}
-            value={settings.telemetry}
-            onChange={(telemetry) => update("telemetry", { telemetry: { ...settings.telemetry, ...telemetry } })}
-          />
-        </motion.div>
-      ),
-    },
+    journals,
     {
       id: "skills",
       label: "Skills",
@@ -855,6 +891,14 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
       ),
     },
   ];
+  return <SettingsLayout panes={panes} pane={pane} onPaneChange={onPaneChange} />;
+}
+
+function SettingsLayout({ panes, pane, onPaneChange }: {
+  panes: SettingsPaneContent[];
+  pane: SettingsPane;
+  onPaneChange: (pane: SettingsPane) => void;
+}) {
   const current = panes.find((p) => p.id === pane) ?? panes[0];
 
   return (
@@ -868,7 +912,7 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
               key={p.id}
               type="button"
               aria-current={active ? "page" : undefined}
-              onClick={() => setPane(p.id)}
+              onClick={() => onPaneChange(p.id)}
               className={cn(
                 "relative flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition-colors",
                 active ? "font-medium text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -1045,7 +1089,7 @@ function DangerZone({ trame, onReset }: { trame: Trame; onReset: () => void }) {
           <div className="flex min-w-0 flex-1 flex-col">
             <span className="text-sm font-medium">Réinitialiser Trame</span>
             <span className="text-xs text-muted-foreground">
-              Réglages par défaut ; mode Auto, brouillons, SOUL.md effacés, entourage remis à celui livré avec Trame. Tes connexions Claude et GitHub sont gardées.
+              Réglages par défaut ; mode Auto, brouillons, SOUL.md effacés, données d’Organigram remises à celles livrées avec Trame. Tes connexions Claude et GitHub sont gardées.
             </span>
           </div>
           <AnimatePresence mode="popLayout" initial={false}>

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { filterPalette, type PaletteCommand } from "../src/lib/commandPalette.ts";
-import { altLetter, conversationActionFromKey, isNewConversationKey, isSearchKey } from "../src/lib/shortcuts.ts";
+import { altLetter, conversationActionFromKey, isNewConversationKey, isSearchKey, sectionFromKey } from "../src/lib/shortcuts.ts";
 
 type Conv = { name: string; fav?: boolean };
 const convs: Conv[] = [{ name: "Équipe Produit", fav: true }, { name: "Lucas Bernard" }, { name: "Archive projet" }];
@@ -65,4 +65,10 @@ test("Ctrl+N et Ctrl+F, sans Maj ni Alt", () => {
   assert.ok(!isNewConversationKey(key({ ctrlKey: true, shiftKey: true, key: "N" })));
   assert.ok(isSearchKey(key({ ctrlKey: true, key: "f" })));
   assert.ok(!isSearchKey(key({ ctrlKey: true, altKey: true, key: "f" })));
+});
+
+test("Ctrl+5 ouvre Organigram sur la rangée AZERTY et le pavé numérique", () => {
+  assert.equal(sectionFromKey({ ctrlKey: true, code: "Digit5", key: "(" } as KeyboardEvent), "organigram");
+  assert.equal(sectionFromKey({ ctrlKey: true, code: "Numpad5", key: "5" } as KeyboardEvent), "organigram");
+  assert.equal(sectionFromKey({ ctrlKey: true, code: "Comma", key: "," } as KeyboardEvent), "settings");
 });

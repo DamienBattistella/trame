@@ -85,7 +85,7 @@ function NodeCard({
   );
 }
 
-/** Réglages › Entourage, vue organigramme : la chaîne au-dessus, la personne, ce qui est en dessous. */
+/** Vue organigramme : la chaîne au-dessus, la personne, ce qui est en dessous. */
 export function EntourageOrgChart({
   org,
   hits,

@@ -55,6 +55,14 @@ Tes réunions Teams terminées et leur transcription, enregistrée sur ton poste
 
 Ton agenda Teams de la semaine, avec, pour chaque réunion, l'état de sa transcription.
 
+### Organigram
+
+Ouvre **Organigram** dans la barre latérale avec **Ctrl+5**. Le fichier `ENTOURAGE.json` exporté d’Orbite alimente l’annuaire et la vue Organigramme.
+
+### Journaux
+
+Dans **Réglages › Journaux**, retrouve l’activité de Trame, les filtres et les options d’export.
+
 ## Bien démarrer
 
 Un assistant te guide en quelques écrans, la première fois.

@@ -163,7 +163,7 @@ export type CalendarView = "week" | "work_week" | "day";
 export type MailFocus = "focused" | "other" | "all";
 /** D'où Trame lit les mails : « teams » = voie A (jeton de Teams), « outlook » = voie B (Outlook web). */
 export type MailSource = "teams" | "outlook";
-/** Réglages › Entourage : la liste alphabétique ou l'organigramme. */
+/** Vue d’Organigram : la liste alphabétique ou l’organigramme. */
 export type EntourageView = "list" | "org";
 /** Son des notifications Windows : « off » (muet) ou un son du système. */
 export type NotificationSound = "off" | "Default" | "IM" | "Mail" | "Reminder" | "SMS";

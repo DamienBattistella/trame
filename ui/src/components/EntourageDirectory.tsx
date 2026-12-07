@@ -45,7 +45,7 @@ function Detail({ label, children }: { label: string; children: React.ReactNode 
   );
 }
 
-/** Réglages › Entourage : ce que contient le fichier, et ce que Trame dit de chacun au cerveau. */
+/** Annuaire d’Organigram : ce que contient le fichier et ce que Trame transmet au cerveau. */
 export function EntourageDirectory({
   people,
   view,

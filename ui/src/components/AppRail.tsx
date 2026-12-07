@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react";
-import { CalendarDays, Captions, Mail, MessageSquareWarning, MessagesSquare, ScrollText, Settings } from "lucide-react";
+import { CalendarDays, Captions, Mail, MessageSquareWarning, MessagesSquare, Network, Settings } from "lucide-react";
 import { openFeedback } from "@/lib/feedback";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Kbd } from "@/components/ui/kbd";
@@ -17,7 +17,7 @@ const SECTIONS: { id: Exclude<PanelTab, "settings">; label: string; icon: React.
   { id: "mail", label: "Mails", icon: Mail, key: "2" },
   { id: "meetings", label: "Réunions", icon: Captions, key: "3" },
   { id: "calendar", label: "Calendrier", icon: CalendarDays, key: "4" },
-  { id: "logs", label: "Journal", icon: ScrollText, key: "5" },
+  { id: "organigram", label: "Organigram", icon: Network, key: "5" },
 ];
 
 const iconButton =
