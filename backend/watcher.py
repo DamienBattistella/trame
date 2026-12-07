@@ -51,8 +51,9 @@ from attachments import Attachment
 from brain.base import Brain, clean_reply
 from brain import mail_knowledge as mailknow
 from brain.mail import (
+    DISCUSSION_SUGGESTIONS_PROMPT,
     MIN_THREAD_CHARS as MAIL_MIN_THREAD_CHARS, UNTRUSTED as MAIL_UNTRUSTED, build_mail_prompt, clean_mail_body,
-    clean_mail_reply, thread_text as mail_thread_text,
+    clean_mail_reply, parse_discussion_suggestions, thread_text as mail_thread_text,
 )
 from brain.brief import BriefParseError, build_brief_prompt, parse_brief
 from brain.correct import MAX_CHARS as CORRECT_MAX_CHARS, CorrectionError
@@ -1021,12 +1022,7 @@ class Watcher:
             reflection.result(reply)
         return {"text": reply, "message_id": last.get("id"), "reply_all": reply_all}
 
-    def mail_discuss(self, conversation_id: str, message_id: str, question: str, history: list[dict], *,
-                     request_id: Optional[str] = None) -> dict:
-        """Échange privé sur un mail précis, documenté à chaque question."""
-        question = question.strip()
-        if not question:
-            raise ActionError(422, "Question vide.")
+    def _mail_discussion_context(self, conversation_id: str, message_id: str) -> tuple[list[dict], dict]:
         read = self.mail_thread(conversation_id)
         if read["truncated"]:
             raise ActionError(409, "Le fil est trop long pour vérifier la confidentialité de tous ses mails.", "truncated")
@@ -1037,6 +1033,37 @@ class Watcher:
         target = next((m for m in thread if m.get("id") == message_id and not m.get("draft")), None)
         if target is None:
             raise ActionError(404, "Ce mail est introuvable dans le fil.")
+        return thread, target
+
+    def mail_discussion_suggestions(self, conversation_id: str, message_id: str) -> list[str]:
+        thread, target = self._mail_discussion_context(conversation_id, message_id)
+        subject = " ".join(str(target.get("subject") or "").split())[:300]
+        prefix = DISCUSSION_SUGGESTIONS_PROMPT + f"Objet du mail sélectionné : {subject}\n\nFil du mail :\n"
+        brain = self.brain
+        budget = getattr(brain, "max_prompt_chars", None)
+        room = min(4500, budget - len(prefix)) if budget else 4500
+        if room < MAIL_MIN_THREAD_CHARS:
+            raise ActionError(413, "Discussion trop longue pour le modèle choisi.")
+        context = mail_thread_text(thread, target_id=message_id, max_chars=room, target_label="mail sélectionné")
+        try:
+            raw = brain.complete(prefix + context, timeout=45)
+        except Exception as e:
+            raise ActionError(502, "Le modèle n’a pas pu proposer de questions.") from e
+        try:
+            questions = parse_discussion_suggestions(raw)
+        except json.JSONDecodeError as e:
+            raise ActionError(502, "Le modèle a renvoyé des suggestions illisibles.") from e
+        if len(questions) < 2:
+            raise ActionError(502, "Le modèle n’a pas proposé assez de questions.")
+        return questions
+
+    def mail_discuss(self, conversation_id: str, message_id: str, question: str, history: list[dict], *,
+                     request_id: Optional[str] = None) -> dict:
+        """Échange privé sur un mail précis, documenté à chaque question."""
+        question = question.strip()
+        if not question:
+            raise ActionError(422, "Question vide.")
+        thread, target = self._mail_discussion_context(conversation_id, message_id)
 
         subject = " ".join(str(target.get("subject") or "").split())[:300]
         thread_context = mail_thread_text(thread, target_id=message_id, max_chars=4500, target_label="mail sélectionné")

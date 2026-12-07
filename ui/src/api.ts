@@ -2700,6 +2700,15 @@ export function useTrame() {
     const res = await request<{ text: string; message_id: string }>("POST", "/api/mail/propose", { conversation_id: conversationId, reply_all: replyAll });
     return res.ok ? { ok: true, text: res.text, messageId: String(res.message_id || "") } : res;
   };
+  const mailDiscussionSuggestions = useCallback(async (
+    conversationId: string,
+    messageId: string,
+  ): Promise<Result<{ questions: string[] }>> => {
+    if (!connectedRef.current) return { ok: false, error: OFFLINE };
+    return request("POST", "/api/mail/discuss/suggestions", {
+      conversation_id: conversationId, message_id: messageId,
+    });
+  }, []);
   const discussMail = async (
     conversationId: string,
     messageId: string,
@@ -3734,6 +3743,7 @@ export function useTrame() {
     mailInbox,
     mailThread,
     mailPropose,
+    mailDiscussionSuggestions,
     discussMail,
     mailGesture,
     mailAttachment,
