@@ -13,6 +13,9 @@ from conftest import FakeBrain
 DM = "19:bb22@thread.v2"
 JPEG = "data:image/jpeg;base64," + "A" * 40
 PNG = "data:image/png;base64," + "B" * 40
+GIF = "data:image/gif;base64,R0lG"
+WEBP = "data:image/webp;base64,UklGRg=="
+SVG = "data:image/svg+xml;base64,PHN2Zz4="
 
 
 class SeeingBrain(FakeBrain):
@@ -53,10 +56,12 @@ class ScreenshotDriver(MockTeamsDriver):
         ]
 
 
-def test_image_block_takes_jpeg_and_png_only():
+def test_image_block_accepts_supported_formats():
     assert image_block(JPEG) == {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "A" * 40}}
     assert image_block(PNG)["source"]["media_type"] == "image/png"
-    assert image_block("data:image/svg+xml;base64,PHN2Zz4=") is None
+    assert image_block(GIF)["source"]["media_type"] == "image/gif"
+    assert image_block(WEBP)["source"]["media_type"] == "image/webp"
+    assert image_block(SVG) is None
     assert image_block("https://example.com/x.png") is None
 
 
@@ -127,14 +132,15 @@ class _Proc:
 
 def test_claude_sends_images_as_stream_json_input(monkeypatch):
     monkeypatch.setattr(claude_mod.subprocess, "Popen", _Proc)
-    answer = claude_mod.ClaudeBrain().complete("Que montre l'image ?", images=[JPEG, "data:image/gif;base64,R0lG"])
+    answer = claude_mod.ClaudeBrain().complete("Que montre l'image ?", images=[JPEG, GIF, WEBP, SVG])
     assert answer == "Je vois l'erreur."
     assert _Proc.args[_Proc.args.index("--input-format") + 1] == "stream-json"
     assert "--tools" in _Proc.args  # still no tool for the model
     sent = json.loads(_Proc.stdin.getvalue())
     content = sent["message"]["content"]
-    assert [b["type"] for b in content] == ["image", "text"]  # the GIF is left out
-    assert content[1]["text"] == "Que montre l'image ?"
+    assert [b["type"] for b in content] == ["image", "image", "image", "text"]
+    assert [b["source"]["media_type"] for b in content[:-1]] == ["image/jpeg", "image/gif", "image/webp"]
+    assert content[-1]["text"] == "Que montre l'image ?"
 
 
 def test_claude_without_images_keeps_plain_input(monkeypatch):
