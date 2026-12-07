@@ -49,6 +49,8 @@ npm run tauri dev                        # application de bureau (Windows, Rust 
 
 Sans moteur, l'interface (dans un navigateur) fonctionne avec des données d'exemple.
 
+Dans **Discussions**, le bouton **GIF** ouvre la recherche Wikimedia Commons. Pour proposer aussi GIPHY (tendances et recherche), définir la clé cliente de l'application dans `VITE_TRAME_GIPHY_API_KEY` au démarrage de Vite ou à la compilation de l'interface. Trame transmet les termes saisis dans le sélecteur au catalogue choisi. Un GIF sélectionné rejoint le brouillon comme pièce jointe animée.
+
 ### Instance d'essai, à côté du Trame installé
 
 `npm run tauri dev` se bat avec le Trame installé (même port 8731, instance unique). Pour vérifier une modification dans la vraie application sans quitter son Trame, lancer **Trame (essai)** :

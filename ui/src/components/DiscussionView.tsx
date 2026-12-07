@@ -19,6 +19,7 @@ import { MessageAttachments } from "@/components/MessageAttachments";
 import { ScrollTimeline, type TimelineItem } from "@/components/ScrollTimeline";
 import { JumpToBottom } from "@/components/JumpToBottom";
 import { arrivals, unseenCount } from "@/lib/threadScroll";
+import { GifPicker } from "@/components/GifPicker";
 import { FactCheckPanel } from "@/components/FactCheckPanel";
 import { ThreadActivity } from "@/components/ThreadActivity";
 import { OutboxItems } from "@/components/OutboxItems";
@@ -32,6 +33,7 @@ import { PersonAvatar, usePeopleIndex } from "@/components/PersonCard";
 import { findFolded, fold } from "@/lib/textSearch";
 import { applyMention, matchPeople, mentionQuery, mentionsUsed } from "@/lib/mentions";
 import { wordDiff } from "@/lib/wordDiff";
+import { downloadGif, type CatalogGif } from "@/lib/gifs";
 import { jiraBases } from "@/lib/apps";
 import { layoutThread } from "@/lib/threadLayout";
 import { GithubLogo } from "@/brands";
@@ -1137,7 +1139,7 @@ export function DiscussionView({
   // Joindre des fichiers (trombone, glisser-déposer, Ctrl+V) : jamais de refus sans le dire.
   // La vignette paraît aussitôt (limites gardées en mémoire, aperçu tiré du fichier lui-même) ;
   // les octets se lisent en arrière-plan et ne sont attendus qu'au moment d'envoyer.
-  const pick = (picked: File[]) => {
+  const pick = (picked: File[], known?: AttachmentLimits) => {
     if (!picked.length) return;
     const join = (l: AttachmentLimits | null) => {
       if (!l?.canAttach) {
@@ -1157,14 +1159,27 @@ export function DiscussionView({
             toast.error("Pièce jointe impossible", { description: `« ${f.name} » n'a pas pu être lu.` });
           });
       }
-      if (!res.refused.length) return;
-      if (res.refused.every((r) => r.endsWith("est déjà joint"))) toast.info("Déjà joint", { description: res.refused.join(" ; ") });
-      else toast.error("Fichier refusé", { description: `${res.refused.join(" ; ")}. Accepté : ${limitsText(l)}.` });
+      if (res.refused.length) {
+        if (res.refused.every((r) => r.endsWith("est déjà joint"))) toast.info("Déjà joint", { description: res.refused.join(" ; ") });
+        else toast.error("Fichier refusé", { description: `${res.refused.join(" ; ")}. Accepté : ${limitsText(l)}.` });
+      }
+      return res.staged.length > 0;
     };
     // Limites déjà connues : tout se décide sur-le-champ. Sinon, une seule question au moteur,
     // et les collages suivants attendent la même réponse, dans l'ordre.
+    if (known) return join(known);
     if (limits?.canAttach) return join(limits);
-    picking.current = picking.current.then(async () => join(await freshLimits())).catch(() => void toast.error("Pièce jointe impossible", { description: "Le fichier n'a pas pu être lu." }));
+    picking.current = picking.current.then(async () => { join(await freshLimits()); }).catch(() => void toast.error("Pièce jointe impossible", { description: "Le fichier n'a pas pu être lu." }));
+  };
+
+  const pickGif = async (gif: CatalogGif, signal: AbortSignal) => {
+    const l = await freshLimits();
+    if (signal.aborted) return false;
+    if (!l?.canAttach || !l.extensions.includes("gif")) throw new Error(l?.unsupported ?? "Les pièces jointes GIF sont indisponibles dans cette discussion.");
+    if (filesRef.current.length >= l.maxFiles) throw new Error(`Ce message contient déjà ${l.maxFiles} pièces jointes.`);
+    const used = filesRef.current.reduce((bytes, file) => bytes + file.size, 0);
+    const file = await downloadGif(gif, Math.min(l.maxFileBytes, l.maxTotalBytes - used), signal);
+    return !signal.aborted && mounted.current && Boolean(pick([file], l));
   };
 
   // Ctrl+V d'une capture d'écran ou de fichiers copiés : ils rejoignent les pièces jointes,
@@ -2215,6 +2230,11 @@ export function DiscussionView({
                     <Smile className="size-4" />
                   </Button>
                 }
+              />
+              <GifPicker
+                disabled={limits !== null && (!canAttach || !limits.extensions.includes("gif"))}
+                onPick={pickGif}
+                onAdded={() => composer.current?.focus()}
               />
               <IconAction
                 label="Corriger"
