@@ -40,6 +40,31 @@ function dimension(el: Element, name: "width" | "height"): number | undefined {
   return px ? Number(px[1]) : undefined;
 }
 
+export type ContactIcon = "email" | "phone";
+
+/** Une icône de signature accompagne un lien de contact déjà lisible dans la cellule voisine. */
+export function signatureContactIcons(table: HTMLTableElement): ReadonlyMap<Element, ContactIcon> {
+  const icons = new Map<Element, ContactIcon>();
+  const rows = Array.from(table.rows);
+  if (Number(table.getAttribute("border")) > 0 || table.caption ||
+      rows.some((row) => Array.from(row.cells).some((cell) => cell.localName === "th"))) return icons;
+
+  for (const row of rows) {
+    if (row.cells.length !== 2) continue;
+    const [icon, details] = Array.from(row.cells);
+    if (!isBlankText(icon.textContent || "") || icon.querySelector("table") || details.querySelector("table")) continue;
+    const images = icon.querySelectorAll("img");
+    if (images.length !== 1) continue;
+    const [image] = images;
+    if ((dimension(image, "width") ?? 0) > 48 || (dimension(image, "height") ?? 0) > 48) continue;
+    const links = Array.from(details.querySelectorAll<HTMLAnchorElement>("a[href]")).filter(
+      (link) => !isBlankText(link.textContent || "") && (link.protocol === "mailto:" || link.protocol === "tel:"),
+    );
+    if (links.length === 1) icons.set(image, links[0].protocol === "mailto:" ? "email" : "phone");
+  }
+  return icons;
+}
+
 /** Suite de lignes vides ramenée à un seul écart ; aucune en début ni en fin de conteneur. */
 function collapseSpacers(parent: ParentNode, doc: Document): boolean {
   let found = false;
