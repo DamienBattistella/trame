@@ -59,6 +59,7 @@ import { durationLabel, durationMinutes, fold, occurrences, shortPath, slotOf } 
 import {
   addDays,
   byDay,
+  canRequestMeetingReport,
   crState,
   previousOccurrence,
   relatedMails,
@@ -361,9 +362,8 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
     const m = it.meeting;
     if (m) {
       if (savedOf(m)) return "saved";
-      // Le créneau de l'agenda d'abord : pendant la réunion, rien à récupérer encore.
-      const offer = transcriptOffer({ ...m, date: it.date, start: it.start ?? m.start, end: it.end ?? m.end }, now);
-      return offer === "live" ? (meetingPhase(it, now) === "upcoming" ? "upcoming" : "live") : m.transcript ? "available" : "none";
+      if (meetingPhase(it, now) === "upcoming") return "upcoming";
+      return m.transcript ? "available" : "none";
     }
     const e = it.event!;
     if (e.showAs === "oof" || e.private || !e.online) return "personal";
@@ -425,8 +425,12 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
       toast.error("Chemin non copié");
     }
   };
-  const selectedMeeting = items.find((item) => item.key === selectedId)?.meeting;
-  const reports = useMeetingReportTargets(trame, selectedMeeting && (selectedMeeting.transcript || savedOf(selectedMeeting))
+  const canReport = (it: Item, meeting: Meeting) => Boolean(savedOf(meeting)) || canRequestMeetingReport({
+    ...meeting, date: it.date, start: it.start ?? meeting.start, end: it.end ?? meeting.end,
+  }, now);
+  const selectedItem = items.find((item) => item.key === selectedId);
+  const selectedMeeting = selectedItem?.meeting;
+  const reports = useMeetingReportTargets(trame, selectedItem && selectedMeeting && canReport(selectedItem, selectedMeeting)
     ? [{ meeting: selectedMeeting, path: savedOf(selectedMeeting)?.path }]
     : []);
 
@@ -543,7 +547,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
         onCopy={(p) => void copyPath(p)}
         cr={crOf(it)}
         crReport={crIndex?.results[raw.meetingId]?.match ?? null}
-        reportAction={(savedOf(raw) || transcriptOffer(m, now) === "fetch") && (
+        reportAction={canReport(it, raw) && (
           <MeetingReportAction key={raw.meetingId} trame={trame} meeting={raw} path={savedOf(raw)?.path}
             target={reports.targets[raw.meetingId]} blocked={reports.blocked} refresh={reports.refresh}
             disabled={fetches[raw.meetingId]?.state === "run"}
@@ -1360,7 +1364,8 @@ function MeetingCard({
   const { start, end } = slotOf(m);
   const day = parseDay(m.date);
   const duration = durationLabel(durationMinutes(start, end));
-  const relative = relativeLabel(m, now);
+  const phase = meetingPhase(m, now);
+  const relative = phase === "live" ? null : relativeLabel(m, now);
   const running = fetch?.state === "run";
   const got = fetch?.state === "ok" ? fetch.saved : null;
   const refused = fetch?.state === "error" ? fetch : null;
@@ -1368,7 +1373,6 @@ function MeetingCard({
   // Réunion de canal : sa transcription se lit sur Graph, que le fil du canal la signale ou non.
   const channel = m.threadId.startsWith("chan:");
   const offer = transcriptOffer(m, now);
-  const phase = meetingPhase(m, now);
 
 
   return (
@@ -1441,15 +1445,15 @@ function MeetingCard({
                   ? `Enregistrée en .vtt, prête pour un compte-rendu.`
                   : refused
                     ? refused.error
-                    : offer === "live"
-                      ? phase === "live"
-                        ? "Réunion en cours : la transcription pourra être récupérée une fois la réunion terminée."
-                        : "Réunion à venir : la transcription pourra être récupérée une fois la réunion terminée."
+                    : phase === "upcoming"
+                      ? "Réunion à venir : la transcription pourra être récupérée une fois la réunion terminée."
                       : m.transcript
-                      ? "Disponible dans Teams, pas encore enregistrée sur ce poste."
-                      : channel
-                        ? "Réunion de canal : Trame peut chercher sa transcription sur Graph."
-                        : "Teams n'a pas de transcription pour cette réunion."}
+                        ? "Disponible dans Teams, pas encore enregistrée sur ce poste."
+                        : reportAction
+                          ? "La génération du compte-rendu cherchera la transcription dans Teams."
+                          : channel
+                            ? "Réunion de canal : Trame peut chercher sa transcription sur Graph."
+                            : "Teams n'a pas de transcription pour cette réunion."}
             </p>
           </div>
 

@@ -260,6 +260,19 @@ export function transcriptOffer(
   return m.threadId.startsWith("chan:") ? "search" : "none";
 }
 
+/** Pour une occurrence déjà lue dans Teams, la génération manuelle peut tenter
+ *  la récupération dès la fin d'appel, même si le créneau est encore ouvert. */
+export function canRequestMeetingReport(
+  m: MeetingLike & { transcript: boolean; mid: string },
+  now: Date
+): boolean {
+  const phase = meetingPhase(m, now);
+  if (phase === "upcoming") return false;
+  if (m.transcript || phase === "live") return true;
+  // Le message de fin d'appel est identifié par son horodatage en millisecondes.
+  return meetingPhase(m, new Date(Number(m.mid))) === "live";
+}
+
 export function relativeLabel(m: MeetingLike, now: Date): string | null {
   const day = parseDay(m.date);
   if (!day) return null;
