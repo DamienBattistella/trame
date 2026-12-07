@@ -55,6 +55,7 @@ class Run:
     result: str = ""
     duration_ms: Optional[int] = None
     reasoning: bool = False
+    request_id: Optional[str] = None
     # Skills whose text was given to the model during this run.
     skills: list[str] = field(default_factory=list)
     rev: int = 0
@@ -72,6 +73,7 @@ class Run:
             "conversation": self.conversation, "provider": self.provider, "model": self.model,
             "startedAt": self.started_at, "status": self.status, "result": self.result,
             "durationMs": self.duration_ms, "reasoning": self.reasoning, "skills": list(self.skills), "rev": self.rev,
+            **({"requestId": self.request_id} if self.request_id else {}),
             "steps": [{"atMs": s.at_ms, "kind": s.kind, "text": s.text} for s in self.steps],
         }
 
@@ -124,11 +126,11 @@ class Reflections:
 
     @contextlib.contextmanager
     def track(self, action: str, provider: str, model: str = "", thread_id: Optional[str] = None,
-              conversation: Optional[str] = None) -> Iterator[Run]:
+              conversation: Optional[str] = None, *, request_id: Optional[str] = None) -> Iterator[Run]:
         """The action runs inside: steps and reasoning emitted by the watcher and the
         brain in this context land on this run."""
         run = Run(id=f"r{next(self._ids)}", action=action, title=TITLES.get(action, action), thread_id=thread_id,
-                  conversation=conversation, provider=provider, model=model,
+                  conversation=conversation, provider=provider, model=model, request_id=request_id,
                   started_at=datetime.now().strftime("%H:%M:%S"), _registry=self)
         with self._lock:
             self._runs.insert(0, run)

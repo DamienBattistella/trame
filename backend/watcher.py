@@ -1021,7 +1021,8 @@ class Watcher:
             reflection.result(reply)
         return {"text": reply, "message_id": last.get("id"), "reply_all": reply_all}
 
-    def mail_discuss(self, conversation_id: str, message_id: str, question: str, history: list[dict]) -> dict:
+    def mail_discuss(self, conversation_id: str, message_id: str, question: str, history: list[dict], *,
+                     request_id: Optional[str] = None) -> dict:
         """Échange privé sur un mail précis, documenté à chaque question."""
         question = question.strip()
         if not question:
@@ -1066,7 +1067,8 @@ class Watcher:
         mails_heading = "\n\nExtraits de la boîte Outlook :\n"
         request = f"\n\nDernière question de l'utilisateur :\n{question}"
         budget = getattr(self.brain, "max_prompt_chars", None)
-        with self._reflect("mail_discussion"):
+        with self._reflect("mail_discussion", request_id=request_id) as run:
+            reflection.step(f"Fil de mails lu ({len(thread)} message(s))")
             related: list[dict] = []
             knowledge, mails = self._research(question, search_context, matched_mails=related)
             reflection.check_cancelled()
@@ -1089,7 +1091,9 @@ class Watcher:
                 raise ActionError(502, f"Le modèle n'a pas pu répondre à la question : {e}") from e
             if not answer:
                 raise ActionError(502, "Le modèle n'a renvoyé aucune réponse.")
-        return {"answer": answer, **({"attachment_note": attachment_note} if attachment_note else {})}
+            reflection.step("Réponse reçue")
+        return {"answer": answer, **({"attachment_note": attachment_note} if attachment_note else {}),
+                **({"run": run.as_dict()} if request_id else {})}
 
     def _mail_discussion_files(self, conversation_id: str, target: dict, thread: list[dict],
                                related: list[dict]) -> tuple[str, list[str], str]:
@@ -3077,7 +3081,8 @@ class Watcher:
         self.log("info", f"Message modifié dans « {entity.display_name} » : {excerpt}")
 
     @contextmanager
-    def _reflect(self, action: str, thread_id: Optional[str] = None) -> Iterator[reflection.Run]:
+    def _reflect(self, action: str, thread_id: Optional[str] = None, *,
+                 request_id: Optional[str] = None) -> Iterator[reflection.Run]:
         """Follow a reply-box action in the reflection panel. An action the user
         cancelled answers 409 « Action annulée. », whatever the brain raised."""
         name = None
@@ -3088,7 +3093,7 @@ class Watcher:
         model = getattr(self.brain, "model", "") or "modèle par défaut"
         run: Optional[reflection.Run] = None
         try:
-            with self.reflections.track(action, provider, model, thread_id, name) as run:
+            with self.reflections.track(action, provider, model, thread_id, name, request_id=request_id) as run:
                 yield run
         except Exception as e:
             if run is not None and run._cancel.is_set():

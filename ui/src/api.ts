@@ -2705,12 +2705,15 @@ export function useTrame() {
     messageId: string,
     question: string,
     history: { question: string; answer: string }[],
-  ): Promise<Result<{ answer: string; attachment_note?: string }>> => {
+    requestId: string,
+  ): Promise<Result<{ answer: string; attachment_note?: string; run?: ReflectionRun }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       return demo(700, { answer: "En démo, la recherche dans Outlook et les dépôts GitHub n’est pas disponible." });
     }
-    return request("POST", "/api/mail/discuss", { conversation_id: conversationId, message_id: messageId, question, history });
+    return request("POST", "/api/mail/discuss", {
+      conversation_id: conversationId, message_id: messageId, question, history, request_id: requestId,
+    });
   };
   /** Un geste sur un mail dans Outlook (lu / non lu, archive, brouillon de réponse, envoi), vérifié puis prouvé. */
   const mailGesture = async (g: MailGesture): Promise<Result<{ webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string; responseRequested?: boolean }>> => {
