@@ -31,7 +31,7 @@ def raw(**kw):
 def mail_knowledge_on(fresh_home):
     path = fresh_home / "config.json"
     cfg = json.loads(path.read_text(encoding="utf-8"))
-    cfg.setdefault("ui", {}).update(mail_source="teams", mail_knowledge=True)
+    cfg.setdefault("ui", {}).update(mail_source_override="teams", mail_knowledge=True)
     path.write_text(json.dumps(cfg), encoding="utf-8")
 
 
@@ -128,7 +128,7 @@ def _msg(thread_id, text="Tu as bien envoyé le devis de l'allée à Ana ?"):
 def test_disabled_preference_skips_plan_and_search(make_client, fresh_home):
     path = fresh_home / "config.json"
     cfg = json.loads(path.read_text(encoding="utf-8"))
-    cfg.setdefault("ui", {}).update(mail_source="teams", mail_knowledge=False)
+    cfg.setdefault("ui", {}).update(mail_source_override="teams", mail_knowledge=False)
     path.write_text(json.dumps(cfg), encoding="utf-8")
     driver = search_driver([raw(body="parti")])
     brain = FakeBrain(completion="devis allée")
@@ -141,7 +141,7 @@ def test_disabled_preference_skips_plan_and_search(make_client, fresh_home):
 def test_a_draft_uses_mail_knowledge_by_default(make_client, fresh_home):
     path = fresh_home / "config.json"
     cfg = json.loads(path.read_text(encoding="utf-8"))
-    cfg.setdefault("ui", {})["mail_source"] = "teams"
+    cfg.setdefault("ui", {})["mail_source_override"] = "teams"
     path.write_text(json.dumps(cfg), encoding="utf-8")
     driver = search_driver([raw(body="Bonjour Ana,\nle devis est en pièce jointe."),
                             raw(id="m2", sensitivity="confidential", body="Marge interne 40 %", preview="Marge interne")])
@@ -195,7 +195,7 @@ def test_mcp_search_mails_never_hands_out_a_secret_text(make_client):
     driver = search_driver([raw(body="Le devis est parti."),
                             raw(id="m2", sensitivity="private", preview="Perso", body="Perso")])
     client, watcher, _d = make_client(driver=driver)
-    watcher.cfg.setdefault("ui", {})["mail_source"] = "teams"
+    watcher.cfg.setdefault("ui", {})["mail_source_override"] = "teams"
     token = _enable(client)
     err, out = _tool(client, token, "search_mails", query="devis allée", limit=5)
     assert not err and driver.searches == [("devis allée", 5, mk.BODIES)]

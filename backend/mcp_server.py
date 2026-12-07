@@ -101,7 +101,7 @@ TOOLS: list[dict] = [
     _tool("get_settings", "Réglages", "Réglages de Trame (cerveau, sécurité, résumé, GitHub, télémétrie). Sans le jeton MCP."),
     _tool("set_mail_source", "Source des mails",
           "Choisit par où Trame lit les mails : « teams » (voie A, jeton posé par Teams) ou « outlook » (voie B, "
-          "fenêtre Outlook web de Trame). Même effet que l'interrupteur dans Mails ; enregistré dans les réglages.",
+          "fenêtre Outlook web de Trame). Dérogation de diagnostic enregistrée dans les réglages.",
           {"source": {"type": "string", "enum": ["teams", "outlook"]}}, ["source"], annotations=LOCAL),
     # --- lecture ---
     _tool("list_conversations", "Discussions",

@@ -217,7 +217,7 @@ partage d'écran). Rien n'est marqué lu, rien ne part au cerveau.
 ## 8. Voie B, étape 1 : le relevé d'Outlook web
 
 Pour choisir les API de la voie B sur des faits, Trame peut ouvrir **Outlook web dans sa propre
-fenêtre** (bouton « Outlook web » de la section Mails, ou outil MCP `open_outlook_web` ;
+fenêtre** (bouton « Se reconnecter à Outlook » si la session l’exige, ou outil MCP `open_outlook_web` ;
 application de bureau seulement). Même profil WebView2 que Teams intégré : la session Microsoft
 déjà ouverte sert, sinon on se connecte normalement (fenêtre visible).
 
@@ -247,7 +247,7 @@ déjà ouverte sert, sinon on se connecte normalement (fenêtre visible).
 - **Demande du MCP** : l'interface applique la demande d'ouverture ou de fermeture dans les 10 s
   et en rend le résultat au moteur (`POST /api/outlook-web/applied` : ouverte ou non, et l'erreur
   s'il y en a une).
-- **Fermer** : bouton « Fermer Outlook web », la croix de la fenêtre, ou `close_outlook_web` ; le
+- **Fermer** : la croix de la fenêtre ou `close_outlook_web` ; le
   relevé s'arrête avec.
 
 Étape suivante, une fois le relevé fait sur le poste (ouvrir la boîte, un fil, répondre en
@@ -257,8 +257,7 @@ montre `workers` > 0 ou `service_worker` = true, lire les appels de mail dans `n
 
 ## 9. Voie B : lecture, gestes et réponse par Outlook web
 
-Source choisie dans la section Mails (« Source des mails », réglage `ui.mail_source` =
-`outlook`). Les ops passent par la fenêtre Outlook web de Trame (`/api/outlook-web/op-poll` puis
+Outlook web est la source par défaut. L’outil MCP `set_mail_source` permet de choisir Teams pour un diagnostic. Les ops Outlook passent par la fenêtre Outlook web de Trame (`/api/outlook-web/op-poll` puis
 `op-reply`), sur l'API REST d'Outlook (`/api/beta/me`, champs en PascalCase), signées avec le
 jeton qu'Outlook pose lui-même ; ce jeton ne quitte jamais la page.
 

@@ -2,7 +2,7 @@
 // annoncée, mail secret, cible d'une proposition, issue d'un brouillon ou d'un envoi.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailMatches, mailPreview, unwrapSafeLink, mailHint, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget, emlFileName } from "../src/lib/mail.ts";
+import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailMatches, mailPreview, unwrapSafeLink, mailHint, mailNeedsOutlookSignIn, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget, emlFileName } from "../src/lib/mail.ts";
 import type { MailMessage } from "../src/types.ts";
 
 const me = { name: "Damien", address: "damien@dedalus.fr" };
@@ -122,6 +122,17 @@ test("on attend sans rien faire un jeton Graph ou la fenêtre Teams, pas une err
   assert.match(waitingLine("not_ready"), /fenêtre Teams/);
   assert.match(waitingLine("no_graph_token"), /jeton Graph/);
   assert.match(mailHint({ code: "not_ready" }), /démarre/);
+});
+
+test("Outlook propose la reconnexion uniquement si la session manque ou a expiré", () => {
+  for (const code of ["no_graph_token", "expired"]) {
+    assert.ok(mailNeedsOutlookSignIn(code));
+    assert.match(mailHint({ code }, "outlook"), /Connecte-toi .* Outlook/);
+  }
+  for (const code of ["not_ready", "forbidden", "uncertain", undefined]) {
+    assert.ok(!mailNeedsOutlookSignIn(code));
+  }
+  assert.match(waitingLine("expired", "outlook"), /Outlook sera disponible/);
 });
 
 test("un refus net ne propose pas de réessayer ; un fil qui bouge annule la confirmation", () => {

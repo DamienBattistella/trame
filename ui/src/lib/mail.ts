@@ -1,8 +1,15 @@
-import type { MailMessage, MailPerson } from "../types.ts";
+import type { MailMessage, MailPerson, MailSource } from "../types.ts";
 import type { TextLink } from "./linkify.ts";
 
-/** Ce qu'on peut faire quand Graph n'a pas répondu, selon la raison donnée par la page. */
-export function mailHint(f: { status?: number; code?: string }): string {
+export const mailNeedsOutlookSignIn = (code?: string) => code === "no_graph_token" || code === "expired";
+
+/** Ce qu'on peut faire selon la réponse de la source des mails. */
+export function mailHint(f: { status?: number; code?: string }, source: MailSource = "teams"): string {
+  if (source === "outlook") {
+    if (mailNeedsOutlookSignIn(f.code)) return "Connecte-toi dans la fenêtre Outlook de Trame.";
+    if (f.code === "not_ready") return "Outlook démarre dans Trame.";
+    if (f.code === "forbidden") return "Outlook refuse cette action pour ton compte.";
+  }
   // Un geste que la voie B (Outlook web) n'a pas encore : le message du moteur dit déjà quoi faire.
   if (f.code === "voie_b_read_only") return "";
   if (f.status === 501) return "Le pilote Teams actif ne sait pas lire les mails : il faut « Teams intégré ».";
@@ -15,10 +22,12 @@ export function mailHint(f: { status?: number; code?: string }): string {
 }
 
 /** La boîte n'est pas lisible pour l'instant mais le sera sans rien faire : on attend, puis on relit. */
-export const mailWaiting = (code?: string) => code === "no_graph_token" || code === "expired" || code === "not_ready";
+export const mailWaiting = (code?: string) => mailNeedsOutlookSignIn(code) || code === "not_ready";
 /** Ce qu'on attend, dit à l'utilisateur pendant cette attente. */
-export const waitingLine = (code?: string) =>
-  code === "not_ready"
+export const waitingLine = (code?: string, source: MailSource = "teams") =>
+  source === "outlook"
+    ? "Trame relira la boîte dès qu’Outlook sera disponible."
+    : code === "not_ready"
     ? "Trame relira la boîte dès que la fenêtre Teams sera prête."
     : "Trame relira la boîte dès que Teams aura posé un jeton Graph.";
 
@@ -137,7 +146,8 @@ export const announcesAttachment = (text: string) => /pi[eè]ces? jointes?|ci-jo
  */
 export function gestureFailure(
   action: "draft" | "send",
-  f: { error: string; status?: number; code?: string }
+  f: { error: string; status?: number; code?: string },
+  source: MailSource = "teams"
 ): { title: string; description: string; disarm: boolean } {
   if (f.code === "uncertain")
     return { title: action === "send" ? "Envoi non confirmé" : "Brouillon non confirmé", description: f.error, disarm: true };
@@ -145,7 +155,7 @@ export function gestureFailure(
   // Un refus net (destinataires changés, brouillon resté dans Outlook) dit déjà quoi faire :
   // pas de « réessaie » à la suite, qui inviterait à empiler des brouillons.
   if (f.code === "recipients_changed" || f.code === "error") return { title, description: f.error, disarm: false };
-  return { title, description: f.code ? `${f.error} ${mailHint(f)}` : f.error, disarm: false };
+  return { title, description: f.code ? `${f.error} ${mailHint(f, source)}` : f.error, disarm: false };
 }
 
 /**

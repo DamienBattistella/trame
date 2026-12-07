@@ -20,7 +20,7 @@ def voie_a(fresh_home):
     depuis que la voie B (Outlook web) est la source par défaut."""
     path = fresh_home / "config.json"
     cfg = json.loads(path.read_text(encoding="utf-8"))
-    cfg.setdefault("ui", {})["mail_source"] = "teams"
+    cfg.setdefault("ui", {})["mail_source_override"] = "teams"
     path.write_text(json.dumps(cfg), encoding="utf-8")
 
 

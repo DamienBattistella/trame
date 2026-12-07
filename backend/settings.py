@@ -504,7 +504,7 @@ def _ui(u: dict) -> UiSettings:
         entourage_view="org" if u.get("entourage_view") == "org" else "list",
         org_depth=depth if type(depth := u.get("org_depth")) is int and 1 <= depth <= 6 else 3,
         mail_focus=focus if (focus := u.get("mail_focus")) in MAIL_FOCUS else "focused",
-        mail_source=src if (src := u.get("mail_source")) in MAIL_SOURCES else "outlook",
+        mail_source=src if (src := u.get("mail_source_override")) in MAIL_SOURCES else "outlook",
         mail_watch=u.get("mail_watch") is True,
         mail_knowledge=u.get("mail_knowledge") is not False,
         activity_unread_only=u.get("activity_unread_only") is True,
@@ -573,5 +573,10 @@ def apply(cfg: dict, patch: SettingsPatch) -> tuple[dict, Settings]:
     # another version) must survive a settings save, so an update never drops an option.
     for name in ("brief", "follow_ups", "archive", "telemetry", "mcp", "teams_web", "ui"):
         section = out.get(name)
-        out[name] = {**(section if isinstance(section, dict) else {}), **getattr(merged, name).model_dump()}
+        values = getattr(merged, name).model_dump(exclude={"mail_source"} if name == "ui" else None)
+        out[name] = {**(section if isinstance(section, dict) else {}), **values}
+    # Le sélecteur a disparu. Un ancien choix est conservé sur disque, mais seul
+    # un choix explicite fait après ce changement (outil MCP) sert au diagnostic.
+    if "mail_source" in raw.get("ui", {}):
+        out["ui"]["mail_source_override"] = merged.ui.mail_source
     return out, merged

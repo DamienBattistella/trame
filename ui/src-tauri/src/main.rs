@@ -551,10 +551,13 @@ fn outlook_web_net(net: tauri::State<OutlookNet>) -> Vec<serde_json::Value> {
 /// options : WebView2 exige des options identiques pour un profil partagé. Sa page ne peut
 /// appeler que `outlook_bridge_reply`. Asynchrone pour la même raison que Teams.
 #[tauri::command]
-async fn outlook_web_open(app: AppHandle, visible: bool) -> Result<(), String> {
+async fn outlook_web_open(app: AppHandle, visible: bool, reconnect: Option<bool>) -> Result<(), String> {
     if let Some(w) = app.get_webview_window(OUTLOOK_WEB) {
         if visible {
             unpark(&w);
+        }
+        if reconnect == Some(true) {
+            w.eval("location.reload()").map_err(|e| e.to_string())?;
         }
         return Ok(());
     }

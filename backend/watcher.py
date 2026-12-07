@@ -829,7 +829,7 @@ class Watcher:
     def _mail_driver(self):
         """Le pilote qui lit les mails : Outlook web (voie B) par défaut, la fenêtre Teams (voie A)
         seulement si elle est choisie explicitement."""
-        if (self.cfg.get("ui") or {}).get("mail_source") != "teams" and self.outlook_mail is not None:
+        if (self.cfg.get("ui") or {}).get("mail_source_override") != "teams" and self.outlook_mail is not None:
             return self.outlook_mail
         return self.driver
 

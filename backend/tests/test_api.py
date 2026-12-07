@@ -277,9 +277,8 @@ def test_settings_save_keeps_keys_it_does_not_know(make_client, fresh_home):
     assert saved["ui"]["design_system"] == "shadcn"
 
 
-def test_mail_source_defaults_to_outlook_without_rewriting_a_saved_choice(make_client, fresh_home):
-    """La voie B (Outlook web) devient la source par défaut : elle ne vaut que si rien n'est
-    enregistré, un « teams » déjà choisi survit au changement de défaut et aux enregistrements."""
+def test_mail_source_uses_outlook_and_preserves_legacy_preferences(make_client, fresh_home):
+    """L’ancien sélecteur disparaît. Sa valeur et les autres réglages restent sur disque."""
     from settings import from_config
 
     assert from_config({}).ui.mail_source == "outlook"
@@ -289,11 +288,12 @@ def test_mail_source_defaults_to_outlook_without_rewriting_a_saved_choice(make_c
     cfg.setdefault("ui", {}).update({"mail_source": "teams", "future_option": 1})
     path.write_text(json.dumps(cfg), encoding="utf-8")
     client, watcher, _driver = make_client()
-    assert client.get("/api/settings").json()["settings"]["ui"]["mail_source"] == "teams"
-    assert watcher._mail_source() == "teams"
+    assert client.get("/api/settings").json()["settings"]["ui"]["mail_source"] == "outlook"
+    assert watcher._mail_source() == "outlook"
     assert client.put("/api/settings", json={"ui": {"theme": "light"}}).status_code == 200
     saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
     assert saved["mail_source"] == "teams" and saved["future_option"] == 1
+    assert "mail_source_override" not in saved
 
 
 def test_mail_focus_is_added_without_rewriting_saved_preferences(make_client, fresh_home):

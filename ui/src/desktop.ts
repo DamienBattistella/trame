@@ -78,9 +78,9 @@ export async function installUpdate(): Promise<string | null> {
 }
 
 /** Outlook intégré (voie B, relevé) : fenêtre Outlook web de Trame. */
-export async function outlookWebOpen(visible: boolean): Promise<string | null> {
+export async function outlookWebOpen(visible: boolean, reconnect = false): Promise<string | null> {
   try {
-    await tauri()?.core?.invoke("outlook_web_open", { visible });
+    await tauri()?.core?.invoke("outlook_web_open", { visible, reconnect });
     return null;
   } catch (e) {
     return String(e);
