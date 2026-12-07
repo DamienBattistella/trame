@@ -275,6 +275,7 @@ function mapWatch(w: any): WatchEntity {
     namedPeople: w.named_people ?? [],
     rank: typeof w.rank === "number" ? w.rank : null,
     lastActivity: w.last_activity ?? null,
+    lastActivityAt: typeof w.last_activity_at === "number" ? w.last_activity_at : null,
     unread: Boolean(w.unread),
     presence: w.presence ?? null,
     muted: Boolean(w.muted),
