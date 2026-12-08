@@ -96,8 +96,11 @@ TOOLS: list[dict] = [
     _tool("diagnose_teams", "Diagnostic Teams",
           "Structure de la page Teams vue par Trame (liste, zone de saisie, bouton Envoyer, focus). Aucun texte de message. "
           "meetings=true ajoute la structure des conversations de réunion récentes sur le service de chat (types de "
-          "messages, balises, noms de propriétés, ids des cartes de récapitulatif affichées), jamais leur contenu.",
-          {"meetings": {"type": "boolean", "default": False}}),
+          "messages, balises, noms de propriétés, ids des cartes de récapitulatif affichées), jamais leur contenu. "
+          "Avec calendar_date, renvoie uniquement le relevé des champs de rappel du calendrier interne de Teams "
+          "pour ce jour, sans titre, participant ni identifiant d'événement.",
+          {"meetings": {"type": "boolean", "default": False},
+           "calendar_date": {"type": "string", "format": "date", "description": "Jour local AAAA-MM-JJ de la sonde."}}),
     _tool("get_settings", "Réglages", "Réglages de Trame (cerveau, sécurité, résumé, GitHub, télémétrie). Sans le jeton MCP."),
     _tool("set_mail_source", "Source des mails",
           "Choisit par où Trame lit les mails : « teams » (voie A, jeton posé par Teams) ou « outlook » (voie B, "
@@ -598,6 +601,18 @@ def make_router(watcher: Watcher) -> APIRouter:
         return {"records": out}
 
     def tool_diagnose(args: dict) -> Any:
+        if "calendar_date" in args:
+            day = args["calendar_date"]
+            try:
+                if date.fromisoformat(day).isoformat() != day:
+                    raise ValueError
+            except (TypeError, ValueError):
+                raise ActionError(422, "calendar_date doit être une date valide au format AAAA-MM-JJ.")
+            probe = getattr(watcher.driver, "calendar_reminder_probe", None)
+            if not callable(probe):
+                raise ActionError(501, "Sonde calendrier indisponible avec ce pilote Teams.")
+            with watcher._ui_lock:
+                return probe(day)
         with watcher._ui_lock:
             report = watcher.driver.diagnose(None)
         page = report.get("diagnose")

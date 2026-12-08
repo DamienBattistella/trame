@@ -2468,6 +2468,43 @@ test("calendarevents : sans jeton Graph dans la page, l'agenda passe par le midd
   assert.match(off.start_day, /^2026-11-2[45]$/);
 });
 
+test("calendarreminderprobe : relève les champs bruts de Teams et masque les autres données", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  await p.ctx.window.fetch("https://graph.microsoft.com/v1.0/me/events", { headers: { authorization: "Bearer GRAPH-SECRET" } });
+  await new Promise((r) => setImmediate(r));
+  const calls: string[] = [];
+  p.setResponse((url: string) => {
+    calls.push(url);
+    return fakeResponse(JSON.stringify({ value: [
+      { subject: "Sujet privé", objectId: "event-private", isReminderOn: true, reminderMinutesBeforeStart: 30,
+        settings: { alarm: { fireTime: "2026-12-08T09:30:00Z", message: "Texte privé" } } },
+      { reminder: { enabled: false, offset: 0 }, reminderMessage: "Autre texte privé" },
+      { subject: "Événement sans rappel", startTime: "2026-12-08T10:00:00Z" },
+    ] }));
+  });
+  const { result } = await p.run("calendarreminderprobe", { date: "2026-12-08" });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /\/beta\/me\/calendarEvents\?StartDate=/);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), {
+    ok: true, date: "2026-12-08", total_events: 3, scanned_events: 3, matching_events: 2,
+    events: [
+      { row: 1, fields: [
+        { path: "isReminderOn", type: "boolean", value: true },
+        { path: "reminderMinutesBeforeStart", type: "number", value: 30 },
+        { path: "settings.alarm", type: "object" },
+        { path: "settings.alarm.fireTime", type: "string", value: "2026-12-08T09:30:00Z" },
+      ] },
+      { row: 2, fields: [
+        { path: "reminder", type: "object" },
+        { path: "reminder.enabled", type: "boolean", value: false },
+        { path: "reminder.offset", type: "number", value: 0 },
+        { path: "reminderMessage", type: "string" },
+      ] },
+    ],
+  });
+});
+
 test("calendarevents : Graph refuse (jeton révoqué) → l'agenda du middletier ; les deux refusent → l'erreur de Graph", async () => {
   const p = teamsPage();
   await withTeamsBearer(p);

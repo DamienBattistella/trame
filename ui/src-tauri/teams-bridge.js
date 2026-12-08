@@ -4138,7 +4138,7 @@
   // jamais lancées, réunions de canal, absences, événements sur la journée. Chaque réunion Teams
   // porte sa conversation (lien de la réunion) : le moteur y rattache les transcriptions.
   // Rendu : uniquement ce qu'affiche un agenda (sujet, horaires, organisateur, lieu, lien).
-  const calendarEvents = async ({ start = "", end = "" } = {}) => {
+  const calendarPeriod = (start, end) => {
     const day = /^(\d{4})-(\d{2})-(\d{2})$/;
     const a = day.exec(String(start));
     const b = day.exec(String(end));
@@ -4146,6 +4146,12 @@
     const from = new Date(Number(a[1]), Number(a[2]) - 1, Number(a[3]));
     const to = new Date(Number(b[1]), Number(b[2]) - 1, Number(b[3]) + 1);
     if (!(to > from) || to - from > 62 * 86400000) return { ok: false, error: "période trop longue" };
+    return { ok: true, from, to };
+  };
+  const calendarEvents = async ({ start = "", end = "" } = {}) => {
+    const period = calendarPeriod(start, end);
+    if (!period.ok) return period;
+    const { from, to } = period;
     // Graph n'est signable que si Teams l'a appelé dans cette page avec un jeton encore valide :
     // ce n'est pas le cas après un rechargement (Teams ne repasse plus par Graph depuis la
     // fenêtre). Le middletier de Teams, lui, sert l'agenda avec le jeton middletier que la page
@@ -4214,11 +4220,8 @@
     };
   };
   // Agenda par le middletier de Teams (`beta/me/calendarEvents`, l'appel de Teams lui-même),
-  // signé avec le jeton middletier. Les champs sont ramenés au vocabulaire de Graph.
-  const MT_SHOW_AS = ["free", "tentative", "busy", "oof", "workingElsewhere"];
-  // Ma réponse à l'invitation, dans l'ordre de l'énumération ResponseType (Graph, Exchange).
-  const MT_RESPONSE = ["none", "organizer", "tentativelyAccepted", "accepted", "declined", "notResponded"];
-  const mtCalendar = async (from, to) => {
+  // signé avec le jeton middletier. Les données brutes restent dans la page.
+  const mtCalendarRows = async (from, to) => {
     const base = apiCapture.mtBase();
     const bearer = apiCapture.mtBearer();
     if (!base || !bearer) return { ok: false, error: "Teams n'a pas encore posé de jeton dans cette session : réessaie dans un instant" };
@@ -4227,12 +4230,61 @@
     try {
       res = await fetch(url, { method: "GET", credentials: "omit", headers: { Authorization: bearer, Accept: "application/json" } });
       body = res.ok ? JSON.parse(await res.text()) : null;
-    } catch (e) {
-      return { ok: false, error: `agenda illisible : ${String((e && e.message) || e)}` };
+    } catch {
+      return { ok: false, error: "agenda illisible" };
     }
     if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
     const list = Array.isArray(body) ? body : body && Array.isArray(body.value) ? body.value : null;
     if (!list) return { ok: false, error: "agenda illisible" };
+    return { ok: true, rows: list };
+  };
+  const reminderKey = /remind|alarm/i;
+  const reminderValueKey = /^(?:enabled|active|isSet|isOn|value|offset|minutes|seconds|hours|days|(?:fire|start|trigger)?(?:dateTime|time))$/i;
+  const reminderString = /^(?:true|false|-?\d{1,13}|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,7})?)?(?:Z|[+-]\d{2}:\d{2})?)$/i;
+  const reminderFields = (event) => {
+    const fields = [];
+    const scan = (object, prefix, inReminder, depth) => {
+      if (depth === 0 || !object || typeof object !== "object" || Array.isArray(object)) return;
+      for (const [key, value] of Object.entries(object)) {
+        if (fields.length === 20) return;
+        if (!/^[a-z][a-z0-9_]{0,63}$/i.test(key)) continue;
+        const path = prefix ? `${prefix}.${key}` : key;
+        const named = reminderKey.test(key);
+        if (named || (inReminder && reminderValueKey.test(key))) {
+          const type = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+          const field = { path, type };
+          if (type === "null" || type === "boolean" || Number.isFinite(value) ||
+              (type === "string" && reminderString.test(value))) field.value = value;
+          fields.push(field);
+        }
+        scan(value, path, inReminder || named, depth - 1);
+      }
+    };
+    scan(event, "", false, 4);
+    return fields;
+  };
+  const calendarReminderProbe = async ({ date = "" } = {}) => {
+    const period = calendarPeriod(date, date);
+    if (!period.ok) return period;
+    const result = await mtCalendarRows(period.from, period.to);
+    if (!result.ok) return result;
+    const rows = result.rows.slice(0, 500);
+    const events = [];
+    let matching = 0;
+    for (const [index, row] of rows.entries()) {
+      const fields = reminderFields(row);
+      if (!fields.length) continue;
+      matching++;
+      if (events.length < 20) events.push({ row: index + 1, fields });
+    }
+    return { ok: true, date, total_events: result.rows.length, scanned_events: rows.length, matching_events: matching, events };
+  };
+  const MT_SHOW_AS = ["free", "tentative", "busy", "oof", "workingElsewhere"];
+  // Ma réponse à l'invitation, dans l'ordre de l'énumération ResponseType (Graph, Exchange).
+  const MT_RESPONSE = ["none", "organizer", "tentativelyAccepted", "accepted", "declined", "notResponded"];
+  const mtCalendar = async (from, to) => {
+    const result = await mtCalendarRows(from, to);
+    if (!result.ok) return result;
     const at = (v) => {
       const t = Date.parse(String(v || ""));
       return Number.isFinite(t) ? `${new Date(t).toISOString().slice(0, 19)}Z` : "";
@@ -4246,7 +4298,7 @@
     };
     const showAs = (v) => (typeof v === "number" ? MT_SHOW_AS[v] || "" : String(v || "").replace(/^./, (c) => c.toLowerCase()));
     const events = [];
-    for (const e of list.slice(0, 500)) {
+    for (const e of result.rows.slice(0, 500)) {
       if (!e || typeof e !== "object") continue;
       const start = at(e.startTime);
       const end = at(e.endTime);
@@ -5759,6 +5811,7 @@
     chatmeetings: (args) => chatMeetings(args || {}),
     // L'agenda de l'utilisateur sur une période (Graph, jeton que Teams a posé), en lecture seule.
     calendarevents: (args) => calendarEvents(args || {}),
+    calendarreminderprobe: (args) => calendarReminderProbe(args || {}),
     // La transcription d'une réunion (de canal) lue sur Graph, sans rien ouvrir dans la page.
     graphtranscript: (args) => graphTranscript(args || {}),
     graphpins: (args) => graphPins(args || {}),
