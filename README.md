@@ -93,6 +93,14 @@ Trame se met à jour tout seul.
 
 Sur Windows, Trame conserve les identifiants OAuth dans le Gestionnaire d’identification Windows. Le bouton **Déconnecter Google Agenda** retire l’autorisation enregistrée dans Trame.
 
+Un agent connecté à Trame via **MCP** peut utiliser la même connexion Google Agenda.
+
+1. Depuis le poste Trame, donne à l’agent le chemin absolu du fichier OAuth téléchargé. Il appelle `configure_google_calendar` avec `client_file`. Si le client OAuth a déjà été importé dans Trame, passe à l’étape suivante.
+2. L’agent appelle `connect_google_calendar` et te présente le lien Google. Ouvre-le dans le navigateur du poste Trame, choisis ton compte et autorise la lecture. L’agent peut vérifier le résultat avec `get_google_calendar_status`.
+3. Demande à l’agent d’actualiser l’agenda avec `sync_google_calendar`. Par exemple, `{"start":"2026-12-07","end":"2026-12-13"}` relit cette semaine et actualise l’affichage Google dans Trame. L’outil lit l’agenda principal du compte connecté et renvoie ses événements.
+
+L’import, la connexion et `disconnect_google_calendar` sont réservés au poste Trame. Si l’accès MCP par réseau local est activé, un agent authentifié sur ce réseau peut consulter l’état et actualiser l’agenda.
+
 ## Tes données
 
 - **Rien ne part sans toi**, sauf dans les conversations que tu as mises en *Auto*.

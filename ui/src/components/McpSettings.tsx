@@ -31,7 +31,15 @@ const GROUPS: { title: string; send?: boolean; tools: [string, string][] }[] = [
       ["search_messages", "recherche dans les messages lus par Trame, ou dans Teams"],
       ["list_members · list_pinned_messages", "membres d'un groupe et leur présence, messages épinglés"],
       ["get_calendar", "ton agenda Teams, invitations sans réponse"],
+      ["get_google_calendar_status · sync_google_calendar", "état de la connexion Google et actualisation de l’agenda"],
       ["list_follow_ups · list_people", "relances proposées, entourage (sans adresses)"],
+    ],
+  },
+  {
+    title: "Google Agenda sur ce poste",
+    tools: [
+      ["configure_google_calendar", "importe le fichier JSON OAuth d’application de bureau"],
+      ["connect_google_calendar · disconnect_google_calendar", "lance l’autorisation dans le navigateur ou retire la connexion"],
     ],
   },
   {

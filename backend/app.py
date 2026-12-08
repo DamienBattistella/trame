@@ -2,7 +2,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 import re
 import subprocess
 from contextlib import asynccontextmanager
@@ -27,7 +27,7 @@ import soul_template as soultpl
 from mcp_server import make_router as make_mcp_router
 import settings as settingsmod
 from settings import BriefRange, SettingsPatch
-from watcher import ActionError, Watcher, calendar_days
+from watcher import ActionError, Watcher
 from models import MessageRef, Reaction
 from brain.base import Brain
 from brain.claude import ClaudeBrain
@@ -36,7 +36,7 @@ from drivers.base import TeamsDriver
 from github import context as ghctx
 from github.auth import GithubAuth
 from brain.auth import ClaudeAuth
-from google_calendar import GoogleCalendar
+from google_calendar import GoogleCalendar, GoogleCalendarClient
 
 
 def make_driver() -> TeamsDriver:
@@ -134,11 +134,6 @@ WS_REFLECTION_POLL = 0.08
 class FileLinkBody(BaseModel):
     url: str = Field(max_length=2000)
     thread_id: Optional[str] = Field(default=None, max_length=500)
-
-
-class GoogleCalendarClient(BaseModel):
-    client_id: str = Field(max_length=255, pattern=r"^[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$")
-    client_secret: str = Field(min_length=1, max_length=255, pattern=r"^[a-zA-Z0-9_-]+$")
 
 
 class PauseBody(BaseModel):
@@ -919,10 +914,8 @@ def create_app(
 
     @app.get("/api/calendar/google")
     def google_calendar_events(start: date, end: date, response: Response):
-        if not (date.min < start <= end < date.max - timedelta(days=1)) or (end - start).days >= watcher.CALENDAR_MAX_DAYS:
-            raise ActionError(422, "Période Google Agenda invalide.")
         response.headers["Cache-Control"] = "no-store"
-        return {"ok": True, "events": calendar_days((event for event in google.events(start, end) if not event["cancelled"]), start, end)}
+        return {"ok": True, "events": google.agenda(start, end)}
 
     @app.post("/api/calendar/respond")
     def calendar_respond(body: CalendarRespondBody):
@@ -1439,7 +1432,7 @@ def create_app(
         watcher.factory_reset()
         return {"ok": True}
 
-    mcp_router = make_mcp_router(watcher)
+    mcp_router = make_mcp_router(watcher, google)
     app.state.mcp_pending = mcp_router.pending
     app.include_router(mcp_router)
 
@@ -1669,6 +1662,7 @@ def create_app(
         # and more often while one is running: the panel follows the model as it thinks.
         revs: dict[str, int] = {}
         seen = -1
+        seen_google = 0
         try:
             while not closed.is_set():
                 payload = state_payload()
@@ -1680,6 +1674,10 @@ def create_app(
                     for run in watcher.reflections.changed_since(revs):
                         revs[run["id"]] = run["rev"]
                         await socket.send_text(json.dumps({"kind": "reflection", "run": run}, ensure_ascii=False))
+                google_revision = google.revision
+                if google_revision != seen_google:
+                    seen_google = google_revision
+                    await socket.send_text(json.dumps({"kind": "google_calendar", "revision": google_revision}))
                 pause = WS_REFLECTION_POLL if watcher.reflections.running() else WS_POLL
                 try:
                     await asyncio.wait_for(closed.wait(), pause)
