@@ -156,8 +156,8 @@ export function MailBox({ trame }: { trame: Trame }) {
   const focus = trame.mailFocus;
   const thread = threadFor(open, loaded);
   const discussionBlocked = thread?.truncated
-    ? "Discussion indisponible : le fil n’a pas été lu en entier."
-    : thread?.messages.some(isSecret) ? "Discussion indisponible en raison de la sensibilité du fil." : "";
+    ? "Fil non joint : Outlook n’a fourni qu’une partie des messages."
+    : thread?.messages.some(isSecret) ? "Fil non joint en raison de sa sensibilité." : "";
   const received = thread?.messages.filter((message) => !message.draft) ?? [];
   const chosen = discussion?.source === trame.mailSource
     ? received.find((message) => message.id === discussion.messageId)

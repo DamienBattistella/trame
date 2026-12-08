@@ -833,3 +833,30 @@ test("voie B : mail entier en .eml, lu à la demande (mail vérifié, octets int
   const bad = await ops.mailmime({ id: "x' or 1", conversationId: "AAQkCONV0001" });
   assert.equal(bad.ok, false);
 });
+
+test("mailcount Outlook compte les identifiants de toutes les pages dans la période", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  const inbox = "/api/beta/me/mailFolders/inbox/messages";
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft" + inbox, {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:test@example.com" },
+  });
+  const requested: URL[] = [];
+  p.ctx.fetch = async (url: string) => {
+    requested.push(new URL(url));
+    const payload = requested.length === 1
+      ? { value: [{ Id: "one" }, { Id: "two" }], "@odata.nextLink": inbox + "?$skip=2" }
+      : { value: [{ Id: "two" }, { Id: "three" }] };
+    return { status: 200, ok: true, headers: { get: () => "application/json" },
+      text: async () => JSON.stringify(payload) };
+  };
+  const result = await p.ctx.window.__trameOutlookOps.mailcount({
+    start: "2026-12-07T23:00:00Z", end: "2026-12-08T23:00:00Z",
+  });
+  assert.equal(result.count, 3);
+  assert.equal(result.complete, true);
+  assert.equal(requested.length, 2);
+  assert.equal(requested[0].searchParams.get("$select"), "Id");
+  assert.equal(requested[0].searchParams.get("$filter"),
+    "ReceivedDateTime ge 2026-12-07T23:00:00Z and ReceivedDateTime lt 2026-12-08T23:00:00Z");
+  assert.equal(requested[1].searchParams.get("$skip"), "2");
+});

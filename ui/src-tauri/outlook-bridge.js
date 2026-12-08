@@ -494,6 +494,30 @@
     await owaMeetings(messages, { agenda: false });
     return { ok: true, messages, me: await owaMe(), can_send: owaCanSend() };
   };
+  // Décompte par date : seuls les identifiants de la boîte de réception sont lus.
+  const owaMailCount = async ({ start = "", end = "" } = {}) => {
+    const utc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+    if (!utc.test(start) || !utc.test(end) || start >= end)
+      return { ok: false, reason: "error", error: "période illisible" };
+    const inbox = `${OWA_REST}/mailFolders/inbox/messages`;
+    const filter = encodeURIComponent(`ReceivedDateTime ge ${start} and ReceivedDateTime lt ${end}`);
+    let path = `${inbox}?$filter=${filter}&$select=Id&$top=100`;
+    if (!credsFor(location.origin + path)) return OWA_NO_TOKEN;
+    const ids = new Set();
+    for (let page = 0; page < 5; page++) {
+      const r = await signedGet(path, { readBody: true });
+      const rows = r?.json?.value;
+      if (r?.status !== 200 || !Array.isArray(rows) || rows.some((m) => typeof m?.Id !== "string" || !m.Id))
+        return owaFailure(r, "boîte de réception non comptée");
+      for (const m of rows) ids.add(m.Id);
+      const next = r.json["@odata.nextLink"] || r.json["odata.nextLink"];
+      if (!next) return { ok: true, count: ids.size, complete: true };
+      const url = URL.canParse(next, location.origin + path) && new URL(next, location.origin + path);
+      if (!url || url.origin !== location.origin || url.pathname.toLowerCase() !== inbox.toLowerCase()) break;
+      path = url.pathname + url.search;
+    }
+    return { ok: true, count: ids.size, complete: false };
+  };
   // Un fil : chacun de ses corps uniques, en texte ou en HTML pour le volet de lecture.
   const owaThread = async ({ conversationId = "", rich = false } = {}) => {
     const id = String(conversationId || "");
@@ -1720,7 +1744,7 @@
     return { ok: true, messages, me: await owaMe() };
   };
   // Les ops de la voie B, pour le moteur : lecture, pièces jointes reçues, photos des personnes, et les gestes (lu / non lu, indicateur, archiver, supprimer, brouillon, envoi, transfert).
-  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarprepare: owaCalendarPrepare, calendarapply: owaCalendarApply, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarcategories: owaCalendarCategories, calendarmetadata: owaCalendarMetadata, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailanalysisfiles: owaAnalysisFiles, mailmime: owaMime, mailphotos: owaPhotos };
+  window.__trameOutlookOps = { maillist: owaList, mailcount: owaMailCount, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarprepare: owaCalendarPrepare, calendarapply: owaCalendarApply, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarcategories: owaCalendarCategories, calendarmetadata: owaCalendarMetadata, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailanalysisfiles: owaAnalysisFiles, mailmime: owaMime, mailphotos: owaPhotos };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {

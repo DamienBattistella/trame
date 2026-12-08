@@ -3826,3 +3826,22 @@ test("chatgesture delete : le succès réseau sans marque de suppression reste i
   assert.equal(result.uncertain, true);
   assert.equal(writes.length, 1);
 });
+
+test("mailcount via Teams signale un décompte partiel quand la pagination sort de la boîte", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  const inbox = "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages";
+  const before = p.fetchCalls.length;
+  p.setResponse((url: string) => fakeResponse(JSON.stringify(url.includes("$skip=")
+    ? { value: [{ id: "three" }], "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages?$skip=3" }
+    : { value: [{ id: "one" }, { id: "two" }], "@odata.nextLink": inbox + "?$skip=2" })));
+  const { result } = await p.run("mailcount", { start: "2026-12-07T23:00:00Z", end: "2026-12-08T23:00:00Z" });
+  assert.equal(result.count, 3);
+  assert.equal(result.complete, false);
+  const calls = p.fetchCalls.slice(before);
+  assert.equal(calls.length, 2);
+  const parameters = new URL(calls[0].url).searchParams;
+  assert.equal(parameters.get("$select"), "id");
+  assert.equal(parameters.get("$filter"),
+    "receivedDateTime ge 2026-12-07T23:00:00Z and receivedDateTime lt 2026-12-08T23:00:00Z");
+});
