@@ -80,7 +80,7 @@ import { setRecentReactions, type SkinTone } from "@/lib/emoji";
 import { countReaction, parseReactionUsage, quickReactionsByUsage, REACTION_USAGE_KEY, type ReactionUsage } from "@/lib/reactionUsage";
 import { mockBrief, mockConversations, mockDrafts, mockFavorites, mockFollowUps, mockLogs } from "@/mockData";
 import { isDesktop, notify, setUpdateCheckMinutes as setDesktopUpdateCheckMinutes } from "@/desktop";
-import { clearLegacyNotify, hhmm, legacyNotify, prefsOfUi, reportToasts, toasts, toScope, type NotifyPrefs, type NotifyUi } from "@/lib/notifyPrefs";
+import { clearLegacyNotify, hhmm, inQuietHours, legacyNotify, prefsOfUi, reportToasts, toasts, toScope, type NotifyPrefs, type NotifyUi } from "@/lib/notifyPrefs";
 import { toast } from "sonner";
 import { DemoArchive, demoTeamsSearch } from "@/lib/textSearch";
 import type { GithubRef } from "@/lib/linkify";
@@ -122,6 +122,7 @@ export interface TrameState {
   drafts: DraftItem[];
   logs: LogItem[];
   notices: Notice[];
+  missedCallNotices: { id: string; caller: string }[];
   /** Issues des comptes-rendus automatiques (plus récentes d'abord). */
   reportNotices: ReportNotice[];
   /** Gestes que le pilote Teams actif sait faire : réagir, répondre à un message précis. */
@@ -332,6 +333,7 @@ function mapState(s: any): TrameState {
       mentioned: Boolean(n.mentioned),
       followed: Boolean(n.followed),
     })),
+    missedCallNotices: s.missed_call_notices ?? [],
     reportNotices: (s.report_notices ?? []).map((n: any) => ({
       id: String(n.id),
       title: String(n.title ?? ""),
@@ -788,7 +790,7 @@ export function mergeSettings(s: Settings, p: SettingsPatch): Settings {
  *  (jamais de fausses conversations à l'écran d'un vrai poste). */
 function mockState(): TrameState {
   if (isDesktop()) {
-    return { paused: false, screenSharing: false, brain: "claude", selftestOk: false, readiness: { page: "waiting", chat: "off", since: "" }, onboarded: false, watchlist: [], drafts: [], logs: [], notices: [], reportNotices: [], capabilities: { react: false, reply: false, mentions: false, ownStatus: false, delete: false, edit: false }, myPresence: null, myPhoto: null, photosRev: 0, outbox: [], threadUpdates: {}, undoable: [], autoToday: [], teamsCheck: null, followUps: [], favorites: [], archived: {} };
+    return { paused: false, screenSharing: false, brain: "claude", selftestOk: false, readiness: { page: "waiting", chat: "off", since: "" }, onboarded: false, watchlist: [], drafts: [], logs: [], notices: [], missedCallNotices: [], reportNotices: [], capabilities: { react: false, reply: false, mentions: false, ownStatus: false, delete: false, edit: false }, myPresence: null, myPhoto: null, photosRev: 0, outbox: [], threadUpdates: {}, undoable: [], autoToday: [], teamsCheck: null, followUps: [], favorites: [], archived: {} };
   }
   return {
     paused: false,
@@ -801,6 +803,7 @@ function mockState(): TrameState {
     drafts: mockDrafts.map((d) => ({ ...d })),
     logs: mockLogs.map((l) => ({ ...l })),
     notices: [],
+    missedCallNotices: [],
     reportNotices: [],
     capabilities: { react: true, reply: true, mentions: true, ownStatus: true, delete: true, edit: true },
     myPresence: "available",
@@ -1641,7 +1644,21 @@ export function useTrame() {
     // Les messages déjà annoncés. À la première trame après une connexion, tout ce qui
     // est là est ancien : on le note sans le rejouer.
     let announced: Set<string> | null = null;
+    let announcedMissedCalls: Set<string> | null = null;
     let announcedReports: Set<string> | null = null;
+    const announceMissedCalls = (next: TrameState) => {
+      const previous = announcedMissedCalls;
+      announcedMissedCalls = new Set(next.missedCallNotices.map((call) => call.id));
+      const ui = notifyRef.current;
+      if (!previous || !ui.notifications || inQuietHours(prefsOfUi(ui), new Date())) return;
+      for (const call of [...next.missedCallNotices].reverse()) {
+        if (previous.has(call.id)) continue;
+        const title = "Appel Teams manqué";
+        const body = next.screenSharing || !call.caller ? "Retrouve cet appel dans Activité Teams." : call.caller;
+        if (document.hasFocus()) toast.info(title, { description: body });
+        else void notify(title, body, ui.conversationNotificationSound);
+      }
+    };
     // Comptes-rendus automatiques : notification Windows, ou simple toast quand Trame est
     // au premier plan (la notification Windows passerait inaperçue).
     const announceReports = (next: TrameState) => {
@@ -1656,6 +1673,7 @@ export function useTrame() {
       }
     };
     const announce = (next: TrameState) => {
+      announceMissedCalls(next);
       announceReports(next);
       const fresh = announced ? next.notices.filter((n) => !announced!.has(n.id)) : [];
       announced = new Set(next.notices.map((n) => n.id));

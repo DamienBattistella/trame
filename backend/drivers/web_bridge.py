@@ -750,7 +750,9 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                 duration = max(0, int(c.get("duration_s") or 0))
             except (TypeError, ValueError):
                 duration = 0
-            call_list.append({"direction": direction, "state": state, "missed": direction == "incoming" and state in {"missed", "declined", "unanswered"},
+            call_id = str(c.get("id") or "")
+            call_list.append({"id": call_id if re.fullmatch(r"\d{1,20}", call_id) else None,
+                              "direction": direction, "state": state, "missed": direction == "incoming" and state in {"missed", "declined", "unanswered"},
                               "type": _one_line(c.get("type"), 30), "at": iso(c.get("ts")), "duration_s": duration,
                               "with": _one_line(c.get("with"), 200), "teams_id": tid(c.get("thread"))})
         errors = res.get("errors") if isinstance(res.get("errors"), dict) else {}

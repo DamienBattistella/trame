@@ -44,7 +44,7 @@ from github import publish as ghpublish
 from github import repo_conventions as ghconv
 from github import reports_index as ghreports
 from models import (DELETED_TEXT, REACTION_KEY, REACTIONS, reaction_emoji, AppState, Archived, Brief, BriefSources, Capabilities, CardRef, Claim, Draft, FactCheck,
-                    FactCheckSources, FollowUp, IncomingMessage, LinkRef, LogItem, MessageRef, Notice, QueuedSend, ReportNotice, QuoteRef, ForwardRef, Surface,
+                    FactCheckSources, FollowUp, IncomingMessage, LinkRef, LogItem, MessageRef, MissedCallNotice, Notice, QueuedSend, ReportNotice, QuoteRef, ForwardRef, Surface,
                     UndoableSend, WatchEntity, AutoSent, brain_text, reactions_note)
 from drivers.base import DeleteUncertain, EditUncertain, Focus, NeedsView, NotSupported, ReactUncertain, SendUncertain, TeamsDriver, same_message
 from brain import mail_files as mailfiles
@@ -179,6 +179,8 @@ class Watcher:
         self._thread: threading.Thread | None = None
         self._lock = threading.RLock()
         self._ui_lock = threading.Lock()
+        self._missed_calls_since = datetime.now().isoformat(timespec="seconds")
+        self._seen_missed_calls: dict[str, str] = {}
         self._automatic_status: Optional[dict] = None
         self._presence_calendar: list[dict] = []
         self._presence_calendar_day: Optional[date] = None
@@ -323,6 +325,8 @@ class Watcher:
         if callable(getattr(self.driver, "set_automatic_status", None)):
             threading.Thread(target=self._automatic_status_loop, daemon=True).start()
         threading.Thread(target=self._readiness_loop, daemon=True).start()
+        if getattr(self.driver, "can_read_activity", False):
+            threading.Thread(target=self._missed_calls_loop, daemon=True).start()
         threading.Thread(target=self._outbox_loop, daemon=True).start()
         if self.state.selftest_ok:
             self._check_wake.set()
@@ -3658,6 +3662,40 @@ class Watcher:
         return {"supported": True, "activity": items, "calls": out["calls"], "errors": out.get("errors") or {},
                 "shape": out.get("shape") or {}}
 
+    MISSED_CALLS_POLL = 30.0
+    MAX_MISSED_CALL_NOTICES = 20
+
+    def _missed_calls_loop(self) -> None:
+        while not self._stop.wait(self.MISSED_CALLS_POLL):
+            if self.state.readiness.chat == "ready":
+                self._check_missed_calls(datetime.now())
+
+    def _check_missed_calls(self, now: datetime) -> None:
+        try:
+            activity = self.teams_activity(limit=self.MAX_MISSED_CALL_NOTICES)
+        except ActionError:
+            return  # Le prochain passage reprend après une indisponibilité du pont.
+        if not activity["supported"] or activity["errors"].get("calls"):
+            return
+
+        # On ignore les appels antérieurs au démarrage. Une entrée peut disparaître
+        # temporairement de l'historique, on garde sa clé tant qu'elle est récente.
+        with self._lock:
+            cutoff = max(self._missed_calls_since, (now - timedelta(minutes=10)).isoformat(timespec="seconds"))
+            seen = {key: at for key, at in self._seen_missed_calls.items() if at >= cutoff}
+            fresh: list[MissedCallNotice] = []
+            for call in activity["calls"]:
+                at = call.get("at")
+                if call.get("direction") != "incoming" or not call.get("missed") or not at or at < cutoff:
+                    continue
+                key = call.get("id") or f"{at}|{call.get('thread_id') or ''}"
+                if key not in seen:
+                    fresh.append(MissedCallNotice(id=key, caller=call.get("with") or ""))
+                seen[key] = at
+            self._seen_missed_calls = seen
+            if fresh:
+                self.state.missed_call_notices = [*fresh, *self.state.missed_call_notices][:self.MAX_MISSED_CALL_NOTICES]
+
     def older_conversations(self, query: str = "", offset: int = 0, limit: int = 50) -> dict:
         """« Anciennes conversations » : celles que Teams connaît et que la liste ne montre pas, de
         la plus récente à la plus ancienne, filtrées par nom. Rien n'est ouvert dans Teams."""
@@ -5462,6 +5500,9 @@ class Watcher:
             self.state.follow_ups = []
             self.state.drafts = []
             self.state.notices = []
+            self.state.missed_call_notices = []
+            self._missed_calls_since = datetime.now().isoformat(timespec="seconds")
+            self._seen_missed_calls.clear()
             self.state.report_notices = []
             self.state.logs = []
             self.journal.clear()
