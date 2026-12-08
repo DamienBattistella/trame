@@ -47,6 +47,7 @@ import { addSent, keepSent, lastRead, onSentChange, queueSend, retouchable, reto
 import { refusePastedFiles } from "@/lib/pasteRefusal";
 import { composeOf, keepCompose, quoteKey, quoteToAdopt, sameQuote } from "@/lib/composeDrafts";
 import { ensureReaction, reactOn, sameMessage } from "@/lib/reactions";
+import type { DiscussionHistory } from "@/lib/discussionHistory";
 import { PendingFiles } from "@/components/PendingFiles";
 import type { BriefTarget } from "@/components/BriefSheet";
 
@@ -694,10 +695,16 @@ export function DiscussionView({
   favorite?: boolean;
   onFavorite?: () => void;
 }) {
-  const [messages, setMessages] = useState<ThreadMessage[] | null>(null);
+  const { discussionHistory } = trame;
+  const cached = discussionHistory.peek(c.threadId);
+  const version = trame.state.threadUpdates[c.threadId] ?? 0;
+  const [messages, setMessages] = useState<ThreadMessage[] | null>(() =>
+    cached ? withSent(cached.messages, sentIn(c.threadId), Date.now()).messages : null
+  );
   // Conversation de réunion : son lien, pour « Rejoindre dans Teams » (null sinon).
-  const [meeting, setMeeting] = useState<MeetingLink | null>(null);
+  const [meeting, setMeeting] = useState<MeetingLink | null>(cached?.meeting ?? null);
   const [error, setError] = useState<string | null>(null);
+  const [historyReady, setHistoryReady] = useState(false);
   // La réponse proposée n'entre pas d'office dans la zone de saisie : elle s'y montre
   // en texte fantôme tant que la zone est vide, et Tab (ou le badge) l'y fait entrer.
   const [text, setText] = useState("");
@@ -712,9 +719,11 @@ export function DiscussionView({
   // Fil complet : `edge` dit pourquoi on ne remonte plus (début de la conversation, ou
   // limite de ce que Trame peut relire d'un coup), `older` pendant qu'on remonte.
   // `want` : combien de messages le fil affiche.
-  const [edge, setEdge] = useState<"start" | "limit" | null>(null);
+  const [edge, setEdge] = useState<"start" | "limit" | null>(
+    cached?.top ? "start" : cached?.limited || cached?.last === MAX ? "limit" : null
+  );
   const [older, setOlder] = useState(false);
-  const want = useRef(PAGE);
+  const want = useRef(cached?.last ?? PAGE);
   const loading = useRef(false);
   // Réponse à un message précis (citation Teams), et réaction en cours d'envoi.
   const [replyTo, setReplyTo] = useState<MessageRef | null>(null);
@@ -788,6 +797,16 @@ export function DiscussionView({
   // arrivée trop tôt n'efface plus le message (ni l'image) que tu viens d'envoyer.
   const recheck = useRef<{ timer: number | null; tries: number }>({ timer: null, tries: 0 });
   const mounted = useRef(true);
+  const latestRead = useRef(0);
+  const currentVersion = useRef(version);
+  currentVersion.current = version;
+  const readHistory = async (fresh: boolean) => {
+    const reading = ++latestRead.current;
+    const last = want.current;
+    const res = await discussionHistory.read(c.threadId, last, currentVersion.current, fresh,
+      () => trame.threadMessages(c.threadId, fresh, last));
+    return mounted.current && reading === latestRead.current ? res : null;
+  };
   const withMine = (read: ThreadMessage[]) => {
     const res = withSent(read, sentIn(c.threadId), Date.now());
     keepSent(c.threadId, res.waiting);
@@ -803,6 +822,10 @@ export function DiscussionView({
       window.setTimeout(async () => {
         const r = await trame.editInThread(threadId, refOf(real), text);
         editsInFlight.current.delete(real.id!);
+        if (r.ok) {
+          discussionHistory.updateMessages(threadId, (list) =>
+            list.map((x) => x.id === real.id ? { ...x, text, edited: true } : x));
+        }
         if (!r.ok) toast.error("Retouche non envoyée", { description: `${r.error} Le message est parti avec son premier texte.` });
         if (mounted.current && threadNow.current === threadId)
           setMessages((list) => (list ?? []).map((x) => (x.id === real.id ? (r.ok ? { ...x, text, edited: true } : { ...x, text: real.text, edited: real.edited }) : x)));
@@ -815,10 +838,11 @@ export function DiscussionView({
       r.timer = window.setTimeout(async () => {
         r.timer = null;
         r.tries += 1;
-        const again = await trame.threadMessages(c.threadId, true, want.current);
-        if (!mounted.current) return;
+        const again = await readHistory(true);
+        if (!again) return;
         // Relecture refusée (Teams occupé) : le fil reste tel quel, la tentative suivante est gardée.
-        setMessages((m) => (again.ok ? withMine(again.messages) : m ? withMine(m) : m));
+        if (again.ok) showHistory(again);
+        else setMessages((m) => (m ? withMine(m) : m));
       }, r.tries ? 20000 : 5000);
     }
     const edits = editsInFlight.current;
@@ -836,17 +860,30 @@ export function DiscussionView({
     };
   }, []);
 
+  const showHistory = (history: DiscussionHistory, limited = want.current >= MAX) => {
+    setMessages(withMine(history.messages));
+    setMeeting(history.meeting);
+    setEdge(history.top ? "start" : limited ? "limit" : null);
+    setError(null);
+    setHistoryReady(true);
+  };
+
+  const updateHistory = (update: (list: ThreadMessage[]) => ThreadMessage[]) => {
+    latestRead.current += 1;
+    discussionHistory.updateMessages(c.threadId, update);
+    setMessages((list) => update(list ?? []));
+  };
+
   const load = async (fresh = false) => {
     setError(null);
-    if (fresh) setMessages(null);
-    const res = await trame.threadMessages(c.threadId, fresh, want.current);
+    const res = await readHistory(fresh);
+    if (!res) return false;
     if (!res.ok) {
       setError(res.error);
+      if (fresh && messages !== null) toast.error("Conversation indisponible", { description: res.error });
       return false;
     }
-    setMessages(withMine(res.messages));
-    setMeeting(res.meeting);
-    if (res.top) setEdge("start");
+    showHistory(res);
     return true;
   };
 
@@ -862,15 +899,14 @@ export function DiscussionView({
     loading.current = true;
     setOlder(true);
     want.current = Math.min(MAX, want.current + PAGE);
-    const res = await trame.threadMessages(c.threadId, false, want.current);
+    const res = await readHistory(false);
     loading.current = false;
     setOlder(false);
+    if (!res) return;
     if (!res.ok) return toast.error("Historique indisponible", { description: res.error });
     // Rien de plus ancien revenu : Teams n'en charge pas davantage dans le temps imparti.
     const gained = res.messages.length > (messages ?? []).filter((m) => !m.local).length;
-    setMessages(withMine(res.messages));
-    setMeeting(res.meeting);
-    setEdge(res.top ? "start" : !gained || want.current >= MAX ? "limit" : null);
+    showHistory(res, !gained || want.current >= MAX);
   };
   // L'observateur du haut du fil appelle toujours la version à jour (compte de messages courant).
   const loadOlderRef = useRef(loadOlder);
@@ -888,8 +924,6 @@ export function DiscussionView({
   }, [trame.connected]);
 
   useEffect(() => {
-    setMessages(null);
-    setMeeting(null);
     // Ce que tu écrivais ici avant d'aller voir une autre conversation revient tel quel.
     const kept = composeOf(c.threadId);
     setPending(kept?.files ?? []);
@@ -914,10 +948,14 @@ export function DiscussionView({
     // Une réponse préparée pour un message précis arrive avec sa citation (retirable).
     setReplyTo(caps.reply ? kept?.replyTo ?? draft?.replyTo ?? null : null);
     setCheck(null);
-    setEdge(null);
-    want.current = PAGE;
     const unread = c.unread;
-    load().then((ok) => ok && unread && markRead());
+    const reused = discussionHistory.reuse(c.threadId, version);
+    if (reused && !unread) {
+      want.current = reused.last;
+      showHistory(reused, reused.limited || want.current >= MAX);
+    } else if (!cached || trame.connected || trame.demoMode) {
+      load().then((ok) => ok && unread && markRead());
+    }
   }, [c.threadId]);
 
   // La saisie en cours (texte, pièces jointes, citation) est gardée par conversation, en
@@ -938,28 +976,30 @@ export function DiscussionView({
   // déjà remonté : message reçu (suivie ou non), mais aussi réponse envoyée par Trame
   // lui-même (mode Auto, file d'envoi, brouillon), qui sinon n'apparaissait qu'au
   // message reçu suivant.
-  const version = trame.state.threadUpdates[c.threadId] ?? 0;
   const seenVersion = useRef(version);
+  const seenConnected = useRef(trame.connected);
   const lastNotice = trame.state.notices.find((n) => n.threadId === c.threadId)?.id ?? "";
   const seenNotice = useRef(lastNotice);
   useEffect(() => {
-    if (version === seenVersion.current) return;
+    const reconnected = trame.connected && !seenConnected.current;
+    seenConnected.current = trame.connected;
+    if (!reconnected && version === seenVersion.current) return;
     seenVersion.current = version;
     const received = lastNotice !== seenNotice.current;
     seenNotice.current = lastNotice;
     // Lu dans Teams seulement pour un message reçu, pas pour sa propre réponse.
-    load().then((ok) => ok && received && lastNotice && markRead());
-  }, [version, lastNotice]);
+    load().then((ok) => ok && ((received && lastNotice) || (reconnected && c.unread)) && markRead());
+  }, [version, lastNotice, trame.connected]);
 
   // Remonter en haut du fil charge les messages plus anciens.
   const sentinel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = sentinel.current;
-    if (!el || edge || messages === null) return;
+    if (!el || edge || !historyReady) return;
     const io = new IntersectionObserver(([e]) => e.isIntersecting && void loadOlderRef.current(), { rootMargin: "120px 0px 0px 0px" });
     io.observe(el);
     return () => io.disconnect();
-  }, [edge, messages === null, c.threadId]);
+  }, [edge, historyReady, c.threadId]);
 
   // Toute nouvelle proposition remplace le texte fantôme. Elle remplace aussi une
   // proposition déjà acceptée et pas retouchée ; jamais un texte que tu as écrit,
@@ -1005,7 +1045,7 @@ export function DiscussionView({
       ? `${c.threadId}|${lastIncoming.id ?? `${lastIncoming.at}|${lastIncoming.text}`}`
       : null;
   useEffect(() => {
-    if (!waitingKey || draft?.proposal || ghost) return;
+    if (!historyReady || !waitingKey || draft?.proposal || ghost) return;
     if (!trame.connected && !trame.demoMode) return;
     const known = autoProposals.get(waitingKey);
     if (known !== undefined) {
@@ -1022,7 +1062,7 @@ export function DiscussionView({
       autoProposals.set(waitingKey, res.text);
       if (res.text) offer(res.text);
     });
-  }, [waitingKey, trame.connected]);
+  }, [historyReady, waitingKey, trame.connected]);
   useEffect(() => setAutoProposing(false), [c.threadId]);
 
   const showGhost = !text && !!ghost && !ghostHidden;
@@ -1358,6 +1398,9 @@ export function DiscussionView({
     void queueSend(`react:${threadId}`, async () => {
       const res = await trame.reactInThread(threadId, refOf(m), reaction, remove);
       inFlight.current = inFlight.current.filter((r) => r !== flight);
+      if (res.ok) {
+        discussionHistory.updateMessages(threadId, (list) => ensureReaction(list, m, reaction, remove, glyph));
+      }
       if (!mounted.current) return void (!res.ok && toast.error(`${remove ? "Retrait de la réaction" : "Réaction"} ${glyph} impossible`, { description: res.error }));
       setFlights((n) => n + 1);
       if (res.ok) return;
@@ -1378,8 +1421,8 @@ export function DiscussionView({
     if (!res.ok) return void toast.error("Message non supprimé", { description: res.error });
     setToDelete(null);
     if (sameRef(replyTo, m)) setReplyTo(null);
-    setMessages((list) =>
-      (list ?? []).map((x) =>
+    updateHistory((list) =>
+      list.map((x) =>
         sameRef(refOf(m), x) ? { ...x, text: DELETED_TEXT, deleted: true, reactions: [], files: [], images: [] } : x
       )
     );
@@ -1423,7 +1466,7 @@ export function DiscussionView({
     setSaving(false);
     if (!res.ok) return void toast.error("Message non modifié", { description: res.error });
     setEditing(null);
-    setMessages((list) => (list ?? []).map((x) => (sameRef(e.ref, x) ? { ...x, text, edited: true, links: [], cards: x.cards?.filter((c) => !c.url || text.includes(c.url)) } : x)));
+    updateHistory((list) => list.map((x) => (sameRef(e.ref, x) ? { ...x, text, edited: true, links: [], cards: x.cards?.filter((c) => !c.url || text.includes(c.url)) } : x)));
     toast.success("Message modifié dans Teams");
   };
 
@@ -1669,7 +1712,7 @@ export function DiscussionView({
         </div>
       </header>
 
-      {found && messages !== null && foundIndex < 0 && (
+      {found && historyReady && foundIndex < 0 && (
         <div className="flex items-center justify-center gap-2 border-b bg-muted/40 px-5 py-2 text-center text-xs text-muted-foreground">
           <SearchX className="size-3.5 shrink-0" />
           <span className="min-w-0">
@@ -1696,7 +1739,7 @@ export function DiscussionView({
       <StickToBottom contextRef={scroller} className="relative min-h-0 flex-1" resize="smooth" initial={found ? false : "instant"}>
         {messages !== null && <ScrollTimeline items={timeline} scrollEl={scrollEl} onJump={jump} className="max-sm:hidden" />}
         <StickToBottom.Content className="mx-auto flex w-full max-w-3xl flex-col px-5 py-5 sm:px-12">
-          {error && !draft ? (
+          {error && messages === null && !draft ? (
             <div className="flex flex-col items-center gap-3 py-16 text-center">
               <p className="max-w-sm text-sm text-muted-foreground">{error}</p>
               <Button variant="outline" size="sm" className="rounded-full" onClick={() => load(true)}>
