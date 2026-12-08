@@ -20,6 +20,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import { compareConversationActivity, compareConversationRank } from "@/lib/conversationOrder";
 import { useMedia } from "@/lib/useMedia";
+import { useAgentContext } from "@/lib/agentContext";
 import { Trame } from "@/api";
 import { MessageText } from "@/components/MessageText";
 import { QuickSwitcher } from "@/components/QuickSwitcher";
@@ -110,7 +111,7 @@ export function Inbox({
   const [browsingOlder, setBrowsingOlder] = useState(false);
   const [browsingActivity, setBrowsingActivity] = useState(false);
   // Fenêtre assez large pour le panneau de résumé à côté de la discussion.
-  const wide = useMedia("(min-width: 1024px)");
+  const wide = useMedia(useAgentContext()?.docked ? "(min-width: 95rem)" : "(min-width: 64rem)");
 
   // The engine lists the newest draft first: keep that one per conversation.
   const draftOf = useMemo(() => {

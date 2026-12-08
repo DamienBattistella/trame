@@ -140,6 +140,7 @@ export const SHORTCUTS: ShortcutGroup[] = [
       { keys: [["Ctrl", "/"], ["?"]], label: "Afficher cette aide" },
       { keys: [["Ctrl", "Maj", "S"]], label: "Signaler un problème ou une idée (capture de l'écran)" },
       { keys: [["Alt", "R"]], label: "Rattraper les non-lus" },
+      { keys: [["Ctrl", "J"]], label: "Discuter avec l’agent" },
       { keys: [["Alt", "P"]], label: "Mettre l'agent en pause / le reprendre" },
       { keys: [["Alt", "D"]], label: "Thème clair / sombre" },
     ],

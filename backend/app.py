@@ -417,10 +417,25 @@ class MailDiscussionTarget(BaseModel):
     message_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
 
 
-class MailDiscussionBody(MailDiscussionTarget):
+class DiscussionBody(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     history: list[MailDiscussionTurn] = Field(default_factory=list, max_length=4)
     request_id: Optional[str] = Field(default=None, min_length=1, max_length=64, pattern=r"^[a-f0-9]+$")
+
+
+class MailDiscussionBody(DiscussionBody, MailDiscussionTarget):
+    pass
+
+
+class AgentScreenContext(BaseModel):
+    section: Literal["inbox", "mail", "meetings", "calendar", "organigram", "settings"]
+    label: str = Field(max_length=400)
+    text: str = Field(default="", max_length=7200)
+    meeting_id: str | None = Field(default=None, max_length=700)
+
+
+class AgentDiscussionBody(DiscussionBody):
+    screen: AgentScreenContext | None = None
 
 
 class CalendarActionConfirmation(BaseModel):
@@ -951,6 +966,13 @@ def create_app(
     def confirm_calendar_action(body: CalendarActionConfirmation):
         watcher.apply_calendar_action(body.proposal_id)
         return {"ok": True}
+
+    @app.post("/api/agent/discuss")
+    def agent_discuss(body: AgentDiscussionBody):
+        return {"ok": True, **watcher.agent_discuss(
+            body.question, [turn.model_dump() for turn in body.history],
+            screen=body.screen.model_dump() if body.screen else None, request_id=body.request_id,
+        )}
 
     @app.post("/api/mail/gesture")
     def mail_gesture(body: MailGestureBody):

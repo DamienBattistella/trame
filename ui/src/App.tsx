@@ -1,6 +1,6 @@
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
-import { Check, Minus, Square, X, WifiOff, Loader2, FlaskConical } from "lucide-react";
+import { Check, Minus, Square, X, WifiOff, Loader2, FlaskConical, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
@@ -38,6 +38,8 @@ import { MailWatch } from "@/components/MailWatch";
 import { OutlookWebRelay } from "@/components/OutlookWebRelay";
 import { Tour, tourDone } from "@/components/Tour";
 import { startTour } from "@/lib/tour";
+import { AGENT_PANEL_ID, AgentPanel } from "@/components/AgentPanel";
+import { AgentScreenProvider } from "@/lib/agentContext";
 
 // Chargés à part : le wizard ne sert qu'au premier lancement. Les deux téléchargements
 // partent dès le démarrage, pendant l'écran de chargement, pour ne jamais faire attendre.
@@ -92,6 +94,22 @@ export default function App() {
   const [panelTab, setPanelTab] = useState<PanelTab>("inbox");
   const [settingsPane, setSettingsPane] = useState<SettingsPane>("general");
   const configured = view === "panel";
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [agentFocus, setAgentFocus] = useState(0);
+  const [attachScreen, setAttachScreen] = useState(true);
+  const agentButton = useRef<HTMLButtonElement>(null);
+  const focusAgent = useCallback(() => {
+    setAgentOpen(true);
+    setAgentFocus((value) => value + 1);
+  }, []);
+  const openContext = useCallback(() => {
+    setAttachScreen(true);
+    focusAgent();
+  }, [focusAgent]);
+  const closeAgent = () => {
+    setAgentOpen(false);
+    agentButton.current?.focus();
+  };
 
   // Une fois le moteur joint, c'est lui qui dit si le wizard a déjà été fait ; hors ligne, wizard d'abord.
   // L'activation du wizard fige le choix, pour qu'un onboarded=true reçu en cours de route ne l'interrompe pas.
@@ -224,6 +242,10 @@ export default function App() {
         // Alt+P : pause ou reprise de l'agent, comme l'icône de la zone de notification.
         e.preventDefault();
         togglePauseRef.current(!pausedRef.current);
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyJ"
+        && !e.defaultPrevented && !e.isComposing && !overlayOpen() && configuredRef.current) {
+        e.preventDefault();
+        focusAgent();
       } else if (isSwitcherKey(e) && !e.defaultPrevented && switchToInbox.current()) {
         e.preventDefault();
       } else {
@@ -233,7 +255,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [focusAgent]);
 
   const configuredRef = useRef(configured);
   configuredRef.current = configured;
@@ -249,6 +271,7 @@ export default function App() {
       setPanelTab("settings");
     } },
     { id: "go:settings", group: "Aller à", label: "Réglages", keys: ["Ctrl", ","], keywords: ["paramètres", "options"], run: () => openSection("settings") },
+    { id: "agent:chat", group: "Agent", label: "Discuter avec l’agent", keys: ["Ctrl", "J"], keywords: ["question", "contexte"], run: focusAgent },
     { id: "agent:pause", group: "Agent", label: paused ? "Reprendre l'agent" : "Mettre l'agent en pause", keys: ["Alt", "P"], keywords: ["pause", "reprise"], run: () => void togglePause(!paused) },
     { id: "ui:theme", group: "Affichage", label: "Thème clair / sombre", keys: ["Alt", "D"], keywords: ["mode sombre", "dark"], run: () => trame.toggleTheme() },
     { id: "ui:help", group: "Aide", label: "Raccourcis clavier", keys: ["Ctrl", "/"], run: openShortcutsHelp },
@@ -263,8 +286,7 @@ export default function App() {
     <MotionConfig reducedMotion="user">
     <TooltipProvider delayDuration={300}>
       <div className="flex h-screen flex-col gap-0 overflow-hidden rounded-xl border bg-background text-foreground">
-        {/* Barre de titre : la marque, un problème de connexion s'il y en a un, les boutons de la fenêtre.
-            Tout le reste vit dans le rail, à gauche ; tant qu'il n'est pas là (wizard), la mise à jour reste ici. */}
+        {/* La barre de titre garde l’accès à l’agent visible dans toutes les sections. */}
         <header
           data-tauri-drag-region
           style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
@@ -280,19 +302,30 @@ export default function App() {
           <div className="flex items-center gap-1.5 pr-2" style={noDrag}>
             <ConnectionBadge connected={trame.connected} demo={trame.demoMode} lost={trame.everConnected} />
             {!railShown && <UpdateLed />}
+            {railShown && (
+              <Button ref={agentButton} size="sm" className="rounded-full" aria-expanded={agentOpen}
+                aria-controls={agentOpen ? AGENT_PANEL_ID : undefined} aria-keyshortcuts="Control+J Meta+J"
+                aria-label="Discuter avec l’agent" title="Discuter avec l’agent (Ctrl+J)"
+                onClick={agentOpen ? closeAgent : focusAgent}>
+                <Sparkles className="size-4" aria-hidden />
+                <span className="sm:hidden">Agent</span>
+                <span className="hidden sm:inline">Discuter avec l’agent</span>
+              </Button>
+            )}
           </div>
 
           <WindowControls />
         </header>
 
-        <main className="relative min-h-0 flex-1 overflow-hidden">
+        <AgentScreenProvider open={openContext} visible={agentOpen && railShown}>
+        <main className="relative flex min-h-0 flex-1 overflow-hidden">
           <AnimatePresence mode="wait">
             {booting ? (
               <Splash key="splash" connected={trame.connected} />
             ) : engineDown ? (
               <EngineDown key="down" />
             ) : (
-              <motion.div key="app" className="flex h-full" initial={{ opacity: 0, scale: 0.99 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.3 }}>
+              <motion.div key="app" className="flex h-full min-w-0 flex-1" initial={{ opacity: 0, scale: 0.99 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.3 }}>
                 {configured && <MailWatch trame={trame} />}
                 {railShown && (
                   <AppRail
@@ -332,7 +365,10 @@ export default function App() {
               </motion.div>
             )}
           </AnimatePresence>
+          {configured && <AgentPanel trame={trame} tab={panelTab} open={agentOpen && railShown} focusRequest={agentFocus}
+            attach={attachScreen} onAttach={setAttachScreen} onClose={closeAgent} />}
         </main>
+        </AgentScreenProvider>
       </div>
       <TeamsWebRelay />
       <OutlookWebRelay />

@@ -35,7 +35,8 @@ import type { Trame } from "@/api";
 import type { MailAttachment, MailFocus, MailMessage, MailPerson, MeetingAnswer, PendingFile } from "@/types";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { MeetingCard, MeetingStrip, type Answer } from "@/components/MailMeeting";
-import { MAIL_DISCUSSION_ID, MailDiscussion } from "@/components/MailDiscussion";
+import { AGENT_PANEL_ID } from "@/components/AgentPanel";
+import { useAgentContext, useAgentScreen } from "@/lib/agentContext";
 import { ANSWERS, answerable, inviteOf, RECEIVED_LABEL, splitTeamsFooter, teamsJoinIn } from "@/lib/mailMeeting";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -121,6 +122,8 @@ export function MailBox({ trame }: { trame: Trame }) {
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [open, setOpenState] = useState<string | null>(null);
+  const [discussion, setDiscussion] = useState<{ source: Trame["mailSource"]; messageId: string } | null>(null);
+  const agent = useAgentContext();
   // Le fil voulu maintenant : une lecture lente qui aboutit après un changement de fil ne s'affiche pas.
   const wanted = useRef<string | null>(null);
   const selection = useRef(0);
@@ -145,24 +148,26 @@ export function MailBox({ trame }: { trame: Trame }) {
   const actingRef = useRef(false);
   // Le fil suivant peut finir de charger pendant que le précédent attend encore Outlook.
   const automaticRead = useRef(Promise.resolve());
-  const [discussion, setDiscussion] = useState<{ source: Trame["mailSource"]; messageId: string } | null>(null);
-  const discussionTrigger = useRef<HTMLButtonElement>(null);
-  const closeDiscussion = () => {
-    setDiscussion(null);
-    requestAnimationFrame(() => discussionTrigger.current?.focus());
-  };
   // Recherche dans la boîte déjà lue (objet, expéditeur, aperçu) : rien n'est demandé à Outlook.
   const [query, setQuery] = useState("");
-  const wide = useMedia("(min-width: 64rem)");
+  const wide = useMedia(agent?.docked ? "(min-width: 92rem)" : "(min-width: 64rem)");
   const now = new Date();
   const focus = trame.mailFocus;
   const thread = threadFor(open, loaded);
   const discussionBlocked = thread?.truncated
     ? "Discussion indisponible : le fil n’a pas été lu en entier."
     : thread?.messages.some(isSecret) ? "Discussion indisponible en raison de la sensibilité du fil." : "";
-  const discussionMail = !discussionBlocked && discussion?.source === trame.mailSource
-    ? thread?.messages.find((message) => message.id === discussion.messageId && !message.draft) ?? null
-    : null;
+  const received = thread?.messages.filter((message) => !message.draft) ?? [];
+  const chosen = discussion?.source === trame.mailSource
+    ? received.find((message) => message.id === discussion.messageId)
+    : undefined;
+  const discussionMail = chosen ?? received[received.length - 1];
+  useAgentScreen({
+    section: "mail",
+    label: discussionBlocked ? "Fil Outlook" : discussionMail?.subject || (open ? "Fil de mails" : "Boîte de réception"),
+    mail: discussionBlocked ? undefined : discussionMail,
+    unavailable: discussionBlocked || (open && !discussionMail ? "Le fil Outlook sélectionné n’est pas disponible." : undefined),
+  });
   const [openingOutlook, setOpeningOutlook] = useState(false);
   const reconnectOutlook = async () => {
     setOpeningOutlook(true);
@@ -499,7 +504,7 @@ export function MailBox({ trame }: { trame: Trame }) {
 
       <div className="flex min-h-0 flex-1">
         {showList && (
-          <div className={cn("flex min-h-0 min-w-0 flex-col", wide ? "w-[clamp(16rem,24vw,36rem)] shrink-0 border-r" : "flex-1", discussionMail && "max-xl:hidden")}>
+          <div className={cn("flex min-h-0 min-w-0 flex-col", wide ? "w-[clamp(16rem,24vw,36rem)] shrink-0 border-r" : "flex-1")}>
           {inbox && inbox.length > 0 && (
             <div className="border-b p-2">
               <div className="relative">
@@ -698,7 +703,7 @@ export function MailBox({ trame }: { trame: Trame }) {
         )}
 
         {showThread && (
-          <section aria-label="Fil de mails" className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-auto", discussionMail && "max-md:hidden")}>
+          <section aria-label="Fil de mails" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
             {!open && (
               <div className="m-auto flex flex-col items-center gap-2 p-8 text-center text-sm text-muted-foreground">
                 <Mail className="size-6" aria-hidden />
@@ -799,19 +804,17 @@ export function MailBox({ trame }: { trame: Trame }) {
                       </div>
                       {!m.draft && (
                         <Button
-                          variant={discussionMail?.id === m.id ? "secondary" : "outline"}
+                          variant="outline"
                           size="sm"
                           className="shrink-0"
                           aria-label="Discuter de ce mail"
-                          aria-expanded={discussionMail?.id === m.id}
-                          aria-controls={discussionMail?.id === m.id ? MAIL_DISCUSSION_ID : undefined}
+                          aria-controls={AGENT_PANEL_ID}
                           title={discussionBlocked || "Discuter de ce mail"}
-                          onClick={(event) => {
-                            if (discussionMail?.id === m.id) return closeDiscussion();
-                            discussionTrigger.current = event.currentTarget;
+                          onClick={() => {
                             setDiscussion({ source: trame.mailSource, messageId: m.id });
+                            agent?.open();
                           }}
-                          disabled={Boolean(discussionBlocked)}
+                          disabled={Boolean(discussionBlocked) || !agent}
                         >
                           <MessageCircle className="size-4" />
                           <span className="hidden sm:inline">Discuter de ce mail</span>
@@ -872,7 +875,6 @@ export function MailBox({ trame }: { trame: Trame }) {
             )}
           </section>
         )}
-        <MailDiscussion trame={trame} message={discussionMail} onClose={closeDiscussion} />
       </div>
     </div>
   );

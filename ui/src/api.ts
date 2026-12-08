@@ -1,5 +1,6 @@
 import { demoHistory } from "@/demoThread";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { AgentScreen } from "@/lib/agentContext";
 import { SendDelay,
   Brain,
   Brief,
@@ -1514,6 +1515,7 @@ export function useTrame() {
   }, [theme]);
   // Vue du calendrier (semaine ou jour), enregistrée dans config.json.
   const [calendarView, setCalendarViewState] = useState<CalendarView>(localSettings.ui.calendarView);
+  const [agentCalendarRevision, setAgentCalendarRevision] = useState(0);
   const [calendarPersonal, setCalendarPersonalState] = useState<boolean>(localSettings.ui.calendarPersonal);
   const [emojiTone, setEmojiToneState] = useState<SkinTone>(localSettings.ui.emojiTone);
   const [reactionUsage, setReactionUsage] = useState<ReactionUsage>(() => {
@@ -2749,7 +2751,26 @@ export function useTrame() {
   };
   const confirmCalendarAction = async (proposalId: string): Promise<Result<{}>> => {
     if (!connectedRef.current) return { ok: false, error: OFFLINE };
-    return request("POST", "/api/mail/discuss/calendar/confirm", { proposal_id: proposalId });
+    const result = await request("POST", "/api/mail/discuss/calendar/confirm", { proposal_id: proposalId });
+    if (result.ok) setAgentCalendarRevision((revision) => revision + 1);
+    return result;
+  };
+  const discussAgent = async (
+    question: string,
+    history: { question: string; answer: string }[],
+    requestId: string,
+    screen?: AgentScreen,
+  ): ReturnType<typeof discussMail> => {
+    if (screen?.mail) return discussMail(screen.mail.conversationId, screen.mail.id, question, history, requestId);
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      return demo(700, { answer: "Le moteur et le calendrier Outlook seront accessibles une fois Trame connecté." });
+    }
+    return request("POST", "/api/agent/discuss", {
+      question, history, request_id: requestId,
+      screen: screen && { section: screen.section, label: screen.label.slice(0, 400),
+        text: screen.text, meeting_id: screen.meetingId },
+    });
   };
   /** Un geste sur un mail dans Outlook (lu / non lu, archive, brouillon de réponse, envoi), vérifié puis prouvé. */
   const mailGesture = async (g: MailGesture): Promise<Result<{ webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string; responseRequested?: boolean }>> => {
@@ -3772,7 +3793,9 @@ export function useTrame() {
     mailPropose,
     mailDiscussionSuggestions,
     discussMail,
+    discussAgent,
     confirmCalendarAction,
+    agentCalendarRevision,
     mailGesture,
     mailAttachment,
     mailMime,

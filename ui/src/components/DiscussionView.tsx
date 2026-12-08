@@ -1,3 +1,4 @@
+import { useAgentScreen } from "@/lib/agentContext";
 import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useAnimationControls } from "motion/react";
 import { Ban, BookOpenText, Brain, Check, Copy, ExternalLink, Forward, ListChecks, Loader2, Paperclip, Pencil, PenLine, Reply, RotateCcw, SearchX, Send, Smile, SmilePlus, SpellCheck, Star, Trash2, Undo2, X } from "lucide-react";
@@ -1540,6 +1541,13 @@ export function DiscussionView({
   // Canal : les réponses sous leur publication, en retrait, comme dans Teams.
   const threaded = c.surface === "channel" ? threadOrder(read) : { messages: read, reply: read.map(() => false) };
   const shown = threaded.messages;
+  useAgentScreen({
+    section: "inbox",
+    label: c.displayName,
+    text: read.filter((message) => !message.local && !message.deleted).slice(-25).map((message) =>
+      [message.at, message.mine ? "Toi" : message.sender, message.text.slice(0, 450)].filter(Boolean).join(" · ")
+    ).join("\n").slice(-7200),
+  });
   const keys = keysOf(shown);
   const foundIndex = foundAt(shown, found);
   // La recherche dans l'excerpt surligne la même plage dans le message entier.
