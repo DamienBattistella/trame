@@ -1804,6 +1804,11 @@ class WebApiDriver:
             raise RuntimeError(res.get("error") or "message de statut non confirmé : vérifie dans Teams")
         return " ".join(str(res.get("message") or "").split())
 
+    def set_automatic_status(self, choice: Optional[str], expiry: str, previous: Optional[dict]) -> Optional[dict]:
+        # L'automatisation vérifie le choix manuel avec le service de présence.
+        return self._people("automatic_status", "automatic", availability=self.AVAILABILITY[choice] if choice else "",
+                            expiry=expiry, previous=previous)
+
     @property
     def can_search_people(self) -> bool:
         return callable(getattr(self._inner, "teams_people", None)) or bool(getattr(self._inner, "can_search_people", False))

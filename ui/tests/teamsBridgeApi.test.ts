@@ -1681,6 +1681,37 @@ test("teamspeople reset : PUT sans corps, prouvé quand plus aucun statut n'est 
   assert.equal(put.body, null);
 });
 
+test("teamspeople automatic : applique et retire son statut, préserve les choix manuels et la présentation", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const me: { availability: string; activity: string; forcedAvailability?: { availability: string; expiry: string } } =
+    { availability: "Available", activity: "" };
+  const calls = presenceServer(p, { me });
+  const expiry = new Date(Date.now() + 90000).toISOString();
+  const automatic = async (availability: string, previous: unknown = null) =>
+    (await p.run("teamspeople", { kind: "automatic", availability, expiry, previous })).result;
+  const puts = () => calls.filter((c) => c.method === "PUT");
+
+  const busy = await automatic("Busy");
+  assert.equal(busy.owned.availability, "Busy");
+  assert.equal(busy.owned.expiry, expiry);
+  me.activity = "Presenting";
+  await automatic("Away", busy.owned);
+  me.activity = "InAMeeting";
+  await automatic("Away", busy.owned);
+  assert.equal(puts().length, 1);
+  me.activity = "";
+  const away = await automatic("Away", busy.owned);
+  assert.equal(away.owned.availability, "Away");
+  assert.equal((await automatic("", away.owned)).owned, null);
+  assert.equal(puts().length, 3);
+
+  me.forcedAvailability = { availability: "Away", expiry: "2099-01-01T10:00:00.000Z" };
+  assert.equal((await automatic("", away.owned)).owned, null);
+  assert.equal((await automatic("Busy")).owned, null);
+  assert.equal(puts().length, 3);
+});
+
 test("teamspeople force : statut inconnu ou échéance invalide, rien ne part ; refus net, attempted sans doute", async () => {
   const p = teamsPage();
   await withTeamsBearer(p);
@@ -2425,7 +2456,7 @@ const MT_AGENDA = (meet: string) => [
     isOnlineMeeting: true, skypeTeamsMeetingUrl: `https://teams.microsoft.com/l/meetup-join/${encodeURIComponent(meet)}/0?context=%7b%7d`,
     organizerName: "Ana Martin", organizerAddress: "ana@x.test", showAs: "Busy", eventType: "Occurrence", myResponseType: "Accepted", location: "Salle 3" },
   { objectId: "m2", subject: "Congés", startTime: "2026-11-24T23:00:00Z", endTime: "2026-11-25T23:00:00Z", isAllDayEvent: true, showAs: 3, sensitivity: 2, categories: ["Congés"] },
-  { objectId: "m0", subject: "Annulée", startTime: "2026-11-24T08:00:00Z", endTime: "2026-11-24T09:00:00Z", isCancelled: true, showAs: "Free" },
+  { objectId: "m0", subject: "Annulée", startTime: "2026-11-24T08:00:00Z", endTime: "2026-11-24T09:00:00Z", isCancelled: true, showAs: "Free", myResponseType: 4 },
 ];
 
 test("calendarevents : sans jeton Graph dans la page, l'agenda passe par le middletier de Teams, signé du jeton middletier", async () => {
@@ -2452,6 +2483,7 @@ test("calendarevents : sans jeton Graph dans la page, l'agenda passe par le midd
   const [cancelled, off, weekly] = r.events;
   assert.equal(cancelled.cancelled, true);
   assert.equal(cancelled.show_as, "free");
+  assert.equal(cancelled.response, "declined");
   assert.equal(weekly.start, "2026-11-25T08:45:00Z");
   assert.equal(weekly.thread, MEET);
   assert.equal(weekly.online, true);

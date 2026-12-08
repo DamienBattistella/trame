@@ -214,6 +214,8 @@ OrgDepth = Literal[1, 2, 3, 4, 5, 6]
 # Notifications Windows : tous les messages ; privés, mentions et suivies ; mentions seulement.
 NotifyScope = Literal["all", "direct", "mentions"]
 NOTIFY_SCOPES = ("all", "direct", "mentions")
+PresenceIdleMinutes = Literal[0, 1, 3, 5, 10, 15, 30, 60]
+PRESENCE_IDLE_MINUTES = (0, 1, 3, 5, 10, 15, 30, 60)
 
 
 class UiSettings(BaseModel):
@@ -228,6 +230,8 @@ class UiSettings(BaseModel):
     calendar_view: CalendarView = "week"
     # Absences, événements privés et événements sans réunion Teams dans le calendrier.
     calendar_personal: bool = False
+    presence_calendar: bool = True
+    presence_idle_minutes: PresenceIdleMinutes = 5
     # Teinte de peau des emoji (0 : sans ; 1 à 5 : 🏻 à 🏿), messages et réactions.
     emoji_tone: EmojiTone = 0
     send_delay: SendDelay = 5
@@ -351,6 +355,8 @@ class UiPatch(_Patch):
     update_notification_sound: Optional[NotificationSound] = None
     calendar_view: Optional[CalendarView] = None
     calendar_personal: Optional[bool] = None
+    presence_calendar: Optional[bool] = None
+    presence_idle_minutes: Optional[PresenceIdleMinutes] = None
     emoji_tone: Optional[EmojiTone] = None
     send_delay: Optional[SendDelay] = None
     entourage_view: Optional[EntourageView] = None
@@ -518,6 +524,8 @@ def _ui(u: dict) -> UiSettings:
         update_notification_sound=_notification_sound(u.get("update_notification_sound")),
         calendar_view=view if (view := u.get("calendar_view")) in CALENDAR_VIEWS else "week",
         calendar_personal=u.get("calendar_personal") is True,
+        presence_calendar=u.get("presence_calendar") is not False,
+        presence_idle_minutes=idle if type(idle := u.get("presence_idle_minutes")) is int and idle in PRESENCE_IDLE_MINUTES else 5,
         emoji_tone=tone if type(tone := u.get("emoji_tone")) is int and 0 <= tone <= 5 else 0,
         send_delay=delay if type(delay := u.get("send_delay")) is int and delay in SEND_DELAYS else 5,
         entourage_view="org" if u.get("entourage_view") == "org" else "list",

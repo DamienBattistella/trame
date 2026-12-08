@@ -6,8 +6,8 @@ rather than a wrong dot."""
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
-from typing import Literal, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Iterable, Literal, Optional
 
 Presence = Literal["available", "busy", "in_call", "in_meeting", "presenting", "dnd", "brb", "away", "ooo", "offline"]
 
@@ -87,6 +87,31 @@ def brain_hint(name: str, presence: Optional[str]) -> str:
 # offline), plus « Réinitialiser le statut », which lets Teams decide again.
 Choice = Literal["available", "busy", "dnd", "brb", "away", "offline", "reset"]
 CHOICES: tuple[str, ...] = ("available", "busy", "dnd", "brb", "away", "offline", "reset")
+
+
+def automatic_choice(events: Iterable[dict], now: datetime, idle_seconds: Optional[float],
+                     idle_minutes: int) -> Optional[Literal["busy", "away"]]:
+    """A timed busy appointment wins over inactivity. Event times are absolute."""
+    for event in events:
+        if (event.get("cancelled") or event.get("all_day") or str(event.get("show_as")).casefold() != "busy"
+                or str(event.get("response")).casefold() == "declined"):
+            continue
+        try:
+            start = datetime.fromisoformat(str(event.get("start")))
+            end = datetime.fromisoformat(str(event.get("end")))
+        except ValueError:
+            continue
+        if start.tzinfo and end.tzinfo and start <= now < end:
+            return "busy"
+    if idle_minutes and idle_seconds is not None and idle_seconds >= idle_minutes * 60:
+        return "away"
+    return None
+
+
+def automatic_expiry(now: datetime) -> str:
+    # Minute boundary so we can identify our change even if Teams discards seconds.
+    end = (now.astimezone(timezone.utc) + timedelta(minutes=2)).replace(second=0, microsecond=0)
+    return end.isoformat(timespec="seconds").replace("+00:00", ".000Z")
 
 # « Rétablir le statut après » in Teams, in the order of its list. None: no duration
 # (the status stays until changed, as with the plain menu).
