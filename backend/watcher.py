@@ -2430,6 +2430,7 @@ class Watcher:
             files = (automatic_gif,)
         self._why.reason = None
         self._why.uncertain = False
+        self._why.message_id = None
         with self._ui_lock:
             if auto and (self.state.paused or self._stop.is_set()):
                 self.log("warn", "Envoi auto annulé : Trame a été mis en pause.")
@@ -2467,7 +2468,8 @@ class Watcher:
                     self._why.uncertain = True
                     return False
                 what = "le message et ses pièces jointes sont peut-être partis" if files else "le message est peut-être parti"
-                raise ActionError(409, f"Envoi non confirmé : {what}. Vérifie dans Teams avant de renvoyer.")
+                raise ActionError(409, f"Envoi non confirmé : {what}. Vérifie dans Teams avant de renvoyer.",
+                                  code="maybe_sent")
             except Exception as e:
                 self._why.reason = str(e)
                 self.log("warn", f"Saisie impossible: {e}")
@@ -2479,6 +2481,7 @@ class Watcher:
             if focus.ok and send and text.strip():
                 self._remember_sent(thread_id, text)
             if focus.ok and send:
+                self._why.message_id = focus.message_id
                 self._unconfirmed.pop(thread_id, None)
                 # Mes messages déjà lus avant cet envoi (par identifiant) : un ancien « ok » ne
                 # passera pas pour celui qui vient de partir.
@@ -2493,6 +2496,10 @@ class Watcher:
                     self.log("warn", f"Réaction 🤖 non ajoutée au message envoyé : {e}")
         self._warn_if_not_restored(focus)
         return focus.ok
+
+    def delivered_message_id(self) -> Optional[str]:
+        """Teams id for the confirmed send in the current request, when available."""
+        return getattr(self._why, "message_id", None)
 
     def _touch(self, thread_id: str) -> None:
         """The conversation changed (message received, or sent by Trame): its cached
@@ -3241,7 +3248,7 @@ class Watcher:
         """Whether the user wrote this message: what the last reading said (the chat service
         knows the author by id), else the author's name."""
         if seen is not None:
-            return bool(seen.get("mine")) or self._is_mine(seen["sender"])
+            return bool(seen["mine"]) if "mine" in seen else self._is_mine(seen["sender"])
         return self._is_mine(target.sender)
 
     def delete_message(self, thread_id: str, target: MessageRef) -> None:
@@ -3258,6 +3265,8 @@ class Watcher:
             raise ActionError(403, "Seuls tes propres messages peuvent être supprimés.")
         if seen is not None and seen.get("deleted"):
             raise ActionError(409, "Ce message est déjà supprimé.")
+        if seen is not None and seen["text"].strip() != target.text.strip():
+            raise ActionError(409, "Ce message a changé dans Teams. Recharge la conversation.")
         self._typing_allowed()
         excerpt = f"« {target.text[:60]}{'…' if len(target.text) > 60 else ''} »"
         with self._ui_lock:
@@ -3286,7 +3295,8 @@ class Watcher:
             cached = self._thread_cache.get(thread_id)
             for m in reversed(cached[1] if cached else []):
                 if (m.get("id") == target.id) if target.id else same_message(target, m["sender"], m["text"]):
-                    m.update(text=DELETED_TEXT, deleted=True, reactions=[], files=[], images=[])
+                    m.update(text=DELETED_TEXT, deleted=True, reactions=[], reaction_counts=[], files=[], images=[],
+                             links=[], cards=[], quote=None, forward=None, mentions=[], edited=False, importance=None)
                     break
         self._history.pop(thread_id, None)
         self.log("info", f"Message supprimé dans « {entity.display_name} » : {excerpt}")
@@ -3296,9 +3306,8 @@ class Watcher:
     def edit_message(self, thread_id: str, target: MessageRef, text: str) -> None:
         """Replace the text of one of the user's own messages in Teams, on their explicit
         request from the discussion view. Never called by the Auto mode, the brain or the
-        MCP tools. Same guards as delete; plain-text messages only (rewriting a quote, a
-        mention, an attachment or a preview card as plain text would lose it). Success only
-        once Teams shows the new text: never a false « fait »."""
+        MCP tools. The driver preserves the quote and supported link previews, and checks
+        the current message before writing and rereading it."""
         entity = self._conversation(thread_id)
         self._require("edit")
         new = (text or "").strip()
@@ -3313,10 +3322,12 @@ class Watcher:
         if seen is not None:
             if seen.get("deleted"):
                 raise ActionError(409, "Ce message est supprimé.")
-            if any(seen.get(k) for k in ("quote", "forward", "mentions", "files", "images", "cards")):
-                raise ActionError(409, "Ce message est transféré, ou a une citation, une mention, une pièce jointe ou un aperçu : "
+            if any(seen.get(k) for k in ("forward", "mentions", "files", "images")):
+                raise ActionError(409, "Ce message est transféré ou contient une mention ou une pièce jointe : "
                                        "modifie-le dans Teams.")
-            if " ".join(seen.get("text", "").split()) == " ".join(new.split()):
+            if seen["text"].strip() != target.text.strip():
+                raise ActionError(409, "Ce message a changé dans Teams. Recharge la conversation.")
+            if seen["text"].strip() == new:
                 return
         self._typing_allowed()
         excerpt = f"« {target.text[:60]}{'…' if len(target.text) > 60 else ''} »"
@@ -3346,7 +3357,8 @@ class Watcher:
             cached = self._thread_cache.get(thread_id)
             for m in reversed(cached[1] if cached else []):
                 if (m.get("id") == target.id) if target.id else same_message(target, m["sender"], m["text"]):
-                    m.update(text=new, edited=True, links=[])
+                    m.update(text=new, edited=True, links=[],
+                             cards=[c for c in m.get("cards", []) if c.get("url") and c["url"] in new])
                     break
         self._history.pop(thread_id, None)
         self.log("info", f"Message modifié dans « {entity.display_name} » : {excerpt}")

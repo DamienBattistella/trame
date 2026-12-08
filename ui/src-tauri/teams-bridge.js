@@ -1814,7 +1814,6 @@
       }
     }
   };
-  const lastMessages = (n) => Array.from(document.querySelectorAll(MSGS)).slice(-n).map((el) => flat(el.innerText));
   // Messages du fil apparus depuis cet instant : ni leur identifiant ni (sans identifiant)
   // leur élément n'étaient là. Un message déjà affiché, même redessiné, n'en fait pas partie.
   const newMessages = () => {
@@ -2743,12 +2742,16 @@
     // null indique une citation dont la structure ne permet pas une réécriture sûre.
     const quoteSource = (html) => {
       const source = String(html || "");
-      const quotes = all(parseHtml(source, true), (el) => /schema\.skype\.com\/Reply/i.test(attr(el, "itemtype")));
-      if (!quotes.length) return "";
-      const [quote] = quotes;
-      return quotes.length === 1 && quote.tagName === "BLOCKQUOTE" && quote.sourceEnd !== undefined
-        ? source.slice(quote.sourceStart, quote.sourceEnd)
-        : null;
+      const quotes = all(parseHtml(source, true), (el) =>
+        /schema\.skype\.com\/Reply/i.test(attr(el, "itemtype")) || /quoted-reply/i.test(attr(el, "data-tid")));
+      let result = "";
+      let end = 0;
+      for (const quote of quotes) {
+        if (quote.tagName !== "BLOCKQUOTE" || quote.sourceEnd === undefined || quote.sourceStart < end) return null;
+        result += source.slice(quote.sourceStart, quote.sourceEnd);
+        end = quote.sourceEnd;
+      }
+      return result;
     };
     return { convert, isUser, shown, parseHtml, quoteSource };
   })();
@@ -2974,6 +2977,8 @@
     };
   })();
 
+  const messageRevision = (text) => String(text ?? "").replace(/\r\n?/g, "\n").trim();
+
   // --- Gestes sur le service de chat : lu, réaction, suppression, envoi ---
   // Chaque geste vérifie AVANT d'écrire qu'il vise bien ce que l'utilisateur a vu (message
   // retrouvé par son id, même auteur, même début de texte ; pour supprimer : un de SES
@@ -2991,6 +2996,7 @@
       return m ? decodeURIComponent(m[1]) : String(from || "");
     };
     const notSent = (error, extra = {}) => ({ ok: false, attempted: false, error, ...extra });
+    const refused = (error) => ({ ok: false, attempted: true, refused: true, error });
     const uncertain = (error) => ({ ok: false, attempted: true, uncertain: true, error });
     const proven = async (check, tries = [0, 700, 1500]) => {
       for (const wait of tries) {
@@ -3003,7 +3009,7 @@
       return null;
     };
     // Le message visé est-il celui que l'utilisateur a vu ? Même id, même auteur, même début.
-    const target = async (c, ref) => {
+    const target = async (c, ref, exact = false) => {
       const mid = String((ref && ref.id) || "");
       if (!/^\d{1,20}$/.test(mid)) return { error: "message sans identifiant Teams" };
       const r = await getMsg(c, mid);
@@ -3012,7 +3018,9 @@
       const seen = convertOf(raw);
       const want = fold(ref.text).slice(0, 40);
       if (ref.sender && fold(ref.sender) !== fold(raw.imdisplayname)) return { error: "auteur différent de celui affiché" };
-      if (want && !fold(seen.text).startsWith(want)) return { error: "texte différent de celui affiché" };
+      if (exact ? messageRevision(seen.text) !== messageRevision(ref.text) : want && !fold(seen.text).startsWith(want))
+        return { error: "texte différent de celui affiché", stale: exact };
+
       return { mid, raw, seen };
     };
     const markread = async ({ thread }) => {
@@ -3087,7 +3095,8 @@
       return ok ? { ok: true, id: mid } : uncertain("réaction non confirmée par le service de chat");
     };
     const remove = async ({ thread, message }) => {
-      const t = await target(thread, message);
+      const t = await target(thread, message, true);
+      if (t.stale) return refused("Ce message a changé dans Teams. Recharge la conversation.");
       if (t.error) return notSent(`${t.error} : rien n'a été supprimé`);
       const me = await chatsvc.whoami();
       if (!me || mriOf(t.raw.from) !== me) return notSent("ce message n'est pas à toi : rien n'a été supprimé");
@@ -3230,8 +3239,10 @@
       const me = await chatsvc.whoami();
       const names = me ? await chatsvc.people([me]) : {};
       const cid = clientId();
+      const html = quote + (content || toHtml(body));
+      const expected = messageParts(chatMessage.parseHtml(html)).text;
       const w = await chatsvc.write("send", thread, null, {
-        content: quote + (content || toHtml(body)),
+        content: html,
         messagetype: "RichText/Html",
         contenttype: "text",
         amsreferences: [],
@@ -3244,14 +3255,11 @@
       const found = await proven(async () => {
         const v = await chatsvc.get({ path: `/v1/users/ME/conversations/${enc(thread)}/messages`, query: { view: "msnp24Equivalent", pageSize: 20 } });
         const hit = v.ok && ((v.json && v.json.messages) || []).find((m) => m && m.clientmessageid === cid);
-        // Une réponse n'est prouvée qu'avec sa citation relue.
-        if (hit && quote && !convertOf(hit).quote) return null;
-        // Des mentions : prouvées quand chaque nom se relit mentionné.
-        if (hit && wanted.length) {
-          const got = convertOf(hit).mentions.map(fold);
-          if (!wanted.every((n) => got.includes(fold(n)))) return null;
-        }
-        return hit ? { id: String(hit.id) } : null;
+        if (!hit) return null;
+        const seen = convertOf(hit);
+        if (seen.text !== expected || (quote && chatMessage.quoteSource(hit.content) !== quote)) return null;
+        if (wanted.length && !wanted.every((name) => seen.mentions.map(fold).includes(fold(name)))) return null;
+        return { id: String(hit.id) };
       }, w.ok ? [0, 700, 1500, 3000] : [0, 1500]);
       if (found) return { ok: true, id: found.id };
       // Refusé net par le service et absent à la relecture : rien n'est parti.
@@ -3260,12 +3268,12 @@
     };
     // Modifier le texte d'un de SES messages en conservant la citation et les aperçus utiles.
     // Les transferts, mentions et pièces jointes nécessitent un éditeur qui les préserve.
-    const refused = (error) => ({ ok: false, attempted: true, refused: true, error });
     const edit = async ({ thread, message, text }) => {
       const body = String(text || "").trim();
       if (!body) return refused("message vide : rien n'a été modifié");
       if (body.length > 28000) return refused("message trop long : rien n'a été modifié");
-      const t = await target(thread, message);
+      const t = await target(thread, message, true);
+      if (t.stale) return refused("Ce message a changé dans Teams. Recharge la conversation.");
       if (t.error) return notSent(`${t.error} : rien n'a été modifié`);
       const me = await chatsvc.whoami();
       if (!me || mriOf(t.raw.from) !== me) return notSent("ce message n'est pas à toi : rien n'a été modifié");
@@ -3276,22 +3284,25 @@
       const quote = chatMessage.quoteSource(t.raw.content);
       if (quote === null || (s.quote && !quote))
         return refused("citation non reconnue : modifie ce message dans Teams");
-      const editText = (value) => value.replace(/\s+/g, " ").trim();
-      const want = editText(body);
-      if (editText(s.text) === want) return { ok: true, already: true };
-      // Aperçus de lien : gardés tels que Teams les a faits, comme quand on modifie dans Teams,
-      // tant que leur adresse reste dans le nouveau texte ; retirés avec elle.
-      let stored = (t.raw.properties || {}).links || [];
+      if (messageRevision(s.text) === messageRevision(body)) return { ok: true, already: true };
+      const html = toHtml(body);
+      const oldParts = messageParts(chatMessage.parseHtml(t.raw.content));
+      if (oldParts.cards.length) return refused("carte intégrée au message : modifie-le dans Teams");
+      const newParts = messageParts(chatMessage.parseHtml(html));
+      const previous = t.raw.properties || {};
+      let stored = previous.links || [];
       try {
         if (typeof stored === "string") stored = JSON.parse(stored);
       } catch {
-        stored = [];
+        return refused("aperçu Teams illisible : modifie le message dans Teams");
       }
-      const links = (Array.isArray(stored) ? stored : []).filter((l) => l && l.url && body.includes(String(l.url)));
-      const properties = { importance: "", subject: "" };
-      if (links.length) properties.links = JSON.stringify(links);
+      if (!Array.isArray(stored)) return refused("aperçu Teams illisible : modifie le message dans Teams");
+      const links = stored.filter((l) => l?.url && newParts.links.some((link) => link.url === l.url));
+      const properties = { importance: previous.importance || "", subject: previous.subject || "" };
+      if (previous.links) properties.links = JSON.stringify(links);
+      const previews = convertOf({ ...t.raw, content: html, properties }).cards;
       const w = await chatsvc.write("edit", thread, t.mid, {
-        content: quote + toHtml(body),
+        content: quote + html,
         messagetype: "RichText/Html",
         contenttype: "text",
         amsreferences: [],
@@ -3304,8 +3315,8 @@
         const v = await getMsg(thread, t.mid);
         if (!v.ok) return false;
         const after = convertOf(v.json);
-        return after.edited && editText(after.text) === want &&
-          (!quote || chatMessage.quoteSource(v.json.content) === quote);
+        return after.edited && after.text === newParts.text && chatMessage.quoteSource(v.json.content) === quote &&
+          JSON.stringify(after.cards) === JSON.stringify(previews);
       });
       return ok ? { ok: true } : uncertain("modification non confirmée par le service de chat");
     };
@@ -5357,7 +5368,11 @@
 
   // --- Un message précis du fil : réagir, répondre ---
   // Même texte que read (sans cartes ni boutons) : le message est retrouvé par son début.
-  const bodyOf = (el) => partsOf(el).text;
+  const withoutFileNames = (body, files) => {
+    const names = new Set(files.map((f) => f.name));
+    return body.split("\n").filter((line) => !names.has(line.trim())).join("\n").replace(/\s+\n/g, "\n").trim();
+  };
+  const bodyOf = (el) => withoutFileNames(partsOf(el).text, filesOf(el));
   const msgId = (el) => {
     const c = el.querySelector('[id^="content-"]');
     if (c) return c.id.slice("content-".length);
@@ -5410,12 +5425,13 @@
   // Sans l'id demandé à l'écran, un jumeau (même auteur, même texte, autre id) n'est pas pris :
   // l'appelant remonte le fil jusqu'au bon message.
   const findMessage = ({ id, sender, text }) => {
-    const all = thread().filter((m) => m.text);
+    const all = thread();
     const ok = (m) => sameText(m.text, text) && (!sender || !m.sender || norm(m.sender) === norm(sender));
     if (id) {
       const m = all.find((x) => x.id === id);
       if (m) return ok(m) ? m : null;
     }
+    if (!text?.trim()) return null;
     const other = (m) => Boolean(id) && SERVER_ID.test(id) && SERVER_ID.test(m.id || "") && m.id !== id;
     for (let i = all.length - 1; i >= 0; i--) if (ok(all[i]) && !other(all[i])) return all[i];
     return null;
@@ -6237,14 +6253,7 @@
           const at = time?.innerText?.trim() || time?.getAttribute("datetime") || "";
           const ts = Date.parse(time?.getAttribute("datetime") || "");
           const files = filesOf(el);
-          const names = new Set(files.map((f) => f.name));
-          // Le nom d'un fichier joint fait aussi partie du texte : il est déjà dans sa puce.
-          const text = body
-            .split("\n")
-            .filter((line) => !names.has(line.trim()))
-            .join("\n")
-            .replace(/\s+\n/g, "\n")
-            .trim();
+          const text = withoutFileNames(body, files);
           const images = imagesOf(el).length;
           const id = el.querySelector('[id^="content-"]')?.id || el.getAttribute("data-mid") || el.id || "";
           return {
@@ -6348,19 +6357,17 @@
         if (editor() !== box || mentionsIn(box) !== mentionCount) return fail("mentions perdues avant l'envoi");
         if (!sendReady()) return fail("Envoyer reste inactif");
       }
-      const fold = withMentions ? (s) => norm(flat(s)) : flat;
-      const key = fold(displayed).slice(0, 40);
-      const matchesText = (t) => fold(t).includes(key);
-      const before = withFiles ? 0 : lastMessages(3).filter(matchesText).length;
-      // Avec une mention, le texte et les fichiers doivent se relire sur le même message.
-      const fresh = withFiles ? newMessages() : null;
+      const fresh = newMessages();
       const names = withFiles ? files.map((f) => f.name) : [];
-      const proof = () => {
-        const messages = fresh();
-        const candidates = messages.filter((el) => !key || matchesText(withMentions ? bodyOf(el) : el.innerText));
-        if (!withMentions) return candidates.length ? [messageFiles.missing(names, messages)] : [];
-        return candidates.map((el) => messageFiles.missing(names, [el]));
-      };
+      const proof = () => fresh().flatMap((el) => {
+        const seen = partsOf(el);
+        if (flat(withFiles ? withoutFileNames(seen.text, filesOf(el)) : seen.text) !== flat(displayed)) return [];
+        const quotedText = flat(seen.quote?.text).replace(/…$/, "");
+        if (quote && (!seen.quote || (quote.text && (!quotedText || !flat(quote.text).startsWith(quotedText))) ||
+            (quote.sender && norm(quote.sender) !== norm(seen.quote.sender)))) return [];
+        if (withMentions && !mentions.every((name) => seen.mentions.some((value) => norm(value) === norm(name)))) return [];
+        return [messageFiles.missing(names, [el])];
+      });
       const btn = sendButton();
       const via = sendReady() ? "bouton" : "Entrée";
       if (via === "bouton") btn.click();
@@ -6368,9 +6375,7 @@
       const trace = `saisie : ${how}${joined}, envoi : ${via}`;
       // Envoyé seulement si le message apparaît dans la conversation : une zone de saisie
       // vidée ne prouve rien (page gelée, éditeur réinitialisé).
-      const shown = withFiles
-        ? await waitFor(() => isOpen(name) && proof().some((missing) => !missing.length), 15000)
-        : await waitFor(() => lastMessages(3).filter(matchesText).length > before, 6000);
+      const shown = await waitFor(() => isOpen(name) && proof().some((missing) => !missing.length), withFiles ? 15000 : 6000);
       if (shown) return { ok: true };
       if (withFiles && isOpen(name)) {
         // Le message est là : ses fichiers doivent l'être aussi, sinon pas de « envoyé ».
@@ -6495,6 +6500,8 @@
         toBottom();
         return { ok: false, error: "message introuvable ou différent de celui choisi : rien n'a été supprimé" };
       }
+      if (messageRevision(found.text) !== messageRevision(message.text))
+        return { ok: false, error: "Ce message a changé dans Teams. Recharge la conversation." };
       if (isDeleted(found.el)) return { ok: false, error: "message déjà supprimé" };
       const fail = (error) => {
         escape();
@@ -6512,72 +6519,93 @@
       // Rien n'a bougé entre-temps : même conversation, même message sous la souris.
       if (!isOpen(name)) return fail("conversation changée avant la suppression");
       const again = findMessage(message);
-      if (!again || again.id !== found.id) return fail("message changé avant la suppression");
+      if (!again || again.id !== found.id || messageRevision(again.text) !== messageRevision(message.text)) return fail("message changé avant la suppression");
       if (late()) return fail("délai dépassé avant la suppression");
       press(entry);
       const mid = found.id;
-      const done = () => isDeleted(byId(mid));
+      const done = () => isOpen(name) && isDeleted(byId(mid));
       // Teams demande parfois confirmation : on clique son « Supprimer », pour ce seul message.
       await waitFor(() => done() || Boolean(confirmDelete()), 2500);
       const ok = confirmDelete();
-      if (ok && !done()) press(ok);
+      if (ok && !done() && isOpen(name) && !late()) press(ok);
       const shown = await waitFor(done, 6000);
       unhover();
       toBottom();
       return shown ? { ok: true } : { ok: false, uncertain: true, error: "message non affiché comme supprimé, vérifie dans Teams" };
     },
-    // Modifie un de TES messages en texte simple : retrouvé comme pour supprimer, « Modifier »
-    // dans sa barre (message à toi), puis le texte remplacé dans l'éditeur que Teams ouvre et
-    // validé. Fait seulement quand Teams montre le nouveau texte à la place de l'ancien.
+    // Modifie le texte dans l'éditeur du message. Une citation visible est aussi vérifiée
+    // après l'enregistrement, qu'elle soit dans le modèle de l'éditeur ou à côté.
     edit: async ({ name, message, text }) => {
-      const want = String(text || "").trim();
+      const want = messageRevision(text);
       if (!want) return { ok: false, error: "message vide : rien n'a été modifié" };
+      if (want.length > 28000) return { ok: false, error: "message trop long : rien n'a été modifié" };
       if (!isOpen(name)) return { ok: false, error: "autre conversation ouverte" };
       const found = await lookup(message);
-      if (!found || !found.id) return { ok: false, error: "message introuvable ou différent de celui choisi : rien n'a été modifié" };
-      // Ceinture avant un geste irréversible : l'id demandé, s'il est connu, est celui trouvé.
-      if (SERVER_ID.test(message.id || "") && found.id !== message.id) {
-        unhover();
-        toBottom();
+      if (!found || !found.id || (SERVER_ID.test(message.id || "") && found.id !== message.id))
         return { ok: false, error: "message introuvable ou différent de celui choisi : rien n'a été modifié" };
-      }
-      if (isDeleted(found.el)) return { ok: false, error: "message supprimé : rien n'a été modifié" };
       const fail = (error) => {
         escape();
         unhover();
         toBottom();
         return { ok: false, error };
       };
-      if (found.el.querySelector(QUOTE_SEL) || found.el.querySelector('[itemtype*="Mention" i], [data-tid*="mention" i]'))
-        return fail("message avec citation ou mention : modifie-le dans Teams");
+      const original = partsOf(found.el);
+      if (messageRevision(original.text) !== messageRevision(message.text))
+        return fail("Ce message a changé dans Teams. Recharge la conversation.");
+      if (isDeleted(found.el)) return fail("message supprimé : rien n'a été modifié");
+      if (original.forward || original.mentions.length || original.cards.length || filesOf(found.el).length || imagesOf(found.el).length ||
+          found.el.querySelector('[itemtype*="Mention" i]'))
+        return fail("message transféré, avec mention, carte ou pièce jointe : modifie-le dans Teams");
+      const quoteSel = `${QUOTE_SEL}, [itemtype*="schema.skype.com/Reply" i]`;
+      const quoteError = "citation non reconnue dans l’éditeur : modifie le message dans Teams";
+      if (!original.quote && found.el.querySelector(quoteSel)) return fail(quoteError);
+      const sameQuote = (q) => JSON.stringify(q) === JSON.stringify(original.quote);
       const btn = await barAction(found.el, "message-actions-edit", isEdit);
       if (!btn) return fail("ce message n'est pas à toi (pas de « Modifier » dans Teams) : rien n'a été modifié");
       if (!isOpen(name)) return fail("conversation changée avant la modification");
       if (late()) return fail("délai dépassé avant la modification");
+      const again = findMessage(message);
+      if (!again || again.id !== found.id || messageRevision(again.text) !== messageRevision(message.text))
+        return fail("Ce message a changé dans Teams. Recharge la conversation.");
       const mid = found.id;
       press(btn);
-      // L'éditeur de modification s'ouvre dans le message lui-même.
       const box = () => {
         const el = byId(mid);
         return (el && Array.from(el.querySelectorAll('[contenteditable="true"]')).find(visible)) || null;
       };
       let ed = null;
-      if (!(await waitFor(() => (ed = box()), 3000))) return fail("éditeur de modification introuvable : rien n'a été modifié");
-      clear(ed);
-      const how = await insert(ed, want);
-      const same = (a) => norm(flat(a)).replace(/\s*(modifie|edited)$/, "") === norm(flat(want));
-      if (!how || !same(ed.innerText)) {
-        escape(); // annule la modification dans Teams : l'ancien texte reste
-        return fail("texte non saisi dans l'éditeur de Teams : rien n'a été modifié");
+      if (!(await waitFor(() => (ed = box()), 3000))) return fail("éditeur de modification introuvable");
+      const html = want.split("\n").map((line) => `<p>${esc(line) || "&nbsp;"}</p>`).join("");
+      const expected = messageParts(chatMessage.parseHtml(html)).text;
+      const model = cke(ed);
+      if (ed.querySelector(quoteSel)) {
+        try {
+          const quote = model && chatMessage.quoteSource(model.getData());
+          if (!original.quote || !quote) return fail(quoteError);
+          model.setData(quote + html);
+          if (chatMessage.quoteSource(model.getData()) !== quote) return fail(quoteError);
+        } catch {
+          return fail(quoteError);
+        }
+      } else {
+        clear(ed);
+        if (!(await insert(ed, want))) return fail("texte non saisi dans l’éditeur de Teams");
       }
-      const done = Array.from(byId(mid)?.querySelectorAll(ACTIONABLE) || []).find(
+      const active = byId(mid);
+      if (!isOpen(name) || late() || !active?.contains(ed)) return fail("éditeur changé avant l’enregistrement");
+      const editorParts = messageParts(ed);
+      if (messageRevision(editorParts.text) !== expected) return fail("texte différent dans l’éditeur de Teams");
+      if (original.quote && !sameQuote(editorParts.quote || messageParts(active).quote)) return fail(quoteError);
+      const done = Array.from(active.querySelectorAll(ACTIONABLE)).find(
         (b) => visible(b) && /^(done|termine|enregistrer|save)\b/.test(norm(label(b) || b.getAttribute("title") || ""))
       );
       if (done) press(done);
       else ed.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
       const shown = await waitFor(() => {
         const el = byId(mid);
-        return Boolean(el && !box() && same(bodyOf(el)));
+        if (!isOpen(name) || !el || box()) return false;
+        const shown = partsOf(el);
+        return shown.text === expected && sameQuote(shown.quote);
       }, 6000);
       unhover();
       toBottom();

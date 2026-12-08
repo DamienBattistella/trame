@@ -1243,12 +1243,12 @@ const chatServer = (p: any, messages: Record<string, any>, conv: any = {}) => {
     if (method === "PUT" && m && !url.includes("?")) {
       if (!conv.ignoreEdits) {
         messages[m[1]].content = conv.dropEditQuote ? body.content.replace(/<blockquote[\s\S]*?<\/blockquote>/i, "") : body.content;
-        messages[m[1]].properties.edittime = String(Date.now());
+        Object.assign(messages[m[1]].properties, body.properties, { edittime: String(Date.now()) });
       }
       return fakeResponse("", { status: 200 });
     }
     if (method === "DELETE" && m) {
-      messages[m[1]].properties.deletetime = String(Date.now());
+      if (!conv.ignoreDeletes) messages[m[1]].properties.deletetime = String(Date.now());
       return fakeResponse("", { status: 200 });
     }
     if (method === "PUT" && url.includes("name=consumptionhorizon")) {
@@ -1257,7 +1257,7 @@ const chatServer = (p: any, messages: Record<string, any>, conv: any = {}) => {
     }
     if (method === "POST" && url.endsWith("/messages")) {
       const id = String(1795777999000 + Object.keys(messages).length);
-      messages[id] = msgRaw(id, { clientmessageid: body.clientmessageid, from: MY_MRI, content: body.content, properties: { ...(body.properties || {}) } });
+      messages[id] = msgRaw(id, { clientmessageid: body.clientmessageid, from: MY_MRI, content: conv.replaceSendText || body.content, properties: { ...(body.properties || {}) } });
       return fakeResponse(JSON.stringify({ OriginalArrivalTime: Number(id) }), { status: 201 });
     }
     if (m) return messages[m[1]] ? fakeResponse(JSON.stringify(messages[m[1]])) : fakeResponse("{}", { status: 404 });
@@ -1333,7 +1333,7 @@ test("chatgesture delete : seulement un de MES messages, prouvé supprimé", asy
     "1795777000002": msgRaw("1795777000002", { from: MY_MRI, imdisplayname: "Damien B", content: "<p>Je regarde</p>" }),
   };
   const writes = chatServer(p, messages);
-  const notMine = (await p.run("chatgesture", { kind: "delete", thread: GROUP_ID, message: { id: "1795777000001", sender: "Ana Martin", text: "Bonjour" } })).result;
+  const notMine = (await p.run("chatgesture", { kind: "delete", thread: GROUP_ID, message: { id: "1795777000001", sender: "Ana Martin", text: "Bonjour à tous" } })).result;
   assert.equal(notMine.ok, false);
   assert.equal(notMine.attempted, false);
   assert.equal(writes.length, 0);
@@ -1365,7 +1365,7 @@ test("chatgesture edit : seulement un de MES messages, nouveau texte prouvé et 
   assert.match(writes[0].body.content, /^<p>Je regarde &lt;ça&gt;<\/p><p><a href="https:\/\/ex.test\/a"/);
   assert.equal(writes[0].body.messagetype, "RichText/Html");
   // Même texte qu'affiché : rien n'est réécrit.
-  const same = (await p.run("chatgesture", { kind: "edit", thread: GROUP_ID, message: { ...ref, text: "Je regarde" }, text: "Je regarde <ça> https://ex.test/a" })).result;
+  const same = (await p.run("chatgesture", { kind: "edit", thread: GROUP_ID, message: { ...ref, text: "Je regarde <ça>\nhttps://ex.test/a" }, text: "Je regarde <ça>\nhttps://ex.test/a" })).result;
   assert.equal(same.already, true);
   assert.equal(writes.length, 1);
 });
@@ -1390,7 +1390,7 @@ test("chatgesture edit : message avec aperçu de lien modifiable, l'aperçu gard
   assert.deepEqual(JSON.parse(writes[0].body.properties.links), JSON.parse(links));
   const gone = (await p.run("chatgesture", { kind: "edit", thread: GROUP_ID, message: { ...ref, text: `Panne en cours : ${url}` }, text: "C'est réglé" })).result;
   assert.equal(gone.ok, true);
-  assert.equal(writes[1].body.properties.links, undefined);
+  assert.deepEqual(JSON.parse(writes[1].body.properties.links), []);
 });
 
 test("chatgesture edit : conserve le bloc de citation d'origine, même si le message cité est absent", async () => {
@@ -3787,4 +3787,42 @@ test("mailsearch : sans jeton Graph, rien n'est appelé", async () => {
   const r = (await p.run("mailsearch", { query: "devis" })).result;
   assert.equal(r.reason, "no_graph_token");
   assert.ok(!p.fetchCalls.some((c: any) => c.url.includes("$search")));
+});
+
+test("chatgesture send : le même identifiant client avec un texte différent reste incertain", async () => {
+  const p = teamsPage();
+  p.ctx.crypto = globalThis.crypto;
+  await withTeamsBearer(p);
+  const writes = chatServer(p, {}, { replaceSendText: "<p>Texte différent</p>" });
+  const { result } = await p.run("chatgesture", { kind: "send", thread: GROUP_ID, text: "Texte demandé" });
+  assert.equal(result.ok, false);
+  assert.equal(result.uncertain, true);
+  assert.equal(writes.length, 1);
+});
+
+test("chatgesture edit et delete : une révision externe avec le même début bloque l’écriture", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const id = "1795777000002";
+  const common = "Ce préfixe reste identique sur plus de quarante caractères.";
+  const writes = chatServer(p, { [id]: msgRaw(id, { from: MY_MRI, imdisplayname: "Alex Moreau", content: `<p>${common} Révision externe.</p>` }) });
+  const message = { id, sender: "Alex Moreau", text: `${common} Version initiale.` };
+  for (const kind of ["delete", "edit"]) {
+    const { result } = await p.run("chatgesture", { kind, thread: GROUP_ID, message, text: "Ma correction" });
+    assert.equal(result.ok, false);
+    assert.equal(result.refused, true);
+  }
+  assert.equal(writes.length, 0);
+});
+
+test("chatgesture delete : le succès réseau sans marque de suppression reste incertain", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const id = "1795777000002";
+  const writes = chatServer(p, { [id]: msgRaw(id, { from: MY_MRI, imdisplayname: "Alex Moreau", content: "<p>À retirer</p>" }) }, { ignoreDeletes: true });
+  const message = { id, sender: "Alex Moreau", text: "À retirer" };
+  const { result } = await p.run("chatgesture", { kind: "delete", thread: GROUP_ID, message });
+  assert.equal(result.ok, false);
+  assert.equal(result.uncertain, true);
+  assert.equal(writes.length, 1);
 });

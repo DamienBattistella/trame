@@ -748,6 +748,9 @@ export function DiscussionView({
   // Retouches parties vers Teams (message rendu entre-temps) : montrées jusqu'à leur issue.
   const editsInFlight = useRef(new Map<string, string>());
   const editsStarted = useRef(new Set<string>());
+  const editingNow = useRef(editing);
+  editingNow.current = editing;
+  const retouchTarget = useRef<{ sendId: string; threadId: string; ref: MessageRef } | null>(null);
   const [saving, setSaving] = useState(false);
   const caps = trame.state.capabilities;
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -813,7 +816,9 @@ export function DiscussionView({
     // Coyote time (↑ juste après l'envoi) : la retouche faite avant que Teams rende le message
     // part maintenant, comme une modification, sur le message rendu.
     for (const { sent, real } of res.matched) {
-      if (!sent.pendingEdit || !sent.id || !real.id || editsStarted.current.has(sent.id)) continue;
+      if (!sent.id || !real.id || real.id !== sent.messageId || real.deleted) continue;
+      if (editingNow.current?.sendId === sent.id) retouchTarget.current = { sendId: sent.id, threadId: c.threadId, ref: refOf(real) };
+      if (!sent.pendingEdit || editsStarted.current.has(sent.id)) continue;
       editsStarted.current.add(sent.id);
       const text = sent.pendingEdit;
       if (real.text.trim() === text.trim()) continue;
@@ -1310,20 +1315,28 @@ export function DiscussionView({
         // Teams rend une image jointe en fichier : son aperçu, lui, est déjà ici.
         rememberSentPreviews(threadId, files);
         if (res.queued) {
+          if (sentById(threadId, id)?.pendingEdit)
+            toast.error("Retouche non envoyée", { description: "Le premier texte est en file d’envoi." });
           // Teams pas prêt : le message attend dans la file (affichée en bas du fil) et partira seul.
           updateSent(threadId, id, null);
           return void toast.info("Message en file d'envoi", { description: `${res.queued.reason}. Il partira dès que Teams est prêt.` });
         }
         // Parti : il reste montré jusqu'à ce que Teams rende le sien (jamais les deux).
         // Le job reste (sans rien renvoyer) : une retouche (↑) juste après sait encore quel texte est parti.
-        updateSent(threadId, id, { state: undefined, error: undefined, at: Date.now() });
+        const pendingEdit = sentById(threadId, id)?.pendingEdit;
+        if (pendingEdit && !res.messageId)
+          toast.error("Retouche non envoyée", { description: "Teams n’a pas confirmé l’identifiant du message. Modifie-le dans le fil." });
+        updateSent(threadId, id, { state: undefined, error: undefined, at: Date.now(), messageId: res.messageId,
+          pendingEdit: res.messageId ? pendingEdit : undefined });
         return;
       }
       const kept = "Il reste dans le fil : Réessayer, ou le remettre dans la zone de saisie.";
       // Le même envoi, resté « non confirmé », est peut-être déjà parti : rien n'est renvoyé
       // sans que l'utilisateur le demande.
       if (res.code === "maybe_sent") {
-        updateSent(threadId, id, { state: "uncertain", error: res.error });
+        const pending = sentById(threadId, id);
+        if (pending?.pendingEdit) toast.error("Retouche non envoyée", { description: "L’envoi du premier texte reste à vérifier." });
+        updateSent(threadId, id, { state: "uncertain", error: res.error, pendingEdit: undefined, job });
         return void toast.warning(`Déjà envoyé à ${name} ?`, {
           description: res.error,
           duration: 20000,
@@ -1423,7 +1436,8 @@ export function DiscussionView({
     if (sameRef(replyTo, m)) setReplyTo(null);
     updateHistory((list) =>
       list.map((x) =>
-        sameRef(refOf(m), x) ? { ...x, text: DELETED_TEXT, deleted: true, reactions: [], files: [], images: [] } : x
+        sameRef(refOf(m), x) ? { ...x, text: DELETED_TEXT, deleted: true, reactions: [], reactionCounts: [], files: [], images: [],
+          links: [], cards: [], quote: null, replyTo: null, forward: null, mentions: [], importance: undefined, edited: false } : x
       )
     );
     toast.success("Message supprimé dans Teams");
@@ -1453,12 +1467,13 @@ export function DiscussionView({
     if (e.sendId) {
       setEditing(null);
       if (retouchSent(c.threadId, e.sendId, text)) return;
-      // Teams l'a rendu entre-temps : la modification part sur le message rendu.
-      const real = (messages ?? []).slice().reverse().find((m) => m.mine && !m.local && m.id && m.text.trim() === e.ref.text.trim());
-      if (!real) return void toast.error("Message non modifié", { description: "Le message n'est plus dans le fil." });
-      return void trame.editInThread(c.threadId, refOf(real), text).then((r) => {
+      const target = retouchTarget.current;
+      if (target?.sendId !== e.sendId || target.threadId !== c.threadId)
+        return void toast.error("Message non modifié", { description: "Teams n’a pas confirmé l’identifiant du message. Modifie-le dans le fil." });
+      retouchTarget.current = null;
+      return void trame.editInThread(c.threadId, target.ref, text).then((r) => {
         if (!r.ok) return void toast.error("Message non modifié", { description: r.error });
-        setMessages((list) => (list ?? []).map((x) => (x.id === real.id ? { ...x, text, edited: true } : x)));
+        updateHistory((list) => list.map((x) => (x.id === target.ref.id ? { ...x, text, edited: true } : x)));
       });
     }
     setSaving(true);
@@ -1466,7 +1481,7 @@ export function DiscussionView({
     setSaving(false);
     if (!res.ok) return void toast.error("Message non modifié", { description: res.error });
     setEditing(null);
-    updateHistory((list) => list.map((x) => (sameRef(e.ref, x) ? { ...x, text, edited: true, links: [], cards: x.cards?.filter((c) => !c.url || text.includes(c.url)) } : x)));
+    updateHistory((list) => list.map((x) => (sameRef(e.ref, x) ? { ...x, text, edited: true, links: [], cards: x.cards?.filter((c) => c.url && text.includes(c.url)) } : x)));
     toast.success("Message modifié dans Teams");
   };
 

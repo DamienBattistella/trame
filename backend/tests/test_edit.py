@@ -229,3 +229,62 @@ def test_edit_sent_without_proof_is_uncertain_and_never_redone():
     with pytest.raises(EditUncertain):
         d.edit_focused(TID, REF, "Bonjour à tous")
     assert page.page == []
+
+
+@pytest.mark.parametrize("keep_preview", [False, True])
+def test_quoted_edit_and_delete_through_the_discussion_api(make_client, keep_preview):
+    from models import CardRef, QuoteRef
+
+    citation = QuoteRef(sender="Sofia Marino", at="08:50", text="En staging ?")
+    preview_url = "https://example.test/status"
+
+    class QuotedReplyDriver(MockTeamsDriver):
+        def read_context(self, thread_id, last_n):
+            messages = super().read_context(thread_id, last_n)
+            for message in messages:
+                if message.id == MINE["id"] and not message.deleted:
+                    message.quote = citation
+                    if not message.edited or preview_url in message.text:
+                        message.cards = [CardRef(title="Status", url=preview_url)]
+            return messages
+
+    client, _, driver = make_client(driver=QuotedReplyDriver(interval=9999))
+
+    def read(fresh=False):
+        r = client.get(f"{DM_URL}/messages", params={"fresh": fresh})
+        assert r.status_code == 200
+        return next(m for m in r.json()["messages"] if m["id"] == MINE["id"])
+
+    original = read()
+    assert original["quote"] == citation.model_dump() and original["cards"]
+    revised = MINE["text"].replace(" ", "\n", 1)
+    if keep_preview:
+        revised += f"\n{preview_url}"
+    response = client.post(f"{DM_URL}/edit", json={"message": original, "text": revised})
+    assert response.status_code == 200
+    assert driver.edited[f"{DM}/m1"] == revised
+    for fresh in (False, True):
+        edited = read(fresh)
+        assert edited["edited"] and edited["text"] == revised
+        assert edited["quote"] == original["quote"]
+        assert edited["cards"] == (original["cards"] if keep_preview else [])
+
+    assert client.post(f"{DM_URL}/delete", json={"message": edited}).status_code == 200
+    for fresh in (False, True):
+        removed = read(fresh)
+        assert removed["deleted"] and removed["quote"] is None and removed["cards"] == []
+
+
+def test_confirmed_manual_send_returns_the_teams_id(make_client):
+    class ConfirmingDriver(MockTeamsDriver):
+        def type_focused(self, thread_id, text, send, restore, **kwargs):
+            focus = super().type_focused(thread_id, text, send, restore, **kwargs)
+            if focus.ok and send:
+                focus.message_id = "1795777000002"
+            return focus
+
+    client, _, driver = make_client(driver=ConfirmingDriver(interval=9999))
+    r = client.post(f"{DM_URL}/send", json={"text": "Bonjour"})
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "message_id": "1795777000002"}
+    assert driver.typed == [(DM, "Bonjour", True)]

@@ -26,7 +26,11 @@ test("déjà remis : la retouche attend le message rendu, montrée tout de suite
   assert.equal(shown.edited, true);
   // Teams rend le message avec son premier texte : il est retrouvé, la retouche part avec lui.
   const real: ThreadMessage = { id: "42", sender: "Moi", text: "Je regarde demain", at: "10:00", mine: true };
-  const res = withSent([real], sentIn("r2"), Date.now());
+  const other = { ...real, id: "41" };
+  assert.equal(withSent([other], sentIn("r2"), Date.now()).matched.length, 0);
+  updateSent("r2", "b", { state: undefined, messageId: "42" });
+  assert.equal(withSent([other], sentIn("r2"), Date.now()).matched.length, 0);
+  const res = withSent([other, real], sentIn("r2"), Date.now());
   assert.equal(res.waiting.length, 0);
   assert.equal(res.matched.length, 1);
   assert.equal(res.matched[0].real.id, "42");

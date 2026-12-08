@@ -46,6 +46,7 @@ class Focus:
     previous: Optional[str] = None
     restored: Optional[bool] = None
     reason: Optional[str] = None
+    message_id: Optional[str] = None
 
 
 def _flat(s: str) -> str:

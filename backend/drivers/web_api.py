@@ -1037,7 +1037,8 @@ class WebApiDriver:
             if res is not None:
                 if res.get("uncertain"):
                     raise SendUncertain(res.get("error") or "envoi non confirmé")
-                return Focus(ok=bool(res.get("ok")), reason=None if res.get("ok") else res.get("error"))
+                return Focus(ok=bool(res.get("ok")), reason=None if res.get("ok") else res.get("error"),
+                             message_id=res.get("id") if res.get("ok") else None)
         kwargs: dict[str, Any] = {}
         if reply_to is not None:
             kwargs["reply_to"] = reply_to
