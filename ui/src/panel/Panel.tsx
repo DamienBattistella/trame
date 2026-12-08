@@ -3,7 +3,7 @@ import type { PaletteCommand } from "@/lib/commandPalette";
 import { startTour } from "@/lib/tour";
 import type { SectionKey } from "@/lib/shortcuts";
 import { AnimatePresence, motion, useAnimationControls } from "motion/react";
-import { Brain, Compass, HeartPulse, AlertTriangle, BellRing, BookOpenText, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, Plug, Puzzle, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { Brain, Compass, HeartPulse, AlertTriangle, BellRing, BookOpenText, CalendarDays, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, Plug, Puzzle, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { GithubLogo } from "@/brands";
@@ -22,6 +22,7 @@ import type { BriefTarget } from "@/components/BriefSheet";
 const BriefSheet = lazy(() => import("@/components/BriefSheet").then((m) => ({ default: m.BriefSheet })));
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { GithubConnect } from "@/components/GithubConnect";
+import { GoogleCalendarSettings } from "@/components/GoogleCalendarSettings";
 import { RepoCombobox } from "@/components/RepoCombobox";
 import { EntourageSection } from "@/components/EntourageSection";
 import { SoulSettings } from "@/components/SoulSettings";
@@ -90,6 +91,7 @@ export function Panel({
   appCommands,
   onRestartSetup,
   onOpenConversation,
+  onGoogleCalendarSettings,
 }: {
   trame: Trame;
   tab: PanelTab;
@@ -100,6 +102,7 @@ export function Panel({
   onRestartSetup: () => void;
   /** Ouvre une conversation de la liste dans Discussions, depuis une autre section. */
   onOpenConversation: (threadId: string) => void;
+  onGoogleCalendarSettings: () => void;
 }) {
   const { state } = trame;
   const [briefFor, setBriefFor] = useState<BriefTarget | null>(null);
@@ -182,7 +185,7 @@ export function Panel({
         )}
         {tab === "calendar" && (
           <div className="min-h-0 flex-1 overflow-hidden">
-            <Calendar trame={trame} onOpenConversation={onOpenConversation} />
+            <Calendar trame={trame} onOpenConversation={onOpenConversation} onGoogleSettings={onGoogleCalendarSettings} />
           </div>
         )}
         {tab === "organigram" && (
@@ -300,7 +303,7 @@ function SaveIndicator({ state }: { state: SaveState }) {
   );
 }
 
-export type SettingsPane = "general" | "health" | "brain" | "persona" | "conversations" | "github" | "brief" | "followUps" | "safety" | "telemetry" | "skills" | "mcp" | "advanced";
+export type SettingsPane = "general" | "health" | "googleCalendar" | "brain" | "persona" | "conversations" | "github" | "brief" | "followUps" | "safety" | "telemetry" | "skills" | "mcp" | "advanced";
 
 type SettingsPaneContent = {
   id: SettingsPane;
@@ -471,6 +474,13 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
         </GroupList>
       </div>
       ),
+    },
+    {
+      id: "googleCalendar",
+      label: "Google Agenda",
+      icon: CalendarDays,
+      desc: "Connecte ton agenda Google pour l’afficher dans le calendrier de Trame.",
+      body: <GoogleCalendarSettings trame={trame} />,
     },
     {
       id: "health",

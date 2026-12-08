@@ -196,6 +196,8 @@ NOTIFICATION_SOUNDS = ("off", "Default", "IM", "Mail", "Reminder", "SMS")
 # « week » : 7 jours ; « work_week » : du lundi au vendredi, comme la vue « Work week » de Teams.
 CalendarView = Literal["week", "work_week", "day"]
 CALENDAR_VIEWS = ("week", "work_week", "day")
+CalendarSource = Literal["outlook", "google", "both"]
+CALENDAR_SOURCES = ("outlook", "google", "both")
 # Mails : l'onglet de la boîte de réception, comme dans Outlook (Prioritaire, Autres) ou tout.
 MailFocus = Literal["focused", "other", "all"]
 MAIL_FOCUS = ("focused", "other", "all")
@@ -238,6 +240,7 @@ class UiSettings(BaseModel):
     update_notification_sound: NotificationSound = "off"
     calendar_view: CalendarView = "week"
     # Absences, événements privés et événements sans réunion Teams dans le calendrier.
+    calendar_source: CalendarSource = "outlook"
     calendar_personal: bool = False
     presence_calendar: bool = True
     presence_idle_minutes: PresenceIdleMinutes = 5
@@ -365,6 +368,7 @@ class UiPatch(_Patch):
     mail_notification_sound: Optional[NotificationSound] = None
     update_notification_sound: Optional[NotificationSound] = None
     calendar_view: Optional[CalendarView] = None
+    calendar_source: Optional[CalendarSource] = None
     calendar_personal: Optional[bool] = None
     presence_calendar: Optional[bool] = None
     presence_idle_minutes: Optional[PresenceIdleMinutes] = None
@@ -536,6 +540,7 @@ def _ui(u: dict) -> UiSettings:
         mail_notification_sound=_notification_sound(u.get("mail_notification_sound"), legacy_sound),
         update_notification_sound=_notification_sound(u.get("update_notification_sound")),
         calendar_view=view if (view := u.get("calendar_view")) in CALENDAR_VIEWS else "week",
+        calendar_source=source if (source := u.get("calendar_source")) in CALENDAR_SOURCES else "outlook",
         calendar_personal=u.get("calendar_personal") is True,
         presence_calendar=u.get("presence_calendar") is not False,
         presence_idle_minutes=idle if type(idle := u.get("presence_idle_minutes")) is int and idle in PRESENCE_IDLE_MINUTES else 5,

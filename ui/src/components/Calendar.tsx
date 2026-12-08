@@ -56,6 +56,7 @@ import { cn } from "@/lib/utils";
 import { openExternal } from "@/desktop";
 import { mailWatchState, READ_MS, setMailInbox, subscribeMailWatch } from "@/lib/mailWatch";
 import { useMedia } from "@/lib/useMedia";
+import { useGoogleEvents } from "@/lib/useGoogleCalendar";
 import { ANSWERS } from "@/lib/mailMeeting";
 import { durationLabel, durationMinutes, fold, occurrences, shortPath, slotOf } from "@/lib/meetings";
 import {
@@ -111,7 +112,7 @@ const LONG_WEEKDAY = new Intl.DateTimeFormat("fr-FR", { weekday: "long" });
 /** Un bloc du calendrier : un événement de l'agenda, sa réunion lue, ou une réunion lue seule. */
 type Item = CalItem<CalendarEvent, Meeting>;
 
-type Tone = "saved" | "available" | "none" | "live" | "upcoming" | "personal";
+type Tone = "saved" | "available" | "none" | "live" | "upcoming" | "personal" | "google";
 
 /** L'agenda lu par semaine (lundi → événements), gardé le temps de la session. */
 const agenda = new Map<string, CalendarEvent[]>();
@@ -120,6 +121,13 @@ let agentCalendarRevision = 0;
 /** Une couleur par état, pas par réunion : vert transcription enregistrée, violet Teams à récupérer,
  *  neutre sans transcription, pulsé en cours, pointillé à venir, effacé pour une absence ou un événement perso. */
 const TONE: Record<Tone, { label: string; block: string; dot: string; title: string }> = {
+  google: {
+    label: "Google Agenda",
+    block: "border-sky-600/45 bg-sky-500/12 hover:bg-sky-500/20 dark:border-sky-400/45",
+    dot: "bg-sky-600 dark:bg-sky-400",
+    title: "text-sky-800 dark:text-sky-200",
+  },
+
   saved: {
     label: "Transcription enregistrée",
     block: "border-success/45 bg-success/12 hover:bg-success/18",
@@ -176,7 +184,11 @@ const hhmm = (minutes: number) => `${pad(Math.floor(minutes / 60))}:${pad(minute
  * lien pour rejoindre). L'agenda est lu sur Graph dans la page Teams de Trame, sans rien y ouvrir ;
  * sans agenda (pilote sans Graph), restent les réunions lues, comme avant.
  */
-export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenConversation: (threadId: string) => void }) {
+export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
+  trame: Trame;
+  onOpenConversation: (threadId: string) => void;
+  onGoogleSettings: () => void;
+}) {
   // Conversation de réunion en cours d'ouverture (id Teams), pour le bouton de sa fiche.
   const [openingChat, setOpeningChat] = useState<string | null>(null);
   const [meetings, setMeetings] = useState<Meeting[] | null>(memory.meetings);
@@ -198,19 +210,23 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   const personal = trame.calendarPersonal;
   const wide = useMedia(agent?.docked ? "(min-width: 111rem)" : "(min-width: 80rem)");
   const span = useMemo(() => weekSpan(anchor), [anchor]);
+  const outlookOn = trame.calendarSource !== "google";
+  const googleOn = trame.calendarSource !== "outlook";
+  const google = useGoogleEvents(trame, googleOn, span.start, span.end);
   const [events, setEvents] = useState<Record<string, CalendarEvent[]>>(() => Object.fromEntries(agenda));
   const [agendaState, setAgendaState] = useState<"idle" | "loading" | "unavailable">("idle");
   const [agendaError, setAgendaError] = useState<string | null>(null);
   const agendaRequest = useRef(0);
 
   useEffect(() => {
+    if (!outlookOn) return;
     let active = true;
     setCategoryResult(null);
     void trame.calendarCategories().then((result) => {
       if (active) setCategoryResult(result);
     });
     return () => { active = false; };
-  }, [trame.connected, trame.demoMode, trame.mailSource, categoryRefresh]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [outlookOn, trame.connected, trame.demoMode, trame.mailSource, categoryRefresh]); // eslint-disable-line react-hooks/exhaustive-deps
   const categoryColors = useMemo(() => new Map(
     categoryResult?.ok ? categoryResult.categories.map(({ name, color }) => [name, color]) : [],
   ), [categoryResult]);
@@ -227,14 +243,14 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
 
   // Au premier affichage, la liste gardée sur le poste, comme dans Réunions.
   useEffect(() => {
-    if (memory.meetings) return;
+    if (!outlookOn || memory.meetings) return;
     void trame.knownMeetings().then((res) => {
       if (!res.ok || res.meetings.length === 0 || memory.meetings) return;
       memory.readAt = res.readAt;
       memory.directory = res.directory;
       setMeetings(res.meetings);
     });
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [outlookOn]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // L'agenda de la semaine affichée : lu à l'arrivée sur une semaine, relu sur demande.
   const readAgenda = async (week: { start: string; end: string }) => {
@@ -260,18 +276,21 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
     setMeetings(res.meetings);
   };
   useEffect(() => {
+    if (!outlookOn) return;
     if (agentCalendarRevision !== trame.agentCalendarRevision) {
       agentCalendarRevision = trame.agentCalendarRevision;
       agenda.clear();
       setEvents({});
-      void readAgenda(span);
-      return;
     }
-    // Un agenda en cache sans les réunions lues avec lui (écran quitté pendant la lecture, liste
-    // effacée entre-temps) se relit : sinon chaque réunion s'afficherait sans sa transcription.
-    if (agendaState === "unavailable" || (agenda.has(span.start) && memory.meetings)) return;
     void readAgenda(span);
-  }, [span.start, trame.agentCalendarRevision]); // eslint-disable-line react-hooks/exhaustive-deps
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void readAgenda(span);
+    }, 5 * 60_000);
+    return () => {
+      agendaRequest.current += 1;
+      window.clearInterval(timer);
+    };
+  }, [outlookOn, span.start, trame.connected, trame.agentCalendarRevision]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const load = async () => {
     setCategoryRefresh((count) => count + 1);
@@ -382,13 +401,17 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
       return m.transcript ? "available" : "none";
     }
     const e = it.event!;
+    if (e.source === "google") return "google";
     if (e.showAs === "oof" || e.private || !e.online) return "personal";
     return e.ended ? "none" : e.started ? "live" : "upcoming";
   };
 
   const days = useMemo(() => visibleDays(anchor, view), [anchor, view]);
-  const weekEvents = events[span.start] ?? null;
-  const items = useMemo(() => joinCalendar(weekEvents ?? [], meetings ?? [], personal), [weekEvents, meetings, personal]);
+  const weekEvents = outlookOn ? events[span.start] ?? null : null;
+  const items = useMemo(
+    () => joinCalendar([...(weekEvents ?? []), ...(google.events ?? [])], outlookOn ? meetings ?? [] : [], personal),
+    [weekEvents, meetings, personal, outlookOn, google.events],
+  );
   const perDay = useMemo(() => byDay(items), [items]);
   const counts = useMemo(() => occurrences(meetings ?? []), [meetings]);
   // Les absences horaires passent en fond de colonne ; le lieu de travail se lit dans l'agenda
@@ -446,7 +469,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   }, now);
   const selectedItem = items.find((item) => item.key === selectedId);
   const selectedMeeting = selectedItem?.meeting;
-  const displayed = days.flatMap((day) => perDay.get(isoDay(day)) ?? []);
+  const displayed = days.flatMap((day) => perDay.get(isoDay(day)) ?? []).filter((item) => item.event?.source !== "google");
   const eventContext = displayed.find((item) => item.key === contextId);
   const period = rangeLabel(days);
   const slot = (item: Item) => [item.event?.private ? "Événement privé" : item.title, item.date,
@@ -526,7 +549,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
             Ouvrir la conversation
           </Chip>
         )}
-        {agent && (
+        {agent && e?.source !== "google" && (
           <Chip onClick={() => { setContextId(it.key); setSelectedId(null); agent.open(); }}
             icon={<Sparkles className="size-3.5" />}>
             Discuter de cet événement
@@ -599,6 +622,16 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
     );
   };
 
+  const refreshing = googleOn && google.loading || outlookOn && (loading || agendaState === "loading");
+  const refreshLabel = googleOn ? "Actualiser les agendas affichés" : "Relire les réunions dans Teams";
+  const refresh = () => {
+    if (googleOn) google.refresh();
+    if (outlookOn) {
+      if (googleOn) void readAgenda(span);
+      else void load();
+    }
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 pb-4">
       {report && <ReportDialog trame={trame} session={report} onClose={() => setReport(null)} />}
@@ -616,9 +649,21 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
           Semaine {isoWeek(days[0])}
         </span>
         <div className="flex-1" />
-        <Button size="sm" className="rounded-full" onClick={() => setNewSlot(nextSlot(days, new Date()))}>
-          <CalendarPlus className="size-4" /> Nouvelle réunion
-        </Button>
+        <Segment
+          label="Agendas affichés"
+          value={trame.calendarSource}
+          onChange={trame.setCalendarSource}
+          options={[
+            { value: "outlook", label: "Outlook" },
+            { value: "google", label: "Google" },
+            { value: "both", label: "Les deux" },
+          ]}
+        />
+        {outlookOn && (
+          <Button size="sm" className="rounded-full" onClick={() => setNewSlot(nextSlot(days, new Date()))}>
+            <CalendarPlus className="size-4" /> Nouvelle réunion
+          </Button>
+        )}
         <Button variant="outline" size="sm" className="rounded-full" onClick={() => setAnchor(new Date())} disabled={onToday && view !== "day"}>
           Aujourd'hui
         </Button>
@@ -642,26 +687,38 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
         />
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Relire les réunions dans Teams" onClick={load} disabled={loading}>
-              <RefreshCw className={cn("size-4", (loading || agendaState === "loading") && "animate-spin")} />
+            <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label={refreshLabel} onClick={refresh} disabled={refreshing}>
+              <RefreshCw className={cn("size-4", refreshing && "animate-spin")} />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>Relire les réunions dans Teams</TooltipContent>
+          <TooltipContent>{refreshLabel}</TooltipContent>
         </Tooltip>
       </div>
 
-      {error && (
+      {outlookOn && error && (
         <div role="alert" className="flex items-center gap-2 rounded-xl bg-destructive/10 px-4 py-2.5 text-sm text-destructive">
           <AlertTriangle className="size-4 shrink-0" />
           <span className="min-w-0 flex-1">Réunions non relues : {error.message}</span>
           <Button variant="ghost" size="sm" className="h-7 rounded-full" onClick={load}>Réessayer</Button>
         </div>
       )}
-      {agendaError && !error && (
+      {outlookOn && agendaError && !error && (
         <div role="alert" className="flex items-center gap-2 rounded-xl border border-warning/40 bg-warning/5 px-4 py-2.5 text-sm">
           <AlertTriangle className="size-4 shrink-0 text-warning" />
-          <span className="min-w-0 flex-1">Agenda Teams non lu : {agendaError}. Seules les réunions déjà lues sont affichées.</span>
+          <span className="min-w-0 flex-1">Agenda Outlook non actualisé · {agendaError}</span>
           <Button variant="ghost" size="sm" className="h-7 rounded-full" onClick={() => void readAgenda(span)}>Réessayer</Button>
+        </div>
+      )}
+
+      {googleOn && (google.error || (google.status && google.status.state !== "connected")) && (
+        <div role={google.error ? "alert" : "status"} className="flex flex-wrap items-center gap-2 rounded-xl border bg-card px-4 py-2.5 text-sm">
+          <span className="min-w-0 flex-1">
+            {google.error ?? (google.status?.state === "connecting"
+              ? "Autorisation Google Agenda en attente."
+              : google.status?.error ?? "Connecte Google Agenda pour afficher ses événements.")}
+          </span>
+          {google.error && <Button variant="ghost" size="sm" onClick={google.refresh}>Réessayer</Button>}
+          <Button variant="outline" size="sm" onClick={onGoogleSettings}>Réglages Google Agenda</Button>
         </div>
       )}
 
@@ -669,24 +726,24 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
         {wide && (
           <aside aria-label="Navigation du calendrier" className="flex w-60 shrink-0 flex-col gap-5 3xl:w-72">
             <MiniMonth anchor={anchor} days={days} today={today} busy={perDay} onPick={setAnchor} />
-            <Legend personal={personal} crLegend={crSearched} />
-            {agendaState !== "unavailable" && (
+            <Legend personal={personal} crLegend={outlookOn && crSearched} outlook={outlookOn} google={googleOn} />
+            {outlookOn && agendaState !== "unavailable" && (
               <label className="flex items-center justify-between gap-3 px-1 text-xs text-muted-foreground">
                 <span>Absences et événements perso</span>
                 <Switch size="sm" aria-label="Afficher les absences et les événements perso" checked={personal} onCheckedChange={trame.setCalendarPersonal} />
               </label>
             )}
-            <p className="px-1 text-xs text-pretty text-muted-foreground">
+            {outlookOn && <p className="px-1 text-xs text-pretty text-muted-foreground">
               {agendaState === "unavailable"
                 ? `Les réunions Teams que Trame a lues, terminées ou en cours. ${meetings ? "" : "Aucune liste lue pour l'instant."}`
-                : "Ton agenda Teams, avec la transcription des réunions qui en ont une."}
-            </p>
+                : "Ton agenda Outlook, avec les transcriptions Teams disponibles."}
+            </p>}
           </aside>
         )}
 
         <section
           aria-label={`Réunions du ${rangeLabel(days)}`}
-          aria-busy={loading}
+          aria-busy={refreshing}
           className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border bg-card"
         >
           <Grid
@@ -700,7 +757,7 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
             selectedId={selectedId}
             toneOf={toneOf}
             crOf={crOf}
-            onNewSlot={(d, slot) => setNewSlot({ date: isoDay(d), start: hhmm(slot.start), end: hhmm(slot.end) })}
+            onNewSlot={outlookOn ? (d, slot) => setNewSlot({ date: isoDay(d), start: hhmm(slot.start), end: hhmm(slot.end) }) : undefined}
             onMove={(d, it, a, b) => it.event && setNewSlot({ date: isoDay(d), start: hhmm(a), end: hhmm(b), event: it.event })}
             chatOf={(it) => {
               const id = meetingChatId(it);
@@ -720,11 +777,12 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
             }}
             detail={detail}
           />
-          {shownCount === 0 && (
+          {shownCount === 0 && (outlookOn || google.loading || google.events !== null) && (
             <EmptyOverlay
-              loading={loading || (agendaState === "loading" && weekEvents === null)}
-              listed={meetings !== null || weekEvents !== null}
-              latest={latest}
+              loading={outlookOn && (loading || agendaState === "loading" && weekEvents === null) || google.loading && google.events === null}
+              listed={!outlookOn || meetings !== null || weekEvents !== null || google.events !== null}
+              latest={outlookOn ? latest : null}
+              teamsOnly={!googleOn}
               onLoad={load}
               onLatest={() => latest && setAnchor(parseDay(latest)!)}
             />
@@ -766,7 +824,7 @@ function Grid({
   toneOf: (m: Item) => Tone;
   crOf: (m: Item) => CrState | null;
   chatOf: (m: Item) => { busy: boolean; open: () => void } | null;
-  onNewSlot: (d: Date, slot: { start: number; end: number }) => void;
+  onNewSlot?: (d: Date, slot: { start: number; end: number }) => void;
   /** Un bloc d'une réunion que j'organise, glissé : le dialogue de modification s'ouvre au nouveau créneau. */
   onMove: (d: Date, item: Item, start: number, end: number) => void;
   onSelect: (id: string | null) => void;
@@ -811,7 +869,7 @@ function Grid({
   const [drag, setDrag] = useState<{ di: number; y0: number; y1: number } | null>(null);
   const yIn = (e: React.PointerEvent<HTMLDivElement>) => e.clientY - e.currentTarget.getBoundingClientRect().top;
   const startDrag = (di: number) => (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || (e.target as HTMLElement).closest("button, a, [role=dialog]")) return;
+    if (!onNewSlot || e.button !== 0 || (e.target as HTMLElement).closest("button, a, [role=dialog]")) return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     const y = yIn(e);
     setDrag({ di, y0: y, y1: y });
@@ -825,7 +883,7 @@ function Grid({
     if (!drag) return;
     const slot = slotFromDrag(drag.y0, yIn(e), hour, range.from, range.to);
     setDrag(null);
-    onNewSlot(days[drag.di], slot);
+    onNewSlot?.(days[drag.di], slot);
   };
   const dragSlot = drag ? slotFromDrag(drag.y0, drag.y1, hour, range.from, range.to) : null;
   const nowVisible = days.some((d) => isoDay(d) === today) && nowMinutes >= range.from * 60 && nowMinutes <= range.to * 60;
@@ -1629,7 +1687,7 @@ function MarkChip({ mark }: { mark: EventMark }) {
 
 /** Le volet d'un événement de l'agenda sans réunion lue : à venir, jamais lancé, ou perso. */
 /** Une réunion que j'organise, ni annulée ni finie : modifiable et annulable. */
-const canManage = (e: CalendarEvent) => e.response === "organizer" && !e.cancelled && !e.ended && !e.allDay && Boolean(e.eventId);
+const canManage = (e: CalendarEvent) => e.source !== "google" && e.response === "organizer" && !e.cancelled && !e.ended && !e.allDay && Boolean(e.eventId);
 /** Son créneau se modifie d'ici : dans la journée (le morceau d'une réunion qui passe minuit, non). */
 const canMove = (e: CalendarEvent) => canManage(e) && Boolean(e.start && e.end) && e.start! < e.end! && e.start !== "00:00";
 
@@ -1706,7 +1764,7 @@ function CancelMeeting({ trame, event: e, onClose, onDone }: { trame: Trame; eve
 
 /** Une invitation à laquelle répondre : pas annulée, pas finie, et dont je ne suis pas l'organisateur. */
 const canAnswer = (e: CalendarEvent) =>
-  !e.cancelled && !e.ended && ["pending", "tentative", "accepted", "declined"].includes(e.response);
+  e.source !== "google" && !e.cancelled && !e.ended && ["pending", "tentative", "accepted", "declined"].includes(e.response);
 
 const ANSWER_ICON: Record<MeetingAnswer, React.ReactNode> = {
   accept: <Check className="size-4" aria-hidden />,
@@ -1757,7 +1815,9 @@ function EventCard({ item, event: e, now, tone, join, chat, people, categories, 
   const relative = e.allDay ? null : relativeLabel(item, now);
   const when = [day ? dayLabel(day) : "", e.allDay ? "toute la journée" : `${e.start} à ${e.end}`].filter(Boolean).join(", ");
   const mark = eventMark(e);
-  const status = e.cancelled
+  const status = e.source === "google"
+    ? e.showAs === "oof" ? "Absence dans ton agenda Google." : null
+    : e.cancelled
     ? "Réunion annulée par l'organisateur."
     : e.showAs === "oof"
     ? "Absence dans ton agenda."
@@ -1809,11 +1869,13 @@ function EventCard({ item, event: e, now, tone, join, chat, people, categories, 
           {join}
         </div>
       )}
-      <p className="rounded-xl border bg-muted/40 p-3 text-sm text-pretty text-muted-foreground">
-        {status}
-        {e.recurring && " Réunion récurrente."}
-        {!e.cancelled && RESPONSE_NOTE[e.response] && ` ${RESPONSE_NOTE[e.response]}`}
-      </p>
+      {(status || e.recurring) && (
+        <p className="rounded-xl border bg-muted/40 p-3 text-sm text-pretty text-muted-foreground">
+          {status}
+          {e.recurring && " Événement récurrent."}
+          {!e.cancelled && RESPONSE_NOTE[e.response] && ` ${RESPONSE_NOTE[e.response]}`}
+        </p>
+      )}
       {people}
       {rsvp}
       {prepare}
@@ -2137,10 +2199,10 @@ function MiniMonth({
   );
 }
 
-function Legend({ personal, crLegend }: { personal: boolean; crLegend: boolean }) {
+function Legend({ personal, crLegend, outlook, google }: { personal: boolean; crLegend: boolean; outlook: boolean; google: boolean }) {
   return (
     <ul className="flex flex-col gap-2 px-1 text-xs text-muted-foreground" aria-label="Légende">
-      {(Object.keys(TONE) as Tone[]).filter((t) => personal || t !== "personal").map((t) => (
+      {(Object.keys(TONE) as Tone[]).filter((t) => t === "google" ? google : outlook && (personal || t !== "personal")).map((t) => (
         <li key={t} className="flex items-center gap-2">
           <span className={cn("size-2.5 rounded-sm", TONE[t].dot)} /> {TONE[t].label}
         </li>
@@ -2151,7 +2213,7 @@ function Legend({ personal, crLegend }: { personal: boolean; crLegend: boolean }
       <li className="flex items-center gap-2">
         <span aria-hidden className="w-2.5 text-center leading-none line-through">a</span> Annulée ou refusée
       </li>
-      {personal && (
+      {outlook && personal && (
         <li className="flex items-center gap-2">
           <span aria-hidden className="size-2.5 rounded-sm bg-muted" style={ABSENCE_HATCH} /> Absence
         </li>
@@ -2176,12 +2238,14 @@ function EmptyOverlay({
   loading,
   listed,
   latest,
+  teamsOnly,
   onLoad,
   onLatest,
 }: {
   loading: boolean;
   listed: boolean;
   latest: string | null;
+  teamsOnly: boolean;
   onLoad: () => void;
   onLatest: () => void;
 }) {
@@ -2193,7 +2257,9 @@ function EmptyOverlay({
           {loading ? <Loader2 className="size-5 animate-spin" /> : <CalendarClock className="size-5" />}
         </span>
         {loading ? (
-          <p role="status" className="text-sm text-muted-foreground">Trame lit ton agenda et tes réunions dans Teams…</p>
+          <p role="status" className="text-sm text-muted-foreground">
+            {teamsOnly ? "Trame lit ton agenda et tes réunions dans Teams…" : "Trame lit les agendas sélectionnés…"}
+          </p>
         ) : !listed ? (
           <>
             <div className="text-sm font-medium">Tes réunions ne sont pas encore lues</div>
@@ -2209,9 +2275,9 @@ function EmptyOverlay({
               <Button variant="outline" className="mt-2 rounded-full" onClick={onLatest}>
                 Aller à la dernière ({dayLabel(latestDay)})
               </Button>
-            ) : (
+            ) : teamsOnly ? (
               <p className="text-sm text-pretty text-muted-foreground">Trame ne connaît que les réunions qu'il a lues dans Teams.</p>
-            )}
+            ) : null}
           </>
         )}
       </div>

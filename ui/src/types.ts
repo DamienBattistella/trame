@@ -149,7 +149,7 @@ export interface Settings {
     conversationNotificationSound: NotificationSound;
     mailNotificationSound: NotificationSound;
     updateNotificationSound: NotificationSound;
-    calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone; sendDelay: SendDelay; entourageView: EntourageView;
+    calendarView: CalendarView; calendarSource: CalendarSource; calendarPersonal: boolean; emojiTone: SkinTone; sendDelay: SendDelay; entourageView: EntourageView;
     presenceCalendar: boolean; presenceIdleMinutes: PresenceIdleMinutes;
     orgDepth: number; mailFocus: MailFocus; mailSource: MailSource; activityUnreadOnly: boolean;
     mailWatch: boolean; mailKnowledge: boolean; notifications: boolean; notifyScope: "all" | "direct" | "mentions";
@@ -164,6 +164,10 @@ export type PresenceIdleMinutes = (typeof PRESENCE_IDLE_MINUTES)[number];
 /** Vue du calendrier : la semaine en colonnes, ou un seul jour. */
 /** « week » : 7 jours ; « work_week » : lundi au vendredi, comme Teams ; « day » : un jour. */
 export type CalendarView = "week" | "work_week" | "day";
+export type CalendarSource = "outlook" | "google" | "both";
+export type GoogleCalendarStatus =
+  | { state: "connecting"; url: string }
+  | { state: "unconfigured" | "disconnected" | "connected"; error?: string | null };
 /** Mails : l'onglet de la boîte, comme dans Outlook (Prioritaire, Autres), ou tout. */
 export type MailFocus = "focused" | "other" | "all";
 /** D'où Trame lit les mails : « teams » = voie A (jeton de Teams), « outlook » = voie B (Outlook web). */
@@ -876,6 +880,7 @@ export interface MailAttachment {
 
 /** Un événement de l'agenda Teams sur un jour (découpé par jour, heure locale). */
 export interface CalendarEvent {
+  source?: "outlook" | "google";
   /** Unique par jour : un événement qui passe minuit a un morceau par jour. */
   id: string;
   eventId: string;

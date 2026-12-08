@@ -559,3 +559,15 @@ test("horaires de travail : jours, plage et fuseau déclarés ; hors horaires ja
   const found = multiDaySlots([p], ["2026-12-14"], "2026-12-14T06:00:00Z", { fromMin: 7 * 60, toMin: 20 * 60, step: 30, need: 2, perDay: 1 });
   assert.equal(utcInstant(found[0].date, hhmm(found[0].start)), "2026-12-14T08:00:00Z", "jamais avant ses 9 h à Paris");
 });
+
+test("la vue commune garde les rendez-vous Google et rattache les transcriptions à Outlook", () => {
+  const outlook = event({ source: "outlook", threadId: "", title: "Stratégie GAP" });
+  const google = { ...outlook, id: "google:e1|2026-11-25", source: "google" as const, online: false };
+  const microsoftMeeting = meeting({ transcript: true });
+  const items = joinCalendar([google, outlook], [microsoftMeeting], false);
+  assert.deepEqual(items.map((item) => [item.event?.id, item.meeting?.meetingId]), [
+    [google.id, undefined],
+    [outlook.id, microsoftMeeting.meetingId],
+  ]);
+  assert.deepEqual(joinCalendar([google], [], false).map((item) => item.key), [`ev:${google.id}`]);
+});
