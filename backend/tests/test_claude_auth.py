@@ -3,6 +3,8 @@ import io
 import json
 import subprocess
 
+import pytest
+
 from conftest import offline_claude
 from brain.auth import parse_status
 
@@ -35,6 +37,19 @@ def test_parse_status():
     assert parse_status(LOGGED) == (True, "moi@exemple.fr", "Max")
     assert parse_status(OUT) == (False, None, None)
     assert parse_status("pas du json") == (False, None, None)
+
+
+@pytest.mark.parametrize(("subscription", "tier", "expected"), [
+    ("max", "max_20x", "Ultra"),
+    ("max", "ultra", "Ultra"),
+    ("ultra", None, "Ultra"),
+    ("max", "max_5x", "Max"),
+])
+def test_status_route_reports_plan_tier(make_client, subscription, tier, expected):
+    status = json.dumps({**json.loads(LOGGED), "subscriptionType": subscription, "planTier": tier})
+    auth = offline_claude(which=lambda _n: "/usr/bin/claude", run=_run(status))
+    client, _w, _d = make_client(claude_auth=auth)
+    assert client.get("/api/brain/claude/status").json()["claude"]["plan"] == expected
 
 
 def test_status_routes(make_client):

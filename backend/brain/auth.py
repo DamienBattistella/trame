@@ -14,7 +14,9 @@ from watcher import ActionError
 STATUS_CMD = ["auth", "status", "--json"]
 LOGIN_CMD = ["auth", "login", "--claudeai"]
 _URL_RE = re.compile(r"https://\S+")
-_PLANS = {"max": "Max", "pro": "Pro", "team": "Team", "enterprise": "Enterprise"}
+_PLANS = {"max": "Max", "ultra": "Ultra", "pro": "Pro", "team": "Team", "enterprise": "Enterprise"}
+# Claude Code can report Ultra as subscriptionType=max with a more specific planTier.
+_PLAN_TIERS = {"max_20x": "Ultra", "ultra": "Ultra"}
 
 
 class ClaudeStatus(BaseModel):
@@ -35,7 +37,10 @@ def parse_status(text: str) -> tuple[bool, Optional[str], Optional[str]]:
     if not isinstance(data, dict) or not data.get("loggedIn"):
         return False, None, None
     sub = str(data.get("subscriptionType") or "").lower()
-    plan = _PLANS.get(sub) or ("API" if data.get("authMethod") not in (None, "claude.ai") else None)
+    tier = str(data.get("planTier") or "").lower()
+    plan = _PLAN_TIERS.get(tier) or _PLANS.get(sub)
+    if plan is None and data.get("authMethod") not in (None, "claude.ai"):
+        plan = "API"
     return True, data.get("email") or None, plan
 
 
