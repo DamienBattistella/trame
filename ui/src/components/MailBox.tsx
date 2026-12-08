@@ -45,6 +45,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { BadgedAvatar, Segment } from "@/components/kit";
 import { ImageViewer } from "@/components/ImageViewer";
 import { PendingFiles } from "@/components/PendingFiles";
+import { ResizableListPane } from "@/components/ResizableListPane";
 import { isDesktop, openExternal, outlookWebOpen, saveMailEml } from "@/desktop";
 import { cn } from "@/lib/utils";
 import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
@@ -504,7 +505,13 @@ export function MailBox({ trame }: { trame: Trame }) {
 
       <div className="flex min-h-0 flex-1">
         {showList && (
-          <div className={cn("flex min-h-0 min-w-0 flex-col", wide ? "w-[clamp(16rem,24vw,36rem)] shrink-0 border-r" : "flex-1")}>
+          <ResizableListPane
+            label="Largeur de la liste des mails"
+            className={cn("flex min-h-0 min-w-0 flex-col", wide ? "w-[clamp(16rem,24vw,36rem)] shrink-0 border-r" : "flex-1")}
+            enabled={wide}
+            width={trame.paneWidths.mailListWidth}
+            onResize={(width) => trame.setPaneWidth("mailListWidth", width)}
+          >
           {inbox && inbox.length > 0 && (
             <div className="border-b p-2">
               <div className="relative">
@@ -699,7 +706,7 @@ export function MailBox({ trame }: { trame: Trame }) {
               );
             })}
           </ul>
-          </div>
+          </ResizableListPane>
         )}
 
         {showThread && (
