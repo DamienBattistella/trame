@@ -1561,6 +1561,7 @@ export function useTrame() {
   const savedCalendarSource = useRef(localSettings.ui.calendarSource);
   const calendarSourceWrite = useRef<Promise<void> | null>(null);
   const [agentCalendarRevision, setAgentCalendarRevision] = useState(0);
+  const [googleCalendarRevision, setGoogleCalendarRevision] = useState(0);
   const [calendarPersonal, setCalendarPersonalState] = useState<boolean>(localSettings.ui.calendarPersonal);
   const [emojiTone, setEmojiToneState] = useState<SkinTone>(localSettings.ui.emojiTone);
   const [reactionUsage, setReactionUsage] = useState<ReactionUsage>(() => {
@@ -1736,6 +1737,7 @@ export function useTrame() {
           const data = JSON.parse(e.data);
           // Trames à part : une action suivie dans le panneau Réflexion.
           if (data?.kind === "reflection") return upsertReflection(data.run as ReflectionRun);
+          if (data?.kind === "google_calendar") return setGoogleCalendarRevision((revision) => revision + 1);
           const next = mapState(data);
           announce(next);
           setState(next);
@@ -3911,6 +3913,7 @@ export function useTrame() {
     discussAgent,
     confirmCalendarAction,
     agentCalendarRevision,
+    googleCalendarRevision,
     mailGesture,
     mailAttachment,
     mailMime,

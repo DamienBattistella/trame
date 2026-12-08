@@ -4,7 +4,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import secrets
+import stat
 import sys
 import time
 from dataclasses import dataclass
@@ -16,13 +18,41 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from watcher import ActionError
+from pydantic import BaseModel, Field
+
+from watcher import ActionError, Watcher, calendar_days
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
 SCOPE = "https://www.googleapis.com/auth/calendar.events.owned.readonly"
 VAULT_ERROR = "Le Gestionnaire d’identification Windows est inaccessible."
+CLIENT_FILE_MAX_BYTES = 64 * 1024
+
+
+class GoogleCalendarClient(BaseModel):
+    client_id: str = Field(max_length=255, pattern=r"^[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$")
+    client_secret: str = Field(min_length=1, max_length=255, pattern=r"^[a-zA-Z0-9_-]+$")
+
+    @classmethod
+    def from_file(cls, filename: str) -> GoogleCalendarClient:
+        try:
+            path = Path(filename)
+            if not path.is_absolute() or path.suffix.lower() != ".json" or path.drive.startswith("\\"):
+                raise ValueError
+            path = path.resolve(strict=True)
+            if path.drive.startswith("\\") or not path.is_file():
+                raise ValueError
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(path, flags), "rb") as source:
+                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    raise ValueError
+                data = source.read(CLIENT_FILE_MAX_BYTES + 1)
+            if len(data) > CLIENT_FILE_MAX_BYTES:
+                raise ValueError
+            return cls.model_validate(json.loads(data.decode("utf-8-sig"))["installed"])
+        except (OSError, KeyError, TypeError, ValueError, RecursionError):
+            raise ActionError(422, "Indique le chemin absolu du fichier JSON OAuth d’application de bureau sur le poste Trame.") from None
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -94,6 +124,7 @@ class GoogleCalendar:
         self._vault = vault
         self._vault_name = vault_name
         self._lock = Lock()
+        self.revision = 0
         self._login: _Login | None = None
         self._error: str | None = None
         self._refresh = ""
@@ -133,12 +164,12 @@ class GoogleCalendar:
             google._error = VAULT_ERROR
         return google
 
-    def status(self) -> dict:
+    def status(self, *, include_url: bool = True) -> dict:
         with self._lock:
             if not self._configured:
                 return {"state": "unconfigured", "error": self._error}
             if self._login:
-                return {"state": "connecting", "url": self._login.url}
+                return {"state": "connecting", **({"url": self._login.url} if include_url else {})}
             return {"state": "connected" if self._refresh else "disconnected", "error": self._error}
 
     def configure(self, client_id: str, client_secret: str) -> None:
@@ -154,6 +185,7 @@ class GoogleCalendar:
                 except Exception:
                     raise ActionError(503, VAULT_ERROR) from None
             self._client, self._error = client, None
+            self.revision += 1
 
     def connect(self) -> dict:
         with self._lock:
@@ -178,6 +210,7 @@ class GoogleCalendar:
             server.RequestHandlerClass = _callback_handler(login)
             server.timeout = 1
             self._login, self._error = login, None
+            self.revision += 1
             Thread(target=self._complete_login, args=(server, login, self._client), daemon=True).start()
             return {"state": "connecting", "url": login.url}
 
@@ -208,6 +241,7 @@ class GoogleCalendar:
             if self._login is not login:
                 return
             self._login = None
+            self.revision += 1
             if tokens:
                 try:
                     if self._vault:
@@ -233,6 +267,7 @@ class GoogleCalendar:
                     raise ActionError(503, VAULT_ERROR) from None
             self._login, self._error = None, None
             self._refresh, self._access = "", ""
+            self.revision += 1
 
     def _set_access(self, tokens: dict) -> None:
         self._access = tokens["access_token"]
@@ -266,11 +301,21 @@ class GoogleCalendar:
                             pass  # Keep the application usable even if the vault became unavailable.
                     self._refresh = self._access = ""
                     self._error = "L’autorisation a expiré. Reconnecte ton compte Google."
+                    self.revision += 1
                     raise ActionError(409, self._error) from None
                 raise ActionError(502, "Impossible de renouveler la connexion Google Agenda.") from None
             except (OSError, ValueError, KeyError):
                 raise ActionError(502, "Impossible de renouveler la connexion Google Agenda.") from None
             return self._access
+
+    def agenda(self, first: date, last: date, *, refresh_ui: bool = False) -> list[dict]:
+        if not (date.min < first <= last < date.max - timedelta(days=1)) or (last - first).days >= Watcher.CALENDAR_MAX_DAYS:
+            raise ActionError(422, "Période Google Agenda invalide. Choisis au plus 42 jours.")
+        events = calendar_days((event for event in self.events(first, last) if not event["cancelled"]), first, last)
+        if refresh_ui:
+            with self._lock:
+                self.revision += 1
+        return events
 
     def events(self, first: date, last: date) -> list[dict]:
         token = self._access_token()

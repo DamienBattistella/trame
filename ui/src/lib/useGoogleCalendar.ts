@@ -33,7 +33,7 @@ export function useGoogleCalendarStatus(trame: Trame, enabled = true) {
       stopped = true;
       window.clearTimeout(timer);
     };
-  }, [enabled, connecting, revision, trame.connected, trame.demoMode]);
+  }, [enabled, connecting, revision, trame.connected, trame.demoMode, trame.googleCalendarRevision]);
 
   return { status, setStatus, statusError, retryStatus: () => refresh((n) => n + 1) };
 }
@@ -80,7 +80,7 @@ export function useGoogleEvents(trame: Trame, enabled: boolean, start: string, e
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [connected, start, end, revision, setStatus, trame.connected]);
+  }, [connected, start, end, revision, setStatus, trame.connected, trame.googleCalendarRevision]);
 
   return {
     status,
