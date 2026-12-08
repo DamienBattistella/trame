@@ -4829,6 +4829,30 @@
     if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return mailFailure(r, "boîte de réception illisible");
     return { ok: true, messages: r.json.value.filter((m) => m && typeof m === "object").map(mailItem), me: await mailWhoAmI(), can_send: mailCanSend() };
   };
+  const mailCount = async ({ start = "", end = "" } = {}) => {
+    const utc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+    if (!utc.test(start) || !utc.test(end) || start >= end)
+      return { ok: false, reason: "error", error: "période illisible" };
+    const inbox = `${GRAPH_ME}/mailFolders/inbox/messages`;
+    const filter = encodeURIComponent(`receivedDateTime ge ${start} and receivedDateTime lt ${end}`);
+    let url = `${inbox}?$filter=${filter}&$select=id&$top=100`;
+    if (!apiCapture.signable(url)) return NO_GRAPH;
+    const ids = new Set();
+    for (let page = 0; page < 5; page++) {
+      const r = await mailGet(url);
+      const rows = r?.json?.value;
+      if (!r?.ok || !Array.isArray(rows) || rows.some((m) => typeof m?.id !== "string" || !m.id))
+        return mailFailure(r, "boîte de réception non comptée");
+      for (const m of rows) ids.add(m.id);
+      const next = r.json["@odata.nextLink"];
+      if (!next) return { ok: true, count: ids.size, complete: true };
+      const target = URL.canParse(next) && new URL(next);
+      if (!target || target.origin !== "https://graph.microsoft.com"
+          || target.pathname.toLowerCase() !== new URL(inbox).pathname.toLowerCase() || !apiCapture.signable(next)) break;
+      url = next;
+    }
+    return { ok: true, count: ids.size, complete: false };
+  };
   // Un fil : tous les mails d'une conversation (reçus, envoyés), du plus ancien au plus récent,
   // avec la partie propre à chacun (`uniqueBody`, sans la citation des précédents).
   const mailThread = async ({ conversationId = "", rich = false } = {}) => {
@@ -5859,6 +5883,7 @@
     graphpins: (args) => graphPins(args || {}),
     // La boîte de réception et un fil de mails, lus sur Graph (jeton que Teams a posé), en lecture seule.
     maillist: (args) => mailList(args || {}),
+    mailcount: (args) => mailCount(args || {}),
     mailthread: (args) => mailThread(args || {}),
     // Recherche dans toute la boîte (reçus, envoyés), pour répondre sur Teams avec les mails.
     mailsearch: (args) => mailSearch(args || {}),
@@ -7063,7 +7088,7 @@
         const own = op !== probe && op !== ops.mailready;
         // Les opérations mail ne passent que par Graph et ne lisent jamais `late()` : elles
         // n'écrasent pas le délai d'une saisie ou d'un envoi Teams en cours.
-        const graphOnly = op === ops.maillist || op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.mailattachment || op === ops.mailanalysisfiles;
+        const graphOnly = op === ops.maillist || op === ops.mailcount || op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.mailattachment || op === ops.mailanalysisfiles;
         if (own && !graphOnly) {
           while (stale()) {
             if (cmd.deadline_ms && Date.now() + 200 > cmd.deadline_ms) throw new Error("geste précédent encore en cours dans Teams");

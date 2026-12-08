@@ -430,6 +430,13 @@ class MailOps:
         que Teams a posé. Lève ApiError (avec `reason`) si Graph n'est pas joignable ou refuse."""
         return [self._mail_item(m) for m in self._mail_rpc("maillist", top=int(top))]
 
+    def mail_count_api(self, start: str, end: str) -> dict:
+        result = self._mail_call("mailcount", timeout=30, start=start, end=end)
+        count, complete = result.get("count"), result.get("complete")
+        if type(count) is not int or count < 0 or type(complete) is not bool:
+            raise self.ApiError("décompte illisible")
+        return {"count": count, "complete": complete}
+
     MAIL_SEARCH_MAX = 15
 
     def mail_search_api(self, query: str, top: int = 10, bodies: int = 4) -> list[dict]:

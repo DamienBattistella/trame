@@ -21,6 +21,7 @@ import settings as settingsmod
 import presence as presencemod
 import telemetry
 import transcripts as transcriptsmod
+from brain.agent_data import AgentData
 from google_calendar import GoogleCalendar, GoogleCalendarClient
 from models import MessageRef
 from watcher import ActionError, Watcher
@@ -1103,6 +1104,80 @@ def make_router(watcher: Watcher, google: GoogleCalendar) -> APIRouter:
         "set_muted": tool_muted, "organize_mail": tool_organize_mail, "react_to_message": tool_react,
         "respond_to_invitation": tool_respond_invitation,
     }
+    agent_reads = {
+        "ask_repos", "get_calendar", "get_google_calendar_status", "get_meeting_report",
+        "get_my_status", "get_persona", "get_settings", "get_status", "list_activity", "list_conversations",
+        "list_drafts", "list_follow_ups", "list_mails", "list_meetings", "list_members", "list_people",
+        "list_pinned_messages", "list_saved_messages", "list_skills", "lookup_person",
+        "read_mail", "search_mails", "search_messages", "sync_google_calendar",
+    }
+    # MCP may expose writes and diagnostic exports. The panel receives only these scoped readers.
+    def agent_transcript(args: dict) -> dict:
+        meeting_id = args["meeting_id"]
+        local = watcher._agent_transcript(meeting_id)
+        if local:
+            return {"meeting_id": meeting_id, "transcript": local, "source": "Transcription locale"}
+        return tool_transcript({"meeting_id": meeting_id, "save": False})
+
+    def agent_reports(args: dict) -> list[dict]:
+        query = args.get("query", "").casefold()
+        keys = ("id", "title", "meetingId", "status", "startedAt", "savedPath", "published")
+        return [{key: item[key] for key in keys} for item in watcher.reports.list()
+                if query in item["title"].casefold()]
+
+    def agent_report(args: dict) -> dict:
+        report = watcher.reports.snapshot(args["id"])
+        return {key: report[key] for key in ("id", "title", "status", "report", "savedPath", "published")}
+
+    def agent_conversation(args: dict) -> dict:
+        result = tool_read(args)
+        # Les aperçus base64 ne sont pas du texte utile au modèle.
+        messages = [
+            {**message, "images": [{"width": image.get("width"), "height": image.get("height")}
+                                   for image in message.get("images", [])]}
+            for message in result["messages"]
+        ]
+        return {**result, "messages": messages}
+
+    def agent_journal(args: dict) -> dict:
+        result = watcher.journal.query(args.get("query", ""), journalmod.parse_levels(args.get("levels")),
+                                       journalmod.local_iso(args.get("since")), journalmod.local_iso(args.get("before")),
+                                       args.get("limit", 20))
+        return {**result, "items": [{"at": item.ts, "level": item.level, "text": telemetry.redact(item.text)}
+                                    for item in result["items"]]}
+
+    dates = {"start": {"type": "string", "format": "date"}, "end": {"type": "string", "format": "date"}}
+    agent_specific = (
+        (next(tool for tool in TOOLS if tool["name"] == "read_conversation"), agent_conversation),
+        (_tool("count_inbox_mails", "Décompte de mails reçus dans la boîte de réception", "", dates, ["start"]),
+         lambda args: watcher.count_inbox_mails(args["start"], args.get("end", args["start"]))),
+        (_tool("get_health", "Santé de Trame", "État des composants de l’application."), lambda _: watcher.health()),
+        (_tool("list_known_meetings", "Réunions déjà connues de Trame", "Réunions et disponibilité des transcriptions."),
+         lambda _: watcher.known_meetings()),
+        (_tool("read_transcript", "Lire une transcription (meeting_id donné par la liste des réunions)",
+               "Lit la transcription locale ou la récupère dans Teams sans enregistrer de fichier.",
+               {"meeting_id": {"type": "string", "minLength": 1, "maxLength": 700}}, ["meeting_id"]), agent_transcript),
+        (_tool("list_reports", "Comptes-rendus produits dans Trame", "Liste les comptes-rendus et leurs identifiants.",
+               {"query": {"type": "string"}}), agent_reports),
+        (_tool("read_report", "Lire un compte-rendu par son identifiant", "Lit un compte-rendu produit dans Trame.",
+               {"id": {"type": "string", "minLength": 1}}, ["id"]), agent_report),
+        (_tool("list_archived_conversations", "Discussions archivées", ""), lambda _: watcher.archived_view()),
+        (_tool("list_older_conversations", "Anciennes discussions Teams, par nom et offset", "",
+               {"query": {"type": "string"}, "offset": {"type": "integer", "minimum": 0, "maximum": 10000},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50}}),
+         lambda args: watcher.older_conversations(args.get("query", ""), args.get("offset", 0), args.get("limit", 20))),
+        (_tool("list_outbox", "Messages dans la file d’envoi Teams", ""),
+         lambda _: [item.model_dump() for item in watcher.state.outbox]),
+        (_tool("read_journal", "Journal filtré de Trame (next donne le curseur before)", "",
+               {"query": {"type": "string"}, "levels": {"type": "string"}, "since": {"type": "string"},
+                "before": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}}), agent_journal),
+    )
+    router.agent_data = AgentData(
+        [tool for tool in TOOLS if tool["name"] in agent_reads] + [tool for tool, _ in agent_specific],
+        {**{name: handlers[name] for name in agent_reads},
+         **{tool["name"]: handler for tool, handler in agent_specific}},
+    )
+
     SEND_TOOLS = {t["name"] for t in TOOLS if t["_send"]}
 
     def visible_tools() -> list[dict]:

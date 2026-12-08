@@ -64,9 +64,10 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
   const inFlight = useRef(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const liveRun = pending && trame.reflections.find((run) => run.requestId === pending.id);
-  const available = (trame.connected || trame.demoMode) && (!attach || !screen.unavailable);
-  const conversationId = attach ? screen.mail?.conversationId : undefined;
-  const messageId = attach ? screen.mail?.id : undefined;
+  const attachedScreen = attach && !screen.unavailable ? screen : undefined;
+  const available = trame.connected || trame.demoMode;
+  const conversationId = attachedScreen?.mail?.conversationId;
+  const messageId = attachedScreen?.mail?.id;
   const suggestionKey = JSON.stringify([trame.mailSource, conversationId, messageId]);
   const { mailDiscussionSuggestions } = trame;
 
@@ -88,11 +89,11 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
     inFlight.current = true;
     const id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
       (byte) => byte.toString(16).padStart(2, "0")).join("");
-    const context = attach ? screen.label : undefined;
+    const context = attachedScreen?.label;
     setQuestion((draft) => draft.trim() === text ? "" : draft);
     setPending({ id, question: text, context });
     setError(null);
-    const result = await trame.discussAgent(text, agentHistory(turns), id, attach ? screen : undefined);
+    const result = await trame.discussAgent(text, agentHistory(turns), id, attachedScreen);
     if (result.ok) {
       setTurns((old) => [...old, { question: text, answer: result.answer, context,
         attachmentNote: result.attachment_note, run: result.run, calendarAction: result.calendar_action }]);
@@ -107,7 +108,7 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
 
   if (!open) return null;
 
-  const screenExample = attach && (screen.text || screen.mail) ? EXAMPLES[tab] : EXAMPLE_GENERAL;
+  const screenExample = (attachedScreen?.text || attachedScreen?.mail) ? EXAMPLES[tab] : EXAMPLE_GENERAL;
   const mailExamples = conversationId && suggestions?.key === suggestionKey ? suggestions.questions : [];
   const examples = [...(mailExamples.length ? mailExamples : [screenExample]), "Crée un rendez-vous dans mon agenda Outlook."];
   return (
