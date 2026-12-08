@@ -776,6 +776,7 @@ test("chatactivity : mentions, réactions et appels lus dans 48:notifications et
   assert.equal(reaction.thread, ""); // id inattendu : écarté
   assert.equal(reaction.message, "");
   assert.equal(r.calls[0].state, "missed");
+  assert.equal(r.calls[0].id, "9");
   assert.equal(r.calls[0].with, "Ana Lima");
   assert.equal(r.calls[1].direction, "outgoing");
   assert.equal(r.calls[1].duration_s, 600);

@@ -298,6 +298,11 @@ class ReportNotice(BaseModel):
     at: str
 
 
+class MissedCallNotice(BaseModel):
+    id: str
+    caller: str
+
+
 class Notice(BaseModel):
     """A message just received, whatever the conversation: the UI turns it into a
     Windows notification."""
@@ -358,6 +363,7 @@ class AppState(BaseModel):
     drafts: list[Draft] = Field(default_factory=list)
     logs: list[LogItem] = Field(default_factory=list)
     notices: list[Notice] = Field(default_factory=list)
+    missed_call_notices: list[MissedCallNotice] = Field(default_factory=list)
     report_notices: list[ReportNotice] = Field(default_factory=list)
     capabilities: Capabilities = Field(default_factory=Capabilities)
     # Son propre statut Teams, tel que Teams l'affiche ; None quand il ne le dit pas.

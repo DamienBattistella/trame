@@ -26,7 +26,7 @@ PAGE_RESULT = {
          "members": "x", "private": "yes", "app": "Work\nday"},
     ],
     "calls": [
-        {"direction": "incoming", "state": "Missed", "type": "twoParty", "ts": NOW, "duration_s": 0,
+        {"id": "123", "direction": "incoming", "state": "Missed", "type": "twoParty", "ts": NOW, "duration_s": 0,
          "with": "Marc Petit", "thread": "19:p_q@unq.gbl.spaces"},
         {"direction": "outgoing", "state": "accepted", "ts": NOW - 5000, "duration_s": "600", "with": "Ana Martin"},
     ],
@@ -64,6 +64,7 @@ def test_bridge_checks_what_the_page_returns():
     assert [a["unread"] for a in out["activity"]] == [True, False, False]
     missed, out_call = out["calls"]
     assert missed["missed"] is True and missed["state"] == "missed"
+    assert missed["id"] == "123" and out_call["id"] is None
     assert out_call["missed"] is False and out_call["duration_s"] == 600
     assert "secret" not in out["errors"] and out["shape"] == {"activity_keys": ["activityType"]}
 

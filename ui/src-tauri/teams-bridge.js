@@ -3881,6 +3881,7 @@
       const thread = String(c.threadId || "");
       const otherMri = String((outgoing ? c.target : c.originator) || (other && other.id) || "");
       return {
+        id: /^\d{1,20}$/.test(String(raw.id || "")) ? String(raw.id) : "",
         other: /^8:[A-Za-z0-9:._-]{3,120}$/.test(otherMri) ? otherMri : "",
         direction: outgoing ? "outgoing" : "incoming",
         state: String(c.callState || "").toLowerCase().slice(0, 30),
