@@ -50,6 +50,7 @@ from drivers.base import DeleteUncertain, EditUncertain, Focus, NeedsView, NotSu
 from brain import mail_files as mailfiles
 from brain import reply_gifs
 from attachments import Attachment
+from winproc import idle_seconds
 from brain.base import Brain, NO_REPLY, clean_reply
 from brain import mail_knowledge as mailknow
 from brain.mail import (
@@ -178,6 +179,10 @@ class Watcher:
         self._thread: threading.Thread | None = None
         self._lock = threading.RLock()
         self._ui_lock = threading.Lock()
+        self._automatic_status: Optional[dict] = None
+        self._presence_calendar: list[dict] = []
+        self._presence_calendar_day: Optional[date] = None
+        self._presence_calendar_at = float("-inf")
         self._briefs: dict[str, Brief] = {}
         # Dernier message vu passer, par conversation : complète l'heure de la liste Teams.
         self._seen_at: dict[str, datetime] = {}
@@ -315,6 +320,8 @@ class Watcher:
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
         threading.Thread(target=self._presence_loop, daemon=True).start()
+        if callable(getattr(self.driver, "set_automatic_status", None)):
+            threading.Thread(target=self._automatic_status_loop, daemon=True).start()
         threading.Thread(target=self._readiness_loop, daemon=True).start()
         threading.Thread(target=self._outbox_loop, daemon=True).start()
         if self.state.selftest_ok:
@@ -449,6 +456,47 @@ class Watcher:
                 if w.presence != value:
                     w.presence = value
         self.apply_own_status()
+
+    def _automatic_status_loop(self) -> None:
+        while not self._stop.is_set():
+            self._refresh_automatic_status()
+            self._stop.wait(10)
+
+    def _refresh_automatic_status(self) -> None:
+        prefs = self.get_settings().ui
+        now = datetime.now().astimezone()
+        calendar = prefs.presence_calendar and getattr(self.driver, "can_read_calendar", False)
+        if not calendar:
+            self._presence_calendar_day = None
+            self._presence_calendar = []
+        elif self._presence_calendar_day != now.date() or time.monotonic() - self._presence_calendar_at >= 60:
+            day = now.date()
+            try:
+                self._presence_calendar = self.driver.calendar_events(day.isoformat(), day.isoformat())
+            except Exception:
+                self._presence_calendar = []
+            self._presence_calendar_day = day
+            self._presence_calendar_at = time.monotonic()
+
+        with self._ui_lock:
+            if self._stop.is_set() or self.state.screen_sharing:
+                return
+            now = datetime.now().astimezone()
+            # Re-read the preferences and elapsed idle time after the calendar request.
+            prefs = self.get_settings().ui
+            events = self._presence_calendar if prefs.presence_calendar and self._presence_calendar_day == now.date() else ()
+            elapsed = idle_seconds() if prefs.presence_idle_minutes else None
+            choice = presencemod.automatic_choice(events, now, elapsed, prefs.presence_idle_minutes)
+            previous = self._automatic_status
+            if not choice and not previous:
+                return
+            if choice and previous and previous["availability"].casefold() == choice:
+                expiry = datetime.fromisoformat(previous["expiry"])
+                if expiry > now + timedelta(seconds=30):
+                    return
+            result = self.driver.set_automatic_status(choice, presencemod.automatic_expiry(now), previous)
+            if result and result.get("ok"):
+                self._automatic_status = result.get("owned")
 
     def apply_my_photo(self, force: bool = False) -> None:
         """The user's own profile photo, for the avatar at the bottom of the rail."""
@@ -616,6 +664,8 @@ class Watcher:
             except Exception as e:
                 self.log("warn", f"Statut « {wanted} » non appliqué : {e}")
                 raise ActionError(502, f"Statut non changé : {e}")
+            if choice == "reset" or shown == choice:
+                self._automatic_status = None
         self._set_my_presence(shown)
         if choice != "reset" and shown != choice:
             seen = presencemod.LABELS.get(shown or "", "aucun statut lisible")

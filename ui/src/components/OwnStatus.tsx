@@ -8,9 +8,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { PRESENCE, PresenceBadge } from "@/components/kit";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import type { Trame } from "@/api";
-import type { StatusChoice, StatusDuration } from "@/types";
+import { PRESENCE_IDLE_MINUTES, type StatusChoice, type StatusDuration } from "@/types";
 import { cn } from "@/lib/utils";
 import { dayBounds, defaultUntil, halfHours, untilLabel, untilValue } from "@/lib/statusUntil";
+import { displayedPresencePreferences, type PendingPresencePreferences } from "@/lib/presencePreferences";
 
 /** Ce que Teams propose dans son menu de statut, dans le même ordre. */
 const CHOICES: { value: Exclude<StatusChoice, "reset">; label: string }[] = [
@@ -46,6 +47,8 @@ export function OwnStatus({ trame }: { trame: Trame }) {
   const presence = trame.state.myPresence;
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<StatusChoice | "message" | "suggest" | null>(null);
+  const [pendingAutomatic, setPendingAutomatic] = useState<PendingPresencePreferences | null>(null);
+  const automatic = displayedPresencePreferences(trame, pendingAutomatic);
   const [message, setMessage] = useState("");
   const [saved, setSaved] = useState<string | null>(null);
   const [duration, setDuration] = useState<DurationChoice>("");
@@ -110,6 +113,13 @@ export function OwnStatus({ trame }: { trame: Trame }) {
     toast.success(res.message ? "Message de statut mis à jour" : "Message de statut effacé");
   };
 
+  const saveAutomatic = async (ui: PendingPresencePreferences) => {
+    setPendingAutomatic(ui);
+    const res = await trame.updateSettings({ ui });
+    setPendingAutomatic(null);
+    if (!res.ok) toast.error("Réglage de statut non enregistré", { description: res.error });
+  };
+
   // Un message proposé dans ta voix : il remplit la zone, OK l'envoie à Teams.
   const suggest = async () => {
     setBusy("suggest");
@@ -150,7 +160,8 @@ export function OwnStatus({ trame }: { trame: Trame }) {
         </TooltipTrigger>
         <TooltipContent side="right">Ton statut Teams : {label}</TooltipContent>
       </Tooltip>
-      <PopoverContent side="right" align="end" sideOffset={24} className="w-80 p-1.5">
+      <PopoverContent side="right" align="end" sideOffset={24}
+        className="max-h-(--radix-popover-content-available-height) w-80 overflow-y-auto p-1.5">
         <div className="px-2 pb-1 pt-1.5 text-xs font-medium text-muted-foreground">Ton statut dans Teams</div>
         {/* Durée : Teams remet le statut d'avant à la fin (« Rétablir le statut après »). */}
         <label className="mb-1 flex items-center gap-2 px-2 text-xs text-muted-foreground">
@@ -233,6 +244,36 @@ export function OwnStatus({ trame }: { trame: Trame }) {
             <span className="flex-1">Réinitialiser le statut</span>
           </button>
         </div>
+        <fieldset aria-label="Statut automatique" aria-busy={pendingAutomatic !== null}
+          disabled={pendingAutomatic !== null} className="mt-1.5 space-y-1.5 border-t px-2 pb-1 pt-2 text-xs disabled:opacity-60">
+          <div className="font-medium text-muted-foreground">Statut automatique</div>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={automatic.presenceCalendar}
+              onChange={(e) => void saveAutomatic({ presenceCalendar: e.target.checked })}
+            />
+            Occupé pendant les réunions du calendrier
+          </label>
+          <label className="flex items-center justify-between gap-2">
+            Absent après
+            <select
+              aria-label="Délai d’inactivité du clavier et de la souris"
+              value={automatic.presenceIdleMinutes}
+              onChange={(e) => {
+                const minutes = PRESENCE_IDLE_MINUTES.find((value) => String(value) === e.target.value);
+                if (minutes !== undefined) void saveAutomatic({ presenceIdleMinutes: minutes });
+              }}
+              className={fieldClass}
+            >
+              {PRESENCE_IDLE_MINUTES.map((minutes) => (
+                <option key={minutes} value={minutes}>
+                  {minutes === 0 ? "Désactivé" : minutes === 1 ? "1 minute" : `${minutes} minutes`}
+                </option>
+              ))}
+            </select>
+          </label>
+        </fieldset>
         <div className="mt-1.5 border-t px-1 pb-1 pt-2.5">
           <div className="flex items-center justify-between px-1">
             <label htmlFor="trame-status-message" className="text-xs font-medium text-muted-foreground">

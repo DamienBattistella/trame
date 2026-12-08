@@ -5088,6 +5088,31 @@
       return writeForce(body, (r) => r.forced.availability === a && sameExpiry(r.forced.expiry));
     };
     const reset = async () => writeForce(undefined, (r) => !r.forced.availability);
+    const automatic = async ({ availability, expiry, previous } = {}) => {
+      const until = Date.parse(expiry);
+      if (availability !== "" && (!["Busy", "Away"].includes(availability) ||
+          !(until > Date.now() && until <= Date.now() + 120000))) {
+        return { ok: false, attempted: false, error: "statut automatique invalide" };
+      }
+      const current = await me();
+      if (!current.ok) return current;
+      const { forced, activity, ooo } = current;
+      const owns = previous && forced.availability === previous.availability && forced.expiry === previous.expiry;
+      // Un choix fait dans Teams entre deux passages appartient toujours à l'utilisateur.
+      if (forced.availability && !owns) return { ok: true, owned: null };
+      const currentActivity = activity.toLowerCase();
+      if (ooo || ["presenting", "inacall", "inaconferencecall", "focusing", "urgentinterruptionsonly"].includes(currentActivity) ||
+          (availability === "Away" && currentActivity === "inameeting") ||
+          ["", "presenceunknown", "donotdisturb", "offline"].includes(current.availability.toLowerCase())) {
+        return { ok: true, owned: owns ? forced : null };
+      }
+      if (!availability && !owns) return { ok: true, owned: null };
+      const result = availability
+        ? await writeForce({ availability, desiredExpirationTime: expiry },
+            (r) => r.forced.availability === availability && Date.parse(r.forced.expiry) === until)
+        : await reset();
+      return result.ok ? { ok: true, owned: availability ? result.forced : null } : result;
+    };
     // Personnes que Teams propose pour une saisie (comme « Nouvelle conversation »).
     const search = async ({ query, limit = 8 } = {}) => {
       const q = String(query || "").replace(/\s+/g, " ").trim().slice(0, 100);
@@ -5138,8 +5163,8 @@
       if (mine && out[mine]) out.me = out[mine];
       return { ok: true, photos: out };
     };
-    const run = { me, of, note, search, force, reset, photos };
-    const WRITES = ["note", "force", "reset"];
+    const run = { me, of, note, search, force, reset, automatic, photos };
+    const WRITES = ["note", "force", "reset", "automatic"];
     return async (args) => {
       const kind = String((args && args.kind) || "");
       if (!run[kind]) return { ok: false, attempted: false, error: "opération inconnue" };

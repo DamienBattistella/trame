@@ -173,6 +173,7 @@ def test_settings_get(make_client):
         "teams_web": {"enabled": True},
         "ui": {"conversation_sort": "recent", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off",
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "off",
+            "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
             "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00"},
     }
@@ -261,6 +262,23 @@ def test_emoji_tone_is_saved_and_keeps_other_ui_settings(make_client, fresh_home
     path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "ui": saved}), encoding="utf-8")
     client, _watcher, _driver = make_client()
     assert client.get("/api/settings").json()["settings"]["ui"]["emoji_tone"] == 0
+
+
+def test_automatic_status_preferences_are_saved_independently(make_client, fresh_home):
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("ui", {}).update({"presence_calendar": False, "future_option": 1})
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    client, _, _ = make_client()
+    ui = client.get("/api/settings").json()["settings"]["ui"]
+    assert ui["presence_calendar"] is False and ui["presence_idle_minutes"] == 5
+    assert client.put("/api/settings", json={"ui": {"presence_idle_minutes": 7}}).status_code == 422
+    assert client.put("/api/settings", json={"ui": {"presence_idle_minutes": 0}}).status_code == 200
+    assert client.put("/api/settings", json={"ui": {"presence_calendar": True}}).status_code == 200
+    restarted, _, _ = make_client()
+    assert restarted.get("/api/settings").json()["settings"]["ui"]["presence_idle_minutes"] == 0
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert saved["presence_calendar"] is True and saved["presence_idle_minutes"] == 0 and saved["future_option"] == 1
 
 
 def test_settings_save_keeps_keys_it_does_not_know(make_client, fresh_home):
@@ -374,6 +392,7 @@ def test_update_check_minutes_defaults_to_15_and_persists(make_client, fresh_hom
     ui = r.json()["settings"]["ui"]
     assert ui == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off",
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "off",
+            "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
             "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
@@ -399,6 +418,7 @@ def test_theme_defaults_to_dark_and_persists_without_losing_other_ui_keys(make_c
     assert r.status_code == 200
     assert r.json()["settings"]["ui"] == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "light", "notification_sound": "off",
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "off",
+            "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
             "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))

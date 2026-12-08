@@ -148,6 +148,7 @@ export interface Settings {
     mailNotificationSound: NotificationSound;
     updateNotificationSound: NotificationSound;
     calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone; sendDelay: SendDelay; entourageView: EntourageView;
+    presenceCalendar: boolean; presenceIdleMinutes: PresenceIdleMinutes;
     orgDepth: number; mailFocus: MailFocus; mailSource: MailSource; activityUnreadOnly: boolean;
     mailWatch: boolean; mailKnowledge: boolean; notifications: boolean; notifyScope: "all" | "direct" | "mentions";
     notifyQuiet: boolean; notifyQuietFrom: string; notifyQuietTo: string;
@@ -156,6 +157,8 @@ export interface Settings {
 
 export type ConversationSort = "recent" | "alpha";
 export type Theme = "dark" | "light";
+export const PRESENCE_IDLE_MINUTES = [0, 1, 3, 5, 10, 15, 30, 60] as const;
+export type PresenceIdleMinutes = (typeof PRESENCE_IDLE_MINUTES)[number];
 /** Vue du calendrier : la semaine en colonnes, ou un seul jour. */
 /** « week » : 7 jours ; « work_week » : lundi au vendredi, comme Teams ; « day » : un jour. */
 export type CalendarView = "week" | "work_week" | "day";

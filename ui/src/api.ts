@@ -42,6 +42,7 @@ import { SendDelay,
   AttachmentLimits,
   PendingFile,
   Presence,
+  PRESENCE_IDLE_MINUTES,
   StatusChoice, StatusDuration,
   ReflectionRun,
   Meeting,
@@ -447,6 +448,8 @@ function mapSettings(s: any): Settings {
       updateNotificationSound: toSound(s?.ui?.update_notification_sound),
       calendarView: toCalendarView(s?.ui?.calendar_view),
       calendarPersonal: s?.ui?.calendar_personal === true,
+      presenceCalendar: s?.ui?.presence_calendar !== false,
+      presenceIdleMinutes: PRESENCE_IDLE_MINUTES.find((minutes) => minutes === s?.ui?.presence_idle_minutes) ?? 5,
       emojiTone: toneOf(s?.ui?.emoji_tone),
       sendDelay: ([0, 3, 5, 10] as const).find((d) => d === s?.ui?.send_delay) ?? 5,
       entourageView: s?.ui?.entourage_view === "org" ? "org" : "list",
@@ -732,6 +735,8 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.updateNotificationSound !== undefined) u.update_notification_sound = p.ui.updateNotificationSound;
     if (p.ui.calendarView !== undefined) u.calendar_view = p.ui.calendarView;
     if (p.ui.calendarPersonal !== undefined) u.calendar_personal = p.ui.calendarPersonal;
+    if (p.ui.presenceCalendar !== undefined) u.presence_calendar = p.ui.presenceCalendar;
+    if (p.ui.presenceIdleMinutes !== undefined) u.presence_idle_minutes = p.ui.presenceIdleMinutes;
     if (p.ui.emojiTone !== undefined) u.emoji_tone = p.ui.emojiTone;
     if (p.ui.sendDelay !== undefined) u.send_delay = p.ui.sendDelay;
     if (p.ui.entourageView !== undefined) u.entourage_view = p.ui.entourageView;
@@ -843,6 +848,7 @@ let localSettings: Settings = {
     conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off",
     conversationNotificationSound: "off", mailNotificationSound: "off", updateNotificationSound: "off",
     calendarView: "week", calendarPersonal: false, emojiTone: 0, sendDelay: 5, entourageView: "list", orgDepth: 3,
+    presenceCalendar: true, presenceIdleMinutes: 5,
     mailFocus: "focused", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,
     notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00",
   },
@@ -3784,6 +3790,8 @@ export function useTrame() {
     setOrgDepth,
     calendarPersonal,
     setCalendarPersonal,
+    presenceCalendar: notifyUi.presenceCalendar,
+    presenceIdleMinutes: notifyUi.presenceIdleMinutes,
     mailFocus,
     setMailFocus,
     mailSource,
