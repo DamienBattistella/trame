@@ -62,7 +62,9 @@ test("un envoi en cours est montré « en cours », puis remplacé par celui de 
   assert.equal(before.messages.length, 1);
   assert.equal(before.messages[0].sendState, "sending");
   assert.equal(before.messages[0].sendId, "1");
-  const after = withSent([mine("Bonjour")], [s], 2000);
+  const concurrent = withSent([mine("Bonjour")], [s], 2000);
+  assert.equal(concurrent.waiting.length, 1);
+  const after = withSent([mine("Bonjour")], [{ ...s, state: undefined, messageId: "mBonjour" }], 2000);
   assert.equal(after.waiting.length, 0);
   assert.equal(after.messages.length, 1);
 });

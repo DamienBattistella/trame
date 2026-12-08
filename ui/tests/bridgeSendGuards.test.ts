@@ -136,7 +136,9 @@ const sendWithFileAndMention = async (afterClick: DrawnSend[], mentionError?: st
     sendReady: () => true,
     sendButton: () => ({ click: () => calls.push("send") }),
     newMessages: () => () => calls.includes("send") ? afterClick : [],
-    bodyOf: (m: DrawnSend) => m.text,
+    withoutFileNames: (text: string) => text,
+    filesOf: (m: DrawnSend) => m.files.map((name) => ({ name })),
+    partsOf: (m: DrawnSend) => ({ text: m.text, quote: { text: "Tu as le rapport ?" }, mentions: ["Ana Lopez"] }),
     messageFiles: {
       missing: (names: string[], messages: DrawnSend[]) =>
         names.filter((name) => !messages.some((m) => m.files.includes(name))),
@@ -184,3 +186,72 @@ test("mention refusée : la zone est nettoyée et aucun envoi n'est déclenché"
   assert.deepEqual(calls, ["quote", "attach", "mention", "unquote", "clear", "dropFiles"]);
   assert.deepEqual(result, { ok: false, error: "mention non créée" });
 });
+
+for (const quoteInEditor of [false, true]) {
+  test(`édition par la page : citation conservée ${quoteInEditor ? "dans le modèle" : "à côté du champ"}`, async () => {
+    const start = bridge.indexOf("    edit: async ({ name, message, text }) => {");
+    const end = bridge.indexOf("    myphoto:", start);
+    assert.ok(start >= 0 && end > start);
+    const citation = { sender: "Ana Martin", at: "08:50", text: "En staging ?" };
+    const quoteHtml = '<blockquote itemtype="http://schema.skype.com/Reply">En staging ?</blockquote>';
+    const quoteSource = (value: string) => value.startsWith(quoteHtml) ? quoteHtml : "";
+    let data = quoteHtml + "<p>Je regarde</p>";
+    let text = "Je regarde";
+    let editing = false;
+    const editor = { text, querySelector: () => quoteInEditor ? citation : null };
+    const editButton = {};
+    const saveButton = {};
+    const el = {
+      querySelector: () => null,
+      querySelectorAll: (selector: string) => selector === '[contenteditable="true"]' ? (editing ? [editor] : []) : [saveButton],
+      contains: (node: unknown) => editing && node === editor,
+    };
+    const partsOf = () => ({ text, quote: citation, mentions: [], cards: [] });
+    const dependencies = {
+      isOpen: () => true,
+      lookup: async () => ({ id: OLD, el }),
+      findMessage: () => ({ id: OLD, text }),
+      SERVER_ID: /^\d+$/,
+      isDeleted: () => false,
+      escape: () => { editing = false; },
+      unhover: () => {},
+      toBottom: () => {},
+      partsOf,
+      QUOTE_SEL: "blockquote",
+      filesOf: () => [],
+      imagesOf: () => [],
+      barAction: async () => editButton,
+      isEdit: () => true,
+      late: () => false,
+      press: (button: unknown) => {
+        editing = button === editButton;
+        if (button === saveButton) text = editor.text;
+      },
+      byId: () => el,
+      visible: () => true,
+      waitFor: async (check: () => unknown) => check(),
+      clear: () => { editor.text = ""; },
+      insert: async (_field: unknown, value: string) => { editor.text = value; return "ckeditor"; },
+      messageRevision: (value: string) => value.trim(),
+      messageParts: (input: unknown) => {
+        if (input === el) return partsOf();
+        if (input === editor) return { text: editor.text, quote: quoteInEditor ? citation : null };
+        return { text: String(input).replace(/<[^>]+>/g, "") };
+      },
+      chatMessage: { quoteSource, parseHtml: (html: string) => html },
+      cke: () => quoteInEditor ? {
+        getData: () => data,
+        setData: (html: string) => { data = html; editor.text = html.slice(quoteHtml.length).replace(/<[^>]+>/g, ""); },
+      } : null,
+      esc: (value: string) => value,
+      ACTIONABLE: "button",
+      norm: (value: string) => value.toLowerCase(),
+      label: () => "Enregistrer",
+    };
+    const edit = new Function(...Object.keys(dependencies), `return ({${bridge.slice(start, end)}}).edit;`)(...Object.values(dependencies));
+    const result = await edit({ name: "Groupe", message: { id: OLD, text }, text: "Je vérifie" });
+    assert.equal(result.ok, true);
+    assert.equal(text, "Je vérifie");
+    if (quoteInEditor) assert.equal(data, quoteHtml + "<p>Je vérifie</p>");
+  });
+}

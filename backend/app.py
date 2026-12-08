@@ -763,7 +763,10 @@ def create_app(
                                     body.mentions if body else None, _files(body), force=bool(body and body.force),
                                     learn=True)
         # Teams pas prêt : le message attend dans la file d'envoi et partira seul.
-        return {"ok": True, "queued": queued.model_dump()} if queued else {"ok": True}
+        if queued:
+            return {"ok": True, "queued": queued.model_dump()}
+        message_id = watcher.delivered_message_id()
+        return {"ok": True, "message_id": message_id} if message_id else {"ok": True}
 
     @app.post("/api/drafts/{draft_id}/compose")
     def compose_draft(draft_id: str, body: Optional[TextBody] = None):
@@ -1051,7 +1054,10 @@ def create_app(
     def thread_send(thread_id: str, body: SendBody):
         queued = watcher.send_manual(thread_id, body.text or "", body.reply_to, body.mentions, _files(body), force=body.force,
                                      learn=True)
-        return {"ok": True, "queued": queued.model_dump()} if queued else {"ok": True}
+        if queued:
+            return {"ok": True, "queued": queued.model_dump()}
+        message_id = watcher.delivered_message_id()
+        return {"ok": True, "message_id": message_id} if message_id else {"ok": True}
 
     @app.post("/api/files/link")
     def file_link(body: FileLinkBody):

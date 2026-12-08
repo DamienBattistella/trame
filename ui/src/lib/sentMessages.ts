@@ -25,6 +25,8 @@ export interface SentLocally {
   holdUntil?: number;
   /** Le texte remis à Teams, dès que l'envoi l'a pris : avant, une retouche change le message lui-même. */
   sentText?: string;
+  /** Identifiant confirmé par le service de chat lors de l’envoi. */
+  messageId?: string;
   /** Retouche faite (↑) après que le texte est parti : montrée tout de suite, envoyée comme
    *  modification dès que Teams rend le message. */
   pendingEdit?: string;
@@ -98,8 +100,18 @@ export function withSent(
   for (const s of sent) {
     if (expired(s, now)) continue;
     // Refusé : rien n'est parti, aucun message du fil ne peut être celui-ci.
-    if (s.state === "failed") {
+    if (s.state === "failed" || s.state === "sending" || (s.pendingEdit && !s.messageId)) {
       waiting.push(s);
+      continue;
+    }
+    if (s.messageId) {
+      const hit = real.findIndex((m, i) => m.id === s.messageId && m.mine && !taken.has(i));
+      if (hit >= 0) {
+        taken.add(hit);
+        matched.push({ sent: s, real: real[hit] });
+      } else {
+        waiting.push(s);
+      }
       continue;
     }
     // Seuls tes messages arrivés après le repère peuvent être celui-ci.
@@ -215,7 +227,7 @@ export function queueSend(threadId: string, run: () => Promise<void>): Promise<v
  *  `false` si l'envoi n'est plus là (Teams l'a déjà rendu). */
 export function retouchSent(threadId: string, id: string, text: string): "changed" | "pending" | false {
   const s = sentById(threadId, id);
-  if (!s?.job) return false;
+  if (!s?.job || s.state === "failed" || s.state === "uncertain" || (!s.state && !s.messageId)) return false;
   if (s.sentText === undefined) {
     updateSent(threadId, id, { job: { ...s.job, text }, message: { ...s.message, text } });
     return "changed";
@@ -229,7 +241,7 @@ export function retouchSent(threadId: string, id: string, text: string): "change
 export function retouchable(threadId: string): SentLocally | null {
   const list = sentIn(threadId);
   const last = list[list.length - 1];
-  if (!last?.id || !last.job || last.state === "failed") return null;
+  if (!last?.id || !last.job || last.state === "failed" || last.state === "uncertain" || (!last.state && !last.messageId)) return null;
   const j = last.job;
   return j.text.trim() && !j.files.length && !j.replyTo && !j.mentions.length ? last : null;
 }
