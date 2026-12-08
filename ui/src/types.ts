@@ -143,6 +143,8 @@ export interface Settings {
   /** Préférences d'interface, gardées dans config.json : une mise à jour ne les perd pas. */
   ui: {
     conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme;
+    conversationListWidth: number | null;
+    mailListWidth: number | null;
     notificationSound: NotificationSound;
     conversationNotificationSound: NotificationSound;
     mailNotificationSound: NotificationSound;

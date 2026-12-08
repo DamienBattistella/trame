@@ -16,6 +16,7 @@ import { OlderConversations } from "@/components/OlderConversations";
 import { TeamsActivity } from "@/components/TeamsActivity";
 import { MessageSearchResults } from "@/components/MessageSearchResults";
 import { ReflectionPanel } from "@/components/ReflectionPanel";
+import { ResizableListPane } from "@/components/ResizableListPane";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import { compareConversationActivity, compareConversationRank } from "@/lib/conversationOrder";
@@ -616,9 +617,18 @@ export function Inbox({
           goTo(threadId, "composer");
         }}
       />
-      <aside ref={sidebar} data-tour="sidebar" className="flex w-64 shrink-0 flex-col border-r lg:w-72 3xl:w-80">
+      <ResizableListPane
+        as="aside"
+        paneRef={sidebar}
+        data-tour="sidebar"
+        label="Largeur de la liste des discussions"
+        className="flex w-64 shrink-0 flex-col border-r lg:w-72 3xl:w-80"
+        reservedWidth={300 + (wide && dock ? BRIEF_WIDTH : 0)}
+        width={trame.paneWidths.conversationListWidth}
+        onResize={(width) => trame.setPaneWidth("conversationListWidth", width)}
+      >
         <div className="flex items-center gap-1.5 p-3">
-          <div data-tour="search" className="relative flex-1">
+          <div data-tour="search" className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               ref={searchInput}
@@ -809,7 +819,7 @@ export function Inbox({
           </DragOverlay>
           </DndContext>
         </ScrollArea>
-      </aside>
+      </ResizableListPane>
 
       <main ref={discussion} className="min-w-0 flex-1">
         {current ? (

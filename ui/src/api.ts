@@ -94,6 +94,7 @@ import { demoCreateIssues, demoOutcome, demoPrompt, demoSession, demoTurn } from
 import { setPhotos } from "@/lib/photos";
 import { lostAnswer } from "@/lib/mail";
 import { DiscussionHistoryCache, type DiscussionHistory } from "@/lib/discussionHistory";
+import { ListWidthPreferences, toListWidth, type ListWidths } from "@/lib/listWidths";
 import type { Availability, PersonSchedule } from "@/lib/calendar";
 
 const BRIEF_RANGES: readonly unknown[] = ["messages", "today", "24h", "7d", "30d"] satisfies BriefRange[];
@@ -441,6 +442,8 @@ function mapSettings(s: any): Settings {
     teamsWeb: { enabled: Boolean(s?.teams_web?.enabled) },
     ui: {
       conversationSort: toSort(s?.ui?.conversation_sort),
+      conversationListWidth: toListWidth(s?.ui?.conversation_list_width),
+      mailListWidth: toListWidth(s?.ui?.mail_list_width),
       updateCheckMinutes: toCheckMinutes(s?.ui?.update_check_minutes),
       theme: s?.ui?.theme === "light" ? "light" : "dark",
       notificationSound: legacySound,
@@ -728,6 +731,8 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
   if (p.ui) {
     const u: Record<string, unknown> = {};
     if (p.ui.conversationSort !== undefined) u.conversation_sort = p.ui.conversationSort;
+    if (p.ui.conversationListWidth !== undefined) u.conversation_list_width = p.ui.conversationListWidth;
+    if (p.ui.mailListWidth !== undefined) u.mail_list_width = p.ui.mailListWidth;
     if (p.ui.updateCheckMinutes !== undefined) u.update_check_minutes = p.ui.updateCheckMinutes;
     if (p.ui.theme !== undefined) u.theme = p.ui.theme;
     if (p.ui.notificationSound !== undefined) u.notification_sound = p.ui.notificationSound;
@@ -847,6 +852,7 @@ let localSettings: Settings = {
   teamsWeb: { enabled: false },
   ui: {
     conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off",
+    conversationListWidth: null, mailListWidth: null,
     conversationNotificationSound: "off", mailNotificationSound: "off", updateNotificationSound: "off",
     calendarView: "week", calendarPersonal: false, emojiTone: 0, sendDelay: 5, entourageView: "list", orgDepth: 3,
     presenceCalendar: true, presenceIdleMinutes: 5,
@@ -1519,6 +1525,11 @@ export function useTrame() {
   const [briefPrefs, setBriefPrefs] = useState<BriefPrefs>(prefsOf(localSettings));
   // Tri de la liste des conversations, enregistré dans config.json.
   const [conversationSort, setConversationSortState] = useState<ConversationSort>(localSettings.ui.conversationSort);
+  const [paneWidths, setPaneWidths] = useState<ListWidths>(() => ({
+    conversationListWidth: localSettings.ui.conversationListWidth,
+    mailListWidth: localSettings.ui.mailListWidth,
+  }));
+  const [listWidthPreferences] = useState(() => new ListWidthPreferences(paneWidths));
   // Fréquence de recherche des mises à jour, enregistrée dans config.json et transmise à l'application.
   const [updateCheckMinutes, setUpdateCheckMinutesState] = useState<UpdateCheckMinutes>(localSettings.ui.updateCheckMinutes);
   // Thème clair ou sombre, enregistré dans config.json ; recopié en local pour peindre le bon thème dès le démarrage.
@@ -1868,9 +1879,16 @@ export function useTrame() {
     connectedRef.current ? request<{ queued: number; unread?: number }>("POST", "/api/catchup") : demo(1200, { queued: 0 });
 
   const getSettings = async (): Promise<Result<{ settings: Settings }>> => {
+    const writes = listWidthPreferences.pending;
+    await Promise.all(Object.values(writes));
+    const applyLoadedPrefs = (settings: Settings) => {
+      const widths = listWidthPreferences.load(settings.ui, writes);
+      setPaneWidths((current) => ({ ...current, ...widths }));
+      applyPrefs(settings);
+    };
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
-      applyPrefs(localSettings);
+      applyLoadedPrefs(localSettings);
       return { ok: true, settings: localSettings };
     }
     const res = await request<{ settings: unknown }>("GET", "/api/settings");
@@ -1889,7 +1907,7 @@ export function useTrame() {
         clearLegacyNotify();
       }
     }
-    applyPrefs(settings);
+    applyLoadedPrefs(settings);
     return { ok: true, settings };
   };
   useEffect(() => {
@@ -1921,6 +1939,13 @@ export function useTrame() {
     setConversationSortState(sort);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { conversationSort: sort } });
   };
+
+  const setPaneWidth = (pane: keyof ListWidths, width: number) =>
+    listWidthPreferences.save(pane, width, async () => {
+      const result = await updateSettings({ ui: { [pane]: width } });
+      if (!result.ok) toast.error("Largeur non enregistrée", { description: result.error });
+      return result.ok;
+    }, (displayedWidth) => setPaneWidths((current) => ({ ...current, [pane]: displayedWidth })));
 
   /** Optimiste, comme le tri : l'application applique la fréquence tout de suite, le moteur l'enregistre. */
   const setUpdateCheckMinutes = (minutes: UpdateCheckMinutes) => {
@@ -3776,6 +3801,8 @@ export function useTrame() {
     briefPrefs,
     conversationSort,
     setConversationSort,
+    paneWidths,
+    setPaneWidth,
     updateCheckMinutes,
     setUpdateCheckMinutes,
     theme,

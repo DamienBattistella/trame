@@ -172,6 +172,7 @@ def test_settings_get(make_client):
         "mcp": {"enabled": False, "token": "", "allow_send": False, "lan": False},
         "teams_web": {"enabled": True},
         "ui": {"conversation_sort": "recent", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off",
+            "conversation_list_width": None, "mail_list_width": None,
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "off",
             "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
@@ -208,6 +209,25 @@ def test_conversation_sort_defaults_to_recent_and_persists(make_client, fresh_ho
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["conversation_sort"] == "alpha"
     assert client.put("/api/settings", json={"ui": {"conversation_sort": "nope"}}).status_code == 422
+
+
+def test_list_widths_are_saved_separately_and_keep_other_ui_choices(make_client, fresh_home):
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("ui", {}).update({"theme": "light", "future_option": 1})
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    client, _watcher, _driver = make_client()
+    ui = client.get("/api/settings").json()["settings"]["ui"]
+    assert ui["conversation_list_width"] is None and ui["mail_list_width"] is None
+    assert client.put("/api/settings", json={"ui": {"conversation_list_width": 350}}).status_code == 200
+    res = client.put("/api/settings", json={"ui": {"mail_list_width": 480}})
+    assert res.status_code == 200
+    assert res.json()["settings"]["ui"]["conversation_list_width"] == 350
+    for invalid in (239, 641, True, "350"):
+        assert client.put("/api/settings", json={"ui": {"mail_list_width": invalid}}).status_code == 422
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert saved["conversation_list_width"] == 350 and saved["mail_list_width"] == 480
+    assert saved["theme"] == "light" and saved["future_option"] == 1
 
 
 def test_calendar_view_defaults_to_week_persists_and_keeps_other_ui_choices(make_client, fresh_home):
@@ -391,6 +411,7 @@ def test_update_check_minutes_defaults_to_15_and_persists(make_client, fresh_hom
     assert r.status_code == 200
     ui = r.json()["settings"]["ui"]
     assert ui == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off",
+            "conversation_list_width": None, "mail_list_width": None,
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "off",
             "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
@@ -417,6 +438,7 @@ def test_theme_defaults_to_dark_and_persists_without_losing_other_ui_keys(make_c
     r = client.put("/api/settings", json={"ui": {"theme": "light", "notification_sound": "off"}})
     assert r.status_code == 200
     assert r.json()["settings"]["ui"] == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "light", "notification_sound": "off",
+            "conversation_list_width": None, "mail_list_width": None,
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "off",
             "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,

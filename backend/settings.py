@@ -2,7 +2,7 @@ from __future__ import annotations
 import copy
 import re
 import secrets
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -218,9 +218,18 @@ PresenceIdleMinutes = Literal[0, 1, 3, 5, 10, 15, 30, 60]
 PRESENCE_IDLE_MINUTES = (0, 1, 3, 5, 10, 15, 30, 60)
 
 
+ListWidth = Annotated[int, Field(strict=True, ge=240, le=640)]
+
+
+def _list_width(value: object) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) and 240 <= value <= 640 else None
+
+
 class UiSettings(BaseModel):
     """Interface preferences, kept in config.json (in %APPDATA%) so updates keep them."""
     conversation_sort: ConversationSort = "recent"
+    conversation_list_width: Optional[ListWidth] = None
+    mail_list_width: Optional[ListWidth] = None
     update_check_minutes: UpdateCheckMinutes = 15
     theme: Theme = "dark"
     notification_sound: NotificationSound = "off"
@@ -347,6 +356,8 @@ class McpPatch(_Patch):
 
 class UiPatch(_Patch):
     conversation_sort: Optional[ConversationSort] = None
+    conversation_list_width: Optional[ListWidth] = None
+    mail_list_width: Optional[ListWidth] = None
     update_check_minutes: Optional[UpdateCheckMinutes] = None
     theme: Optional[Theme] = None
     notification_sound: Optional[NotificationSound] = None
@@ -515,6 +526,8 @@ def _ui(u: dict) -> UiSettings:
     legacy_sound = _notification_sound(u.get("notification_sound"))
     return UiSettings(
         conversation_sort=sort if sort in ("recent", "alpha") else "recent",
+        conversation_list_width=_list_width(u.get("conversation_list_width")),
+        mail_list_width=_list_width(u.get("mail_list_width")),
         update_check_minutes=every if type(every) is int and every in UPDATE_CHECK_CHOICES else 15,
         theme="light" if u.get("theme") == "light" else "dark",
         # Le son historique reste utilisé pour les comptes-rendus automatiques.
