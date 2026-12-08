@@ -1,3 +1,4 @@
+import { useAgentScreen } from "@/lib/agentContext";
 import { useMemo, useState } from "react";
 import { ChevronRight, Network, Search } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -93,6 +94,21 @@ export function EntourageDirectory({
       .sort((a, b) => a.name.localeCompare(b.name, "fr"));
   }, [people, query, facet, facetValue]);
 
+  const node = view === "org" && focus ? org.nodes.get(focus) : undefined;
+  const person = node?.person ?? (view === "list" ? shown.find((p) => p.name === open) : undefined);
+  const parent = node?.parent ? org.nodes.get(node.parent)?.name : person?.manager;
+  const directReports = node ? node.children.map((id) => org.nodes.get(id)?.name).filter(Boolean) : [];
+  useAgentScreen({
+    section: "organigram",
+    label: node?.name || person?.name || "Annuaire affiché",
+    text: [
+      node?.name,
+      parent && `Rattachement affiché : ${parent}`,
+      directReports.length > 0 && `Rattachements directs affichés : ${directReports.join(", ")}`,
+      ...(person ? [person] : shown.slice(0, 45)).map((p) =>
+        [p.name, p.role, p.team, p.manager && `rattaché à ${p.manager}`, p.relation].filter(Boolean).join(" · ")),
+    ].filter(Boolean).join("\n").slice(0, 7200),
+  });
   const filtered = Boolean(query.trim() || facetValue);
   const hits = useMemo(() => (filtered ? new Set(shown.map((p) => orgKey(p.name))) : null), [filtered, shown]);
   const showInOrg = (name: string) => {

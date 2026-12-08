@@ -1,3 +1,4 @@
+import { useAgentContext, useAgentScreen } from "@/lib/agentContext";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -25,6 +26,7 @@ import {
   Repeat,
   Search,
   SearchX,
+  Sparkles,
   Unplug,
   X,
 } from "lucide-react";
@@ -108,7 +110,8 @@ export function Meetings({ trame }: { trame: Trame }) {
   const reportNotice = trame.state.reportNotices[0]?.id;
   const [crTick, setCrTick] = useState(0);
   // Fenêtre moyenne ou large : la liste et, à côté, le détail de la réunion choisie.
-  const split = useMedia("(min-width: 80rem)");
+  const agent = useAgentContext();
+  const split = useMedia(agent?.docked ? "(min-width: 111rem)" : "(min-width: 80rem)");
 
   useEffect(() => {
     Object.assign(memory, { meetings, readAt, directory, fetches, crIndex });
@@ -266,6 +269,15 @@ export function Meetings({ trame }: { trame: Trame }) {
   const searchable = (meetings?.length ?? 0) > 6;
   // Sans choix, la plus récente de la liste affichée ; un filtre qui la cache passe à la suivante visible.
   const selected = split ? (visible.find((m) => m.meetingId === selectedId) ?? groups[0]?.items[0] ?? null) : null;
+  const meetingContext = visible.find((m) => m.meetingId === selectedId) ?? selected;
+  useAgentScreen({
+    section: "meetings",
+    label: meetingContext?.title || "Réunions affichées",
+    meetingId: meetingContext?.meetingId,
+    text: (meetingContext ? [meetingContext] : visible.slice(0, 30)).map((m) =>
+      [m.title, m.date || m.when, m.start, m.end, m.organizer].filter(Boolean).join(" · ")
+    ).join("\n").slice(0, 7200),
+  });
 
   /** « Concevoir » : récupère la transcription si besoin, puis ouvre l'atelier du skill en plein écran. */
   const design = async (m: Meeting) => {
@@ -442,6 +454,7 @@ export function Meetings({ trame }: { trame: Trame }) {
                     published={reportStates[m.meetingId]}
                     cr={crOf(m)}
                     selected={selected?.meetingId === m.meetingId}
+                    onAsk={agent ? () => { setSelectedId(m.meetingId); agent.open(); } : undefined}
                     onSelect={split ? () => setSelectedId(m.meetingId) : undefined}
                   />
                 ))}
@@ -584,6 +597,7 @@ type RowProps = {
   crReason?: string;
   /** Fenêtre partagée liste + détail : la ligne se choisit d'un clic. */
   selected?: boolean;
+  onAsk?: () => void;
   onSelect?: () => void;
 };
 
@@ -615,7 +629,7 @@ const STATE_ICON: Record<RowState, { icon: React.ReactNode; label: string }> = {
   error: { icon: <AlertTriangle className="size-4 text-destructive" />, label: "Transcription non récupérée" },
 };
 
-function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, batching, onFetch, onDesign, designing, onOpen, onReveal, onCopy, onSeries, reportAction, published, cr, selected, onSelect }: RowProps) {
+function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, batching, onFetch, onDesign, designing, onOpen, onReveal, onCopy, onSeries, reportAction, published, cr, selected, onSelect, onAsk }: RowProps) {
   const state = rowState(m, fetch, saved);
   const { start, end } = slotOf(m);
   const duration = durationLabel(durationMinutes(start, end));
@@ -702,6 +716,12 @@ function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, bat
       </div>
 
       <div className="relative flex w-full flex-wrap items-center gap-1 pl-11 empty:hidden sm:w-auto sm:max-w-[60%] sm:shrink-0 sm:justify-end sm:pl-0">
+        {onAsk && (
+          <Button variant="ghost" size="icon-sm" className="rounded-full" onClick={onAsk}
+            aria-label={`Discuter de la réunion ${m.title}`} title="Discuter de cette réunion">
+            <Sparkles className="size-4" aria-hidden />
+          </Button>
+        )}
         {reportAction && (
           <div className={cn("min-w-0", !selected && reveal)}>{reportAction}</div>
         )}

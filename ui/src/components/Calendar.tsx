@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useAgentContext, useAgentScreen } from "@/lib/agentContext";
 import {
   AlertTriangle,
+  Sparkles,
   BookCheck,
   BookDashed,
   CalendarClock,
@@ -113,6 +115,7 @@ type Tone = "saved" | "available" | "none" | "live" | "upcoming" | "personal";
 
 /** L'agenda lu par semaine (lundi → événements), gardé le temps de la session. */
 const agenda = new Map<string, CalendarEvent[]>();
+let agentCalendarRevision = 0;
 
 /** Une couleur par état, pas par réunion : vert transcription enregistrée, violet Teams à récupérer,
  *  neutre sans transcription, pulsé en cours, pointillé à venir, effacé pour une absence ou un événement perso. */
@@ -182,6 +185,8 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   const [error, setError] = useState<{ message: string; status?: number } | null>(null);
   const [anchor, setAnchor] = useState(() => new Date());
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [contextId, setContextId] = useState<string | null>(null);
+  const agent = useAgentContext();
   const [report, setReport] = useState<ReportSession | null>(null);
   // « Nouvelle réunion » : le créneau choisi (clic, glissé ou bouton) ; null, dialogue fermé.
   const [newSlot, setNewSlot] = useState<NewEventSlot | null>(null);
@@ -191,11 +196,12 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   const [now, setNow] = useState(() => new Date());
   const view = trame.calendarView;
   const personal = trame.calendarPersonal;
-  const wide = useMedia("(min-width: 80rem)");
+  const wide = useMedia(agent?.docked ? "(min-width: 111rem)" : "(min-width: 80rem)");
   const span = useMemo(() => weekSpan(anchor), [anchor]);
   const [events, setEvents] = useState<Record<string, CalendarEvent[]>>(() => Object.fromEntries(agenda));
   const [agendaState, setAgendaState] = useState<"idle" | "loading" | "unavailable">("idle");
   const [agendaError, setAgendaError] = useState<string | null>(null);
+  const agendaRequest = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -232,8 +238,11 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
 
   // L'agenda de la semaine affichée : lu à l'arrivée sur une semaine, relu sur demande.
   const readAgenda = async (week: { start: string; end: string }) => {
+    const request = ++agendaRequest.current;
+    const revision = trame.agentCalendarRevision;
     setAgendaState("loading");
     const res = await trame.calendar(week.start, week.end);
+    if (request !== agendaRequest.current || revision !== agentCalendarRevision) return;
     if (!res.ok) {
       // Pilote sans agenda : le calendrier montre les réunions lues, comme avant, sans alerte.
       setAgendaState(res.status === 501 ? "unavailable" : "idle");
@@ -251,11 +260,18 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
     setMeetings(res.meetings);
   };
   useEffect(() => {
+    if (agentCalendarRevision !== trame.agentCalendarRevision) {
+      agentCalendarRevision = trame.agentCalendarRevision;
+      agenda.clear();
+      setEvents({});
+      void readAgenda(span);
+      return;
+    }
     // Un agenda en cache sans les réunions lues avec lui (écran quitté pendant la lecture, liste
     // effacée entre-temps) se relit : sinon chaque réunion s'afficherait sans sa transcription.
     if (agendaState === "unavailable" || (agenda.has(span.start) && memory.meetings)) return;
     void readAgenda(span);
-  }, [span.start]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [span.start, trame.agentCalendarRevision]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const load = async () => {
     setCategoryRefresh((count) => count + 1);
@@ -430,6 +446,25 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
   }, now);
   const selectedItem = items.find((item) => item.key === selectedId);
   const selectedMeeting = selectedItem?.meeting;
+  const displayed = days.flatMap((day) => perDay.get(isoDay(day)) ?? []);
+  const eventContext = displayed.find((item) => item.key === contextId);
+  const period = rangeLabel(days);
+  const slot = (item: Item) => [item.event?.private ? "Événement privé" : item.title, item.date,
+    item.start ?? "Journée entière", item.end, item.event?.cancelled ? "Annulé" : item.event?.showAs,
+  ].filter(Boolean).join(" · ");
+  const activeEvent = eventContext?.event;
+  const missingSlots = agendaState !== "idle" || Boolean(agendaError) || !weekEvents || !personal || displayed.length > 60;
+  useAgentScreen({
+    section: "calendar",
+    label: activeEvent?.private ? "Événement privé" : eventContext?.title || `Calendrier · ${period}`,
+    meetingId: activeEvent?.private ? undefined : eventContext?.meeting?.meetingId,
+    text: [`Période affichée dans le calendrier Teams : ${period}`,
+      missingSlots ? "La liste est partielle : elle ne suffit pas à confirmer un créneau libre." : "Créneaux affichés par Teams.",
+      eventContext && `Événement sélectionné : ${slot(eventContext)}`,
+      activeEvent && !activeEvent.private && [activeEvent.organizer, activeEvent.location,
+        activeEvent.attendees.map((person) => person.name).join(", ")].filter(Boolean).join(" · ").slice(0, 1200),
+      ...displayed.slice(0, 60).map(slot)].filter(Boolean).join("\n").slice(0, 7200),
+  });
   const reports = useMeetingReportTargets(trame, selectedItem && selectedMeeting && canReport(selectedItem, selectedMeeting)
     ? [{ meeting: selectedMeeting, path: savedOf(selectedMeeting)?.path }]
     : []);
@@ -483,15 +518,22 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
       </div>
     ) : null;
     const chatId = meetingChatId(it);
-    const chat = chatId ? (
-      <Chip
-        onClick={() => void openChat(chatId, it.title)}
-        disabled={openingChat !== null}
-        icon={openingChat === chatId ? <Loader2 className="size-3.5 animate-spin" /> : <MessagesSquare className="size-3.5" />}
-      >
-        Ouvrir la conversation
-      </Chip>
-    ) : null;
+    const chat = (
+      <>
+        {chatId && (
+          <Chip onClick={() => void openChat(chatId, it.title)} disabled={openingChat !== null}
+            icon={openingChat === chatId ? <Loader2 className="size-3.5 animate-spin" /> : <MessagesSquare className="size-3.5" />}>
+            Ouvrir la conversation
+          </Chip>
+        )}
+        {agent && (
+          <Chip onClick={() => { setContextId(it.key); setSelectedId(null); agent.open(); }}
+            icon={<Sparkles className="size-3.5" />}>
+            Discuter de cet événement
+          </Chip>
+        )}
+      </>
+    );
     const join = e?.online && e.joinUrl && !e.ended && !e.cancelled ? <JoinMeeting meeting={{ url: e.joinUrl, live: e.started }} /> : null;
     const people = e && e.attendees.length > 0 ? <Attendees key={e.id} event={e} /> : null;
     const rsvp = e && canAnswer(e) ? (
@@ -664,7 +706,10 @@ export function Calendar({ trame, onOpenConversation }: { trame: Trame; onOpenCo
               const id = meetingChatId(it);
               return id ? { busy: openingChat === id, open: () => void openChat(id, it.title) } : null;
             }}
-            onSelect={setSelectedId}
+            onSelect={(id) => {
+              setSelectedId(id);
+              if (id) setContextId(id);
+            }}
             absences={absences}
             places={places}
             onPickDay={(d) => {
