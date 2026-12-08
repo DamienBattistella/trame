@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   AlertTriangle,
   Archive,
@@ -52,7 +52,7 @@ import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS,
 import { useMedia } from "@/lib/useMedia";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
-import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailMatches, mailNeedsOutlookSignIn, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine, who, emlFileName } from "@/lib/mail";
+import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailPreview, mailRows, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine, who, emlFileName } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
 import { MAIL_TEXT, MailLegal, MailRichBody, TeamsDetails } from "@/components/MailRichBody";
@@ -274,20 +274,14 @@ export function MailBox({ trame }: { trame: Trame }) {
   }, [inbox]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Un fil = une conversation : la ligne montre son dernier mail reçu.
-  const rows = useMemo(() => {
-    const seen = new Set<string>();
-    const out: MailMessage[] = [];
-    for (const m of inbox ?? []) {
-      if (focus === "focused" && !m.focused) continue;
-      if (focus === "other" && m.focused) continue;
-      if (!mailMatches(m, query)) continue;
-      const key = m.conversationId || m.id;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(m);
-    }
-    return out;
-  }, [inbox, focus, query]);
+  const rows = useMemo(() => mailRows(inbox ?? [], focus, query), [inbox, focus, query]);
+  const listHold = useListHold();
+  const shownRows = useHeldList(rows, mailConversation, listHold.frozen, `${focus}\n${query}`);
+  // Les filtres peuvent changer pendant qu'Outlook déplace le fil.
+  const mailView = useRef({ focus, query, source: trame.mailSource });
+  useLayoutEffect(() => {
+    mailView.current = { focus, query, source: trame.mailSource };
+  }, [focus, query, trame.mailSource]);
   const inView = (m: MailMessage) => focus === "all" || m.focused === (focus === "focused");
   const unreadOf = (conv: string) => (inbox ?? []).some((m) => m.conversationId === conv && !m.read);
   const unread = (inbox ?? []).filter((m) => !m.read && inView(m)).length;
@@ -386,8 +380,8 @@ export function MailBox({ trame }: { trame: Trame }) {
     const targets = liveOf(conv);
     if (!targets.length) return;
     const words = MOVES[action];
+    const opened = wanted.current === conv ? selection.current : null;
     const token = startMailGesture(targets.map((m) => m.id), null);
-    if (wanted.current === conv) setOpen(null);
     void runGestures(
       token,
       targets,
@@ -396,7 +390,17 @@ export function MailBox({ trame }: { trame: Trame }) {
         const already = n ? ` ${n} mail${n > 1 ? "s" : ""} du fil ${n > 1 ? "sont" : "est"} déjà ${words.moved}${n > 1 ? "s" : ""}.` : "";
         toast.error(words.failed, { description: `${res.error} ${mailHint(res, trame.mailSource)}${already} Le reste du fil est revenu dans la liste.` });
       }
-    ).then((ok) => ok && toast.success(words.done, action === "delete" ? { description: "Il se récupère depuis Outlook." } : undefined));
+    ).then((ok) => {
+      if (!ok) return;
+      const view = mailView.current;
+      if (selection.current === opened && view.source === trame.mailSource && !liveOf(conv).length) {
+        const remaining = mailRows(mailWatchState().inbox ?? [], view.focus, view.query);
+        const next = mailConversationAfterMove(shownRows, remaining, conv);
+        if (next) openThread(next);
+        else setOpen(null);
+      }
+      toast.success(words.done, action === "delete" ? { description: "Il se récupère depuis Outlook." } : undefined);
+    });
   };
 
   // Répondre à une invitation (accepter, provisoire, refuser) : une seule réponse à la fois, jamais
@@ -465,8 +469,6 @@ export function MailBox({ trame }: { trame: Trame }) {
   const threadInvite = thread ? inviteOf(thread.messages) : null;
 
   // Coyote time : les lignes ne bougent pas sous la souris (un mail arrivé attend la fin du geste).
-  const listHold = useListHold();
-  const shownRows = useHeldList(rows, (m) => m.conversationId || m.id, listHold.frozen, `${focus}\n${query}`);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -563,7 +565,7 @@ export function MailBox({ trame }: { trame: Trame }) {
               </li>
             )}
             {shownRows.map((m) => {
-              const conv = m.conversationId || m.id;
+              const conv = mailConversation(m);
               const isUnread = unreadOf(conv);
               const invite = inviteInInbox(conv);
               const busy = answering !== null;

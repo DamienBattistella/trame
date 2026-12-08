@@ -1,4 +1,4 @@
-import type { MailMessage, MailPerson, MailSource } from "../types.ts";
+import type { MailFocus, MailMessage, MailPerson, MailSource } from "../types.ts";
 import type { TextLink } from "./linkify.ts";
 
 export const mailNeedsOutlookSignIn = (code?: string) => code === "no_graph_token" || code === "expired";
@@ -284,4 +284,30 @@ export function emlFileName(subject: string, received: Date | null): string {
     .slice(0, 120)
     .trim();
   return `${day}${clean || "mail"}.eml`;
+}
+
+export const mailConversation = (m: MailMessage): string => m.conversationId || m.id;
+
+/** La liste affiche le premier mail de chaque fil qui correspond aux filtres. */
+export function mailRows(inbox: readonly MailMessage[], focus: MailFocus, query: string): MailMessage[] {
+  const seen = new Set<string>();
+  return inbox.filter((m) => {
+    if (focus !== "all" && m.focused !== (focus === "focused")) return false;
+    const conv = mailConversation(m);
+    if (seen.has(conv) || !mailMatches(m, query)) return false;
+    seen.add(conv);
+    return true;
+  });
+}
+
+/** Après le déplacement, préfère le fil suivant encore visible, puis remonte la liste. */
+export function mailConversationAfterMove(
+  rows: readonly MailMessage[], remaining: readonly MailMessage[], moved: string,
+): string | null {
+  const order = rows.map(mailConversation);
+  const index = order.indexOf(moved);
+  if (index === -1) return null;
+  const visible = new Set(remaining.map(mailConversation));
+  const neighbors = [...order.slice(index + 1), ...order.slice(0, index).reverse()];
+  return neighbors.find((conv) => visible.has(conv)) ?? null;
 }
