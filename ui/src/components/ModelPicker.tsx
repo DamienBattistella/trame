@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
+import { fetchCopilotModels, type CopilotModel, type Result } from "@/api";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { GroupList, Segment, SelectCircle } from "@/components/kit";
 import { cn } from "@/lib/utils";
@@ -71,6 +73,59 @@ function ModelInput({ value, placeholder, onCommit }: { value: string; placehold
   );
 }
 
+function CopilotModelSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const id = useId();
+  const [attempt, setAttempt] = useState(0);
+  const [catalog, setCatalog] = useState<Result<{ models: CopilotModel[] }> | null>(null);
+  const models = catalog?.ok ? catalog.models : [];
+
+  useEffect(() => {
+    let active = true;
+    void fetchCopilotModels().then((result) => {
+      if (active) setCatalog(result);
+    });
+    return () => { active = false; };
+  }, [attempt]);
+
+  const showSaved = value !== "" && !models.some((model) => model.id === value);
+
+  return (
+    <div className="flex flex-col gap-2 px-4 py-4">
+      <label htmlFor={id} className="text-sm font-medium">Modèle</label>
+      <select
+        id={id}
+        value={value}
+        disabled={!catalog}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-10 w-full rounded-xl border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-60 dark:bg-input/30 [&>option]:bg-popover"
+      >
+        <option value="">Réglage de Copilot</option>
+        {showSaved && <option value={value}>{value} (modèle enregistré)</option>}
+        {models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
+      </select>
+      {!catalog && <span role="status" className="text-xs text-muted-foreground">Chargement des modèles Copilot…</span>}
+      {catalog && !models.length && (
+        <div className="flex flex-wrap items-center gap-x-2">
+          <span role="status" className="text-xs text-muted-foreground">
+            {catalog.ok ? "Aucun modèle Copilot disponible." : catalog.error}
+          </span>
+          <Button
+            variant="link"
+            size="sm"
+            className="h-auto p-0"
+            onClick={() => {
+              setCatalog(null);
+              setAttempt((n) => n + 1);
+            }}
+          >
+            Réessayer
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function EffortRow({ value, onChange, withMax }: { value: Effort; onChange: (v: Effort) => void; withMax: boolean }) {
   return (
     <div className="flex flex-col gap-2.5 px-4 py-4">
@@ -90,10 +145,12 @@ function EffortRow({ value, onChange, withMax }: { value: Effort; onChange: (v: 
 /** Réglages › Cerveau : modèle et effort du cerveau choisi. */
 export function ModelPicker({
   brain,
+  copilotConnection,
   value,
   onChange,
 }: {
   brain: Brain;
+  copilotConnection: string;
   value: Settings["models"];
   onChange: (p: Partial<Settings["models"]>) => void;
 }) {
@@ -105,17 +162,11 @@ export function ModelPicker({
   if (brain === "copilot") {
     return (
       <GroupList>
-        <div className="flex flex-col gap-2 px-4 py-4">
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="text-sm font-medium">Modèle</span>
-            <span className="text-xs text-muted-foreground">GPT-6 Luna par défaut</span>
-          </div>
-          <ModelInput value={value.copilotModel} placeholder="Réglage de Copilot" onCommit={(copilotModel) => onChange({ copilotModel })} />
-          <span className="text-xs text-muted-foreground">
-            Le nom exact listé par <code className="font-mono">/model</code> dans <code className="font-mono">copilot</code> ; vide
-            reprend le réglage de Copilot.
-          </span>
-        </div>
+        <CopilotModelSelect
+          key={copilotConnection}
+          value={value.copilotModel}
+          onChange={(copilotModel) => onChange({ copilotModel })}
+        />
         <EffortRow value={value.copilotEffort} onChange={(copilotEffort) => onChange({ copilotEffort })} withMax={false} />
       </GroupList>
     );
