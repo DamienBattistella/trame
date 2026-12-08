@@ -93,6 +93,7 @@ import { demoSkills } from "@/lib/demoSkills";
 import { demoCreateIssues, demoOutcome, demoPrompt, demoSession, demoTurn } from "@/lib/demoReport";
 import { setPhotos } from "@/lib/photos";
 import { lostAnswer } from "@/lib/mail";
+import { DiscussionHistoryCache, type DiscussionHistory } from "@/lib/discussionHistory";
 import type { Availability, PersonSchedule } from "@/lib/calendar";
 
 const BRIEF_RANGES: readonly unknown[] = ["messages", "today", "24h", "7d", "30d"] satisfies BriefRange[];
@@ -1476,6 +1477,7 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Live state via WebSocket, with mock fallback when the backend is offline. */
 export function useTrame() {
   const [state, setState] = useState<TrameState>(mockState);
+  const [discussionHistory] = useState(() => new DiscussionHistoryCache());
   const [connected, setConnected] = useState(false);
   const [everConnected, setEverConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
@@ -1671,6 +1673,7 @@ export function useTrame() {
       ws.onopen = () => {
         if (closed) return;
         delay = 0;
+        discussionHistory.clear();
         setConnected(true);
         setEverConnected(true);
         // Le moteur renvoie toutes ses actions à chaque connexion ; redémarré, il en recompte les numéros.
@@ -2349,7 +2352,7 @@ export function useTrame() {
     threadId: string,
     fresh = false,
     last = 30
-  ): Promise<Result<{ messages: ThreadMessage[]; top: boolean; meeting: MeetingLink | null }>> => {
+  ): Promise<Result<DiscussionHistory>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       await wait(700);
@@ -3443,10 +3446,13 @@ export function useTrame() {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       await wait(600);
+      discussionHistory.clear();
       setState((s) => ({ ...s, drafts: [], logs: [], onboarded: false, watchlist: s.watchlist.map((w) => ({ ...w, mode: "draft" })) }));
       return { ok: true };
     }
-    return request("POST", "/api/reset", { confirm: "RESET" });
+    const res = await request("POST", "/api/reset", { confirm: "RESET" });
+    if (res.ok) discussionHistory.clear();
+    return res;
   };
 
   const uploadSoul = async (filename: string, content: string): Promise<Result> => {
@@ -3842,6 +3848,7 @@ export function useTrame() {
     getSoul,
     getSoulTemplate,
     factoryReset,
+    discussionHistory,
     threadMessages,
     threadActivity,
     threadMembers,
