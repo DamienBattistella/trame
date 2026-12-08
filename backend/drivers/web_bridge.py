@@ -276,7 +276,7 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         return err
 
     # Opérations sans geste dans Teams : leur échec ne dit rien des repères.
-    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailthread", "mailsearch", "mailgesture", "mailready", "mailattachment", "mailanalysisfiles"})
+    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailthread", "mailsearch", "mailgesture", "mailready", "mailattachment", "mailanalysisfiles", "calendarreminderprobe"})
 
     def _page_failed(self) -> None:
         hook = self.on_page_failure
@@ -860,6 +860,16 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                     recaps.append({"mid": mid, "when": _one_line(r.get("when"), 80), "transcript": bool(r.get("transcript"))})
             out.append({"thread": str(c["thread"]), "recaps": recaps})
         return out
+
+    def calendar_reminder_probe(self, date: str) -> dict:
+        """Relève les champs de rappel de l'agenda Teams dans la page, avant normalisation."""
+        try:
+            result = self._rpc("calendarreminderprobe", date=date, timeout=30)
+        except BridgeUnavailable as e:
+            return {"ok": False, "error": str(e)}
+        if not isinstance(result, dict):
+            return {"ok": False, "error": "réponse illisible de la page Teams"}
+        return result
 
     def calendar_api(self, start: str, end: str, timeout: float = 30.0) -> list[dict]:
         """L'agenda du jour `start` au jour `end` (AAAA-MM-JJ, inclus), lu DANS la page sur Graph
