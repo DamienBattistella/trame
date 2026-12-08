@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { CalendarRange, CalendarSearch, Clock, Info, PartyPopper, Loader2, Lock, MapPin, Send, Sparkles, Tag, Users, Video, X } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { CalendarPlus, CalendarRange, CalendarSearch, ChevronDown, Clock, Info, PartyPopper, Loader2, Lock, Send, Sparkles, Tag, Users, Video, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -90,8 +90,12 @@ export function NewEvent({
   const [kept, setKept] = useState<CalendarAttendee[]>([]);
   const editing = slot?.event ?? null;
   const [query, setQuery] = useState("");
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [activeSuggestion, setActiveSuggestion] = useState(-1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const formId = useId();
+  const fieldId = (field: string) => `${formId}-${field}`;
   const mail = useSyncExternalStore(subscribeMailWatch, mailWatchState);
 
   useEffect(() => {
@@ -108,6 +112,8 @@ export function NewEvent({
     setPeople([]);
     setKept(slot.event ? guestsOf(slot.event) : []);
     setQuery("");
+    setShowSuggestions(false);
+    setActiveSuggestion(-1);
     setError(null);
   }, [slot]);
 
@@ -131,17 +137,34 @@ export function NewEvent({
     ? directory.filter((p) => !chosen.has(p.address.toLowerCase()) && (fold(p.name).includes(q) || fold(p.address).includes(q))).slice(0, 6)
     : [];
   const typed = query.trim();
+  const typedAddress = isMailAddress(typed) && !chosen.has(typed.toLowerCase());
+  const attendees = typedAddress ? [...people, { name: typed, address: typed }] : people;
+  const options = typedAddress && !suggestions.some((person) => person.address.toLowerCase() === typed.toLowerCase())
+    ? [...suggestions, { name: typed, address: typed }]
+    : suggestions;
+  const activeOption = options[activeSuggestion];
+  const suggestionsOpen = showSuggestions && options.length > 0;
   const add = (p: MailPerson) => {
     if (chosen.has(p.address.toLowerCase())) return;
     setPeople((list) => [...list, p]);
     setQuery("");
+    setShowSuggestions(false);
+    setActiveSuggestion(-1);
   };
   const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" || e.key === "," || e.key === ";") {
+    if (e.nativeEvent.isComposing) return;
+    if (options.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      setShowSuggestions(true);
+      const current = activeOption ? activeSuggestion : -1;
+      const next = e.key === "ArrowDown" ? (current + 1) % options.length : current - 1;
+      setActiveSuggestion(next < 0 ? options.length - 1 : next);
+    } else if (e.key === "Enter" || e.key === "," || e.key === ";") {
       if (!typed) return;
       e.preventDefault();
-      if (suggestions[0]) add(suggestions[0]);
-      else if (isMailAddress(typed)) add({ name: typed, address: typed });
+      if (activeOption) add(activeOption);
+      else if (typedAddress) add({ name: typed, address: typed });
+      else if (suggestions[0]) add(suggestions[0]);
     } else if (e.key === "Backspace" && !query && people.length) {
       setPeople((list) => list.slice(0, -1));
     } else if (e.key === "Backspace" && !query && kept.length) {
@@ -151,19 +174,19 @@ export function NewEvent({
 
   const from = utcInstant(date, start);
   const to = utcInstant(date, end);
-  const slotError = !from || !to ? "Créneau illisible." : Date.parse(to) <= Date.parse(from) ? "La fin doit suivre le début." : null;
-  const pending = typed && !isMailAddress(typed) && suggestions.length === 0 ? "Adresse incomplète : choisis une personne ou tape son adresse." : null;
-  const ready = Boolean(subject.trim()) && !slotError && !busy;
+  const minutes = toMin(end) - toMin(start);
+  const slotError = !from || !to ? "Renseigne la date, l’heure de début et l’heure de fin." : Date.parse(to) <= Date.parse(from) ? "La fin doit suivre le début." : null;
+  const pending = Boolean(typed && !isMailAddress(typed));
+  const ready = Boolean(subject.trim()) && !slotError && !pending && !busy;
 
   // Modifier : seuls les champs qui changent partent ; un créneau déplacé envoie début et fin.
   const save = async (ev: CalendarEvent) => {
     if (!ready || !from || !to) return;
-    const all = typed && isMailAddress(typed) && !chosen.has(typed.toLowerCase()) ? [...people, { name: typed, address: typed }] : people;
     const was = { from: utcInstant(ev.date, ev.start ?? ""), to: utcInstant(ev.date, ev.end ?? "") };
     const update: CalendarEventUpdate = {
       eventId: ev.eventId,
       label: ev.title,
-      addAttendees: all.map((p) => ({ address: p.address, name: p.name !== p.address ? p.name : undefined })),
+      addAttendees: attendees.map((p) => ({ address: p.address, name: p.name !== p.address ? p.name : undefined })),
       removeAttendees: guestsOf(ev).filter((a) => !kept.includes(a)).map((a) => a.name),
     };
     if (subject.trim() !== ev.title) update.subject = subject.trim();
@@ -200,14 +223,13 @@ export function NewEvent({
     if (editing) return save(editing);
     if (!ready || !from || !to) return;
     // Une adresse tapée mais pas encore validée par Entrée part avec les autres.
-    const all = typed && isMailAddress(typed) && !chosen.has(typed.toLowerCase()) ? [...people, { name: typed, address: typed }] : people;
     setBusy(true);
     setError(null);
     const res = await trame.calendarCreate({
       subject: subject.trim(),
       start: from,
       end: to,
-      attendees: all.map((p) => ({ address: p.address, name: p.name !== p.address ? p.name : undefined })),
+      attendees: attendees.map((p) => ({ address: p.address, name: p.name !== p.address ? p.name : undefined })),
       online,
       private: privateEvent,
       categories,
@@ -237,177 +259,266 @@ export function NewEvent({
 
   return (
     <Dialog open={slot !== null} onOpenChange={(o) => !o && !busy && onClose()}>
-      <DialogContent className="flex max-h-[min(44rem,calc(100dvh-4rem))] flex-col gap-0 p-0 sm:max-w-2xl">
-        <DialogHeader className="px-5 pt-5 pb-3">
-          <DialogTitle>{editing ? "Modifier la réunion" : "Nouvelle réunion"}</DialogTitle>
-          <DialogDescription>
-            {editing
-              ? "Seul ce que tu changes est envoyé. Les participants reçoivent la mise à jour d'Outlook."
-              : "Créée dans ton agenda Outlook. Avec des participants, l'invitation leur est envoyée."}
-          </DialogDescription>
+      <DialogContent
+        className="@container flex max-h-[calc(100dvh-1rem)] flex-col gap-0 p-0 outline-none motion-reduce:animate-none sm:max-h-[calc(100dvh-3rem)] sm:max-w-[46rem]"
+        showCloseButton={!busy}
+        onEscapeKeyDown={(event) => {
+          if (!suggestionsOpen) return;
+          event.preventDefault();
+          setShowSuggestions(false);
+          setActiveSuggestion(-1);
+        }}
+      >
+        <DialogHeader className="flex-row items-center gap-3 rounded-t-2xl border-b bg-muted/30 px-4 py-4 pr-12 text-left @sm:px-6 @sm:pr-12">
+          <span className="hidden size-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-link @xs:grid">
+            <CalendarPlus className="size-5" aria-hidden />
+          </span>
+          <div className="space-y-1">
+            <DialogTitle className="leading-tight tracking-tight">{editing ? "Modifier la réunion" : "Nouvelle réunion"}</DialogTitle>
+            <DialogDescription className="text-xs">
+              {editing ? "Les participants recevront la mise à jour via Outlook." : "Agenda Outlook"}
+            </DialogDescription>
+          </div>
         </DialogHeader>
         <form
-          className="flex min-h-0 flex-col gap-3 overflow-y-auto px-5 pb-4"
+          noValidate
+          aria-busy={busy}
+          className="flex min-h-0 flex-col"
           onSubmit={(e) => {
             e.preventDefault();
             void create();
           }}
         >
-          <Input autoFocus aria-label="Titre" placeholder="Titre" value={subject} maxLength={255} onChange={(e) => setSubject(e.target.value)} className="text-base" />
-          <div className="flex flex-wrap items-center gap-2">
-            <Clock className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <Input type="date" aria-label="Jour" value={date} onChange={(e) => setDate(e.target.value)} className="w-auto" />
-            <Input type="time" aria-label="Début" step={900} value={start} onChange={(e) => setStart(e.target.value)} className="w-auto" />
-            <span className="text-muted-foreground">à</span>
-            <Input type="time" aria-label="Fin" step={900} value={end} onChange={(e) => setEnd(e.target.value)} className="w-auto" />
-          </div>
-          {slotError && <p className="text-xs text-destructive">{slotError}</p>}
-          <div className="flex flex-col gap-1.5">
-            <div className="flex min-h-9 flex-wrap items-center gap-1.5 rounded-md border px-2 py-1 focus-within:ring-2 focus-within:ring-ring/60">
-              <Users className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-              {kept.map((a) => (
-                <span key={`kept-${a.name}`} title={`${a.name} (déjà invité${a.optional ? ", facultatif" : ""})`} className="inline-flex items-center gap-1 rounded-full bg-secondary py-0.5 pr-1 pl-0.5 text-xs">
-                  <InitialsAvatar name={a.name} className="size-5" />
-                  {a.name}
-                  <button
-                    type="button"
-                    aria-label={`Retirer ${a.name}`}
-                    onClick={() => setKept((list) => list.filter((x) => x !== a))}
-                    className="rounded-full p-0.5 hover:bg-accent"
-                  >
-                    <X className="size-3" />
-                  </button>
+          <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 @sm:px-6">
+            <label className="grid gap-1.5 text-sm font-medium">
+              Titre
+              <Input autoFocus required placeholder="Ex. Point projet" value={subject} maxLength={255} onChange={(e) => setSubject(e.target.value)} className="font-normal" />
+            </label>
+            <fieldset className="min-w-0">
+              <legend className="mb-1.5 flex w-full items-center gap-1.5 text-sm font-medium">
+                <Clock className="size-4 text-muted-foreground" aria-hidden /> Horaire
+                {!slotError && minutes > 0 && (
+                  <span className="ml-auto rounded-full bg-muted px-2 py-0.5 text-xs font-normal tabular-nums text-muted-foreground">
+                    {minutes >= 60 && `${Math.floor(minutes / 60)} h`}{minutes % 60 !== 0 && ` ${minutes % 60} min`}
+                  </span>
+                )}
+              </legend>
+              <div className="grid grid-cols-2 gap-2 @sm:grid-cols-[1.35fr_1fr_1fr]">
+                <label className="col-span-2 grid min-w-0 gap-1 text-xs text-muted-foreground @sm:col-span-1">
+                  Date
+                  <Input required type="date" value={date} onChange={(e) => setDate(e.target.value)} className="px-2 text-foreground tabular-nums" />
+                </label>
+                <label className="grid min-w-0 gap-1 text-xs text-muted-foreground">
+                  Début
+                  <Input required type="time" value={start} onChange={(e) => setStart(e.target.value)} className="px-2 text-foreground tabular-nums" />
+                </label>
+                <label className="grid min-w-0 gap-1 text-xs text-muted-foreground">
+                  Fin
+                  <Input required type="time" value={end} onChange={(e) => setEnd(e.target.value)} className="px-2 text-foreground tabular-nums" aria-invalid={!!slotError} aria-describedby={slotError ? fieldId("slot-error") : undefined} />
+                </label>
+              </div>
+              <p id={fieldId("slot-error")} className="text-xs text-destructive empty:hidden" aria-live="polite">{slotError}</p>
+            </fieldset>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor={fieldId("participants")} className="flex items-center gap-1.5 text-sm font-medium">
+                <Users className="size-4 text-muted-foreground" aria-hidden /> Participants
+                <span aria-hidden className="ml-auto text-xs font-normal text-muted-foreground">
+                  {attendees.length + kept.length || "Facultatif"}
                 </span>
-              ))}
-              {people.map((p) => (
-                <span key={p.address} title={p.address} className="inline-flex items-center gap-1 rounded-full bg-secondary py-0.5 pr-1 pl-0.5 text-xs">
-                  <InitialsAvatar name={p.name} className="size-5" />
-                  {p.name}
-                  <button
-                    type="button"
-                    aria-label={`Retirer ${p.name}`}
-                    onClick={() => setPeople((list) => list.filter((x) => x.address !== p.address))}
-                    className="rounded-full p-0.5 hover:bg-accent"
-                  >
-                    <X className="size-3" />
-                  </button>
-                </span>
-              ))}
-              <input
-                aria-label="Participants"
-                placeholder={people.length || kept.length ? "" : "Participants : nom ou adresse"}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={onKey}
-                className="min-w-32 flex-1 bg-transparent py-1 text-sm outline-none placeholder:text-muted-foreground"
-              />
-            </div>
-            {suggestions.length > 0 && (
-              <ul role="listbox" aria-label="Suggestions" className="flex flex-col rounded-md border p-1">
-                {suggestions.map((p, i) => (
-                  <li key={p.address}>
-                    <button
+              </label>
+              <div className="flex min-h-9 flex-wrap items-center gap-x-1.5 gap-y-1 rounded-md border border-input px-2.5 py-0.5 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 dark:bg-input/30">
+                {kept.map((a) => (
+                  <span key={`kept-${a.name}`} title={`${a.name} (déjà invité${a.optional ? ", facultatif" : ""})`} className="inline-flex max-w-full items-center gap-1 rounded-full bg-secondary pl-1 text-xs">
+                    <InitialsAvatar name={a.name} className="size-5" />
+                    <span className="truncate">{a.name}</span>
+                    <Button
                       type="button"
-                      role="option"
-                      aria-selected={i === 0}
-                      onClick={() => add(p)}
-                      className={cn("flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm hover:bg-accent", i === 0 && "bg-accent/60")}
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={`Retirer ${a.name}`}
+                      onClick={() => setKept((list) => list.filter((x) => x !== a))}
+                      className="rounded-full"
                     >
-                      <InitialsAvatar name={p.name} className="size-6" />
-                      <span className="min-w-0 truncate">{p.name}</span>
-                      <span className="min-w-0 truncate text-xs text-muted-foreground">{p.address}</span>
-                    </button>
-                  </li>
+                      <X className="size-3" />
+                    </Button>
+                  </span>
                 ))}
-              </ul>
+                {people.map((p) => (
+                  <span key={p.address} title={p.address} className="inline-flex max-w-full items-center gap-1 rounded-full bg-secondary pl-1 text-xs">
+                    <InitialsAvatar name={p.name} className="size-5" />
+                    <span className="truncate">{p.name}</span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={`Retirer ${p.name}`}
+                      onClick={() => setPeople((list) => list.filter((x) => x.address !== p.address))}
+                      className="rounded-full"
+                    >
+                      <X className="size-3" />
+                    </Button>
+                  </span>
+                ))}
+                <input
+                  id={fieldId("participants")}
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded={suggestionsOpen}
+                  aria-controls={suggestionsOpen ? fieldId("suggestions") : undefined}
+                  aria-activedescendant={suggestionsOpen && activeOption ? fieldId(`option-${activeSuggestion}`) : undefined}
+                  aria-describedby={pending ? fieldId("participant-hint") : undefined}
+                  autoComplete="off"
+                  placeholder="Nom ou adresse e-mail"
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setShowSuggestions(true);
+                    setActiveSuggestion(-1);
+                  }}
+                  onFocus={() => setShowSuggestions(true)}
+                  onBlur={() => {
+                    setShowSuggestions(false);
+                    setActiveSuggestion(-1);
+                  }}
+                  onKeyDown={onKey}
+                  className="min-h-8 min-w-32 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+                />
+              </div>
+              {suggestionsOpen && (
+                <ul id={fieldId("suggestions")} role="listbox" aria-label="Suggestions de participants" className="flex flex-col rounded-md border bg-popover p-1 text-popover-foreground">
+                  {options.map((p, i) => (
+                    <li key={p.address} role="presentation">
+                      <button
+                        type="button"
+                        role="option"
+                        id={fieldId(`option-${i}`)}
+                        aria-selected={i === activeSuggestion}
+                        tabIndex={-1}
+                        onPointerDown={(event) => event.preventDefault()}
+                        onClick={() => add(p)}
+                        className={cn("flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm hover:bg-accent", i === activeSuggestion && "bg-accent")}
+                      >
+                        <InitialsAvatar name={p.name} className="size-6" />
+                        <span className="grid min-w-0">
+                          <span className="truncate">{p.name}</span>
+                          {p.address !== p.name && <span className="truncate text-xs text-muted-foreground">{p.address}</span>}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {pending && (
+                <p id={fieldId("participant-hint")} className="text-xs text-muted-foreground">
+                  {suggestions.length ? "Sélectionne une personne pour l’ajouter." : "Saisis une adresse e-mail complète ou efface la recherche."}
+                </p>
+              )}
+            </div>
+            <Planner
+              trame={trame}
+              date={date}
+              start={start}
+              end={end}
+              people={people}
+              onPick={(a, b, day) => {
+                if (day) setDate(day);
+                setStart(a);
+                setEnd(b);
+              }}
+            />
+            {!editing && (
+              <div className="grid gap-2 @lg:grid-cols-[1fr_1fr_auto]">
+                <label className="flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-sm hover:bg-muted/50">
+                  <Video className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                  <span className="flex-1">Réunion Teams</span>
+                  <Switch size="sm" checked={online} onCheckedChange={setOnline} disabled={busy} />
+                </label>
+                <label className="flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-sm hover:bg-muted/50">
+                  <Lock className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                  <span className="flex-1">Privé</span>
+                  <Switch size="sm" checked={privateEvent} onCheckedChange={setPrivateEvent} disabled={busy} />
+                </label>
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <Button className="h-10 justify-start" type="button" variant="outline" disabled={busy}>
+                      <Tag className="text-muted-foreground" aria-hidden />
+                      Catégories{categories.length > 0 && ` (${categories.length})`}
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start" aria-label="Catégories Outlook" className="max-h-[min(16rem,var(--radix-popover-content-available-height))] overflow-y-auto p-2">
+                    {categoryResult?.ok ? (
+                      categoryResult.categories.length ? categoryResult.categories.map((category) => (
+                        <label key={category.name} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent">
+                          <input
+                            type="checkbox"
+                            checked={categories.includes(category.name)}
+                            disabled={busy}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setCategories((current) => checked ? [...current, category.name] : current.filter((name) => name !== category.name));
+                            }}
+                          />
+                          <CategoryDot color={category.color} />
+                          <span className="min-w-0 break-words">{category.name}</span>
+                        </label>
+                      )) : <p className="p-2 text-sm text-muted-foreground">Aucune catégorie dans Outlook.</p>
+                    ) : categoryResult ? (
+                      <div className="space-y-2 p-2" role="status">
+                        <p className="text-sm">{categoryResult.error}</p>
+                        <Button type="button" variant="outline" size="sm" onClick={onReadCategories}>Réessayer</Button>
+                      </div>
+                    ) : <p className="p-2 text-sm text-muted-foreground" role="status">Lecture des catégories Outlook…</p>}
+                  </PopoverContent>
+                </Popover>
+              </div>
             )}
-            {pending && <p className="text-xs text-muted-foreground">{pending}</p>}
+            {editing ? (
+              <div className="space-y-3">
+                <label className="grid gap-1.5 text-sm font-medium">
+                  Lieu
+                  <Input value={place} maxLength={200} onChange={(e) => setPlace(e.target.value)} className="font-normal" />
+                </label>
+                <p className="flex items-start gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+                  <Info className="mt-px size-3.5 shrink-0" aria-hidden />
+                  <span>
+                    Le texte de l'invitation{editing.online ? " et le lien Teams restent" : " reste"} tel{editing.online ? "s" : ""} quel{editing.online ? "s" : ""}.
+                    {editing.recurring && " Seule cette occurrence est modifiée."}
+                  </span>
+                </p>
+              </div>
+            ) : (
+              <details className="group rounded-lg border">
+                <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+                  Lieu et description
+                  <ChevronDown className="ml-auto size-4 text-muted-foreground group-open:rotate-180" aria-hidden />
+                </summary>
+                <div className="space-y-3 border-t px-3 pt-3 pb-4">
+                  <label className="grid gap-1.5 text-sm">
+                    Lieu
+                    <Input placeholder="Ex. Salle 2" value={place} maxLength={200} onChange={(e) => setPlace(e.target.value)} />
+                  </label>
+                  <label className="grid gap-1.5 text-sm">
+                    Description
+                    <Textarea value={text} maxLength={4000} rows={3} onChange={(e) => setText(e.target.value)} />
+                  </label>
+                </div>
+              </details>
+            )}
           </div>
-          <Planner
-            trame={trame}
-            date={date}
-            start={start}
-            end={end}
-            people={people}
-            onPick={(a, b, day) => {
-              if (day) setDate(day);
-              setStart(a);
-              setEnd(b);
-            }}
-          />
-          {!editing && (
-            <>
-              <label className="flex items-center gap-2 text-sm">
-                <Video className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                <span className="flex-1">Réunion Teams</span>
-                <Switch size="sm" checked={online} onCheckedChange={setOnline} aria-label="Réunion Teams" />
-              </label>
-              <label className="flex items-center gap-2 text-sm">
-                <Lock className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                <span className="flex-1">Privé</span>
-                <Switch size="sm" checked={privateEvent} onCheckedChange={setPrivateEvent} disabled={busy} aria-label="Privé" />
-              </label>
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button className="w-fit" type="button" variant="outline" size="sm" disabled={busy}>
-                    <Tag aria-hidden />
-                    Catégories{categories.length > 0 && ` (${categories.length})`}
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent align="start" aria-label="Catégories Outlook" className="max-h-[min(16rem,var(--radix-popover-content-available-height))] overflow-y-auto p-2">
-                  {categoryResult?.ok ? (
-                    categoryResult.categories.length ? categoryResult.categories.map((category) => (
-                      <label key={category.name} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent">
-                        <input
-                          type="checkbox"
-                          checked={categories.includes(category.name)}
-                          disabled={busy}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            setCategories((current) => checked ? [...current, category.name] : current.filter((name) => name !== category.name));
-                          }}
-                        />
-                        <CategoryDot color={category.color} />
-                        <span className="min-w-0 break-words">{category.name}</span>
-                      </label>
-                    )) : <p className="p-2 text-sm text-muted-foreground">Aucune catégorie dans Outlook.</p>
-                  ) : categoryResult ? (
-                    <div className="space-y-2 p-2" role="status">
-                      <p className="text-sm">{categoryResult.error}</p>
-                      <Button type="button" variant="outline" size="sm" onClick={onReadCategories}>Réessayer</Button>
-                    </div>
-                  ) : <p className="p-2 text-sm text-muted-foreground" role="status">Lecture des catégories Outlook…</p>}
-                </PopoverContent>
-              </Popover>
-            </>
-          )}
-          <div className="flex items-center gap-2">
-            <MapPin className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <Input aria-label="Lieu" placeholder="Lieu" value={place} maxLength={200} onChange={(e) => setPlace(e.target.value)} />
+          <div className="shrink-0 rounded-b-2xl border-t bg-muted/30 px-4 py-3 @sm:px-6">
+            {error && <p role="alert" className="mb-2 max-h-24 overflow-y-auto rounded-md bg-destructive/10 px-3 py-2 text-sm break-words text-destructive">{error}</p>}
+            <DialogFooter className="flex-row flex-wrap items-center justify-end gap-2">
+              <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>
+                Annuler
+              </Button>
+              <Button type="submit" disabled={!ready} className="min-w-0 max-w-full whitespace-normal">
+                {busy ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden /> : attendees.length || kept.length ? <Send className="size-4" aria-hidden /> : null}
+                {editing
+                  ? attendees.length || kept.length ? "Envoyer la mise à jour" : "Enregistrer"
+                  : attendees.length ? `Inviter ${attendees.length} participant${attendees.length > 1 ? "s" : ""}` : "Enregistrer"}
+              </Button>
+            </DialogFooter>
           </div>
-          {editing ? (
-            <p className="flex items-start gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-              <Info className="mt-px size-3.5 shrink-0" aria-hidden />
-              <span>
-                Le texte de l'invitation{editing.online ? " et le lien Teams restent" : " reste"} tel{editing.online ? "s" : ""} quel{editing.online ? "s" : ""}.
-                {editing.recurring && " Seule cette occurrence est modifiée."}
-              </span>
-            </p>
-          ) : (
-            <Textarea aria-label="Détails" placeholder="Détails pour les participants" value={text} maxLength={4000} rows={3} onChange={(e) => setText(e.target.value)} />
-          )}
-          {error && <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
-          <DialogFooter className="sticky bottom-0 -mx-5 -mb-4 border-t bg-background px-5 py-3">
-            <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>
-              Annuler
-            </Button>
-            <Button type="submit" disabled={!ready}>
-              {busy ? <Loader2 className="size-4 animate-spin" /> : people.length || kept.length ? <Send className="size-4" /> : null}
-              {editing
-                ? people.length || kept.length ? "Envoyer la mise à jour" : "Enregistrer"
-                : people.length ? `Envoyer à ${people.length} participant${people.length > 1 ? "s" : ""}` : "Enregistrer"}
-            </Button>
-          </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
@@ -426,6 +537,7 @@ const PLAN_FROM = 7 * 60;
 const PLAN_TO = 20 * 60;
 const PLAN_STEP = 30;
 const PLAN_COUNT = (PLAN_TO - PLAN_FROM) / PLAN_STEP;
+const PLAN_COLUMNS = { gridTemplateColumns: `repeat(${PLAN_COUNT}, minmax(0, 1fr))` };
 
 const CELL: Record<Exclude<PlanCell, null> | "unknown", { cell: string; label: string }> = {
   // Comme Teams : libre en clair, hors horaires en grisé foncé.
@@ -476,34 +588,28 @@ function Planner({
   /** `day` : un créneau trouvé un autre jour (recherche sur plusieurs jours). */
   onPick: (start: string, end: string, day?: string) => void;
 }) {
-  const [data, setData] = useState<PersonSchedule[] | null>(null);
-  const [state, setState] = useState<"idle" | "loading" | "error">("idle");
-  const [error, setError] = useState<string | null>(null);
   const key = people.map((p) => p.address.toLowerCase()).join(",");
   const from = utcInstant(date, hhmm(PLAN_FROM));
   const to = utcInstant(date, hhmm(PLAN_TO));
+  const [attempt, setAttempt] = useState(0);
+  const scheduleKey = `${from}|${to}|${key}|${attempt}`;
+  const [schedule, setSchedule] = useState<{ key: string; result: Result<{ people: PersonSchedule[] }> } | null>(null);
+  const result = schedule?.key === scheduleKey ? schedule.result : null;
+  const data = result?.ok ? result.people : null;
+  const error = result && !result.ok ? result.error : null;
 
   useEffect(() => {
     if (!from || !to) return;
     let live = true;
-    setState("loading");
     const t = window.setTimeout(async () => {
       const res = await trame.calendarSchedule(people.map((p) => p.address), from, to, PLAN_STEP);
-      if (!live) return;
-      if (!res.ok) {
-        setState("error");
-        setError(res.error);
-        return;
-      }
-      setState("idle");
-      setError(null);
-      setData(res.people);
+      if (live) setSchedule({ key: scheduleKey, result: res });
     }, 300);
     return () => {
       live = false;
       window.clearTimeout(t);
     };
-  }, [from, to, key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [from, to, scheduleKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const rows = useMemo(() => {
     if (!data || !from) return [];
@@ -524,16 +630,22 @@ function Planner({
   // Recherche sur plusieurs jours : les 10 jours ouvrés à partir du jour choisi, lus d'un coup.
   // Oubliée quand la liste ou la durée change (elle ne vaudrait plus).
   const [multi, setMulti] = useState<{ state: "loading" | "done" | "error"; found: { date: string; start: number }[]; error?: string } | null>(null);
+  const multiRequest = useRef(0);
   // Le jour n'en fait pas partie : choisir une proposition change le jour, la liste doit rester.
   const searchKey = `${key}|${duration}`;
-  useEffect(() => setMulti(null), [searchKey]);
+  useEffect(() => {
+    setMulti(null);
+    return () => { multiRequest.current += 1; };
+  }, [searchKey]);
   const searchDays = async () => {
     const days = workingDays(date, MULTI_DAYS);
     const rangeStart = days.length ? utcInstant(days[0], hhmm(PLAN_FROM)) : null;
     const rangeEnd = days.length ? utcInstant(days[days.length - 1], hhmm(PLAN_TO)) : null;
     if (!rangeStart || !rangeEnd) return;
+    const request = ++multiRequest.current;
     setMulti({ state: "loading", found: [] });
     const res = await trame.calendarSchedule(people.map((p) => p.address), rangeStart, rangeEnd, PLAN_STEP);
+    if (request !== multiRequest.current) return;
     if (!res.ok) {
       setMulti({ state: "error", found: [], error: res.error });
       return;
@@ -552,70 +664,116 @@ function Planner({
   const showSel = selLeft >= 0 && selRight > selLeft;
 
   return (
-    <section aria-label="Assistant de planification" className="flex flex-col gap-2 rounded-xl border p-3">
-      <h3 className="flex items-center gap-2 text-sm font-medium">
-        <CalendarSearch className="size-4 text-link" aria-hidden /> Disponibilités
-        {state === "loading" && <Loader2 className="size-3.5 animate-spin text-muted-foreground" aria-label="Lecture des disponibilités" />}
-      </h3>
+    <section aria-label="Disponibilités" className="min-w-0 space-y-3 rounded-xl border bg-muted/25 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-2 text-sm font-semibold">
+          <CalendarSearch className="size-4 text-link" aria-hidden /> Disponibilités
+        </h3>
+        {(rows.length > 0 || multi) && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void searchDays()}
+            disabled={!from || !to || !result || multi?.state === "loading"}
+            className="h-auto min-h-8 min-w-0 max-w-full shrink whitespace-normal text-link"
+          >
+            <CalendarRange aria-hidden /> Chercher sur {MULTI_DAYS} jours ouvrés
+          </Button>
+        )}
+      </div>
       {frenchHoliday(date) && (
         <p className="flex items-center gap-1.5 rounded-md bg-warning/10 px-2 py-1 text-xs text-warning">
           <PartyPopper className="size-3.5 shrink-0" aria-hidden /> Jour férié : {frenchHoliday(date)}. La recherche sur plusieurs jours le saute.
         </p>
       )}
-      {state === "error" && !data ? (
-        <p className="text-xs text-muted-foreground">Disponibilités illisibles : {error}</p>
+      {!rows.length ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="status" className="text-xs text-muted-foreground">
+            {!from || !to ? "Renseigne la date pour voir les disponibilités."
+              : error !== null ? `Impossible de lire les disponibilités. ${error}`
+              : !result ? "Lecture des disponibilités…"
+              : "Aucune disponibilité à afficher."}
+          </p>
+          {error !== null && (
+            <Button type="button" size="sm" variant="outline" onClick={() => setAttempt((n) => n + 1)}>Réessayer</Button>
+          )}
+        </div>
       ) : (
-        <div className="flex flex-col gap-1 overflow-x-auto">
-          <div className="grid grid-cols-[7rem_1fr] items-end gap-2 text-2xs text-muted-foreground tabular-nums">
-            <span />
-            <div className="grid" style={{ gridTemplateColumns: `repeat(${PLAN_COUNT}, minmax(0.75rem, 1fr))` }}>
-              {Array.from({ length: PLAN_COUNT / 2 }, (_, k) => (
-                <span key={k} className="col-span-2 truncate">{PLAN_FROM / 60 + k}h</span>
+        <>
+          <div className="overflow-x-auto overscroll-x-contain p-0.5">
+            <div className="min-w-[32rem] space-y-1">
+              <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-end gap-2 text-xs text-muted-foreground tabular-nums">
+                <span />
+                <div className="grid" style={PLAN_COLUMNS} aria-hidden>
+                  {Array.from({ length: PLAN_COUNT / 2 }, (_, k) => (
+                    <span key={k} className="col-span-2 truncate">{PLAN_FROM / 60 + k}h</span>
+                  ))}
+                </div>
+              </div>
+              {rows.map((r) => (
+                <div key={r.schedule.address} className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-2">
+                  <span className="flex min-w-0 items-center gap-1.5 text-xs" title={r.schedule.error || [r.schedule.address, hoursLabel(r.schedule.workingHours)].filter(Boolean).join(" · ")}>
+                    <InitialsAvatar name={r.who === "Moi" ? "Moi" : r.who} className="size-5" />
+                    <span className="truncate">{r.who}</span>
+                  </span>
+                  <div
+                    role="group"
+                    aria-label={`Créneaux pour ${r.who}`}
+                    className="relative grid h-7"
+                    style={PLAN_COLUMNS}
+                    onKeyDown={(event) => {
+                      const cells = Array.from(event.currentTarget.querySelectorAll("button"));
+                      const index = cells.indexOf(event.target as HTMLButtonElement);
+                      if (index < 0) return;
+                      const next = event.key === "ArrowLeft" ? index - 1
+                        : event.key === "ArrowRight" ? index + 1
+                        : event.key === "Home" ? 0
+                        : event.key === "End" ? cells.length - 1
+                        : index;
+                      if (next === index) return;
+                      event.preventDefault();
+                      cells[next]?.focus();
+                    }}
+                  >
+                    {r.cells.map((c, k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        tabIndex={k === (showSel ? Math.max(0, Math.floor((a - PLAN_FROM) / PLAN_STEP)) : 0) ? 0 : -1}
+                        onClick={() => pick(k)}
+                        title={`${hhmm(PLAN_FROM + k * PLAN_STEP)} · ${CELL[c ?? "unknown"].label}`}
+                        aria-label={`${r.who}, ${hhmm(PLAN_FROM + k * PLAN_STEP)}, ${CELL[c ?? "unknown"].label.toLowerCase()}`}
+                        className={cn("relative h-full border-r border-background/70 first:rounded-l-md last:rounded-r-md last:border-r-0 hover:z-10 hover:ring-1 hover:ring-ring focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring", CELL[c ?? "unknown"].cell)}
+                      />
+                    ))}
+                    {showSel && (
+                      <span
+                        aria-hidden
+                        className="pointer-events-none absolute inset-y-[-2px] rounded-sm border-2 border-foreground/80"
+                        style={{ left: `${selLeft}%`, width: `${selRight - selLeft}%` }}
+                      />
+                    )}
+                  </div>
+                </div>
               ))}
             </div>
           </div>
-          {rows.map((r) => (
-            <div key={r.schedule.address} className="grid grid-cols-[7rem_1fr] items-center gap-2">
-              <span className="flex min-w-0 items-center gap-1.5 text-xs" title={r.schedule.error || [r.schedule.address, hoursLabel(r.schedule.workingHours)].filter(Boolean).join(" · ")}>
-                <InitialsAvatar name={r.who === "Moi" ? "Moi" : r.who} className="size-5" />
-                <span className="truncate">{r.who}</span>
-              </span>
-              <div className="relative grid h-6 gap-px" style={{ gridTemplateColumns: `repeat(${PLAN_COUNT}, minmax(0.75rem, 1fr))` }}>
-                {r.cells.map((c, k) => (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => pick(k)}
-                    title={`${hhmm(PLAN_FROM + k * PLAN_STEP)} · ${CELL[c ?? "unknown"].label}`}
-                    aria-label={`${r.who}, ${hhmm(PLAN_FROM + k * PLAN_STEP)}, ${CELL[c ?? "unknown"].label.toLowerCase()}`}
-                    className={cn("h-full first:rounded-l-sm last:rounded-r-sm hover:ring-1 hover:ring-ring", CELL[c ?? "unknown"].cell)}
-                  />
-                ))}
-                {showSel && (
-                  <span
-                    aria-hidden
-                    className="pointer-events-none absolute inset-y-[-2px] rounded-sm border-2 border-foreground/80"
-                    style={{ left: `${selLeft}%`, width: `${selRight - selLeft}%` }}
-                  />
-                )}
-              </div>
-            </div>
-          ))}
           {rows.some((r) => r.schedule.error) && (
-            <p className="text-2xs text-muted-foreground">Agenda non partagé : la personne n'est pas comptée dans les propositions.</p>
+            <p className="text-xs text-muted-foreground">Les propositions excluent les agendas non partagés.</p>
           )}
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-2xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             {(["free", "busy", "tentative", "oof", "workingElsewhere", "offHours", "unknown"] as const).map((k) => (
               <span key={k} className="inline-flex items-center gap-1">
                 <span aria-hidden className={cn("size-2.5 rounded-sm", CELL[k].cell)} /> {CELL[k].label}
               </span>
             ))}
           </div>
-        </div>
+        </>
       )}
       {rows.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Sparkles className="size-3.5 text-link" aria-hidden />
+        <div className="flex flex-wrap items-center gap-2 border-t pt-2">
+          <Sparkles className="size-4 shrink-0 text-link" aria-hidden />
           {suggestions.length ? (
             <>
               <span className="text-xs text-muted-foreground">Libres pour tous :</span>
@@ -623,35 +781,22 @@ function Planner({
                 const m = PLAN_FROM + k * PLAN_STEP;
                 const on = hhmm(m) === start;
                 return (
-                  <button
+                  <Button
                     key={k}
                     type="button"
+                    variant={on ? "secondary" : "outline"}
+                    size="sm"
                     onClick={() => pick(k)}
                     aria-pressed={on}
-                    className={cn(
-                      "rounded-full border px-2 py-0.5 text-xs tabular-nums transition-colors hover:bg-accent",
-                      on && "border-primary bg-primary/10 text-primary"
-                    )}
+                    className={cn("h-7 rounded-full text-xs tabular-nums", on && "border border-link text-link")}
                   >
                     {hhmm(m)} à {hhmm(Math.min(24 * 60, m + duration))}
-                  </button>
+                  </Button>
                 );
               })}
             </>
           ) : (
-            <span className="text-xs text-muted-foreground">Aucun créneau de cette durée libre pour tous ce jour-là.</span>
-          )}
-          {!multi && (
-            <button
-              type="button"
-              onClick={() => void searchDays()}
-              className={cn(
-                "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs transition-colors hover:bg-accent",
-                suggestions.length ? "text-link" : "border border-primary text-primary"
-              )}
-            >
-              <CalendarRange className="size-3.5" aria-hidden /> Chercher sur {MULTI_DAYS} jours ouvrés
-            </button>
+            <span className="text-xs text-muted-foreground">Aucun créneau commun de cette durée pour la date choisie.</span>
           )}
         </div>
       )}
@@ -666,7 +811,7 @@ function Planner({
                 : multi.found.length
                   ? `Libres pour tous sur ${MULTI_DAYS} jours ouvrés :`
                   : `Aucun créneau de cette durée libre pour tous sur ${MULTI_DAYS} jours ouvrés.`}
-            {multi.state === "loading" && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
+            {multi.state === "loading" && <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden />}
           </span>
           {multi.found.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
@@ -674,19 +819,18 @@ function Planner({
                 const on = f.date === date && hhmm(f.start) === start;
                 const [y, mo, d] = f.date.split("-").map(Number);
                 return (
-                  <button
+                  <Button
                     key={`${f.date}-${f.start}`}
                     type="button"
+                    variant={on ? "secondary" : "outline"}
+                    size="sm"
                     aria-pressed={on}
                     onClick={() => onPick(hhmm(f.start), hhmm(Math.min(24 * 60, f.start + duration)), f.date)}
-                    className={cn(
-                      "rounded-full border px-2 py-0.5 text-xs tabular-nums transition-colors hover:bg-accent",
-                      on && "border-primary bg-primary/10 text-primary"
-                    )}
+                    className={cn("h-7 rounded-full text-xs tabular-nums", on && "border border-link text-link")}
                   >
                     <span className="first-letter:uppercase">{DAY_LABEL.format(new Date(y, mo - 1, d))}</span> · {hhmm(f.start)} à{" "}
                     {hhmm(Math.min(24 * 60, f.start + duration))}
-                  </button>
+                  </Button>
                 );
               })}
             </div>
