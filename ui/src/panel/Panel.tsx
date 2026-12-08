@@ -498,6 +498,7 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
           <SectionLabel>Modèle et effort</SectionLabel>
           <ModelPicker
             brain={settings.brain}
+            copilotConnection={`${trame.connected}:${trame.githubStatus?.loggedIn}:${trame.githubStatus?.account ?? ""}`}
             value={settings.models}
             onChange={(models) => update("brain", { models: { ...settings.models, ...models } })}
           />

@@ -4,6 +4,7 @@ import json
 import os
 from datetime import datetime
 import re
+import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePath
 from typing import Annotated, Any, Callable, Literal, Optional
@@ -30,7 +31,7 @@ from watcher import ActionError, Watcher
 from models import MessageRef, Reaction
 from brain.base import Brain
 from brain.claude import ClaudeBrain
-from brain.copilot import CopilotBrain
+from brain.copilot import CopilotBrain, list_models as list_copilot_models
 from drivers.base import TeamsDriver
 from github import context as ghctx
 from github.auth import GithubAuth
@@ -802,6 +803,17 @@ def create_app(
     @app.put("/api/settings")
     def put_settings(body: SettingsPatch):
         return {"ok": True, "settings": watcher.update_settings(body).model_dump()}
+
+    @app.get("/api/settings/copilot/models")
+    def copilot_models():
+        if os.environ.get("TRAME_BRAIN") == "mock":
+            return {"ok": True, "models": []}
+        config = watcher.cfg.get("brain", {}).get("copilot") or {}
+        try:
+            models = list_copilot_models(config.get("command", "gh"), config.get("args"))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise ActionError(503, "Catalogue Copilot indisponible. Vérifie que la CLI Copilot est installée, à jour et connectée.") from None
+        return {"ok": True, "models": models}
 
     @app.get("/api/mcp/network")
     def mcp_network():

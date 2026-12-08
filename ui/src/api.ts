@@ -1061,6 +1061,12 @@ export async function request<T = {}>(method: string, path: string, body?: unkno
   }
 }
 
+export type CopilotModel = { id: string; name: string };
+
+export function fetchCopilotModels(): Promise<Result<{ models: CopilotModel[] }>> {
+  return request("GET", "/api/settings/copilot/models");
+}
+
 /** Ce que le moteur écoute vraiment : le choix des interfaces se fait à son démarrage. */
 export type McpNetwork = { listening: boolean; addresses: string[] };
 /** Adresses du poste sur le réseau local, pour le MCP. null : moteur injoignable (ou démo). */
