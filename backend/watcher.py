@@ -6074,11 +6074,18 @@ def calendar_response(value: Any) -> str:
     return _RESPONSES.get(str(value or "").strip().lower(), "")
 
 
-def calendar_days(raw: Iterable[dict], first: date, last: date, now: datetime) -> list[dict]:
+def calendar_days(raw: Iterable[dict], first: date, last: date, now: Optional[datetime] = None) -> list[dict]:
     """Les événements de l'agenda (horaires UTC) en heure locale, découpés par jour entre
     `first` et `last` : un événement qui passe minuit (absence du soir au matin) apparaît sur
     chaque jour qu'il couvre, comme dans Teams. Les événements annulés restent, marqués
     `cancelled`, comme Teams les garde barrés."""
+    zone = now.tzinfo if now is not None else None
+    now = now or datetime.now().astimezone()
+
+    def midnight(day: date) -> datetime:
+        value = datetime.combine(day, datetime.min.time(), tzinfo=zone)
+        return value if zone is not None else value.astimezone()
+
     out: list[dict] = []
     for e in raw:
         cid = str(e.get("thread") or "")
@@ -6121,23 +6128,23 @@ def calendar_days(raw: Iterable[dict], first: date, last: date, now: datetime) -
             while d < d1 and d <= last:
                 out.append({**base, "id": f"{base['event_id']}|{d.isoformat()}", "date": d.isoformat(),
                             "start": None, "end": None, "all_day": True,
-                            "started": datetime.combine(d, datetime.min.time()).astimezone() <= now,
-                            "ended": datetime.combine(d1, datetime.min.time()).astimezone() <= now})
+                            "started": midnight(d) <= now,
+                            "ended": midnight(d1) <= now})
                 d += timedelta(days=1)
             continue
         try:
-            s = datetime.fromisoformat(str(e.get("start")).replace("Z", "+00:00")).astimezone(now.tzinfo)
-            t = datetime.fromisoformat(str(e.get("end")).replace("Z", "+00:00")).astimezone(now.tzinfo)
+            s = datetime.fromisoformat(str(e.get("start")).replace("Z", "+00:00")).astimezone(zone)
+            t = datetime.fromisoformat(str(e.get("end")).replace("Z", "+00:00")).astimezone(zone)
         except (TypeError, ValueError):
             continue
         if t < s:
             continue
-        d = s.date()
-        while True:
-            day_start = datetime.combine(d, datetime.min.time(), tzinfo=s.tzinfo)
-            day_end = day_start + timedelta(days=1)
+        d = max(s.date(), first)
+        while d <= last:
+            day_start = midnight(d)
+            day_end = midnight(d + timedelta(days=1))
             seg_s, seg_e = max(s, day_start), min(t, day_end)
-            if first <= d <= last and (seg_e > seg_s or s == t):
+            if seg_e > seg_s or s == t and s.date() == d:
                 out.append({**base, "id": f"{base['event_id']}|{d.isoformat()}", "date": d.isoformat(),
                             "start": seg_s.strftime("%H:%M"), "end": seg_e.strftime("%H:%M"), "all_day": False,
                             "started": s <= now, "ended": t <= now})

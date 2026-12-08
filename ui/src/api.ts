@@ -60,6 +60,8 @@ import { SendDelay,
   NOTIFICATION_SOUNDS,
   type NotificationSound,
   type CalendarView,
+  type CalendarSource,
+  type GoogleCalendarStatus,
   type MailAttachment,
   type MailCalendarAction,
   type MailFocus,
@@ -453,6 +455,7 @@ function mapSettings(s: any): Settings {
       mailNotificationSound: toSound(s?.ui?.mail_notification_sound, legacySound),
       updateNotificationSound: toSound(s?.ui?.update_notification_sound),
       calendarView: toCalendarView(s?.ui?.calendar_view),
+      calendarSource: s?.ui?.calendar_source === "google" || s?.ui?.calendar_source === "both" ? s.ui.calendar_source : "outlook",
       calendarPersonal: s?.ui?.calendar_personal === true,
       presenceCalendar: s?.ui?.presence_calendar !== false,
       presenceIdleMinutes: PRESENCE_IDLE_MINUTES.find((minutes) => minutes === s?.ui?.presence_idle_minutes) ?? 5,
@@ -742,6 +745,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.mailNotificationSound !== undefined) u.mail_notification_sound = p.ui.mailNotificationSound;
     if (p.ui.updateNotificationSound !== undefined) u.update_notification_sound = p.ui.updateNotificationSound;
     if (p.ui.calendarView !== undefined) u.calendar_view = p.ui.calendarView;
+    if (p.ui.calendarSource !== undefined) u.calendar_source = p.ui.calendarSource;
     if (p.ui.calendarPersonal !== undefined) u.calendar_personal = p.ui.calendarPersonal;
     if (p.ui.presenceCalendar !== undefined) u.presence_calendar = p.ui.presenceCalendar;
     if (p.ui.presenceIdleMinutes !== undefined) u.presence_idle_minutes = p.ui.presenceIdleMinutes;
@@ -857,7 +861,7 @@ let localSettings: Settings = {
     conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off",
     conversationListWidth: null, mailListWidth: null,
     conversationNotificationSound: "off", mailNotificationSound: "off", updateNotificationSound: "off",
-    calendarView: "week", calendarPersonal: false, emojiTone: 0, sendDelay: 5, entourageView: "list", orgDepth: 3,
+    calendarView: "week", calendarSource: "outlook", calendarPersonal: false, emojiTone: 0, sendDelay: 5, entourageView: "list", orgDepth: 3,
     presenceCalendar: true, presenceIdleMinutes: 5,
     mailFocus: "focused", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,
     notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00",
@@ -1132,7 +1136,8 @@ function demoMeetings(): Meeting[] {
     return saved ? { ...m, saved: { path: `${DEMO_TRANSCRIPTS_DIR}\\${demoFileName(m)}`, name: demoFileName(m) } } : m;
   });
 }
-const mapEvent = (e: any): CalendarEvent => ({
+const mapEvent = (e: any, source: CalendarEvent["source"] = "outlook"): CalendarEvent => ({
+  source,
   id: String(e.id), eventId: String(e.event_id || ""), title: String(e.title || "Occupé"), date: String(e.date),
   start: e.start ?? null, end: e.end ?? null, allDay: Boolean(e.all_day), showAs: String(e.show_as || ""),
   private: Boolean(e.private), online: Boolean(e.online), chatId: String(e.chat_id || ""), threadId: String(e.thread_id || ""),
@@ -1201,6 +1206,15 @@ const DEMO_CALENDAR_CATEGORIES: CalendarCategory[] = [
 /** Les réunions de démo modifiées (champs changés) ou annulées, le temps de la session. */
 const demoEdits = new Map<string, Partial<CalendarEvent>>();
 const demoGone = new Set<string>();
+function demoGoogleCalendar(start: string, end: string): CalendarEvent[] {
+  const today = new Date();
+  const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+  const date = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
+  if (date < start || date > end) return [];
+  return [mapEvent({ id: "google:demo", event_id: "google:demo", title: "Rendez-vous personnel", date,
+    start: "10:30", end: "11:30", show_as: "busy" }, "google")];
+}
+
 /** L'agenda de démo : chaque réunion de démo, une réunion à venir et une absence. */
 function demoCalendar(start: string, end: string, meetings: Meeting[]): CalendarEvent[] {
   const now = new Date();
@@ -1543,6 +1557,9 @@ export function useTrame() {
   }, [theme]);
   // Vue du calendrier (semaine ou jour), enregistrée dans config.json.
   const [calendarView, setCalendarViewState] = useState<CalendarView>(localSettings.ui.calendarView);
+  const [calendarSource, setCalendarSourceState] = useState<CalendarSource>(localSettings.ui.calendarSource);
+  const savedCalendarSource = useRef(localSettings.ui.calendarSource);
+  const calendarSourceWrite = useRef<Promise<void> | null>(null);
   const [agentCalendarRevision, setAgentCalendarRevision] = useState(0);
   const [calendarPersonal, setCalendarPersonalState] = useState<boolean>(localSettings.ui.calendarPersonal);
   const [emojiTone, setEmojiToneState] = useState<SkinTone>(localSettings.ui.emojiTone);
@@ -1580,6 +1597,8 @@ export function useTrame() {
     setBriefPrefs(prefsOf(s));
     setThemeState(s.ui.theme);
     setCalendarViewState(s.ui.calendarView);
+    savedCalendarSource.current = s.ui.calendarSource;
+    if (!calendarSourceWrite.current) setCalendarSourceState(s.ui.calendarSource);
     setCalendarPersonalState(s.ui.calendarPersonal);
     setEmojiToneState(s.ui.emojiTone);
     setSendDelayState(s.ui.sendDelay);
@@ -2000,6 +2019,19 @@ export function useTrame() {
   const setCalendarView = (next: CalendarView) => {
     setCalendarViewState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { calendarView: next } });
+  };
+  const setCalendarSource = (next: CalendarSource) => {
+    setCalendarSourceState(next);
+    const write = (calendarSourceWrite.current ?? Promise.resolve()).then(async () => {
+      const result = await updateSettings({ ui: { calendarSource: next } });
+      if (calendarSourceWrite.current !== write) return;
+      calendarSourceWrite.current = null;
+      if (!result.ok) {
+        setCalendarSourceState(savedCalendarSource.current);
+        toast.error("Vue du calendrier non enregistrée", { description: result.error });
+      }
+    });
+    calendarSourceWrite.current = write;
   };
   /** Absences, événements privés et sans réunion Teams dans le calendrier : enregistré aussi. */
   const setCalendarPersonal = (next: boolean) => {
@@ -2600,7 +2632,23 @@ export function useTrame() {
     }
     const res = await request<{ events: any[]; meetings: any[]; directory: string }>(
       "GET", `/api/calendar?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`);
-    return res.ok ? { ok: true, events: res.events.map(mapEvent), meetings: res.meetings.map(mapMeeting), directory: res.directory } : res;
+    return res.ok ? { ok: true, events: res.events.map((event) => mapEvent(event)), meetings: res.meetings.map(mapMeeting), directory: res.directory } : res;
+  };
+  const googleCalendarStatus = (): Promise<Result<GoogleCalendarStatus>> => {
+    if (demoRef.current) return Promise.resolve({ ok: true, state: "connected" });
+    return request("GET", "/api/calendar/google/status");
+  };
+  const configureGoogleCalendar = (clientId: string, clientSecret: string): Promise<Result<GoogleCalendarStatus>> =>
+    request("PUT", "/api/calendar/google/client", { client_id: clientId, client_secret: clientSecret });
+  const connectGoogleCalendar = (): Promise<Result<GoogleCalendarStatus>> =>
+    request("POST", "/api/calendar/google/connect");
+  const disconnectGoogleCalendar = (): Promise<Result> =>
+    request("DELETE", "/api/calendar/google/connection");
+  const googleCalendar = async (start: string, end: string): Promise<Result<{ events: CalendarEvent[] }>> => {
+    if (demoRef.current) return demo(300, { events: demoGoogleCalendar(start, end) });
+    const query = new URLSearchParams({ start, end });
+    const res = await request<{ events: any[] }>("GET", `/api/calendar/google?${query}`);
+    return res.ok ? { ok: true, events: res.events.map((event) => mapEvent(event, "google")) } : res;
   };
   const calendarCategories = (): Promise<Result<{ categories: CalendarCategory[] }>> => {
     if (!connectedRef.current) return demo(150, { categories: DEMO_CALENDAR_CATEGORIES });
@@ -3835,6 +3883,8 @@ export function useTrame() {
     setNotifyPrefs,
     calendarView,
     setCalendarView,
+    calendarSource,
+    setCalendarSource,
     entourageView,
     setEntourageView,
     orgDepth,
@@ -3905,6 +3955,11 @@ export function useTrame() {
     listMeetings,
     knownMeetings,
     calendar,
+    googleCalendar,
+    googleCalendarStatus,
+    configureGoogleCalendar,
+    connectGoogleCalendar,
+    disconnectGoogleCalendar,
     calendarRespond,
     calendarCreate,
     calendarCategories,

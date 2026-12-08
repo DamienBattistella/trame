@@ -342,6 +342,10 @@ export default function App() {
                       tab={panelTab}
                       settingsPane={settingsPane}
                       onSettingsPaneChange={setSettingsPane}
+                      onGoogleCalendarSettings={() => {
+                        setSettingsPane("googleCalendar");
+                        setPanelTab("settings");
+                      }}
                       appCommands={appCommands}
                       onOpenConversation={(threadId) => {
                         requestConversation(threadId);

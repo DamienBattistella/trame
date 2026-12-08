@@ -82,6 +82,17 @@ Un assistant te guide en quelques écrans, la première fois.
 
 Trame se met à jour tout seul.
 
+## Connecter Google Agenda
+
+**Calendrier** (Ctrl+4) : affiche Outlook, Google Agenda ou les deux sur la même grille. Le choix est mémorisé. Les agendas affichés sont relus à l’ouverture du calendrier, au changement de semaine et toutes les cinq minutes pendant l’affichage. Le bouton d’actualisation permet aussi de les relire à la demande.
+
+1. Dans Google Cloud Console, active l’API Google Calendar et configure l’écran de consentement OAuth. Si l’application OAuth est en mode test, ajoute le compte Google à connecter aux utilisateurs de test.
+2. Crée un client OAuth de type **Application de bureau**, puis télécharge le fichier JSON du client.
+3. Dans Trame, ouvre **Réglages → Google Agenda**, importe le fichier JSON et clique sur **Connecter Google Agenda**. Choisis ton compte dans le navigateur et autorise la lecture.
+4. Dans **Calendrier**, choisis **Google** ou **Les deux** pour afficher les événements de l’agenda principal.
+
+Sur Windows, Trame conserve les identifiants OAuth dans le Gestionnaire d’identification Windows. Le bouton **Déconnecter Google Agenda** retire l’autorisation enregistrée dans Trame.
+
 ## Tes données
 
 - **Rien ne part sans toi**, sauf dans les conversations que tu as mises en *Auto*.

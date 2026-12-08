@@ -336,6 +336,7 @@ export function crState(
 
 /** Ce que le calendrier lit d'un événement de l'agenda, voir CalendarEvent dans types.ts. */
 export interface AgendaEvent {
+  source?: "outlook" | "google";
   id: string;
   title: string;
   date: string;
@@ -449,6 +450,7 @@ export function joinCalendar<E extends AgendaEvent, M extends ReadMeeting>(
   const alone: M[] = [];
   const perDay = new Map<string, E[]>();
   for (const e of events) {
+    if (e.source === "google") continue;
     // Une réunion annulée n'a pas eu lieu : elle ne prend pas la transcription d'une autre.
     if (e.cancelled) continue;
     const list = perDay.get(e.date);
@@ -473,7 +475,7 @@ export function joinCalendar<E extends AgendaEvent, M extends ReadMeeting>(
   const out: CalItem<E, M>[] = [];
   for (const e of events) {
     const meeting = byEvent.get(e.id) ?? null;
-    if (!meeting && !showPersonal && isPersonal(e)) continue;
+    if (e.source !== "google" && !meeting && !showPersonal && isPersonal(e)) continue;
     out.push({ key: `ev:${e.id}`, title: e.title, when: "", date: e.date, start: e.allDay ? null : e.start, end: e.allDay ? null : e.end, event: e, meeting });
   }
   for (const m of alone) {
@@ -598,12 +600,12 @@ const isAbsence = (e: { showAs: string; cancelled?: boolean } | null | undefined
  * absence horaire devient une bande hachurée et quitte la grille des réunions (`rest`).
  */
 export function splitAbsences<
-  T extends { title: string; start?: string | null; end?: string | null; event: { showAs: string; cancelled?: boolean; allDay: boolean } | null; meeting: unknown },
+  T extends { title: string; start?: string | null; end?: string | null; event: { showAs: string; cancelled?: boolean; allDay: boolean; source?: AgendaEvent["source"] } | null; meeting: unknown },
 >(items: T[]): { rest: T[]; absence: DayAbsence } {
   const absence: DayAbsence = { allDay: null, ranges: [] };
   const rest: T[] = [];
   for (const it of items) {
-    if (it.meeting || !isAbsence(it.event)) {
+    if (it.meeting || it.event?.source === "google" || !isAbsence(it.event)) {
       rest.push(it);
       continue;
     }

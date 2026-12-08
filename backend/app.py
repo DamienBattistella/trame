@@ -2,14 +2,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from datetime import datetime
+from datetime import date, datetime, timedelta
 import re
 import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePath
 from typing import Annotated, Any, Callable, Literal, Optional
 
-from fastapi import Body, FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -27,7 +27,7 @@ import soul_template as soultpl
 from mcp_server import make_router as make_mcp_router
 import settings as settingsmod
 from settings import BriefRange, SettingsPatch
-from watcher import ActionError, Watcher
+from watcher import ActionError, Watcher, calendar_days
 from models import MessageRef, Reaction
 from brain.base import Brain
 from brain.claude import ClaudeBrain
@@ -36,6 +36,7 @@ from drivers.base import TeamsDriver
 from github import context as ghctx
 from github.auth import GithubAuth
 from brain.auth import ClaudeAuth
+from google_calendar import GoogleCalendar
 
 
 def make_driver() -> TeamsDriver:
@@ -133,6 +134,11 @@ WS_REFLECTION_POLL = 0.08
 class FileLinkBody(BaseModel):
     url: str = Field(max_length=2000)
     thread_id: Optional[str] = Field(default=None, max_length=500)
+
+
+class GoogleCalendarClient(BaseModel):
+    client_id: str = Field(max_length=255, pattern=r"^[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$")
+    client_secret: str = Field(min_length=1, max_length=255, pattern=r"^[a-zA-Z0-9_-]+$")
 
 
 class PauseBody(BaseModel):
@@ -609,10 +615,12 @@ def create_app(
     brain_factory: Callable[[dict], Brain] = make_brain,
     github_auth: Optional[GithubAuth] = None,
     claude_auth: Optional[ClaudeAuth] = None,
+    google_calendar: Optional[GoogleCalendar] = None,
 ) -> FastAPI:
     watcher = Watcher(driver or make_driver(), brain or brain_factory(cfgmod.load()), brain_factory=brain_factory)
     gh_auth = github_auth or GithubAuth()
     cl_auth = claude_auth or ClaudeAuth()
+    google = google_calendar or GoogleCalendar.for_home(cfgmod.HOME)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -621,6 +629,7 @@ def create_app(
         watcher.stop()
         gh_auth.cancel()
         cl_auth.cancel()
+        google.cancel()
 
     app = FastAPI(title="Trame", lifespan=lifespan)
     app.state.watcher = watcher
@@ -887,6 +896,33 @@ def create_app(
         """L'agenda Teams du jour `start` au jour `end` (AAAA-MM-JJ), lu sur Graph dans la page,
         et les réunions connues (transcriptions) : rien n'est ouvert dans la fenêtre Teams."""
         return {"ok": True, **watcher.calendar(start, end)}
+
+    @app.get("/api/calendar/google/status")
+    def google_calendar_status(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return {"ok": True, **google.status()}
+
+    @app.put("/api/calendar/google/client")
+    def google_calendar_configure(body: GoogleCalendarClient):
+        google.configure(body.client_id, body.client_secret)
+        return {"ok": True, **google.status()}
+
+    @app.post("/api/calendar/google/connect")
+    def google_calendar_connect(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return {"ok": True, **google.connect()}
+
+    @app.delete("/api/calendar/google/connection")
+    def google_calendar_disconnect():
+        google.disconnect()
+        return {"ok": True}
+
+    @app.get("/api/calendar/google")
+    def google_calendar_events(start: date, end: date, response: Response):
+        if not (date.min < start <= end < date.max - timedelta(days=1)) or (end - start).days >= watcher.CALENDAR_MAX_DAYS:
+            raise ActionError(422, "Période Google Agenda invalide.")
+        response.headers["Cache-Control"] = "no-store"
+        return {"ok": True, "events": calendar_days((event for event in google.events(start, end) if not event["cancelled"]), start, end)}
 
     @app.post("/api/calendar/respond")
     def calendar_respond(body: CalendarRespondBody):
