@@ -673,7 +673,7 @@ export interface ReflectionStep {
   text: string;
 }
 
-export type ReflectionAction = "correct" | "check" | "suggest" | "report";
+export type ReflectionAction = "correct" | "check" | "suggest" | "report" | "mail";
 
 /** Ce que fait le modèle pendant une action de la zone de réponse. Reste local : jamais envoyé dans Teams. */
 export interface ReflectionRun {

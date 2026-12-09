@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   AlertTriangle,
   Archive,
+  Brain,
   Check,
   CircleHelp,
   ArrowLeft,
@@ -20,7 +21,6 @@ import {
   MailOpen,
   MessageCircle,
   Paperclip,
-  PenLine,
   RefreshCw,
   Reply,
   ReplyAll,
@@ -31,7 +31,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import type { Trame } from "@/api";
+import { CANCELLED, type Result, type Trame } from "@/api";
 import type { MailAttachment, MailFocus, MailMessage, MailPerson, MeetingAnswer, PendingFile } from "@/types";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { MeetingCard, MeetingStrip, type Answer } from "@/components/MailMeeting";
@@ -42,6 +42,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { isReplyProposalShortcut, ProposeReplyButton, ReplyProposal, replyComposerSurface, replyProposalTextarea } from "@/components/ReplyProposal";
+import { ReflectionPanel } from "@/components/ReflectionPanel";
 import { BadgedAvatar, Segment } from "@/components/kit";
 import { ImageViewer } from "@/components/ImageViewer";
 import { PendingFiles } from "@/components/PendingFiles";
@@ -52,7 +55,7 @@ import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS,
 import { useMedia } from "@/lib/useMedia";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
-import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailPreview, mailRows, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine, who, emlFileName } from "@/lib/mail";
+import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailPreview, mailRows, mailWaiting, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
 import { MAIL_TEXT, MailLegal, MailRichBody, TeamsDetails } from "@/components/MailRichBody";
@@ -68,6 +71,8 @@ type ComposeMode = "reply" | "all" | "forward";
 
 /** Un fil lu, rangé avec sa conversation : il ne s'affiche que sous elle. */
 type Thread = { id: string; messages: MailMessage[]; truncated: boolean };
+type MailProposal = { text: string; messageId: string };
+const mailProposals = new Map<string, Promise<Result<MailProposal>> | null>();
 
 /**
  * Les fils ouverts et les réponses en cours pendant la session. La boîte elle-même vit dans
@@ -75,7 +80,7 @@ type Thread = { id: string; messages: MailMessage[]; truncated: boolean };
  */
 const memory: {
   threads: Map<string, Thread>;
-  drafts: Map<string, string>;
+  drafts: Map<string, { text: string; accepted: MailProposal | null }>;
   /** Les fichiers choisis pour la réponse, par conversation : gardés avec le texte. */
   files: Map<string, PendingFile[]>;
   /** Envoi ou brouillon non prouvé, par conversation : survit au changement de fil ou de section. */
@@ -124,12 +129,17 @@ export function MailBox({ trame }: { trame: Trame }) {
   const [failure, setFailure] = useState<Failure | null>(null);
   const [open, setOpenState] = useState<string | null>(null);
   const [discussion, setDiscussion] = useState<{ source: Trame["mailSource"]; messageId: string } | null>(null);
+  const [reflectionOpen, setReflectionOpen] = useState(false);
+  useEffect(() => setReflectionOpen(false), [trame.mailSource]);
   const agent = useAgentContext();
   // Le fil voulu maintenant : une lecture lente qui aboutit après un changement de fil ne s'affiche pas.
   const wanted = useRef<string | null>(null);
   const selection = useRef(0);
   const setOpen = (conversationId: string | null) => {
-    if (conversationId !== wanted.current) setDiscussion(null);
+    if (conversationId !== wanted.current) {
+      setDiscussion(null);
+      setReflectionOpen(false);
+    }
     selection.current += 1;
     wanted.current = conversationId;
     setOpenState(conversationId);
@@ -163,6 +173,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     ? received.find((message) => message.id === discussion.messageId)
     : undefined;
   const discussionMail = chosen ?? received[received.length - 1];
+  const proposalRuns = reflectionOpen ? trame.reflections.filter((run) => run.action === "mail" && run.threadId === open) : [];
   useAgentScreen({
     section: "mail",
     label: discussionBlocked ? "Fil Outlook" : discussionMail?.subject || (open ? "Fil de mails" : "Boîte de réception"),
@@ -777,6 +788,8 @@ export function MailBox({ trame }: { trame: Trame }) {
                         )}
                       </>
                     )}
+                    {thread && <ToolButton label="Réflexion du modèle" icon={<Brain className="size-4" />} pressed={reflectionOpen}
+                      onClick={() => setReflectionOpen((visible) => !visible)} />}
                     {lastLink && <ToolButton label="Ouvrir dans Outlook" icon={<ExternalLink className="size-4" />} onClick={() => void openExternal(lastLink)} />}
                   </div>
                 </header>
@@ -861,7 +874,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                 ))}
                 {thread && (
                   <Composer
-                    key={open}
+                    key={`${trame.mailSource}:${open}`}
                     trame={trame}
                     conversationId={open}
                     thread={thread.messages}
@@ -875,6 +888,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                     forwardable={voieB}
                     onReread={() => readThread(open, true)}
                     onFailure={reportMailFailure}
+                    onProposing={wide ? () => setReflectionOpen(true) : undefined}
                     onSent={() => {
                       memory.drafts.delete(open);
                       memory.files.delete(open);
@@ -887,6 +901,19 @@ export function MailBox({ trame }: { trame: Trame }) {
             )}
           </section>
         )}
+        {reflectionOpen && wide && (
+          <aside aria-label="Réflexion du modèle" className="w-[420px] shrink-0 border-l bg-sidebar">
+            <ReflectionPanel trame={trame} runs={proposalRuns}
+              onClose={() => setReflectionOpen(false)} />
+          </aside>
+        )}
+        <Sheet open={reflectionOpen && !wide} onOpenChange={setReflectionOpen}>
+          <SheetContent side="right" className="w-full gap-0 sm:max-w-[420px] [&>button]:hidden">
+            <SheetTitle className="sr-only">Réflexion du modèle</SheetTitle>
+            <ReflectionPanel trame={trame} runs={proposalRuns}
+              onClose={() => setReflectionOpen(false)} />
+          </SheetContent>
+        </Sheet>
       </div>
     </div>
   );
@@ -1066,6 +1093,7 @@ function Composer({
   focusKey,
   forwardable,
   onReread,
+  onProposing,
   onFailure,
   onSent,
 }: {
@@ -1085,10 +1113,17 @@ function Composer({
   forwardable: boolean;
   /** Relit le fil sans toucher à la réponse en cours ; rend ses mails, null si la lecture a échoué. */
   onReread: () => Promise<MailMessage[] | null>;
+  onProposing?: () => void;
   onFailure: (res: { error: string; status?: number; code?: string }) => void;
   onSent: () => void;
 }) {
-  const [text, setTextState] = useState(() => memory.drafts.get(conversationId) ?? "");
+  const [{ text, accepted }, setDraft] = useState(() => memory.drafts.get(conversationId) ?? { text: "", accepted: null });
+  const acceptedId = accepted?.messageId ?? null;
+  const setText = (value: string, basedOn = accepted) => {
+    const next = { text: value, accepted: value.trim() ? basedOn : null };
+    setDraft(next);
+    memory.drafts.set(conversationId, next);
+  };
   // Les fichiers joints à la réponse : mêmes limites que dans Teams, relus sur le brouillon par la page.
   const [files, setFilesState] = useState<PendingFile[]>(() => memory.files.get(conversationId) ?? []);
   const filesRef = useRef(files);
@@ -1126,12 +1161,10 @@ function Composer({
     if (v.trim()) memory.forwardTo.set(conversationId, v);
     else memory.forwardTo.delete(conversationId);
   };
-  const [busy, setBusy] = useState<"idle" | "propose" | "draft" | "send" | "reread">("idle");
+  const [busy, setBusy] = useState<"idle" | "draft" | "send" | "reread">("idle");
   // Ce que la fenêtre d'envoi montre est figé à son ouverture : le mail visé et ses destinataires.
   const [confirm, setConfirm] = useState<null | { targetId: string; expect: string[]; recipients: MailPerson[]; outside: MailPerson[] }>(null);
   const cancelSend = useRef<HTMLButtonElement>(null);
-  // Le mail auquel le moteur a répondu en proposant : le brouillon ou l'envoi doit viser le même.
-  const [proposedId, setProposedId] = useState<string | null>(null);
   // Un envoi ou un brouillon que rien n'a prouvé : il est peut-être parti, on ne le rejoue pas à l'aveugle.
   const [unproven, setUnprovenState] = useState<null | "draft" | "send">(() => memory.unproven.get(conversationId) ?? null);
   const setUnproven = (v: null | "draft" | "send") => {
@@ -1139,15 +1172,96 @@ function Composer({
     if (v) memory.unproven.set(conversationId, v);
     else memory.unproven.delete(conversationId);
   };
-  const replyTo = gestureTarget(thread, me, proposedId);
+  const replyTo = gestureTarget(thread, me, acceptedId);
   const target = forward ? forwardTarget(thread) : replyTo;
-  const setText = (t: string) => {
-    setTextState(t);
-    memory.drafts.set(conversationId, t);
-    if (!t.trim()) setProposedId(null);
-  };
-  if (!target) return null;
   const blocked = thread.some(isSecret);
+  const latest = forwardTarget(thread);
+  const incoming = replyTarget(thread, me);
+  const expectedId = incoming?.id;
+  const ready = trame.connected || trame.demoMode;
+  const proposalScope = expectedId && me?.address && !forward && !truncated && !blocked
+    ? JSON.stringify([trame.mailSource, conversationId, expectedId, latest?.id, mode]) : null;
+  const replyAll = mode === "all" && Boolean(incoming && incoming.to.length + incoming.cc.length > 1);
+  const [offer, setOffer] = useState<{ scope: string; proposal: MailProposal } | null>(null);
+  const [pendingScope, setPendingScope] = useState<string | null>(null);
+  const [ghostHidden, setGhostHidden] = useState(false);
+  const ghostId = useId();
+  const currentScope = useRef(proposalScope);
+  currentScope.current = proposalScope;
+  const proposal = proposalScope && offer?.scope === proposalScope ? offer.proposal : null;
+  const proposing = Boolean(proposalScope && pendingScope === proposalScope);
+  const showGhost = !text && Boolean(proposal) && !ghostHidden;
+  const waiting = Boolean(expectedId && expectedId === latest?.id);
+
+  const requestProposal = (scope: string, messageId: string) => {
+    const request = trame.mailPropose(conversationId, replyAll, messageId).then((result): Result<MailProposal> =>
+      result.ok && (result.messageId !== messageId || !result.text.trim())
+        ? { ok: false, error: "Le fil a changé.", code: "mail_changed" }
+        : result);
+    const previous = mailProposals.get(scope);
+    mailProposals.set(scope, request);
+    void request.then((result) => {
+      if (result.ok || mailProposals.get(scope) !== request) return;
+      if (previous === undefined) mailProposals.delete(scope);
+      else mailProposals.set(scope, previous);
+    });
+    return request;
+  };
+
+  // Comme dans Teams, un dernier message reçu déclenche une proposition en arrière-plan.
+  useEffect(() => {
+    if (!proposalScope || !expectedId) return;
+    setGhostHidden(false);
+    const known = mailProposals.get(proposalScope);
+    const request = known === undefined && ready && waiting ? requestProposal(proposalScope, expectedId) : known;
+    setPendingScope(request ? proposalScope : null);
+    if (!request) return;
+    let active = true;
+    void request.then((result) => {
+      if (!active || currentScope.current !== proposalScope) return;
+      setPendingScope(null);
+      if (result.ok && mailProposals.get(proposalScope) === request) setOffer({ scope: proposalScope, proposal: result });
+    });
+    return () => { active = false; };
+  }, [proposalScope, expectedId, ready, waiting]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const propose = async () => {
+    if (!proposalScope || !expectedId || proposing) return;
+    setPendingScope(proposalScope);
+    onProposing?.();
+    const request = requestProposal(proposalScope, expectedId);
+    const result = await request;
+    if (!box.current || currentScope.current !== proposalScope) return;
+    setPendingScope(null);
+    if (!result.ok) {
+      if (result.error === CANCELLED) return;
+      if (result.code === "mail_changed") void onReread();
+      toast.error("Proposition impossible", { description: result.error });
+      return;
+    }
+    if (mailProposals.get(proposalScope) !== request) return;
+    setOffer({ scope: proposalScope, proposal: result });
+    setGhostHidden(false);
+    textArea.current?.focus({ preventScroll: true });
+  };
+
+  const acceptProposal = () => {
+    if (!proposal || busy !== "idle") return;
+    setText(proposal.text, proposal);
+    requestAnimationFrame(() => {
+      textArea.current?.focus();
+      textArea.current?.setSelectionRange(proposal.text.length, proposal.text.length);
+    });
+  };
+  const dismissProposal = () => {
+    if (!proposalScope) return;
+    mailProposals.set(proposalScope, null);
+    setOffer(null);
+    if (proposal && proposal === accepted && text === proposal.text) setText("");
+  };
+
+  if (!target) return null;
+  const targetMissing = !forward && Boolean(acceptedId && replyTo?.id !== acceptedId);
   const typed = forwardAddresses(forwardInput);
   // « Répondre à tous » se juge sur le mail auquel on répondrait, même pendant un transfert.
   const several = replyTo ? replyTo.to.length + replyTo.cc.length > 1 : false;
@@ -1165,29 +1279,6 @@ function Composer({
     ...(forwardable ? [{ value: "forward" as const, label: "Transférer" }] : []),
   ];
 
-  const propose = async () => {
-    setBusy("propose");
-    const res = await trame.mailPropose(conversationId, all);
-    if (!res.ok) {
-      setBusy("idle");
-      toast.error("Pas de proposition", { description: res.error });
-      return;
-    }
-    if (res.messageId && res.messageId !== target.id) {
-      // Le fil a bougé depuis sa lecture : on le relit pour que la cible et les destinataires
-      // soient ceux du mail auquel le moteur a répondu.
-      const fresh = await onReread();
-      if (!fresh?.some((m) => m.id === res.messageId && !m.draft)) {
-        setBusy("idle");
-        toast.error("Pas de proposition", { description: "Le fil a changé pendant la rédaction et Trame n'a pas pu le relire. Relis la boîte, puis redemande." });
-        return;
-      }
-      toast.info("Le fil a reçu un nouveau mail", { description: "La réponse proposée répond au dernier mail : vérifie les destinataires." });
-    }
-    setBusy("idle");
-    setText(res.text);
-    setProposedId(res.messageId || null);
-  };
   const reread = async () => {
     setBusy("reread");
     const fresh = await onReread();
@@ -1196,6 +1287,7 @@ function Composer({
     else toast.error("Fil non relu", { description: "Réessaie dans un instant, ou vérifie dans Outlook." });
   };
   const gesture = async (action: "draft" | "send") => {
+    if (targetMissing) return;
     if (action === "send" && !(confirm && confirmationHolds(confirm, target.id, expect))) {
       setConfirm(null);
       toast.error("Pas envoyé", { description: "Le fil a changé pendant la confirmation : vérifie les destinataires, puis confirme à nouveau." });
@@ -1220,7 +1312,8 @@ function Composer({
       return;
     }
     setUnproven(null);
-    setProposedId(null);
+    if (proposalScope) mailProposals.set(proposalScope, null);
+    setOffer(null);
     const joined = res.files?.length ? ` Pièce${res.files.length > 1 ? "s" : ""} jointe${res.files.length > 1 ? "s" : ""} : ${res.files.join(", ")}.` : "";
     if (action === "draft") {
       const link = res.webLink;
@@ -1242,7 +1335,7 @@ function Composer({
   return (
     <div
       ref={box}
-      className={cn("flex scroll-mb-4 flex-col gap-3 rounded-xl border bg-card px-3 py-4 @sm/reader:px-4", dragging && "border-link ring-2 ring-link/30")}
+      className="flex scroll-mb-4 flex-col gap-2"
       onDragOver={(e) => {
         if (!Array.from(e.dataTransfer.types).includes("Files") || busy !== "idle") return;
         e.preventDefault();
@@ -1266,16 +1359,10 @@ function Composer({
           <span className="font-medium">Répondre</span>
         )}
         {!forward && recipients[0] && (
-          <span className="flex min-w-0 items-center gap-2 text-muted-foreground">
+          <span className="flex min-w-0 items-center gap-2 text-muted-foreground" title={recipients.map(who).join(", ")}>
             <MailAvatar person={recipients[0]} me={me} myPhoto={myPhoto} className="size-6 text-3xs" />
             <span className="truncate">{who(recipients[0])}{recipients.length > 1 ? ` et ${recipients.length - 1} autre${recipients.length > 2 ? "s" : ""}` : ""}</span>
           </span>
-        )}
-        {!forward && (
-          <Button variant="outline" size="sm" className="h-auto min-h-8 max-w-full py-1 text-left whitespace-normal @sm/reader:ml-auto" disabled={blocked || truncated || busy !== "idle"} onClick={() => void propose()}>
-            {busy === "propose" ? <Loader2 className="size-4 animate-spin" /> : <PenLine className="size-4" />}
-            <span>Proposer une réponse</span>
-          </Button>
         )}
       </div>
       {forward && (
@@ -1311,61 +1398,99 @@ function Composer({
       {truncated && !blocked && !forward && (
         <p className="text-xs text-muted-foreground">Fil trop long pour être lu en entier : pas de proposition sur un fil incomplet. Tu peux écrire toi-même.</p>
       )}
-      <Textarea
-        ref={textArea}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onPaste={(e) => {
-          const picked = pastedFiles(e.clipboardData);
-          if (!picked.length) return;
-          e.preventDefault();
-          void attach(picked);
-        }}
-        placeholder={forward ? "Ton message. Le mail transféré est ajouté par Outlook." : "Ta réponse. La citation du mail d'origine est ajoutée par Outlook."}
-        className="min-h-32"
-        disabled={busy !== "idle"}
-        aria-label={forward ? "Message du transfert" : "Réponse au mail"}
-      />
-      <PendingFiles files={files} disabled={busy !== "idle"} onRemove={(id) => setFiles(filesRef.current.filter((f) => f.id !== id))} />
-      {dragging && <p className="text-center text-xs text-link">Dépose ici pour joindre · {limitsText(limits)}</p>}
-      <div className="flex flex-wrap items-center gap-2">
-        <input
-          ref={picker}
-          type="file"
-          multiple
-          hidden
-          accept={acceptOf(limits)}
-          onChange={(e) => {
-            const picked = Array.from(e.target.files ?? []);
-            e.target.value = "";
-            void attach(picked);
-          }}
-        />
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={busy !== "idle"}
-          onClick={() => picker.current?.click()}
-          title={`Joindre un fichier, ou Ctrl+V d'une capture. ${limitsText(limits)}`}
-          aria-label="Joindre un fichier"
-        >
-          <Paperclip className="size-4" /> Joindre
-        </Button>
-        {!forward && <span className="min-w-0 text-xs text-muted-foreground wrap-anywhere">À : {recipients.map(who).join(", ")}</span>}
-          <Button size="sm" className="h-auto min-h-8 max-w-full py-1 text-left whitespace-normal @sm/reader:ml-auto" disabled={!text.trim() || busy !== "idle" || disarmed || unaddressed} onClick={() => void gesture("draft")}>
-            {busy === "draft" ? <Loader2 className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
-            <span>Déposer dans Brouillons</span>
-          </Button>
+      {targetMissing && (
+        <p role="alert" className="text-xs text-destructive">Le mail auquel répond ce texte a quitté le fil. Vide le champ ou utilise une nouvelle proposition.</p>
+      )}
+      {proposal && text && proposal !== accepted && (
+        <div className="flex items-center justify-end gap-1 text-xs text-muted-foreground">
+          Nouvelle proposition
+          <Button size="sm" variant="ghost" className="h-6 rounded-full px-2 text-link" disabled={busy !== "idle"} onClick={acceptProposal}>Utiliser</Button>
+        </div>
+      )}
+      <div className={cn(replyComposerSurface, dragging && "border-dashed border-primary")}>
+        <div className="grid [&>*]:col-start-1 [&>*]:row-start-1">
+          <Textarea
+            ref={textArea}
+            value={text}
+            rows={2}
+            onChange={(event) => {
+              setText(event.target.value);
+              setGhostHidden(false);
+            }}
+            onKeyDown={(event) => {
+              if (!showGhost || busy !== "idle" || event.nativeEvent.isComposing) return;
+              if (isReplyProposalShortcut(event)) {
+                event.preventDefault();
+                acceptProposal();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                setGhostHidden(true);
+              }
+            }}
+            onPaste={(e) => {
+              const picked = pastedFiles(e.clipboardData);
+              if (!picked.length || busy !== "idle") return;
+              e.preventDefault();
+              void attach(picked);
+            }}
+            placeholder={showGhost ? undefined : proposing && !text ? "Trame prépare une réponse…" : forward ? "Ton message. Le mail transféré est ajouté par Outlook." : "Ta réponse. La citation du mail d'origine est ajoutée par Outlook."}
+            className={replyProposalTextarea}
+            readOnly={busy !== "idle"}
+            aria-describedby={showGhost ? ghostId : undefined}
+            aria-label={forward ? "Message du transfert" : "Réponse au mail"}
+          />
+          {showGhost && proposal && <ReplyProposal id={ghostId} text={proposal.text} onAccept={acceptProposal} />}
+        </div>
+        <PendingFiles files={files} disabled={busy !== "idle"} onRemove={(id) => setFiles(filesRef.current.filter((f) => f.id !== id))} />
+        <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1.5">
+          <input
+            ref={picker}
+            type="file"
+            multiple
+            hidden
+            accept={acceptOf(limits)}
+            onChange={(e) => {
+              const picked = Array.from(e.target.files ?? []);
+              e.target.value = "";
+              void attach(picked);
+            }}
+          />
           <Button
-            size="sm"
-            variant="outline"
-            disabled={!canSend || !text.trim() || busy !== "idle" || disarmed || unaddressed || expect.length === 0}
-            onClick={() => setConfirm({ targetId: target.id, expect, recipients, outside })}
-            title={canSend ? undefined : `Le jeton de ${tokenOf} n'a pas le droit d'envoyer un mail : dépose un brouillon et envoie-le depuis Outlook.`}
+            variant="ghost"
+            size="icon"
+            className="size-8 rounded-full text-muted-foreground hover:text-foreground"
+            disabled={busy !== "idle"}
+            onClick={() => picker.current?.click()}
+            title={`Joindre un fichier, ou Ctrl+V d'une capture. ${limitsText(limits)}`}
+            aria-label="Joindre un fichier"
           >
-            <Send className="size-4" /> Envoyer…
+            <Paperclip className="size-4" />
           </Button>
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+            {proposal && (
+              <Button variant="ghost" size="sm" className="rounded-full text-muted-foreground" disabled={busy !== "idle" || proposing} onClick={dismissProposal}>
+                Ignorer
+              </Button>
+            )}
+            {!forward && <ProposeReplyButton busy={proposing} disabled={!proposalScope || !ready || busy !== "idle" || proposing}
+              another={Boolean(proposal)} onClick={() => void propose()} />}
+            <Button size="sm" variant="outline" className="h-auto min-h-8 max-w-full rounded-full py-1 text-left whitespace-normal" disabled={!text.trim() || busy !== "idle" || disarmed || unaddressed || targetMissing} onClick={() => void gesture("draft")}>
+              {busy === "draft" ? <Loader2 className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
+              <span>Déposer dans Brouillons</span>
+            </Button>
+            <Button
+              size="sm"
+              className="min-w-24 rounded-full"
+              disabled={!canSend || !text.trim() || busy !== "idle" || disarmed || unaddressed || targetMissing || expect.length === 0}
+              onClick={() => setConfirm({ targetId: target.id, expect, recipients, outside })}
+              title={canSend ? undefined : `Le jeton de ${tokenOf} n'a pas le droit d'envoyer un mail : dépose un brouillon et envoie-le depuis Outlook.`}
+            >
+              {busy === "send" ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />} Envoyer…
+            </Button>
+          </div>
+        </div>
       </div>
+      {dragging && <p className="text-center text-xs text-link">Dépose ici pour joindre · {limitsText(limits)}</p>}
       {unproven === "send" && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs">
           <AlertTriangle className="size-3.5 shrink-0 text-destructive" aria-hidden />
