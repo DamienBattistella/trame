@@ -2855,7 +2855,13 @@ export function useTrame() {
     question: string,
     history: { question: string; answer: string }[],
     requestId: string,
-  ): Promise<Result<{ answer: string; attachment_note?: string; run?: ReflectionRun; calendar_action?: MailCalendarAction }>> => {
+  ): Promise<Result<{
+    answer: string;
+    attachment_note?: string;
+    run?: ReflectionRun;
+    calendar_action?: MailCalendarAction;
+    issue_form?: { url: string; prefilled: boolean };
+  }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       return demo(700, { answer: "En démo, la recherche dans Outlook et les dépôts GitHub n’est pas disponible." });

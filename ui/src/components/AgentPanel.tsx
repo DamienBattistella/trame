@@ -3,6 +3,7 @@ import { ChevronRight, Loader2, PanelRightClose, Plus, Send, Sparkles, X } from 
 import { StickToBottom } from "use-stick-to-bottom";
 import type { Trame } from "@/api";
 import type { MailCalendarAction, MailCalendarEvent, ReflectionRun } from "@/types";
+import { openExternal } from "@/desktop";
 import { StepLine } from "@/components/ReflectionPanel";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -17,6 +18,7 @@ type Turn = {
   attachmentNote?: string;
   run?: ReflectionRun;
   calendarAction?: MailCalendarAction;
+  issueForm?: { url: string; prefilled: boolean };
   calendarState?: { status: "saving" | "done" | "dismissed" | "failed"; message?: string };
 };
 
@@ -96,7 +98,8 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
     const result = await trame.discussAgent(text, agentHistory(turns), id, attachedScreen);
     if (result.ok) {
       setTurns((old) => [...old, { question: text, answer: result.answer, context,
-        attachmentNote: result.attachment_note, run: result.run, calendarAction: result.calendar_action }]);
+        attachmentNote: result.attachment_note, run: result.run, calendarAction: result.calendar_action,
+        issueForm: result.issue_form }]);
     } else {
       setQuestion((draft) => draft || text);
       setError({ question: text, message: result.error });
@@ -161,12 +164,23 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
               ))}
             </div>
           )}
-          {turns.map((turn, index) => (
+          {turns.map(({ issueForm, ...turn }, index) => (
             <div key={index} className="space-y-2.5">
               <p className={QUESTION_STYLE}>{turn.question}</p>
               {turn.context && <p className="text-right text-xs text-muted-foreground">{turn.context}</p>}
               {turn.run && <DiscussionSteps run={turn.run} />}
               <Markdown text={turn.answer} className="px-1 wrap-anywhere" />
+              {issueForm && (
+                <div className="space-y-1 px-1">
+                  <Button type="button" size="sm" variant="outline" className="h-auto whitespace-normal"
+                    onClick={() => void openExternal(issueForm.url)}>
+                    {issueForm.prefilled ? "Ouvrir le formulaire prérempli sur GitHub" : "Ouvrir le formulaire sur GitHub"}
+                  </Button>
+                  {!issueForm.prefilled && (
+                    <p className="text-xs text-muted-foreground">Copie le titre et la description dans le formulaire.</p>
+                  )}
+                </div>
+              )}
               {turn.attachmentNote && <p className="px-1 text-xs text-muted-foreground">{turn.attachmentNote}</p>}
               {turn.calendarAction && (
                 <CalendarConfirmation
