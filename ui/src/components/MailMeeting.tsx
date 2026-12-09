@@ -265,13 +265,13 @@ export function MeetingCard({ message, meeting, busy, now, onAnswer }: { message
       {(meeting.joinUrl || meeting.eventWebLink) && (
         <div className="flex flex-wrap gap-2">
           {meeting.joinUrl && !cancelled && !past && (
-            <Button size="sm" variant="outline" className="h-8" onClick={() => void openExternal(meeting.joinUrl)}>
-              <Video className="size-4" aria-hidden /> Rejoindre la réunion Teams
+            <Button size="sm" variant="outline" className="h-auto min-h-8 max-w-full py-1 text-left whitespace-normal" onClick={() => void openExternal(meeting.joinUrl)}>
+              <Video className="size-4" aria-hidden /> <span>Rejoindre la réunion Teams</span>
             </Button>
           )}
           {meeting.eventWebLink && (
-            <Button size="sm" variant="ghost" className="h-8" onClick={() => void openExternal(meeting.eventWebLink)}>
-              <ExternalLink className="size-4" aria-hidden /> {cancelled ? "Retirer du calendrier dans Outlook" : "Ouvrir dans le calendrier"}
+            <Button size="sm" variant="ghost" className="h-auto min-h-8 max-w-full py-1 text-left whitespace-normal" onClick={() => void openExternal(meeting.eventWebLink)}>
+              <ExternalLink className="size-4" aria-hidden /> <span>{cancelled ? "Retirer du calendrier dans Outlook" : "Ouvrir dans le calendrier"}</span>
             </Button>
           )}
         </div>
