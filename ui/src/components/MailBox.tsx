@@ -128,6 +128,10 @@ export function MailBox({ trame }: { trame: Trame }) {
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [open, setOpenState] = useState<string | null>(null);
+  const reader = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (reader.current) reader.current.scrollTop = 0;
+  }, [open]);
   const [discussion, setDiscussion] = useState<{ source: Trame["mailSource"]; messageId: string } | null>(null);
   const [reflectionOpen, setReflectionOpen] = useState(false);
   useEffect(() => setReflectionOpen(false), [trame.mailSource]);
@@ -139,6 +143,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     if (conversationId !== wanted.current) {
       setDiscussion(null);
       setReflectionOpen(false);
+      setFocusKey(0);
     }
     selection.current += 1;
     wanted.current = conversationId;
@@ -724,7 +729,7 @@ export function MailBox({ trame }: { trame: Trame }) {
         )}
 
         {showThread && (
-          <section aria-label="Fil de mails" className="@container/reader flex min-h-0 min-w-0 flex-1 flex-col overflow-auto bg-muted/25">
+          <section ref={reader} aria-label="Fil de mails" className="@container/reader flex min-h-0 min-w-0 flex-1 flex-col overflow-auto bg-muted/25">
             {!open && (
               <div className="m-auto flex flex-col items-center gap-2 p-8 text-center text-sm text-muted-foreground">
                 <Mail className="size-6" aria-hidden />
@@ -809,6 +814,31 @@ export function MailBox({ trame }: { trame: Trame }) {
                     est dans Outlook.
                   </p>
                 )}
+                {thread && (
+                  <Composer
+                    key={`${trame.mailSource}:${open}`}
+                    trame={trame}
+                    conversationId={open}
+                    thread={thread.messages}
+                    truncated={thread.truncated}
+                    me={me}
+                    myPhoto={myPhoto}
+                    canSend={canSend}
+                    mode={mode}
+                    onMode={setMode}
+                    focusKey={focusKey}
+                    forwardable={voieB}
+                    onReread={() => readThread(open, true)}
+                    onFailure={reportMailFailure}
+                    onProposing={wide ? () => setReflectionOpen(true) : undefined}
+                    onSent={() => {
+                      memory.drafts.delete(open);
+                      memory.files.delete(open);
+                      memory.forwardTo.delete(open);
+                      void readThread(open, true);
+                    }}
+                  />
+                )}
                 {thread?.messages.map((m) => (
                   <article key={m.id} className={cn("min-w-0 rounded-xl border bg-card shadow-xs", samePerson(m.from, me) && "border-primary/30")}>
                     <header className="flex items-start gap-3 rounded-t-xl border-b bg-muted/25 p-3 @sm/reader:px-4">
@@ -872,31 +902,6 @@ export function MailBox({ trame }: { trame: Trame }) {
                     )}
                   </article>
                 ))}
-                {thread && (
-                  <Composer
-                    key={`${trame.mailSource}:${open}`}
-                    trame={trame}
-                    conversationId={open}
-                    thread={thread.messages}
-                    truncated={thread.truncated}
-                    me={me}
-                    myPhoto={myPhoto}
-                    canSend={canSend}
-                    mode={mode}
-                    onMode={setMode}
-                    focusKey={focusKey}
-                    forwardable={voieB}
-                    onReread={() => readThread(open, true)}
-                    onFailure={reportMailFailure}
-                    onProposing={wide ? () => setReflectionOpen(true) : undefined}
-                    onSent={() => {
-                      memory.drafts.delete(open);
-                      memory.files.delete(open);
-                      memory.forwardTo.delete(open);
-                      void readThread(open, true);
-                    }}
-                  />
-                )}
               </div>
             )}
           </section>
