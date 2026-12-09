@@ -48,6 +48,7 @@ from models import (DELETED_TEXT, REACTION_KEY, REACTIONS, reaction_emoji, AppSt
                     UndoableSend, WatchEntity, AutoSent, brain_text, reactions_note)
 from drivers.base import DeleteUncertain, EditUncertain, Focus, NeedsView, NotSupported, ReactUncertain, SendUncertain, TeamsDriver, same_message
 from brain.agent_data import AgentData
+from brain import issue_draft
 from brain import mail_files as mailfiles
 from brain import reply_gifs
 from attachments import Attachment
@@ -1256,9 +1257,19 @@ class Watcher:
                       data: Optional[AgentData] = None) -> dict:
         self._brain_call("répondre à la question")
         complete = self.brain.ask if skills else self.brain.complete
+        prompt = f"{issue_draft.PROMPT}\n\n{prompt}"
 
         def answer_prompt(text: str) -> str:
-            return complete(text, timeout=120, **({"images": images} if images else {}))
+            options = {"images": images} if images else {}
+            answer = complete(text, timeout=120, **options)
+            if issue_draft.contains_command_markup(answer):
+                reflection.check_cancelled()
+                reflection.step("Le modèle reformule sa réponse")
+                retry = "\n\nRéponds sans balises de commande. Pour une issue, utilise le bloc trame-issue."
+                answer = complete(text + retry, timeout=120, **options)
+                if issue_draft.contains_command_markup(answer):
+                    return "Le modèle a renvoyé des commandes. Reformule ta demande pour obtenir une réponse lisible."
+            return answer
 
         try:
             budget = self.brain.max_prompt_chars or 36_000
@@ -1272,16 +1283,24 @@ class Watcher:
             raise ActionError(502, "Le modèle n'a renvoyé aucune réponse.")
         reflection.check_cancelled()
         calendar_action = None
+        issue_form = None
         try:
-            answer, proposal = calendar_actions.split_proposal(answer)
-            if proposal:
-                calendar_action = self._prepare_calendar_action(proposal)
-                answer = answer or "Vérifie l’action proposée dans ton agenda Outlook."
-                reflection.step("Action d’agenda proposée")
+            draft = issue_draft.parse_draft(answer)
+            if draft:
+                answer = draft.markdown()
+                issue_form = draft.form()
+                reflection.step("Brouillon d’issue préparé")
+            else:
+                answer, proposal = calendar_actions.split_proposal(answer)
+                if proposal:
+                    calendar_action = self._prepare_calendar_action(proposal)
+                    answer = answer or "Vérifie l’action proposée dans ton agenda Outlook."
+                    reflection.step("Action d’agenda proposée")
         except (ValueError, ActionError) as e:
             answer = str(e)
         reflection.step("Réponse reçue")
-        return {"answer": answer, **({"calendar_action": calendar_action} if calendar_action else {})}
+        return {"answer": answer, **({"calendar_action": calendar_action} if calendar_action else {}),
+                **({"issue_form": issue_form} if issue_form else {})}
 
     def _prepare_calendar_action(self, proposal: calendar_actions.CalendarProposal) -> dict:
         if self._mail_source() != "outlook":
