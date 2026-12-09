@@ -2866,14 +2866,15 @@ test("mailthread : un fil en texte, du plus ancien au plus récent, sans la cita
 test("mailthread : conserve le tableau HTML et relit en texte un corps HTML trop volumineux", async () => {
   const p = teamsPage();
   await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
-  const table = "<table><tr><td>Version actuelle</td><td>Fabric</td></tr></table>";
+  const table = '<table><tr><td>Version actuelle</td><td>Fabric</td></tr></table><div id="divRplyFwdMsg">Message précédent</div>';
   p.setResponse((url, init) => {
     if (!url.includes("/messages?")) return fakeResponse("{}");
     const text = init.headers.Prefer === 'outlook.body-content-type="text"';
-    const uniqueBody = (content: string) => ({ contentType: text ? "text" : "html", content });
+    assert.match(new URL(url).searchParams.get("$select") ?? "", /,body$/);
+    const body = (content: string) => ({ contentType: text ? "text" : "html", content });
     return fakeResponse(JSON.stringify({ value: [
-      graphMail({ id: "m1", uniqueBody: uniqueBody(text ? "Version actuelle Fabric" : table) }),
-      graphMail({ id: "m2", uniqueBody: uniqueBody(text ? "Texte complet" : "a".repeat(250_001)) }),
+      graphMail({ id: "m1", body: body(text ? "Version actuelle Fabric" : table) }),
+      graphMail({ id: "m2", body: body(text ? "Texte complet" : "a".repeat(250_001)) }),
     ] }));
   });
   const before = p.fetchCalls.length;

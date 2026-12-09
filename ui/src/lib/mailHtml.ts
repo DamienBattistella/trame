@@ -120,6 +120,25 @@ function collapseBreaks(root: DocumentFragment) {
 
 const UNREAD = "style, script, title, head, noscript, template, xml";
 
+/** Détache la citation Outlook, y compris les réponses dont l'original est absent de la boîte. */
+export function splitQuotedHistory(root: DocumentFragment): DocumentFragment | null {
+  const marker = root.querySelector('[id="divRplyFwdMsg" i], blockquote[type="cite"], .gmail_quote');
+  // Outlook bureau peut écrire l'en-tête sans identifiant, avec ses libellés en gras.
+  const header = marker ?? Array.from(root.querySelectorAll("b, strong")).find((label) => {
+    if (!/^(de|from)\s*:\s*$/i.test(label.textContent || "")) return false;
+    const block = label.closest("p, div");
+    const labels = Array.from(block?.querySelectorAll("b, strong") ?? [], (node) => (node.textContent || "").trim());
+    return labels.some((name) => /^(envoyé|sent)\s*:$/i.test(name))
+      && labels.some((name) => /^(objet|subject)\s*:$/i.test(name));
+  })?.closest("p, div");
+  if (!header) return null;
+
+  const range = root.ownerDocument.createRange();
+  range.setStartBefore(header);
+  range.setEnd(root, root.childNodes.length);
+  return range.extractContents();
+}
+
 /** Le premier bloc qui commence par une mention légale, s'il est en fin de mail : détaché du
  *  fragment et rendu, pour être montré replié ; rien si elle n'est pas trouvée. */
 export function splitLegal(root: DocumentFragment): DocumentFragment | null {

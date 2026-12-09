@@ -475,8 +475,8 @@ class MailOps:
         return out
 
     def mail_thread_api(self, conversation_id: str, *, rich: bool = False) -> list[dict]:
-        """Les mails d'une conversation, du plus ancien au plus récent, sans la citation
-        des précédents. Le HTML est réservé aux lectures avec rich=True."""
+        """Les mails d'une conversation, du plus ancien au plus récent.
+        La lecture riche affiche le corps complet, citations comprises."""
         out = []
         # En lecture riche, la page lit aussi les images insérées : un peu plus de temps.
         options: dict[str, Any] = {"rich": True, "timeout": 60} if rich else {}

@@ -2,7 +2,7 @@ import { createElement, Fragment, useMemo, useState, type CSSProperties, type Re
 import { ChevronRight, ImageOff, Mail, Phone } from "lucide-react";
 import { openExternal } from "@/desktop";
 import { isTeamsRule } from "@/lib/mailMeeting";
-import { isTrackingPixel, signatureContactIcons, splitLegal, tidyMail, type ContactIcon } from "@/lib/mailHtml";
+import { isTrackingPixel, signatureContactIcons, splitLegal, splitQuotedHistory, tidyMail, type ContactIcon } from "@/lib/mailHtml";
 import { backgroundColor, cssBorder, cssLength, cssPadding, fontSize, fontTagSize, textColor } from "@/lib/mailCss";
 import { cn } from "@/lib/utils";
 
@@ -240,21 +240,35 @@ export function MailRichBody({ html, images = NO_IMAGES, fallback, meeting = fal
   html: string; images?: InlineImages; fallback: ReactNode; meeting?: boolean;
 }) {
   const [details, setDetails] = useState(false);
-  const { body, footer, legal, gaps } = useMemo(() => {
+  const { body, footer, legal, history, gaps } = useMemo(() => {
     const template = document.createElement("template");
     template.innerHTML = html;
+    const quoted = splitQuotedHistory(template.content);
     const { gaps } = tidyMail(template.content);
+    if (quoted) tidyMail(quoted);
     const cut = meeting ? detachTeamsFooter(template.content) : null;
     const legal = splitLegal(template.content);
     const render = (root: ParentNode) => Array.from(root.childNodes, (node, index) => renderMailNode(node, index, 0, images));
-    return { body: render(template.content), footer: cut ? render(cut) : [], legal: legal ? render(legal) : [], gaps };
+    return {
+      body: render(template.content), footer: cut ? render(cut) : [], legal: legal ? render(legal) : [],
+      history: quoted ? render(quoted) : [], gaps,
+    };
   }, [html, images, meeting]);
-  if (!hasContent(body) && !hasContent(footer)) return fallback;
+  if (!hasContent(body) && !hasContent(footer) && !hasContent(history)) return fallback;
   return (
     <div className={cn(MAIL_TEXT, "mail-rich-body")} data-gaps={gaps || undefined}>
       {body}
       {hasContent(footer) && <TeamsDetails open={details} onToggle={() => setDetails((v) => !v)}>{footer}</TeamsDetails>}
       {hasContent(legal) && <MailLegal>{legal}</MailLegal>}
+      {hasContent(history) && (
+        <details open className="group mt-4 border-t pt-2">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded px-1 py-1 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none">
+            <ChevronRight className="size-3.5 group-open:rotate-90" aria-hidden />
+            Historique cité
+          </summary>
+          <div className="mt-2 border-s-2 ps-3">{history}</div>
+        </details>
+      )}
     </div>
   );
 }

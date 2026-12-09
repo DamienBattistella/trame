@@ -402,8 +402,8 @@ test("voie B : images insérées (cid:) lues en lecture riche, bornées, jamais 
       // Un mail qui n'a que des images insérées : Outlook dit HasAttachments=false.
       return json({ value: [{ Id: "AAMk00001", ConversationId: "AAQkCONV0001", HasAttachments: false, ReceivedDateTime: "2026-12-01T08:00:00Z",
         From: { EmailAddress: { Name: "Ana", Address: "ana@x.fr" } },
-        UniqueBody: { ContentType: html ? "HTML" : "Text", Content: html
-          ? '<p>Bonjour</p><img src="cid:image001.png@01DB" alt="logo"><img src=cid:Image002.JPG@01DB><img src="cid:big.png@01DB"><img src="cid:doc.svg@01DB">'
+        [new URL(url).searchParams.get("$select")?.split(",").includes("Body") ? "Body" : "UniqueBody"]: { ContentType: html ? "HTML" : "Text", Content: html
+          ? '<p>Bonjour</p><div id="divRplyFwdMsg">Message précédent</div><img src="cid:image001.png@01DB" alt="logo"><img src=cid:Image002.JPG@01DB><img src="cid:big.png@01DB"><img src="cid:doc.svg@01DB">'
           : "Bonjour" } }] });
     }
     if (u.endsWith("/attachments?$select=Id,Name,ContentType,Size,IsInline,Microsoft.OutlookServices.FileAttachment/ContentId&$top=50"))
@@ -423,6 +423,7 @@ test("voie B : images insérées (cid:) lues en lecture riche, bornées, jamais 
   calls.length = 0;
   const th = await ops.mailthread({ conversationId: "AAQkCONV0001", rich: true });
   const m = th.messages[0];
+  assert.match(m.body_html, /Message précédent/);
   assert.equal(JSON.stringify(m.images), JSON.stringify({
     "image001.png@01db": `data:image/png;base64,${PNG}`,
     "image002.jpg@01db": `data:image/jpeg;base64,${PNG}`,
@@ -449,7 +450,7 @@ test("voie B : liste des pièces jointes refusée avec ContentId, relue sans lui
       // Le récapitulatif du Portail des utilisateurs : MJML, logo joint en ligne `cid:portail-mark`.
       return json({ value: [{ Id: "AAMk00001", ConversationId: "AAQkCONV0001", HasAttachments: false, ReceivedDateTime: "2026-12-03T17:00:00Z",
         From: { EmailAddress: { Name: "Customer Portal Service Account", Address: "svc@x.fr" } },
-        UniqueBody: { ContentType: html ? "HTML" : "Text", Content: html
+        [new URL(url).searchParams.get("$select")?.split(",").includes("Body") ? "Body" : "UniqueBody"]: { ContentType: html ? "HTML" : "Text", Content: html
           ? '<img alt="Portail des utilisateurs" src="cid:portail-mark" width="64"><p>Récapitulatif</p>' : "Récapitulatif" } }] });
     }
     if (/\/attachments\?\$select=.*ContentId/.test(u)) return json({ error: { code: "RequestBroker--ParseUri" } }, 400);

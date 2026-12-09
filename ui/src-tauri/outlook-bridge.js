@@ -518,12 +518,14 @@
     }
     return { ok: true, count: ids.size, complete: false };
   };
-  // Un fil : chacun de ses corps uniques, en texte ou en HTML pour le volet de lecture.
+  // Le volet de lecture affiche le corps complet, citations comprises. Les autres
+  // lecteurs du fil utilisent le texte propre à chaque mail.
   const owaThread = async ({ conversationId = "", rich = false } = {}) => {
     const id = String(conversationId || "");
     if (!owaConv.test(id)) return { ok: false, reason: "error", error: "conversation de mail illisible" };
     const filter = encodeURIComponent(`ConversationId eq '${id}'`);
-    let path = `${OWA_REST}/messages?$filter=${filter}&$select=${owaListFields()},UniqueBody${OWA_EXPAND}&$top=50`;
+    const bodyField = rich ? "Body" : "UniqueBody";
+    let path = `${OWA_REST}/messages?$filter=${filter}&$select=${owaListFields()},${bodyField}${OWA_EXPAND}&$top=50`;
     if (!credsFor(location.origin + path)) return OWA_NO_TOKEN;
     const all = [];
     let truncated = false;
@@ -540,8 +542,8 @@
       const fallback = new Map();
       for (const m of r.json.value) {
         if (!m || typeof m !== "object" || String(m.ConversationId || "") !== id) continue;
-        const content = m.UniqueBody?.Content;
-        const html = String(m.UniqueBody?.ContentType || "").toLowerCase() === "html";
+        const content = m[bodyField]?.Content;
+        const html = String(m[bodyField]?.ContentType || "").toLowerCase() === "html";
         const item = { ...owaItem(m), body: html ? "" : owaText(content) };
         if (rich && html && typeof content === "string" && content.length) {
           if (content.length <= Math.min(250_000, remainingHtml)) {
@@ -557,7 +559,7 @@
         const plain = await readPage("text");
         if (Array.isArray(plain?.json?.value)) for (const m of plain.json.value) {
           const item = fallback.get(m?.Id);
-          if (item && String(m.UniqueBody?.ContentType || "").toLowerCase() !== "html") item.body = owaText(m.UniqueBody?.Content);
+          if (item && String(m[bodyField]?.ContentType || "").toLowerCase() !== "html") item.body = owaText(m[bodyField]?.Content);
         }
       }
       const next = String(r.json["@odata.nextLink"] || "");
