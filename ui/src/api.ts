@@ -2824,13 +2824,20 @@ export function useTrame() {
    * Une réponse au dernier mail reçu du fil, rédigée par le cerveau : rien n'est écrit dans Outlook.
    * `messageId` : le mail auquel le moteur a répondu, cible du brouillon ou de l'envoi qui suit.
    */
-  const mailPropose = async (conversationId: string, replyAll: boolean): Promise<Result<{ text: string; messageId: string }>> => {
+  const mailPropose = async (conversationId: string, replyAll: boolean, expectedMessageId: string): Promise<Result<{ text: string; messageId: string }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
-      const last = demoMailThread(conversationId).pop();
-      return demo(1400, { text: `Bonjour ${last?.from.name.split(" ")[0] ?? ""},\n\nMerci pour ton message, je regarde et je reviens vers toi dans la journée.\n\nDamien`, messageId: last?.id ?? "" });
+      const last = demoMailThread(conversationId).find((mail) => mail.id === expectedMessageId);
+      if (!last) return { ok: false, error: "Le fil a changé.", code: "mail_changed" };
+      const text = `Bonjour ${last.from.name.split(" ")[0]},\n\nMerci pour ton message, je regarde et je reviens vers toi dans la journée.\n\nDamien`;
+      return demoReflect({ action: "mail", threadId: conversationId, conversation: last.subject,
+        before: ["Lecture du fil", "Contexte rassemblé : fil, dépôts et échanges précédents"],
+        thinking: "Je prépare une réponse à partir du dernier mail et des échanges précédents.",
+        after: "Réponse proposée", result: text }, { text, messageId: last.id });
     }
-    const res = await request<{ text: string; message_id: string }>("POST", "/api/mail/propose", { conversation_id: conversationId, reply_all: replyAll });
+    const res = await request<{ text: string; message_id: string }>("POST", "/api/mail/propose", {
+      conversation_id: conversationId, reply_all: replyAll, expected_message_id: expectedMessageId,
+    });
     return res.ok ? { ok: true, text: res.text, messageId: String(res.message_id || "") } : res;
   };
   const mailDiscussionSuggestions = useCallback(async (

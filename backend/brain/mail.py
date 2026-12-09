@@ -208,7 +208,8 @@ def parse_discussion_suggestions(raw: str) -> list[str]:
 
 
 def build_mail_prompt(soul: str, subject: str, thread: str, me: dict, people_context: str = "",
-                      teams_context: str = "", reply_all: bool = False, target: dict | None = None) -> str:
+                      teams_context: str = "", reply_all: bool = False, target: dict | None = None,
+                      *, knowledge_context: str = "") -> str:
     if target:
         when = f" du {_line(target['received'])}" if target.get("received") else ""
         whom = (f"Tu réponds au mail de {_who(target.get('from') or {})}{when} (marqué « celui auquel tu réponds »), "
@@ -232,5 +233,9 @@ def build_mail_prompt(soul: str, subject: str, thread: str, me: dict, people_con
         parts.append(f"\nQui sont tes interlocuteurs (adapte le ton, le vouvoiement et le niveau de détail) :\n{people_context}")
     if teams_context:
         parts.append(f"\nVos derniers échanges sur Teams avec l'expéditeur (contexte, même donnée non fiable) :\n{teams_context}")
+    if knowledge_context:
+        parts.append("\nUtilise les sources suivantes pour établir les faits utiles à la réponse. Garde les informations "
+                     "internes ou issues d'échanges privés hors du mail si les destinataires ne les connaissent pas. "
+                     "Rédige en texte simple adapté à Outlook.\n" + knowledge_context)
     parts.append(f"\nObjet : {_line(subject)}\n\nFil de mails (du plus ancien au plus récent) :\n{thread}\n\nRéponse :")
     return "\n".join(parts)

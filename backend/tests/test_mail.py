@@ -156,6 +156,15 @@ def test_api_mail_propose_answers_the_last_mail_from_someone_else(make_client):
     assert "Peux-tu valider le lot 2 ?" in brain.prompts[-1]
 
 
+def test_api_mail_propose_refuses_a_reply_for_a_stale_mail(make_client):
+    latest = raw(id="latest123", body="Le deuxième lot remplace le premier.")
+    brain = FakeBrain(completion="Bonjour Ana")
+    client, _watcher, driver = make_client(driver=full_driver([raw(id=MID), latest]), brain=brain)
+    response = client.post("/api/mail/propose", json={"conversation_id": CONV, "expected_message_id": MID})
+    assert response.status_code == 409 and response.json()["code"] == "mail_changed"
+    assert brain.prompts == [] and driver.gestures == []
+
+
 def test_api_mail_propose_never_sends_a_confidential_thread_to_the_brain(make_client):
     brain = FakeBrain(completion="x")
     client, _w, _d = make_client(driver=full_driver([raw(sensitivity="confidential", body="Salaire")]), brain=brain)
@@ -549,6 +558,38 @@ def test_long_thread_drops_whole_old_mails_and_always_keeps_the_target():
 class SmallBrain(FakeBrain):
     label = "Copilot"
     max_prompt_chars = 24_000
+
+
+def test_mail_proposal_includes_repositories_and_past_mail_within_model_budget(make_client, monkeypatch):
+    older = raw(id="previous123", body="Historique de la demande. " + "x" * 4_000)
+    selected = raw(id=MID, body="Quelle est la procédure pour le lot 2 ? " + "x" * 4_000)
+    driver = full_driver([older, selected])
+    driver.mail_search = lambda *_: [raw(id="related123", body="Le devis est parti vendredi."),
+                                     raw(id="private123", sensitivity="private", body="Contenu exclu")]
+    brain = SmallBrain(completion="devis allée")
+    client, watcher, _driver = make_client(driver=driver, brain=brain)
+    watcher.soul = "# SOUL\n" + "voix " * 2_500
+    settings = watcher.get_settings()
+    settings.github.enabled = settings.github.knowledge = True
+    settings.github.all_repos = False
+    settings.github.repos_allowlist = ["exemple/devis"]
+    monkeypatch.setattr(watcher, "get_settings", lambda: settings)
+
+    def gather(_complete, message, context, repos, _all_repos):
+        assert "Quelle est la procédure" in message and "Historique de la demande" in context
+        assert repos == ["exemple/devis"]
+        return "=== exemple/devis — docs/lots.md ===\nRègle du lot 2. " + "x" * 12_000
+
+    monkeypatch.setattr("watcher.ghknow.gather", gather)
+    response = client.post("/api/mail/propose", json={"conversation_id": CONV, "expected_message_id": MID})
+    assert response.status_code == 200 and response.json()["message_id"] == MID
+    prompt = brain.prompts[-1]
+    assert len(prompt) <= brain.max_prompt_chars and "celui auquel tu réponds" in prompt
+    assert "Règle du lot 2." in prompt and "Le devis est parti vendredi." in prompt
+    assert "Contenu exclu" not in prompt and driver.gestures == []
+    run = watcher.reflections.changed_since({})[-1]
+    assert run["action"] == "mail" and run["threadId"] == CONV and run["status"] == "done"
+    assert any("docs/lots.md" in step["text"] for step in run["steps"])
 
 
 def test_prompt_fits_a_bounded_brain_or_is_refused(make_client):

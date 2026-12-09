@@ -11,6 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import type { SkinTone } from "@/lib/emoji";
 import type { EmojiPick } from "@/components/EmojiPicker";
 import { Textarea } from "@/components/ui/textarea";
+import { isReplyProposalShortcut, ProposeReplyButton, ReplyProposal, replyComposerSurface, replyProposalTextarea } from "@/components/ReplyProposal";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AutoToggle, Dotted, GroupAvatar, InitialsAvatar, PRESENCE, PresenceLabel, shake } from "@/components/kit";
 import { Highlight } from "@/components/MessageSearchResults";
@@ -2170,7 +2171,7 @@ export function DiscussionView({
             <div
               data-testid="composer"
               className={cn(
-                "rounded-2xl border border-input bg-transparent shadow-xs transition-[color,box-shadow,border-color] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 dark:bg-input/30",
+                replyComposerSurface,
                 dragging && "border-dashed border-primary"
               )}
             >
@@ -2225,7 +2226,7 @@ export function DiscussionView({
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   send();
-                } else if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && showGhost) {
+                } else if (showGhost && isReplyProposalShortcut(e)) {
                   // Sans proposition, ou zone non vide, Tab garde son rôle : passer au contrôle suivant.
                   e.preventDefault();
                   acceptGhost();
@@ -2239,33 +2240,9 @@ export function DiscussionView({
               }}
               disabled={busy === "correct"}
               rows={2}
-              className="field-sizing-content read-only:opacity-60 max-h-48 min-h-14 resize-none rounded-2xl border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+              className={replyProposalTextarea}
             />
-            {showGhost && (
-              <div
-                id={ghostId}
-                data-testid="ghost-proposal"
-                // Mêmes bordure, marges et corps que la zone : le fantôme est à la place du texte.
-                className="pointer-events-none z-10 max-h-48 overflow-hidden px-3 py-2 text-base break-words whitespace-pre-wrap text-muted-foreground md:text-sm"
-              >
-                <span className="sr-only">Réponse proposée, Tab pour l'utiliser : </span>
-                {ghost}
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-hidden
-                  title="Utiliser la réponse proposée (Tab)"
-                  // mousedown : garder le focus dans la zone de saisie.
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    acceptGhost();
-                  }}
-                  className="pointer-events-auto ml-1.5 inline-flex -translate-y-px cursor-pointer items-center gap-1 rounded border bg-background/80 px-1.5 align-middle font-sans text-2xs leading-4 text-muted-foreground hover:border-primary/40 hover:text-foreground"
-                >
-                  <span>⇥</span> Tab
-                </button>
-              </div>
-            )}
+            {showGhost && <ReplyProposal id={ghostId} text={ghost} onAccept={acceptGhost} />}
             </div>
             <PendingFiles files={files} onRemove={(id) => setPending(filesRef.current.filter((f) => f.id !== id))} />
             {/* Outils de rédaction à gauche, en icônes ; décision à droite, Envoyer seul en plein. */}
@@ -2336,22 +2313,8 @@ export function DiscussionView({
                     Ignorer
                   </Button>
                 )}
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="rounded-full"
-                      aria-label={replyTo ? "Proposer une réponse à ce message" : draft ? "Autre proposition" : "Proposer une réponse"}
-                      disabled={busy !== "idle"}
-                      onClick={() => void suggest()}
-                    >
-                      {busy === "suggest" ? <Loader2 className="size-4 animate-spin" /> : <PenLine className="size-4" />}
-                      {draft && !replyTo ? "Autre proposition" : "Proposer"}
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>{replyTo ? "Proposer une réponse à ce message" : draft ? "Proposer une autre réponse" : "Proposer une réponse dans ta voix"}</TooltipContent>
-                </Tooltip>
+                <ProposeReplyButton busy={busy === "suggest"} disabled={busy !== "idle"} another={Boolean(draft)}
+                  targeted={Boolean(replyTo)} onClick={() => void suggest()} />
                 <Button size="sm" data-send-button className="min-w-24 rounded-full" disabled={busy !== "idle" || (!text.trim() && !files.length) || !!review} onClick={() => send()}>
                   <Send className="size-4" />
                   Envoyer

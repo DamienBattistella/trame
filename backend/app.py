@@ -407,6 +407,7 @@ class BridgeReply(BaseModel):
 class MailProposeBody(BaseModel):
     conversation_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
     reply_all: bool = False
+    expected_message_id: Optional[str] = Field(default=None, min_length=1, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
 
 
 class MailDiscussionTurn(BaseModel):
@@ -992,7 +993,7 @@ def create_app(
     @app.post("/api/mail/propose")
     def mail_propose(body: MailProposeBody):
         """Une réponse au dernier mail du fil, rédigée par le cerveau : rien n'est écrit dans Outlook."""
-        return {"ok": True, **watcher.mail_propose(body.conversation_id, body.reply_all)}
+        return {"ok": True, **watcher.mail_propose(body.conversation_id, body.reply_all, body.expected_message_id)}
 
     @app.post("/api/mail/discuss/suggestions")
     def mail_discussion_suggestions(body: MailDiscussionTarget):

@@ -1052,15 +1052,18 @@ class Watcher:
             return known.email.strip().casefold() == addr
         return addr.rpartition("@")[2] == me.rpartition("@")[2]
 
-    def mail_propose(self, conversation_id: str, reply_all: bool = False) -> dict:
-        """Une réponse au dernier mail reçu du fil, rédigée par le cerveau (SOUL, fil, entourage,
-        échanges Teams avec l'expéditeur). Rien n'est écrit dans Outlook. Un mail confidentiel ou
+    def mail_propose(self, conversation_id: str, reply_all: bool = False,
+                     expected_message_id: Optional[str] = None) -> dict:
+        """Une réponse au dernier mail reçu du fil, documentée par les dépôts et les échanges
+        précédents. Rien n'est écrit dans Outlook. Un mail confidentiel ou
         privé du fil, ou un fil lu en partie seulement : rien ne part au cerveau."""
         thread = self.mail_whole_thread(conversation_id)
         if any(self.mail_secret(m) for m in thread):
             raise ActionError(403, "Mail confidentiel ou privé : rien n'est envoyé au cerveau. Réponds depuis Outlook.",
                               "confidential")
         last = self.mail_reply_target(thread)
+        if expected_message_id is not None and last.get("id") != expected_message_id:
+            raise ActionError(409, "Le fil a changé. Relis-le pour proposer une réponse au dernier mail.", "mail_changed")
         me = self._mail_me()
         sender = str((last.get("from") or {}).get("name") or "")
         subject = str(last.get("subject") or "")
@@ -1069,7 +1072,7 @@ class Watcher:
         # fiche d'entourage n'est jointe que si l'adresse la confirme.
         names = [str(p.get("name") or "") for p in [last.get("from") or {}] + (last.get("to") or []) + (last.get("cc") or [])
                  if self._mail_sender_trusted(str(p.get("name") or ""), str(p.get("address") or ""), me["address"])]
-        with self._reflect("mail"):
+        with self._reflect("mail", conversation_id):
             count = sum(1 for m in thread if not m.get("draft"))
             reflection.step(f"Fil de mails lu ({count} mail(s)), réponse au dernier de {sender or 'l expéditeur'}")
             people = self.people.context(n for n in names if n.strip())
@@ -1078,28 +1081,49 @@ class Watcher:
                 reflection.step("Expéditeur non reconnu par son adresse : fiche d'entourage et échanges Teams ignorés")
             text = mail_thread_text(thread, me["address"], str(last.get("id") or ""))
 
-            def rest(teams_context: str) -> int:
-                return len(build_mail_prompt(self.soul, subject, "", me, people, teams_context, reply_all, last))
+            def prompt_for(thread_context: str, sources: str = "") -> str:
+                return build_mail_prompt(self.soul, subject, thread_context, me, people, teams, reply_all, last,
+                                         knowledge_context=sources)
 
             # Un cerveau borné (Copilot : la demande passe en argument de commande) : on retire
             # d'abord le contexte Teams, puis les mails les plus anciens.
             budget = getattr(self.brain, "max_prompt_chars", None)
             if budget:
-                if teams and rest(teams) + len(text) > budget:
+                if teams and len(prompt_for(text)) > budget:
                     teams = ""
-                room = budget - rest(teams)
-                if room < MAIL_MIN_THREAD_CHARS:
+                if budget - len(prompt_for("")) < MAIL_MIN_THREAD_CHARS:
                     raise ActionError(413, f"Demande trop longue pour {self.brain.label or 'ce cerveau'} : "
                                            "raccourcis le persona ou choisis un autre cerveau.")
+            reflection.step("Contexte : fil" + (", entourage" if people else "") + (", échanges Teams" if teams else ""))
+            incoming = clean_mail_body(str(last.get("body") or last.get("preview") or ""))[:2000]
+            knowledge, mails = self._research(f"{subject}\n{incoming}".strip(), text)
+            reflection.check_cancelled()
+
+            sources = ""
+            source_room = None
+            if budget:
+                room = budget - len(prompt_for("", " ")) + 1
+                source_room = min(room - MAIL_MIN_THREAD_CHARS, max(room // 3, room - len(text)))
+            for excerpt, wrap in ((knowledge, ghknow.with_knowledge), (mails, mailknow.with_mail_knowledge)):
+                if not excerpt:
+                    continue
+                if source_room is not None:
+                    overhead = len(wrap(sources, excerpt)) - len(excerpt)
+                    remaining = source_room - overhead
+                    if not sources and knowledge and mails:
+                        remaining = min(remaining, source_room // 2 - overhead)
+                    excerpt = excerpt[:max(0, remaining)].rstrip()
+                sources = wrap(sources, excerpt)
+            if budget:
+                room = budget - len(prompt_for("", sources))
                 if len(text) > room:
                     text = mail_thread_text(thread, me["address"], str(last.get("id") or ""), room)
-            reflection.step("Contexte : fil" + (", entourage" if people else "") + (", échanges Teams" if teams else ""))
-            prompt = build_mail_prompt(self.soul, subject, text, me, people, teams, reply_all, last)
             self._brain_call(f"réponse au mail de {sender or 'l expéditeur'}")
             try:
-                reply = clean_mail_reply(self.brain.complete(prompt, timeout=120))
+                reply = clean_mail_reply(self.brain.complete(prompt_for(text, sources), timeout=120))
             except Exception as e:
                 raise ActionError(502, f"Le cerveau n'a pas pu proposer de réponse : {e}")
+            reflection.check_cancelled()
             if not reply:
                 raise ActionError(502, "Le cerveau n'a rien proposé.")
             reflection.step(f"Réponse reçue ({len(reply)} caractères)")
