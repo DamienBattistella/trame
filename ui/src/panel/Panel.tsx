@@ -116,10 +116,9 @@ export function Panel({
     <div
       className={cn(
         "mx-auto flex h-full flex-col overflow-hidden",
-        tab === "inbox"
+        tab === "inbox" || tab === "mail"
           ? "w-full"
-          : // Le calendrier et les deux volets de la messagerie prennent toute la largeur.
-            cn("w-full px-4 pt-5 sm:px-6 xl:px-8", tab !== "calendar" && tab !== "mail" && "max-w-[100rem]")
+          : cn("w-full px-4 pt-5 sm:px-6 xl:px-8", tab !== "calendar" && "max-w-[100rem]")
       )}
     >
       <AnimatePresence initial={false}>
@@ -131,7 +130,7 @@ export function Panel({
             exit={{ height: 0, opacity: 0 }}
             className="shrink-0 overflow-hidden"
           >
-            <div className="mb-4 flex items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-2 text-sm">
+            <div className={cn("mb-4 flex items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-2 text-sm", tab === "mail" && "mx-3 mt-3 mb-0")}>
               <AlertTriangle className="size-4 text-warning" /> Trame est en pause : aucun message n'est lu.
               <Button
                 size="sm"
@@ -158,7 +157,7 @@ export function Panel({
             exit={{ height: 0, opacity: 0 }}
             className="shrink-0 overflow-hidden"
           >
-            <div role="status" className="mb-4 flex items-center gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-2 text-sm">
+            <div role="status" className={cn("mb-4 flex items-center gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-2 text-sm", tab === "mail" && "mx-3 mt-3 mb-0")}>
               <Loader2 className="size-4 animate-spin text-destructive" /> Moteur injoignable. Reconnexion… Rien ne peut partir pour l'instant.
             </div>
           </motion.div>

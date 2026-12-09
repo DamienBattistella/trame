@@ -465,6 +465,7 @@ export function MailBox({ trame }: { trame: Trame }) {
   const replyable = thread ? gestureTarget(thread.messages, me, null) : null;
   const several = replyable ? replyable.to.length + replyable.cc.length > 1 : false;
   const lastLink = thread ? [...thread.messages].reverse().find((m) => m.webLink)?.webLink ?? "" : "";
+  const lastMessage = thread?.messages[thread.messages.length - 1];
   // L'invitation du fil ouvert : sa carte se montre sur ce mail-là seulement.
   const threadInvite = thread ? inviteOf(thread.messages) : null;
 
@@ -712,7 +713,7 @@ export function MailBox({ trame }: { trame: Trame }) {
         )}
 
         {showThread && (
-          <section aria-label="Fil de mails" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
+          <section aria-label="Fil de mails" className="@container/reader flex min-h-0 min-w-0 flex-1 flex-col overflow-auto bg-muted/25">
             {!open && (
               <div className="m-auto flex flex-col items-center gap-2 p-8 text-center text-sm text-muted-foreground">
                 <Mail className="size-6" aria-hidden />
@@ -720,14 +721,17 @@ export function MailBox({ trame }: { trame: Trame }) {
               </div>
             )}
             {open && (
-              <div className="flex w-full min-w-0 flex-col gap-4 p-4 xl:px-6 xl:py-6 3xl:px-8">
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="flex w-full min-w-0 flex-col gap-3 p-3 @sm/reader:gap-4 @sm/reader:p-4">
+                <header className="hidden flex-col items-start gap-2 has-[button,h2]:flex">
                   {!wide && (
-                    <Button variant="ghost" size="sm" onClick={() => setOpen(null)}>
+                    <Button variant="ghost" size="sm" className="-ml-2.5 text-muted-foreground" onClick={() => setOpen(null)}>
                       <ArrowLeft className="size-4" /> Boîte de réception
                     </Button>
                   )}
-                  <span role="toolbar" aria-label="Actions sur le fil" className="ml-auto flex flex-wrap justify-end gap-1">
+                  {lastMessage && (
+                    <h2 className="text-xl leading-snug font-semibold tracking-tight wrap-anywhere @2xl/reader:text-2xl">{lastMessage.subject || "(sans objet)"}</h2>
+                  )}
+                  <div role="group" aria-label="Actions sur le fil" className="flex max-w-full flex-wrap items-center gap-1 empty:hidden">
                     {thread && replyable && (
                       <>
                         <ToolButton label="Répondre" icon={<Reply className="size-4" />} onClick={() => compose("reply")} pressed={mode === "reply"} primary />
@@ -774,8 +778,8 @@ export function MailBox({ trame }: { trame: Trame }) {
                       </>
                     )}
                     {lastLink && <ToolButton label="Ouvrir dans Outlook" icon={<ExternalLink className="size-4" />} onClick={() => void openExternal(lastLink)} />}
-                  </span>
-                </div>
+                  </div>
+                </header>
                 {threadState === "loading" && !thread && (
                   <p className="flex items-center gap-2 text-sm text-muted-foreground">
                     <Loader2 className="size-4 animate-spin" /> Lecture du fil…
@@ -786,9 +790,6 @@ export function MailBox({ trame }: { trame: Trame }) {
                     {threadError?.message}
                   </p>
                 )}
-                {thread && thread.messages.length > 0 && (
-                  <h2 className="px-1 text-lg leading-snug font-semibold wrap-anywhere">{thread.messages[thread.messages.length - 1].subject || "(sans objet)"}</h2>
-                )}
                 {thread?.truncated && (
                   <p className="flex items-center gap-2 text-xs text-muted-foreground">
                     <AlertTriangle className="size-3.5 shrink-0" aria-hidden /> Fil très long : Trame n'en montre que les {thread.messages.length} premiers mails. Le reste
@@ -796,63 +797,65 @@ export function MailBox({ trame }: { trame: Trame }) {
                   </p>
                 )}
                 {thread?.messages.map((m) => (
-                  <article key={m.id} className={cn("flex min-w-0 flex-col gap-4 rounded-xl border bg-card px-5 py-4", samePerson(m.from, me) && "border-primary/30")}>
-                    <header className="-mx-5 flex gap-3 border-b px-5 pb-3">
+                  <article key={m.id} className={cn("min-w-0 rounded-xl border bg-card shadow-xs", samePerson(m.from, me) && "border-primary/30")}>
+                    <header className="flex items-start gap-3 rounded-t-xl border-b bg-muted/25 p-3 @sm/reader:px-4">
                       <MailAvatar person={m.from} me={me} myPhoto={myPhoto} className="size-9 shrink-0" />
-                      <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-sm">
-                        <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                          <span className="min-w-0 font-semibold wrap-anywhere">{samePerson(m.from, me) ? "Moi" : who(m.from)}</span>
-                          {m.from.address && <span className="truncate text-xs text-muted-foreground">{m.from.address}</span>}
-                          <span className="ml-auto flex shrink-0 items-center gap-1">
-                            <span className="text-xs text-muted-foreground tabular-nums">{fullDate(m.received)}</span>
-                            {voieB && !m.draft && <MailEmlButton trame={trame} message={m} conversationId={open} />}
-                          </span>
+                      <div className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted-foreground wrap-anywhere">
+                        <span className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                          <span className="text-sm font-semibold text-card-foreground">{samePerson(m.from, me) ? "Moi" : who(m.from)}</span>
+                          {m.received && <time dateTime={m.received.toISOString()} className="tabular-nums">{fullDate(m.received)}</time>}
                         </span>
-                        {m.to.length > 0 && <span className="truncate text-xs text-muted-foreground">À : {m.to.map(who).join(", ")}</span>}
-                        {m.cc.length > 0 && <span className="truncate text-xs text-muted-foreground">Cc : {m.cc.map(who).join(", ")}</span>}
+                        {m.from.address && <span>{m.from.address}</span>}
+                        {m.to.length > 0 && <span>À : {m.to.map(who).join(", ")}</span>}
+                        {m.cc.length > 0 && <span>Cc : {m.cc.map(who).join(", ")}</span>}
                       </div>
-                      {!m.draft && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="shrink-0"
-                          aria-label="Discuter de ce mail"
-                          aria-controls={AGENT_PANEL_ID}
-                          title={discussionBlocked || "Discuter de ce mail"}
-                          onClick={() => {
-                            setDiscussion({ source: trame.mailSource, messageId: m.id });
-                            agent?.open();
-                          }}
-                          disabled={Boolean(discussionBlocked) || !agent}
-                        >
-                          <MessageCircle className="size-4" />
-                          <span className="hidden sm:inline">Discuter de ce mail</span>
-                        </Button>
-                      )}
+                      <div className="flex shrink-0 items-center gap-1">
+                        {voieB && !m.draft && <MailEmlButton trame={trame} message={m} conversationId={open} />}
+                        {!m.draft && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="shrink-0"
+                            aria-label="Discuter de ce mail"
+                            aria-controls={AGENT_PANEL_ID}
+                            title={discussionBlocked || "Discuter de ce mail"}
+                            onClick={() => {
+                              setDiscussion({ source: trame.mailSource, messageId: m.id });
+                              agent?.open();
+                            }}
+                            disabled={Boolean(discussionBlocked) || !agent}
+                          >
+                            <MessageCircle className="size-4" />
+                            <span className="hidden @2xl/reader:inline">Discuter de ce mail</span>
+                          </Button>
+                        )}
+                      </div>
                     </header>
-                    {m.draft && <span className="text-xs font-medium text-muted-foreground">Brouillon</span>}
-                    {m.meeting && m.id === threadInvite?.id && (
-                      <MeetingCard message={m} now={now} busy={answering?.conv === open ? answering.answer : null}
-                        meeting={{ ...m.meeting, joinUrl: m.meeting.joinUrl || teamsJoinIn((m.bodyHtml || m.body).replace(/&amp;/g, "&")) }}
-                        onAnswer={(a) => void respond(open, m, a)} />
-                    )}
-                    {m.meeting && RECEIVED_LABEL[m.meeting.kind] && (
-                      <p className="flex items-center gap-2 text-sm text-muted-foreground">
-                        {m.meeting.kind === "declined" ? <X className="size-4 shrink-0 text-destructive" aria-hidden /> : <Check className="size-4 shrink-0 text-success" aria-hidden />}
-                        {who(m.from)} {RECEIVED_LABEL[m.meeting.kind]} l'invitation
-                      </p>
-                    )}
-                    {m.bodyHtml
-                      ? <MailRichBody html={m.bodyHtml} images={m.inlineImages} meeting={Boolean(m.meeting)} fallback={<MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />} />
-                      : <MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />}
-                    {m.files && m.files.length > 0 ? (
-                      <MailFiles trame={trame} message={m} conversationId={open} />
-                    ) : (
-                      m.attachments && (
-                        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                          <Paperclip className="size-3.5" aria-hidden /> Pièce jointe (à ouvrir dans Outlook)
-                        </span>
-                      )
+                    <div className="flex min-w-0 flex-col gap-3 px-3 py-4 @sm/reader:px-4">
+                      {m.draft && <span className="text-xs font-medium text-muted-foreground">Brouillon</span>}
+                      {m.meeting && m.id === threadInvite?.id && (
+                        <MeetingCard message={m} now={now} busy={answering?.conv === open ? answering.answer : null}
+                          meeting={{ ...m.meeting, joinUrl: m.meeting.joinUrl || teamsJoinIn((m.bodyHtml || m.body).replace(/&amp;/g, "&")) }}
+                          onAnswer={(a) => void respond(open, m, a)} />
+                      )}
+                      {m.meeting && RECEIVED_LABEL[m.meeting.kind] && (
+                        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                          {m.meeting.kind === "declined" ? <X className="size-4 shrink-0 text-destructive" aria-hidden /> : <Check className="size-4 shrink-0 text-success" aria-hidden />}
+                          {who(m.from)} {RECEIVED_LABEL[m.meeting.kind]} l'invitation
+                        </p>
+                      )}
+                      {m.bodyHtml
+                        ? <MailRichBody html={m.bodyHtml} images={m.inlineImages} meeting={Boolean(m.meeting)} fallback={<MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />} />
+                        : <MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />}
+                    </div>
+                    {(Boolean(m.files?.length) || m.attachments) && (
+                      <footer className="rounded-b-xl border-t bg-muted/25 px-3 py-2.5 @sm/reader:px-4">
+                        {m.files?.length ? <MailFiles trame={trame} message={m} conversationId={open} /> : (
+                          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                            <Paperclip className="size-3.5 shrink-0" aria-hidden /> Pièce jointe (à ouvrir dans Outlook)
+                          </span>
+                        )}
+                      </footer>
                     )}
                   </article>
                 ))}
@@ -889,8 +892,6 @@ export function MailBox({ trame }: { trame: Trame }) {
   );
 }
 
-/** Un bouton de la barre du fil : icône seule (libellé au survol) ; libellé affiché à partir de
- *  2xl pour répondre et transférer, sur les très grands écrans pour les autres. */
 // Un bouton d'action rapide d'une ligne de la boîte : icône seule, nom en infobulle et pour les lecteurs d'écran.
 function RowAction({ label, icon, onClick, disabled, danger }: { label: string; icon: React.ReactNode; onClick: () => void; disabled?: boolean; danger?: boolean }) {
   return (
@@ -912,9 +913,9 @@ function RowAction({ label, icon, onClick, disabled, danger }: { label: string; 
 
 function ToolButton({ label, icon, onClick, disabled, pressed, primary }: { label: string; icon: React.ReactNode; onClick: () => void; disabled?: boolean; pressed?: boolean; primary?: boolean }) {
   return (
-    <Button variant="ghost" size="sm" disabled={disabled} onClick={onClick} aria-label={label} title={label} aria-pressed={pressed}>
+    <Button variant={primary ? "outline" : "ghost"} size="sm" className={cn("aria-pressed:bg-accent", !primary && "size-8 px-0 text-muted-foreground")} disabled={disabled} onClick={onClick} aria-label={label} title={label} aria-pressed={pressed}>
       {icon}
-      <span className={primary ? "hidden 2xl:inline" : "hidden min-[160rem]:inline"}>{label}</span>
+      {primary && <span className="hidden @lg/reader:inline">{label}</span>}
     </Button>
   );
 }
@@ -1241,7 +1242,7 @@ function Composer({
   return (
     <div
       ref={box}
-      className={cn("flex scroll-mb-4 flex-col gap-3 rounded-xl border bg-card p-4", dragging && "border-link ring-2 ring-link/30")}
+      className={cn("flex scroll-mb-4 flex-col gap-3 rounded-xl border bg-card px-3 py-4 @sm/reader:px-4", dragging && "border-link ring-2 ring-link/30")}
       onDragOver={(e) => {
         if (!Array.from(e.dataTransfer.types).includes("Files") || busy !== "idle") return;
         e.preventDefault();
@@ -1258,7 +1259,7 @@ function Composer({
         if (busy === "idle") void attach(Array.from(e.dataTransfer.files));
       }}
     >
-      <div className="flex flex-wrap items-center gap-3 text-sm">
+      <div className="flex flex-wrap items-center gap-3 text-sm [&>[role=radiogroup]]:max-w-full [&>[role=radiogroup]]:flex-wrap">
         {modes.length > 1 ? (
           <Segment value={forward ? "forward" : all ? "all" : "reply"} onChange={onMode} label="Répondre ou transférer" options={modes} disabled={busy !== "idle"} />
         ) : (
@@ -1271,9 +1272,9 @@ function Composer({
           </span>
         )}
         {!forward && (
-          <Button variant="outline" size="sm" className="ml-auto" disabled={blocked || truncated || busy !== "idle"} onClick={() => void propose()}>
+          <Button variant="outline" size="sm" className="h-auto min-h-8 max-w-full py-1 text-left whitespace-normal @sm/reader:ml-auto" disabled={blocked || truncated || busy !== "idle"} onClick={() => void propose()}>
             {busy === "propose" ? <Loader2 className="size-4 animate-spin" /> : <PenLine className="size-4" />}
-            Proposer une réponse
+            <span>Proposer une réponse</span>
           </Button>
         )}
       </div>
@@ -1350,10 +1351,10 @@ function Composer({
         >
           <Paperclip className="size-4" /> Joindre
         </Button>
-        {!forward && <span className="text-xs text-muted-foreground">À : {recipients.map(who).join(", ")}</span>}
-          <Button size="sm" className="ml-auto" disabled={!text.trim() || busy !== "idle" || disarmed || unaddressed} onClick={() => void gesture("draft")}>
+        {!forward && <span className="min-w-0 text-xs text-muted-foreground wrap-anywhere">À : {recipients.map(who).join(", ")}</span>}
+          <Button size="sm" className="h-auto min-h-8 max-w-full py-1 text-left whitespace-normal @sm/reader:ml-auto" disabled={!text.trim() || busy !== "idle" || disarmed || unaddressed} onClick={() => void gesture("draft")}>
             {busy === "draft" ? <Loader2 className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
-            Déposer dans Brouillons
+            <span>Déposer dans Brouillons</span>
           </Button>
           <Button
             size="sm"
@@ -1371,9 +1372,9 @@ function Composer({
           <span className="min-w-0 flex-1">
             Envoi non confirmé : {forward ? "le transfert est peut-être parti" : "la réponse est peut-être partie"}. Vérifie Éléments envoyés dans Outlook avant de renvoyer ; ton texte est gardé.
           </span>
-          <Button size="sm" variant="outline" disabled={busy !== "idle"} onClick={() => void reread()}>
+          <Button size="sm" variant="outline" className="h-auto min-h-8 max-w-full py-1 text-left whitespace-normal" disabled={busy !== "idle"} onClick={() => void reread()}>
             {busy === "reread" ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
-            J'ai vérifié, relire le fil
+            <span>J'ai vérifié, relire le fil</span>
           </Button>
         </div>
       )}
