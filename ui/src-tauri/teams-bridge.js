@@ -4853,13 +4853,14 @@
     }
     return { ok: true, count: ids.size, complete: false };
   };
-  // Un fil : tous les mails d'une conversation (reçus, envoyés), du plus ancien au plus récent,
-  // avec la partie propre à chacun (`uniqueBody`, sans la citation des précédents).
+  // Le volet de lecture affiche le corps complet, citations comprises. Les autres
+  // lecteurs du fil utilisent le texte propre à chaque mail.
   const mailThread = async ({ conversationId = "", rich = false } = {}) => {
     const id = String(conversationId || "");
     if (!MAIL_CONVERSATION.test(id)) return { ok: false, reason: "error", error: "conversation de mail illisible" };
     const filter = encodeURIComponent(`conversationId eq '${id}'`);
-    let url = `${GRAPH_ME}/messages?$filter=${filter}&$select=${MAIL_FIELDS},uniqueBody&${MAIL_EXPAND}&$top=50`;
+    const bodyField = rich ? "body" : "uniqueBody";
+    let url = `${GRAPH_ME}/messages?$filter=${filter}&$select=${MAIL_FIELDS},${bodyField}&${MAIL_EXPAND}&$top=50`;
     if (!apiCapture.signable(url)) return NO_GRAPH;
     // Le fil ENTIER, ou dit tronqué : la garde « confidentiel » et le choix du mail auquel
     // répondre se font dessus. Au plus 4 pages (200 mails) ; une page en échec, tout échoue.
@@ -4875,8 +4876,8 @@
       const fallback = new Map();
       for (const m of r.json.value) {
         if (!m || typeof m !== "object" || String(m.conversationId || "") !== id) continue;
-        const content = m.uniqueBody?.content;
-        const html = String(m.uniqueBody?.contentType || "").toLowerCase() === "html";
+        const content = m[bodyField]?.content;
+        const html = String(m[bodyField]?.contentType || "").toLowerCase() === "html";
         const item = { ...mailItem(m), body: html ? "" : mailText(content) };
         if (rich && html && typeof content === "string" && content.length) {
           if (content.length <= Math.min(250_000, remainingHtml)) {
@@ -4892,7 +4893,7 @@
         const plain = await readPage("text");
         if (Array.isArray(plain?.json?.value)) for (const m of plain.json.value) {
           const item = fallback.get(m?.id);
-          if (item && String(m.uniqueBody?.contentType || "").toLowerCase() !== "html") item.body = mailText(m.uniqueBody?.content);
+          if (item && String(m[bodyField]?.contentType || "").toLowerCase() !== "html") item.body = mailText(m[bodyField]?.content);
         }
       }
       const next = String(r.json["@odata.nextLink"] || "");
