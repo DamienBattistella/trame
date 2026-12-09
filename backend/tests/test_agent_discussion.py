@@ -1,5 +1,6 @@
 import json
 from datetime import date, datetime, timezone
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -80,6 +81,68 @@ def scripted_brain(monkeypatch, brain, *responses):
         return next(sequence)
 
     monkeypatch.setattr(brain, "complete", complete)
+
+
+@pytest.mark.parametrize("mail_attached", [False, True])
+def test_agent_rewrites_commands_into_a_readable_github_issue(make_client, monkeypatch, mail_attached):
+    brain = FakeBrain()
+    client, watcher, _ = make_client(brain=brain)
+    title = "Corriger l’erreur de synchronisation (API)"
+    description = "## Contexte\n\nLa réponse contient `null`.\n\n- Vérifier le décodage."
+    draft = {"repo": "example/portail", "title": title, "body": description}
+    commands = ('Je vérifie le dépôt.\n\n<invoke name="Bash"> '
+                '<parameter name="command">gh issue list -R example/portail</parameter> </invoke>')
+    scripted_brain(monkeypatch, brain, commands, f"```trame-issue\n{json.dumps(draft)}\n```")
+    body = {"question": "Crée une issue sur le projet GitHub.", "request_id": "155ee123"}
+    path = "/api/agent/discuss"
+    if mail_attached:
+        path = "/api/mail/discuss"
+        body.update(conversation_id="mailconv01", message_id="message01")
+        monkeypatch.setattr(watcher, "_research", lambda *args, **kwargs: ("", ""))
+        monkeypatch.setattr(watcher, "mail_thread", lambda _: {
+            "messages": [{"id": "message01", "subject": "Incident de synchronisation", "sensitivity": "normal",
+                          "body": "Le projet example/portail renvoie null."}],
+            "truncated": False,
+        })
+
+    result = client.post(path, json=body)
+    assert result.status_code == 200
+    payload = result.json()
+    answer = payload["answer"]
+    assert "<invoke" not in answer and "trame-issue" not in answer and "gh issue list" not in answer
+    assert "Brouillon d’issue GitHub" in answer and f"### {title}\n\n{description}" in answer
+    assert payload["issue_form"]["prefilled"] is True
+    link = urlsplit(payload["issue_form"]["url"])
+    assert (link.scheme, link.netloc, link.path) == ("https", "github.com", "/example/portail/issues/new")
+    assert parse_qs(link.query) == {"title": [title], "body": [description]}
+    assert "gh issue list" not in brain.prompts[-1]
+    assert any(step["text"] == "Brouillon d’issue préparé" for step in result.json()["run"]["steps"])
+
+
+@pytest.mark.parametrize("completion,expected,attempts", [
+    ('<invoke name="Bash"> <parameter name="command">gh issue create', "réponse lisible", 2),
+    ('```trame-issue\n{"repo":"example/..","title":"Titre","body":"Description"}\n```', "brouillon d’issue est illisible", 1),
+])
+def test_agent_shows_a_readable_error_for_unusable_issue_output(make_client, completion, expected, attempts):
+    brain = FakeBrain(completion=completion)
+    client, _, _ = make_client(brain=brain)
+    result = client.post("/api/agent/discuss", json={"question": "Crée une issue sur GitHub."})
+    assert result.status_code == 200
+    answer = result.json()["answer"]
+    assert expected in answer and "gh issue create" not in answer and "trame-issue" not in answer
+    assert len(brain.prompts) == attempts
+
+
+def test_agent_keeps_the_full_preview_when_the_github_url_would_be_too_long(make_client):
+    description = "Détail de l’erreur.\n" * 400
+    draft = {"repo": "example/portail", "title": "Corriger l’erreur", "body": description}
+    brain = FakeBrain(completion=f"```trame-issue\n{json.dumps(draft)}\n```")
+    client, _, _ = make_client(brain=brain)
+    result = client.post("/api/agent/discuss", json={"question": "Crée une issue sur example/portail."})
+    assert result.status_code == 200
+    payload = result.json()
+    assert payload["answer"].endswith(description.strip())
+    assert payload["issue_form"] == {"url": "https://github.com/example/portail/issues/new", "prefilled": False}
 
 
 def read(*calls):
