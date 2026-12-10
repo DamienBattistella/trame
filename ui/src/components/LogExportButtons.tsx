@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { Check, Copy, Download, Loader2 } from "lucide-react";
+import { Copy, Download, Loader2 } from "lucide-react";
 import { toast } from "sonner";
+import { DoneSwap } from "@/components/ui/done-check";
 import { Button } from "@/components/ui/button";
 import { Trame } from "@/api";
 import { isFiltered } from "@/lib/logFilters";
@@ -29,7 +30,6 @@ export function LogExportButtons({ trame, filters }: { trame: Trame; filters?: L
       await navigator.clipboard.writeText(res.text);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
-      toast.success(filtered ? "Activité filtrée copiée" : "Journaux copiés", { description: "Colle-les où tu veux, par exemple dans la conversation avec Claude." });
     } catch {
       toast.error("Copie impossible", { description: "Le presse-papiers est indisponible : utilise « Exporter »." });
     }
@@ -54,7 +54,13 @@ export function LogExportButtons({ trame, filters }: { trame: Trame; filters?: L
   return (
     <div className="flex gap-2">
       <Button variant="outline" size="sm" className="rounded-full" disabled={busy !== null} onClick={copy} title={`Copier les journaux${scope}`}>
-        {busy === "copy" ? <Loader2 className="size-4 animate-spin" /> : copied ? <Check className="size-4 text-success" strokeWidth={3} /> : <Copy className="size-4" />}
+        {busy === "copy" ? (
+          <Loader2 className="size-4 animate-spin" />
+        ) : (
+          <DoneSwap done={copied} label={copied ? (filtered ? "Activité filtrée copiée" : "Journaux copiés") : undefined} className="size-4">
+            <Copy className="size-4" />
+          </DoneSwap>
+        )}
         {copied ? "Copiés" : "Copier"}
       </Button>
       <Button variant="outline" size="sm" className="rounded-full" disabled={busy !== null} onClick={save} title={`Exporter les journaux${scope}`}>

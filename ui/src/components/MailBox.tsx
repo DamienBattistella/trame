@@ -58,6 +58,8 @@ import { PendingFiles } from "@/components/PendingFiles";
 import { ResizableListPane } from "@/components/ResizableListPane";
 import { isDesktop, openExternal, outlookWebOpen, saveMailEml } from "@/desktop";
 import { cn } from "@/lib/utils";
+import { doneFlashes } from "@/lib/doneFlash";
+import { DoneIcon } from "@/components/ui/done-check";
 import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
 import { useMedia } from "@/lib/useMedia";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
@@ -557,7 +559,8 @@ export function MailBox({ trame }: { trame: Trame }) {
         if (next) openThread(next);
         else setOpen(null);
       }
-      toast.success(words.done, action === "delete" ? { description: "Il se récupère depuis Outlook." } : undefined);
+      // Prouvé : le dossier de destination montre une coche, sans toast à lire.
+      doneFlashes.flash(folderDone(action === "archive" ? "archive" : "deleteditems"), words.done + (action === "delete" ? ", récupérable depuis Outlook" : ""));
     });
   };
 
@@ -1533,7 +1536,8 @@ function Composer({
     } else {
       // Les destinataires prouvés par Outlook, pas ceux que l'interface avait calculés.
       const real = [...(res.to ?? []), ...(res.cc ?? [])];
-      toast.success(forward ? "Transfert envoyé" : "Réponse envoyée", { description: `${(real.length ? real : recipients).map(who).join(", ")}.${joined}` });
+      // Prouvé par Outlook : « Envoyés » montre une coche ; le fil relu montre le mail parti.
+      doneFlashes.flash(folderDone("sentitems"), `${forward ? "Transfert envoyé" : "Réponse envoyée"} à ${(real.length ? real : recipients).map(who).join(", ")}.${joined}`);
     }
     setText("");
     setFiles([]);
@@ -1830,7 +1834,9 @@ function MailFolders({ folder, counts, loading, wide, onChoose }: {
                 active ? "bg-accent font-semibold text-foreground ring-1 ring-primary/40" : "text-muted-foreground",
               )}
             >
-              <Icon className="size-4 shrink-0" aria-hidden />
+              <DoneIcon flashKey={folderDone(f.value)}>
+                <Icon className="size-4" aria-hidden />
+              </DoneIcon>
               <span className="truncate">{f.label}</span>
               {active && loading ? (
                 <Loader2 className="ml-auto size-3.5 shrink-0 animate-spin" aria-label="Lecture en cours" />
@@ -1859,6 +1865,9 @@ function MailFolders({ folder, counts, loading, wide, onChoose }: {
     </nav>
   );
 }
+
+/** Clé de la coche d'un dossier : un mail vient d'y arriver par un geste prouvé. */
+const folderDone = (f: MailFolder) => `mail-folder:${f}`;
 
 /** La couleur de l'icône d'une pastille, à la Proton Mail : rouge pour un PDF, verte pour un tableur, … */
 function chipTone(f: MailAttachment): { icon: typeof FileText; className: string } {
