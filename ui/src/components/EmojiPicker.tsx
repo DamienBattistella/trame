@@ -2,16 +2,12 @@
 // réaction. Chargé à la demande (le catalogue pèse quelques centaines de ko).
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
-import raw from "@/data/emoji.json";
 import { REACTIONS, Reaction, teamsEmoticonUrl } from "@/types";
 import { cn } from "@/lib/utils";
-import { Emoji, EmojiCatalogData, SKIN_TONES, SkinTone, canvasCanDraw, decodeCatalog, drawable, emojiOfReaction, reactionKey, recentReactions, searchEmoji, withTone } from "@/lib/emoji";
+import { Emoji, SKIN_TONES, SkinTone, emojiOfReaction, reactionKey, recentReactions, searchEmoji, withTone } from "@/lib/emoji";
+import { emojiCatalog as catalog, visibleEmoji } from "@/lib/emojiCatalog";
 
-const catalog = decodeCatalog(raw as unknown as EmojiCatalogData);
 const FLAGS = catalog.groups.length - 1;
-let shown: Emoji[] | null = null;
-/** Le catalogue des glyphes dessinables avec les polices disponibles (calculé une fois). */
-const visible = () => (shown ??= drawable(catalog.emoji, FLAGS, canvasCanDraw()));
 
 export interface EmojiPick {
   /** Le caractère, avec la teinte choisie. */
@@ -40,7 +36,7 @@ export default function EmojiPicker({
   const [tones, setTones] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  const all = useMemo(visible, []);
+  const all = useMemo(visibleEmoji, []);
   const hits = useMemo(() => (query.trim() ? searchEmoji(all, query) : null), [all, query]);
   const sections = useMemo(
     () => (hits ? [{ group: -1, title: hits.length ? "Résultats" : "", items: hits }] : catalog.groups.map((title, group) => ({ group, title, items: all.filter((e) => e.group === group) }))),

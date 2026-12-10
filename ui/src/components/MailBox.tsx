@@ -48,7 +48,8 @@ import { ANSWERS, answerable, inviteOf, RECEIVED_LABEL, splitTeamsFooter, teamsJ
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Textarea } from "@/components/ui/textarea";
+import { ComposerTextarea } from "@/components/ComposerTextarea";
+import { expandFinalEmoticon } from "@/lib/emoticons";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { isReplyProposalShortcut, ProposeReplyButton, ReplyProposal, replyComposerSurface, replyProposalTextarea } from "@/components/ReplyProposal";
 import { ReflectionPanel } from "@/components/ReflectionPanel";
@@ -1507,7 +1508,7 @@ function Composer({
     }
     setBusy(action);
     const res = await trame.mailGesture({
-      action, messageId: target.id, conversationId, text, replyAll: !forward && all, subject: target.subject,
+      action, messageId: target.id, conversationId, text: expandFinalEmoticon(text), replyAll: !forward && all, subject: target.subject,
       ...(action === "send" ? { expect } : {}),
       ...(files.length ? { files } : {}),
       ...(forward ? { forwardTo: typed.valid } : {}),
@@ -1622,12 +1623,13 @@ function Composer({
       )}
       <div className={cn(replyComposerSurface, dragging && "border-dashed border-primary")}>
         <div className="grid [&>*]:col-start-1 [&>*]:row-start-1">
-          <Textarea
+          <ComposerTextarea
             ref={textArea}
             value={text}
+            emojiTone={trame.emojiTone}
             rows={2}
-            onChange={(event) => {
-              setText(event.target.value);
+            onValueChange={(value) => {
+              setText(value);
               setGhostHidden(false);
             }}
             onKeyDown={(event) => {
