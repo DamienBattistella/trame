@@ -7,6 +7,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { Logo } from "@/Logo";
 import { useTrame } from "@/api";
 import { TeamsWebRelay } from "@/components/TeamsWebRelay";
+import { CallOverlay } from "@/components/CallControls";
 import { WhatsNew } from "@/components/Changelog";
 import { UpdateLed } from "@/components/UpdateLed";
 import { AppRail } from "@/components/AppRail";
@@ -59,6 +60,7 @@ const SCREEN_LABEL: Record<PanelTab, string> = {
   meetings: "Réunions",
   calendar: "Calendrier",
   organigram: "Organigram",
+  calls: "Appels",
   settings: "Réglages",
 };
 
@@ -216,7 +218,7 @@ export default function App() {
   // Ctrl+K depuis une autre section : retour aux Discussions, où la palette s'ouvre
   // (dans l'onglet Discussions, c'est la liste elle-même qui l'écoute).
   const switchToInbox = useRef<() => boolean>(() => false);
-  // Ctrl+1 à 5 et Ctrl+, ouvrent les sections du rail.
+  // Ctrl+1 à 6 et Ctrl+, ouvrent les sections du rail.
   const goToSection = useRef<(t: PanelTab) => boolean>(() => false);
   goToSection.current = (t) => {
     if (!configured || overlayOpen()) return false;
@@ -266,6 +268,7 @@ export default function App() {
     { id: "go:meetings", group: "Aller à", label: "Réunions", keys: ["Ctrl", "3"], keywords: ["comptes-rendus", "transcriptions"], run: () => setPanelTab("meetings") },
     { id: "go:calendar", group: "Aller à", label: "Calendrier", keys: ["Ctrl", "4"], keywords: ["agenda"], run: () => setPanelTab("calendar") },
     { id: "go:organigram", group: "Aller à", label: "Organigram", keys: ["Ctrl", "5"], keywords: ["organigramme", "entourage", "annuaire", "équipes"], run: () => setPanelTab("organigram") },
+    { id: "go:calls", group: "Aller à", label: "Appels", keys: ["Ctrl", "6"], keywords: ["appeler", "téléphone", "visio", "manqués", "historique"], run: () => setPanelTab("calls") },
     { id: "go:logs", group: "Aller à", label: "Réglages › Journaux", keywords: ["journal", "logs", "activité"], run: () => {
       setSettingsPane("telemetry");
       setPanelTab("settings");
@@ -375,6 +378,7 @@ export default function App() {
         </AgentScreenProvider>
       </div>
       <TeamsWebRelay />
+      {configured && <CallOverlay trame={trame} />}
       <OutlookWebRelay />
       <WhatsNew />
       <Toaster richColors position="bottom-right" />

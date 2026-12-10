@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { isDesktop, onDesktopEvent, teamsWebEval, teamsWebOpen } from "@/desktop";
 import { ENGINE } from "@/api";
+import { dispatchCall, takeCallReply } from "@/lib/callStore";
 
 const API = `http://${ENGINE}`;
 
@@ -12,7 +13,16 @@ export function TeamsWebRelay() {
     let stopped = false;
     let opened = false;
 
-    const offReply = onDesktopEvent<{ id: number; ok: boolean; result?: unknown; error?: string }>("teams-bridge-reply", (payload) => {
+    const offReply = onDesktopEvent<{ id: number | string; ok: boolean; result?: unknown; error?: string; type?: string; event?: string; caller?: string; video?: boolean }>("teams-bridge-reply", (payload) => {
+      // Appel reçu dans Teams intégré (sonne, pris, fini) : pour l'interface, pas pour le moteur.
+      if (payload?.type === "call") {
+        if (payload.event === "ringing" || payload.event === "active" || payload.event === "idle") {
+          dispatchCall({ type: "bridge", event: payload.event, id: Number(payload.id) || 0, caller: String(payload.caller ?? ""), video: payload.video === true });
+        }
+        return;
+      }
+      // Réponse à un geste d'appel de l'interface (Répondre, Refuser…).
+      if (takeCallReply(payload)) return;
       fetch(`${API}/api/teams-web/reply`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -63,10 +73,13 @@ export function TeamsWebRelay() {
     const watch = setInterval(() => {
       if (opened) fetch(`${API}/api/teams-web/status`).catch(() => undefined);
     }, 20000);
+    // Fenêtre d'appel fermée (la croix raccroche) : plus d'appel en cours là-bas.
+    const offCallClosed = onDesktopEvent("teams-call-closed", () => dispatchCall({ type: "call-window-closed" }));
     return () => {
       stopped = true;
       clearInterval(watch);
       offReply();
+      offCallClosed();
     };
   }, []);
   return null;

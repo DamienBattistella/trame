@@ -95,6 +95,13 @@ export const TOUR_STEPS: TourStep[] = [
     keys: ["Ctrl", "5"],
   },
   {
+    id: "calls",
+    title: "Appels",
+    body: "Appelle en audio ou en vidéo, sans quitter Trame, et retrouve tes appels manqués. Un appel reçu s'annonce ici avec Répondre et Refuser.",
+    target: '[data-nav="calls"]',
+    keys: ["Ctrl", "6"],
+  },
+  {
     id: "feedback",
     title: "Un souci, une idée ?",
     body: "Signale-le d'ici : Trame joint une capture de l'écran et rédige le ticket pour toi.",

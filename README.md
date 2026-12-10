@@ -59,6 +59,10 @@ Ton agenda Teams de la semaine, avec, pour chaque réunion, l'état de sa transc
 
 Ouvre **Organigram** dans la barre latérale avec **Ctrl+5**. Le fichier `ENTOURAGE.json` exporté d’Orbite alimente l’annuaire et la vue Organigramme.
 
+### 📞 Appels
+
+Appelle en audio ou en vidéo sans quitter Trame : depuis l'en-tête d'une conversation, depuis **Appels** (**Ctrl+6** : un nom, puis Audio ou Vidéo) ou en rappelant quelqu'un de l'historique. L'appel s'ouvre dans une fenêtre Teams de Trame, dans ta session. Un appel reçu s'annonce dans Trame avec *Répondre en vidéo*, *Répondre en audio* et *Refuser*. Les réunions se rejoignent aussi dans Trame. La section liste tes appels Teams par jour (manqués, reçus, passés), et le rail compte les manqués depuis ta dernière visite.
+
 ### Journaux
 
 Dans **Réglages › Journaux**, retrouve l’activité de Trame, les filtres et les options d’export.

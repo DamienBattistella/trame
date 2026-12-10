@@ -380,6 +380,29 @@ class MockTeamsDriver(TeamsDriver):
         members = [{"name": n, "me": me, "admin": admin, "presence": pr, "photo": None} for n, me, admin, pr in people]
         return {"members": members, "total": len(members)}
 
+    # Appels fictifs : les personnes qu'un appel ferait sonner (démo et aperçu).
+    can_call = True
+    _CALL_PEOPLE = {"Lucas Bernard": "lucas.bernard@example.com", "Chiara Rossi": "chiara.rossi@example.com",
+                    "Sofia Marino": "sofia.marino@example.com", "Nora Haddad": "nora.haddad@example.com"}
+
+    def call_people(self, thread_id: Optional[str] = None, mri: Optional[str] = None, name: Optional[str] = None) -> list[dict]:
+        if name:
+            hits = [n for n in [*self._CALL_PEOPLE, *_TEAMS_PEOPLE] if _fold(n) == _fold(name)]
+            if not hits:
+                raise RuntimeError(f"« {name} » introuvable dans Teams")
+            return [{"mri": "", "name": hits[0], "upn": self._CALL_PEOPLE.get(hits[0], "")}]
+        if mri:
+            return [{"mri": mri, "name": "", "upn": ""}]
+        entity = next((w for w in _SEED if w.thread_id == thread_id), None)
+        if entity is None:
+            raise RuntimeError("conversation inconnue")
+        if entity.surface == Surface.channel:
+            raise RuntimeError("pas d'appel depuis un canal")
+        if entity.thread_id.startswith("19:meeting_"):
+            raise RuntimeError("conversation de réunion : rejoins la réunion")
+        names = [entity.display_name] if entity.surface == Surface.dm else ["Sofia Marino", "Lucas Bernard", "Nora Haddad"]
+        return [{"mri": "", "name": n, "upn": self._CALL_PEOPLE.get(n, "")} for n in names]
+
     # Messages enregistrés fictifs (démo et aperçu).
     can_read_saved = True
 
@@ -430,9 +453,9 @@ class MockTeamsDriver(TeamsDriver):
         ]
         call_list = [
             {"direction": "incoming", "state": "missed", "missed": True, "type": "twoParty", "at": at(30), "duration_s": 0,
-             "with": "Chiara Rossi", "thread_id": "19:ee55@thread.v2"},
+             "with": "Chiara Rossi", "thread_id": "19:ee55@thread.v2", "mri": "8:orgid:0c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5"},
             {"direction": "outgoing", "state": "accepted", "missed": False, "type": "twoParty", "at": at(60 * 5), "duration_s": 742,
-             "with": "Lucas Bernard", "thread_id": "19:bb22@thread.v2"},
+             "with": "Lucas Bernard", "thread_id": "19:bb22@thread.v2", "mri": "8:orgid:1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"},
         ] if calls else []
         for a in activity:
             a.setdefault("unread", False)

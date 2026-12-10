@@ -28,6 +28,7 @@ import { OutboxItems } from "@/components/OutboxItems";
 import { UndoAutoBar } from "@/components/UndoAuto";
 import { FollowUpCards } from "@/components/FollowUpCard";
 import { JoinMeeting } from "@/components/JoinMeeting";
+import { CallButtons } from "@/components/CallControls";
 import { GroupMembers } from "@/components/GroupMembers";
 import { PinnedBar } from "@/components/PinnedMessages";
 import { AwayBanner, ImportanceTag, useThreadPeople } from "@/components/ThreadPresence";
@@ -704,7 +705,7 @@ export function DiscussionView({
   );
   const failedSend = useSyncExternalStore(onSentChange, () => latestFailedSend(c.threadId));
   const failedSendId = failedSend?.id;
-  // Conversation de réunion : son lien, pour « Rejoindre dans Teams » (null sinon).
+  // Conversation de réunion : son lien, pour « Rejoindre » (null sinon).
   const [meeting, setMeeting] = useState<MeetingLink | null>(cached?.meeting ?? null);
   const [error, setError] = useState<string | null>(null);
   const [historyReady, setHistoryReady] = useState(false);
@@ -1698,6 +1699,10 @@ export function DiscussionView({
           </span>
         </div>
         {c.surface !== "dm" && <GroupMembers trame={trame} threadId={c.threadId} onMention={caps.mentions ? mentionFromList : undefined} />}
+        {/* Appel audio ou vidéo : tête-à-tête et groupes ; une réunion se rejoint, un canal ne s'appelle pas. */}
+        {c.surface !== "channel" && !meeting && !c.threadId.startsWith("19:meeting_") && (
+          <CallButtons trame={trame} threadId={c.threadId} label={c.displayName} />
+        )}
         <JoinMeeting meeting={meeting} />
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1">

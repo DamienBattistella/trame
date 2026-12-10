@@ -28,6 +28,7 @@ const LABELS: Record<AgentScreen["section"], string> = {
   meetings: "Réunions",
   calendar: "Calendrier",
   organigram: "Organigramme",
+  calls: "Appels",
   settings: "Réglages",
 };
 const EXAMPLES: Record<AgentScreen["section"], string> = {
@@ -36,6 +37,7 @@ const EXAMPLES: Record<AgentScreen["section"], string> = {
   meetings: "Quelles décisions ont été prises pendant cette réunion ?",
   calendar: "Quels créneaux sont libres dans la période affichée ?",
   organigram: "Qui est rattaché à cette personne ?",
+  calls: "Aide-moi à préparer mon prochain appel.",
   settings: "Aide-moi à organiser ma journée.",
 };
 const EXAMPLE_GENERAL = "Aide-moi à organiser ma journée.";

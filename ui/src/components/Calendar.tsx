@@ -45,6 +45,7 @@ import { CategoryDot, NewEvent, guestsOf, type NewEventSlot } from "@/components
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { JoinMeeting } from "@/components/JoinMeeting";
+import { joinMeeting } from "@/components/CallControls";
 import { meetingUrl } from "@/lib/meeting";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -1305,9 +1306,9 @@ function EventBlock({
   const joinButton = joinUrl && (
     <button
       type="button"
-      onClick={() => void openExternal(joinUrl).catch((e) => toast.error("Ouverture de la réunion impossible", { description: String(e) }))}
-      aria-label={`Rejoindre ${m.title} dans Teams`}
-      title="Rejoindre dans Teams"
+      onClick={() => void joinMeeting(joinUrl)}
+      aria-label={`Rejoindre ${m.title} dans Trame`}
+      title="Rejoindre dans Trame"
       style={{ top: top + (short ? 2 : 5), right: `calc(${(1 - (p.column + p.span) / p.columns) * 100}% + 8px)` }}
       className={cn(
         "absolute z-[3] inline-flex items-center gap-1 rounded-full font-medium shadow-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60",

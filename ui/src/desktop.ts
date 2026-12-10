@@ -182,6 +182,36 @@ export async function teamsWebEval(script: string): Promise<boolean> {
   }
 }
 
+/** Ouvre un appel ou une réunion dans la fenêtre d'appel de Trame (Teams web, même session que
+ *  Teams intégré). « opened » : nouvelle fenêtre ; « focused » : un appel y était déjà, il passe
+ *  devant et rien n'est remplacé ; sinon le message d'erreur. */
+export async function teamsCallOpen(url: string): Promise<"opened" | "focused" | { error: string }> {
+  const t = tauri();
+  if (!t?.core) return { error: "Les appels s'ouvrent dans l'application de bureau Trame." };
+  try {
+    return (await t.core.invoke("teams_call_open", { url })) === false ? "focused" : "opened";
+  } catch (e) {
+    return { error: String(e) };
+  }
+}
+
+/** La fenêtre d'appel passe devant ; false si aucun appel n'y est ouvert. */
+export async function teamsCallShow(): Promise<boolean> {
+  try {
+    return Boolean(await tauri()?.core?.invoke("teams_call_show"));
+  } catch {
+    return false;
+  }
+}
+/** Raccroche l'appel de la fenêtre d'appel en la fermant. */
+export async function teamsCallClose(): Promise<void> {
+  try {
+    await tauri()?.core?.invoke("teams_call_close");
+  } catch {
+    /* déjà fermée */
+  }
+}
+
 /** Relance le moteur embarqué (application de bureau uniquement). */
 export async function restartBackend(): Promise<boolean> {
   try {

@@ -287,6 +287,8 @@ const OUTLOOK_WEB: &str = "outlook-web";
 const OUTLOOK_URL: &str = "https://outlook.office.com/mail/";
 /// Relevé en lecture seule des appels d'Outlook web (structure seule, voir le fichier).
 const OUTLOOK_BRIDGE: &str = include_str!("../outlook-bridge.js");
+/// La fenêtre d'appel de Trame (Teams web, sans le pont).
+const TEAMS_CALL: &str = "teams-call";
 const TEAMS_URL: &str = "https://teams.microsoft.com/v2/";
 const TEAMS_BRIDGE: &str = include_str!("../teams-bridge.js");
 
@@ -394,6 +396,70 @@ async fn teams_web_open(app: AppHandle, visible: bool) -> Result<(), String> {
     }
     reinject_if_stale(&app, &w);
     Ok(())
+}
+
+/// Les liens qu'ouvre la fenêtre d'appel : un appel Teams (`/l/call/…`) ou une réunion
+/// (`/l/meetup-join/…`, `/meet/…`), en https sur un hôte Teams, rien d'autre.
+fn call_link(raw: &str) -> Option<tauri::Url> {
+    if raw.len() > 4096 || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let url: tauri::Url = raw.parse().ok()?;
+    if url.scheme() != "https" || url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    if !matches!(url.host_str(), Some("teams.microsoft.com" | "teams.cloud.microsoft" | "teams.live.com")) {
+        return None;
+    }
+    let path = url.path();
+    let known = ["/l/call/", "/l/meetup-join/", "/meet/"].iter().any(|p| path.starts_with(p) && path.len() > p.len());
+    known.then_some(url)
+}
+
+/// Un appel ou une réunion dans une fenêtre de Trame (« Appel · Trame ») : Teams web, dans la
+/// session de Teams intégré (même profil WebView2, mêmes options de lancement, sans quoi
+/// WebView2 refuse de partager le profil), mais sans le pont : sa page n'appelle rien dans
+/// Trame. Une seule à la fois : déjà ouverte, elle passe devant et rien n'est remplacé (un
+/// appel en cours n'est jamais coupé) ; la réponse est alors `false`. Micro et caméra : la
+/// demande d'autorisation de WebView2 s'affiche dans cette fenêtre, visible.
+#[tauri::command]
+async fn teams_call_open(app: AppHandle, url: String) -> Result<bool, String> {
+    let link = call_link(&url).ok_or("lien d'appel refusé")?;
+    if let Some(w) = app.get_webview_window(TEAMS_CALL) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(false);
+    }
+    let profile = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("teams-web");
+    let w = tauri::WebviewWindowBuilder::new(&app, TEAMS_CALL, tauri::WebviewUrl::External(link))
+        .title(if is_trial(&app) { "Appel · Trame (essai)" } else { "Appel · Trame" })
+        .inner_size(1100.0, 760.0)
+        .center()
+        .data_directory(profile)
+        .additional_browser_args(TEAMS_ARGS)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let _ = w.set_focus();
+    Ok(true)
+}
+
+/// La fenêtre d'appel passe devant (« Afficher » de l'appel en cours). false : pas d'appel ouvert.
+#[tauri::command]
+fn teams_call_show(app: AppHandle) -> bool {
+    let Some(w) = app.get_webview_window(TEAMS_CALL) else { return false };
+    let _ = w.unminimize();
+    let _ = w.show();
+    let _ = w.set_focus();
+    true
+}
+
+/// « Raccrocher » depuis Trame : la fenêtre d'appel se ferme, Teams web quitte l'appel avec elle.
+#[tauri::command]
+fn teams_call_close(app: AppHandle) {
+    if let Some(w) = app.get_webview_window(TEAMS_CALL) {
+        let _ = w.destroy();
+    }
 }
 
 /// Relevé natif du réseau d'Outlook web : la page ne voit pas les appels de ses workers, le
@@ -895,7 +961,7 @@ fn main() {
     builder
         // The Teams web window is not restored: the plugin would bring it back visible
         // at every launch. It stays hidden unless the user asks to see it.
-        .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&[TEAMS_WEB, OUTLOOK_WEB]).build())
+        .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&[TEAMS_WEB, TEAMS_CALL, OUTLOOK_WEB]).build())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
@@ -915,6 +981,9 @@ fn main() {
             teams_web_eval,
             teams_bridge_reply,
             teams_type_trusted,
+            teams_call_open,
+            teams_call_show,
+            teams_call_close,
             outlook_web_open,
             outlook_web_close,
             outlook_web_net,
@@ -951,9 +1020,15 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Fenêtre d'appel fermée : l'interface retire son « Appel en cours ».
+            if matches!(event, WindowEvent::Destroyed) && window.label() == TEAMS_CALL {
+                let _ = window.app_handle().emit_to("main", "teams-call-closed", ());
+                return;
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
-                // Outlook web : la croix ferme vraiment la fenêtre (et le relevé).
-                if window.label() == OUTLOOK_WEB {
+                // Outlook web : la croix ferme vraiment la fenêtre (et le relevé). La fenêtre
+                // d'appel aussi : la fermer raccroche.
+                if window.label() == OUTLOOK_WEB || window.label() == TEAMS_CALL {
                     return;
                 }
                 api.prevent_close();

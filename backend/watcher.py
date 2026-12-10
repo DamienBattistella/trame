@@ -15,6 +15,7 @@ from itertools import zip_longest
 from typing import Any, Iterator, Callable, Iterable, Optional, Sequence
 
 import archiving
+import calls as callsmod
 import attachments as attachmod
 import calendar_actions
 import config as cfgmod
@@ -3748,6 +3749,30 @@ class Watcher:
         return {"supported": True, "activity": items, "calls": out["calls"], "errors": out.get("errors") or {},
                 "shape": out.get("shape") or {}}
 
+    def call_link(self, thread_id: Optional[str], mri: Optional[str], video: bool, name: Optional[str] = None) -> dict:
+        """Le lien Teams qui appelle cette conversation (l'autre d'un tête-à-tête, les membres d'un
+        groupe) ou cette personne (son id Teams, depuis l'historique des appels). Rien ne sonne ici :
+        la fenêtre d'appel de Trame ouvre le lien, et Teams web passe l'appel."""
+        name = " ".join((name or "").split())[:120] or None
+        if not thread_id and not mri and not name:
+            raise ActionError(422, "Qui appeler ? Ni conversation ni personne donnée.")
+        if mri and not callsmod.MRI.fullmatch(mri):
+            raise ActionError(422, "Identifiant Teams invalide.")
+        if not getattr(self.driver, "can_call", False):
+            raise ActionError(501, "Les appels passent par Teams intégré : active-le dans Réglages › Général.")
+        try:
+            people = self.driver.call_people(thread_id=thread_id, mri=mri, name=name)
+        except Exception as e:
+            raise ActionError(503, f"Appel impossible : {e}")
+        if len(people) > callsmod.MAX_PEOPLE:
+            raise ActionError(422, f"Trop de monde pour un appel ({len(people)} personnes) : planifie plutôt une réunion.")
+        url = callsmod.call_url([p.get("upn") or p.get("mri") for p in people], video)
+        if url is None:
+            raise ActionError(422, "Personne à appeler dans cette conversation.")
+        names = [p["name"] for p in people if p.get("name")]
+        shown = ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else "")
+        return {"url": url, "with": shown, "people": len(people), "video": bool(video)}
+
     MISSED_CALLS_POLL = 30.0
     MAX_MISSED_CALL_NOTICES = 20
 
@@ -3776,7 +3801,7 @@ class Watcher:
                     continue
                 key = call.get("id") or f"{at}|{call.get('thread_id') or ''}"
                 if key not in seen:
-                    fresh.append(MissedCallNotice(id=key, caller=call.get("with") or ""))
+                    fresh.append(MissedCallNotice(id=key, caller=call.get("with") or "", at=at))
                 seen[key] = at
             self._seen_missed_calls = seen
             if fresh:

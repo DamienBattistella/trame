@@ -57,6 +57,9 @@ NOT_WATCHED = {
     "emoji-search": "champ de recherche du picker d'emoji, vérifié par l'opération react",
     "message-actions-reaction-more": "bouton « plus de réactions », repli dans react",
     "reactions-add-emoji": "bouton « ajouter une réaction », vérifié par l'opération react",
+    # Appels : bouton Raccrocher, seulement pendant un appel ; repli sur son libellé (callWatch).
+    "hangup-main-btn": "bouton Raccrocher d'un appel en cours, repli sur son libellé",
+    "call-hangup": "bouton Raccrocher d'un appel en cours, repli sur son libellé",
 }
 
 

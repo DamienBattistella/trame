@@ -3918,6 +3918,8 @@
       const names = unnamed.length ? await chatsvc.people(unnamed) : {};
       for (const c of callItems) {
         if (!c.with && c.other) c.with = text(names[c.other], 200);
+        // Gardé pour rappeler depuis la section Appels de Trame (identifiant, pas de contenu).
+        c.mri = c.other;
         delete c.other;
       }
       // Forme des charges (noms de champs, jamais leurs valeurs) : de quoi ajuster la lecture.
@@ -5900,6 +5902,171 @@
     lastMailProbe = { ok: Boolean(r && r.ok), status: (r && r.status) || 0, source: apiCapture.credsSource(MAIL_PROBE), at: Date.now() };
     return lastMailProbe;
   };
+  // --- Appels ---------------------------------------------------------------------------
+  // Trame passe ses appels dans une fenêtre à part (« Appel · Trame ») qui ouvre un lien Teams :
+  // ici, on ne fait que nommer qui sonnerait (lecture seule). Un appel REÇU sonne en revanche
+  // dans cette page : `callWatch` repère la notification d'appel entrant de Teams et l'annonce à
+  // Trame (qui propose Répondre / Refuser), puis suit l'appel tant que ses commandes sont là.
+  // Le repérage passe par les libellés des boutons (« Accepter avec audio », « Refuser »…), en
+  // français et en anglais : rien n'est cliqué sans un bouton d'appel entrant sans ambiguïté.
+  const CALL_MRI = /^8:orgid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const CALL_MAX = 20;
+  // Nom et adresse de connexion (UPN) de chaque personne, par le profil court de Teams.
+  const callProfiles = async (mris) => {
+    const base = apiCapture.mtBase();
+    const bearer = apiCapture.mtBearer();
+    const out = {};
+    if (!mris.length || !base || !bearer) return out;
+    try {
+      const url = `${base}beta/users/fetchShortProfile?isMailAddress=false&enableGuest=true&skypeTeamsInfo=true&canBeSmtpAddress=false&includeIBBarredUsers=true&includeDisabledAccounts=true`;
+      const res = await fetch(url, { method: "POST", credentials: "omit", headers: { Authorization: bearer, "Content-Type": "application/json" }, body: JSON.stringify(mris) });
+      const body = res.ok ? JSON.parse(await res.text()) : null;
+      for (const p of (body && body.value) || []) {
+        if (!p || !p.mri) continue;
+        out[String(p.mri)] = { name: String(p.displayName || "").trim().slice(0, 200), upn: String(p.userPrincipalName || p.email || "").trim().slice(0, 320) };
+      }
+    } catch {}
+    return out;
+  };
+  const callTargets = async ({ chat, mris } = {}) => {
+    const me = await chatsvc.whoami();
+    let want = [];
+    if (Array.isArray(mris) && mris.length) {
+      want = mris.map(String).filter((m) => CALL_MRI.test(m));
+    } else {
+      const c = String(chat || "");
+      if (/^19:meeting_/.test(c)) return { ok: false, error: "conversation de réunion : rejoins la réunion" };
+      if (/@thread\.tacv2$/.test(c)) return { ok: false, error: "pas d'appel depuis un canal" };
+      const one = /^19:([0-9a-f-]{36})_([0-9a-f-]{36})@unq\.gbl\.spaces$/i.exec(c);
+      if (one) {
+        const mine = String(me || "").split(":").pop().toLowerCase();
+        if (!mine) return { ok: false, error: "session Teams pas encore ouverte" };
+        want = [`8:orgid:${one[1].toLowerCase() === mine ? one[2] : one[1]}`];
+      } else if (/^19:[A-Za-z0-9_.:=-]{1,200}@thread\.(v2|skype)$/.test(c)) {
+        const r = await chatRoster({ thread: c });
+        if (!r.ok) return r;
+        want = r.members.filter((m) => !m.me).map((m) => m.mri);
+      } else return { ok: false, error: "conversation inconnue de Teams" };
+    }
+    want = Array.from(new Set(want.filter((m) => m !== me)));
+    if (!want.length) return { ok: false, error: "personne à appeler" };
+    // Au-delà, l'interface refuse (« planifie une réunion ») : inutile de lire les profils.
+    if (want.length > CALL_MAX) return { ok: true, people: want.map((mri) => ({ mri, name: "", upn: "" })) };
+    const prof = await callProfiles(want);
+    return { ok: true, people: want.map((mri) => ({ mri, name: (prof[mri] && prof[mri].name) || "", upn: (prof[mri] && prof[mri].upn) || "" })) };
+  };
+
+  const callWatch = (() => {
+    const lbl = (el) => String(el.getAttribute("aria-label") || el.getAttribute("title") || el.innerText || "").replace(/\s+/g, " ").trim();
+    const ACCEPT = /^(accepter|accept|r[ée]pondre|answer)\b/i;
+    const MEDIA = /(audio|vid[ée]o|video)/i;
+    const VIDEO = /vid[ée]o|video/i;
+    const DECLINE = /^(refuser|d[ée]cliner|decline|reject)\b/i;
+    // « Raccrocher (Ctrl+Maj+H) », « Leave (Ctrl+Shift+H) » ; jamais « Quitter la conversation ».
+    const HANGUP = /^(raccrocher|hang ?up|end call|mettre fin [àa] l.appel)\b|^(quitter|leave)(\s*\(ctrl[^)]*\))?$/i;
+    const HANGUP_SEL = '#hangup-button, [data-tid="hangup-main-btn"], [data-tid="call-hangup"], [data-tid*="hangup" i]';
+    // Le libellé d'abord (bon marché), la visibilité ensuite : la page compte des centaines de boutons.
+    const buttons = (root, test) => Array.from(root.querySelectorAll('button, [role="button"]')).filter((b) => (!test || test(lbl(b))) && visible(b));
+    // La notification d'appel entrant : un bloc court qui porte au moins un bouton « Accepter »
+    // audio ou vidéo et un bouton « Refuser ». Une invitation de réunion (Accepter / Refuser sans
+    // audio ni vidéo) n'en est pas une.
+    const toast = () => {
+      const accepts = buttons(document, (l) => ACCEPT.test(l) && MEDIA.test(l));
+      for (const a of accepts) {
+        for (let box = a.parentElement, depth = 0; box && box !== document.body && depth < 8; box = box.parentElement, depth++) {
+          const decline = buttons(box, (l) => DECLINE.test(l));
+          if (!decline.length) continue;
+          if ((box.innerText || "").length > 400 || decline.length > 1) break;
+          const all = buttons(box, (l) => ACCEPT.test(l) && MEDIA.test(l));
+          return {
+            box,
+            decline: decline[0],
+            video: all.find((b) => VIDEO.test(lbl(b))) || null,
+            audio: all.find((b) => !VIDEO.test(lbl(b))) || null,
+          };
+        }
+      }
+      return null;
+    };
+    const callerOf = (t) => {
+      const skip = new Set(buttons(t.box).map(lbl));
+      const lines = String(t.box.innerText || "").split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+      for (const l of lines) {
+        const m = /^(.{1,120}?)\s+(vous appelle|t'appelle|is calling( you)?|calling)\b/i.exec(l) || /^(?:appel entrant de|incoming call from)\s+(.{1,120})$/i.exec(l);
+        if (m) return m[1].trim();
+      }
+      const plain = lines.filter((l) => !skip.has(l) && !/^(appel|call|incoming|entrant|vid[ée]o|audio)\b/i.test(l) && l.length <= 120);
+      return plain[0] || "";
+    };
+    const hangup = () => Array.from(document.querySelectorAll(HANGUP_SEL)).find(visible) || buttons(document, (l) => HANGUP.test(l))[0] || null;
+    let state = { phase: "idle", caller: "", video: false, since: 0, id: 0 };
+    let seq = 0;
+    const emit = () => {
+      try {
+        reply({ type: "call", event: state.phase, id: state.id, caller: state.caller, video: state.video, at: Date.now() });
+      } catch {}
+    };
+    const tick = () => {
+      let next = state.phase;
+      const t = toast();
+      const inCall = Boolean(hangup());
+      if (t) next = "ringing";
+      else if (inCall) next = "active";
+      else next = "idle";
+      if (next !== state.phase) {
+        if (next === "ringing") state = { phase: "ringing", caller: callerOf(t), video: Boolean(t.video), since: Date.now(), id: ++seq };
+        else state = { ...state, phase: next, since: Date.now() };
+        emit();
+      }
+    };
+    // Une fois par seconde : quelques requêtes sur la page, sans aucun appel réseau.
+    const loop = () => {
+      try {
+        tick();
+      } catch {}
+      const h = setTimeout(loop, 1000);
+      if (h && typeof h.unref === "function") h.unref();
+    };
+    if (typeof document !== "undefined" && document.querySelectorAll) loop();
+    const press = async (pick, what) => {
+      tick();
+      const t = toast();
+      const el = t && pick(t);
+      if (!el) return { ok: false, error: state.phase === "active" ? "appel déjà pris" : `plus d'appel à ${what}` };
+      el.click();
+      // Preuve : la notification a disparu (pris, ou refusé) dans les 5 s.
+      const gone = await waitFor(() => !toast(), 5000);
+      tick();
+      return gone ? { ok: true, phase: state.phase } : { ok: false, error: `Teams n'a pas pris en compte « ${lbl(el)} »` };
+    };
+    return {
+      // Un appel sonne ou se déroule dans cette page : les gestes qui naviguent dans Teams attendent.
+      busy: () => state.phase !== "idle",
+      state: () => {
+        tick();
+        return { phase: state.phase, caller: state.caller, video: state.video, id: state.id };
+      },
+      answer: ({ video } = {}) => press((t) => (video ? t.video || t.audio : t.audio || t.video), "prendre"),
+      decline: () => press((t) => t.decline, "refuser"),
+      hangup: async () => {
+        const b = hangup();
+        if (!b) return { ok: false, error: "aucun appel en cours" };
+        b.click();
+        const done = await waitFor(() => !hangup(), 5000);
+        tick();
+        return done ? { ok: true } : { ok: false, error: "Teams n'a pas raccroché" };
+      },
+      // Diagnostic : la forme seulement (phase, boutons d'appel repérés), jamais un nom.
+      diag: () => {
+        const t = toast();
+        return { phase: state.phase, toast: Boolean(t), audio: Boolean(t && t.audio), video: Boolean(t && t.video), hangup: Boolean(hangup()) };
+      },
+    };
+  })();
+  // Gestes qui naviguent dans la page (ouvrir, écrire, réagir…) : refusés pendant un appel dans
+  // cette fenêtre, pour ne jamais déplacer la vue de l'appel. Les lectures sur les services passent.
+  const CALL_BLOCKS = new Set(["open", "newchat", "markread", "favorite", "type", "react", "reactlast", "delete", "edit", "setstatusfor", "setstatus", "setnote", "clearcompose", "transcript", "search"]);
+  const callBlocks = (name, args) => CALL_BLOCKS.has(name) || (name === "mystatus" && Boolean(args && args.message)) || (name === "list" && Boolean(args && args.deep));
   const ops = {
     ping: () => ({ title: document.title, ready: Boolean(rail()) }),
     probe,
@@ -5945,6 +6112,12 @@
     chatactivity: (args) => chatActivity(args || {}),
     chatmembers: (args) => chatMembers(args || {}),
     chatroster: (args) => chatRoster(args || {}),
+    // Appels : qui sonnerait (lecture seule), et l'appel entrant de cette page.
+    calltargets: (args) => callTargets(args || {}),
+    callstate: () => ({ ok: true, ...callWatch.state() }),
+    callanswer: (args) => callWatch.answer(args || {}),
+    calldecline: () => callWatch.decline(),
+    callhangup: () => callWatch.hangup(),
     chatshape: (args) => chatShape(args || {}),
     chatprefs: () => chatPrefs(),
     chatpin: (args) => chatPin(args || {}),
@@ -7069,6 +7242,8 @@
       chatsvc_selftest: chatTest,
       // Acheminement du service de chat : adresse en service, pause sur 429/503 (Retry-After).
       chatsvc_routing: chatsvc.routing(),
+      // Appel entrant ou en cours dans cette page : phase et boutons repérés, jamais un nom.
+      call: callWatch.diag(),
       };
     },
   };
@@ -7132,7 +7307,10 @@
         // Le contrôle tourne à côté des autres opérations : il ne touche pas à leur délai.
         // `mailready` non plus : un booléen relu en boucle, qui ne compte pas comme activité
         // (sinon il repousserait sans fin le rechargement au repos).
-        const own = op !== probe && op !== ops.mailready;
+        // Les appels répondent tout de suite, même pendant une autre opération : hors file.
+        const callOp = op === ops.callstate || op === ops.callanswer || op === ops.calldecline || op === ops.callhangup || op === ops.calltargets;
+        if (callWatch.busy() && callBlocks(cmd.op, cmd.args)) throw new Error("appel en cours dans Teams intégré : geste remis après l'appel");
+        const own = op !== probe && op !== ops.mailready && !callOp;
         // Les opérations mail ne passent que par Graph et ne lisent jamais `late()` : elles
         // n'écrasent pas le délai d'une saisie ou d'un envoi Teams en cours.
         const graphOnly = op === ops.maillist || op === ops.mailfolders || op === ops.mailfiles || op === ops.mailcount || op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.mailattachment || op === ops.mailanalysisfiles;

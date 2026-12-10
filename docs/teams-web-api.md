@@ -412,8 +412,9 @@ deux en parallèle et rend :
   (ou autre que `true`), l'entrée sort `unread`. Lecture seule : Trame ne marque rien comme lu.
   La forme rend `activity_unread` (un nombre) pour comparer avec le compteur de Teams.
 - **appels** : sens (`callDirection`, ou l'appelant comparé à l'utilisateur), état (`callState` :
-  `missed`, `accepted`…), type, début, durée connectée, nom de l'autre participant, id de la
-  conversation. Charge : propriété `call-log`.
+  `missed`, `accepted`…), type, début, durée connectée, nom de l'autre participant, son id Teams
+  (`8:orgid:…`, pour le rappeler depuis la section Appels), id de la conversation. Charge :
+  propriété `call-log`.
 - **forme** : noms des champs vus (jamais leurs valeurs), pour ajuster la lecture si Teams change.
 
 Le moteur revérifie chaque champ, déduit le thread_id de Trame (même règle que la liste) et
@@ -482,6 +483,47 @@ l'original. La page convertit chaque message comme un fil, retrouve la conversat
 d'origine (objet JSON ou texte encodé), et rend un gabarit masqué de la propriété (lettres → a,
 chiffres → 9) pour ajuster la lecture. `GET /api/teams/saved`, outil MCP `list_saved_messages`,
 filtre « Enregistrés » du panneau Activité Teams. `48:reminders` répond 404.
+
+### 16. Appels — ops `calltargets`, `callstate`, `callanswer`, `calldecline`, `callhangup`
+
+Trame ne parle à aucun service d'appel : un appel passé s'ouvre dans la fenêtre « Appel · Trame »
+(`teams_call_open`, Tauri) sur un lien Teams, et Teams web fait l'appel. Cette fenêtre partage le
+profil WebView2 de Teams intégré (mêmes options de lancement, sans quoi WebView2 refuse le
+profil) mais **pas le pont** : sa page n'appelle rien dans Trame. Une seule à la fois ; déjà
+ouverte, elle passe devant et rien n'est remplacé. Seuls les liens `/l/call/…`,
+`/l/meetup-join/…` et `/meet/…`, en https sur un hôte Teams, y sont ouverts (vérifiés par
+l'interface puis par l'application). Le lien d'appel est construit par le moteur
+(`POST /api/calls/link`, `backend/calls.py`) : `users=` porte l'adresse de connexion (UPN) de
+chaque personne, ou son id Teams à défaut, au plus 20 ; `msLaunch=false&suppressPrompt=true`
+gardent Teams dans la page web au lieu de proposer l'application.
+
+- **`calltargets`** (lecture seule) : qui sonnerait. Tête-à-tête : l'autre id lu dans l'id de la
+  conversation ; groupe : les membres (`chatroster`), sans moi ; canal et conversation de réunion :
+  refus (une réunion se rejoint). Nom et UPN par `fetchShortProfile`. Appel par nom (« Appeler
+  quelqu'un ») : le moteur passe par la recherche de personnes (`teamspeople` `search`) et
+  n'appelle que si un seul résultat porte exactement ce nom.
+- **Appel reçu** : il sonne dans la page de Teams intégré. Une fois par seconde, sans appel
+  réseau, le pont cherche la notification d'appel entrant : un bloc court qui porte un bouton
+  « Accepter » audio ou vidéo (`Accepter avec vidéo`, `Accept with audio`…) et un seul bouton
+  « Refuser » ; une invitation de réunion (Accepter / Refuser sans audio ni vidéo) n'en est pas
+  une. Puis l'appel en cours, par le bouton Raccrocher (`#hangup-button`, `data-tid*="hangup"`,
+  ou « Raccrocher (Ctrl+Maj+H) », « Leave (Ctrl+Shift+H) » ; jamais « Quitter la conversation »).
+  Chaque changement (`ringing`, `active`, `idle`) part vers l'interface par `teams_bridge_reply`
+  (`{type: "call", event, id, caller, video}`), qui ne le transmet pas au moteur.
+- **`callanswer`** / **`calldecline`** : un clic sur le bouton repéré, prouvé par la disparition
+  de la notification dans les 5 s. **`callhangup`** : clic sur Raccrocher, prouvé de même.
+  Ces ops passent hors de la file des autres opérations (ids `call:N`, réponses gardées par
+  l'interface).
+- **Pendant un appel dans cette page**, les gestes qui naviguent (`open`, `newchat`, `type`,
+  `react`, `delete`, `edit`, `markread`, `favorite`, statut et note, `search`, `transcript`,
+  `list` profond) sont refusés (« appel en cours dans Teams intégré ») : la vue de l'appel ne
+  bouge jamais. Les lectures sur les services passent.
+- Diagnostic : `call` dans `diagnose` (phase, boutons repérés), jamais un nom.
+
+Micro et caméra : la demande d'autorisation de WebView2 s'affiche dans la fenêtre visible (fenêtre
+d'appel, ou Teams intégré montré pour répondre). **Pas encore vérifié en direct** : les libellés de
+la notification d'appel entrant et du bouton Raccrocher de Teams v2, et le passage des liens
+`/l/call/` sans page d'accueil. `diagnose` rend de quoi les ajuster.
 
 ### Anciennes conversations, à la demande
 

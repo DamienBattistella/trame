@@ -334,6 +334,15 @@ class TeamsDriver(ABC):
         """{members: [{name, me, admin, presence, photo}], total} (only when can_read_members)."""
         return {"members": [], "total": 0}
 
+    can_call: bool = False
+    """True when the driver can name the people a call would ring (see call_people)."""
+
+    def call_people(self, thread_id: Optional[str] = None, mri: Optional[str] = None, name: Optional[str] = None) -> list[dict]:
+        """The people a call from this conversation (to this Teams id, or to the one person Teams
+        finds under this name) rings, without me: [{mri, name, upn}]. Raises when Teams refuses
+        or the name is not one person (only when can_call)."""
+        raise NotImplementedError("ce pilote Teams ne sait pas passer d'appel")
+
     can_search_people: bool = False
     """True when the driver can search people in Teams (beyond the entourage)."""
     start_chat_unsupported = "ce pilote Teams ne sait pas démarrer une conversation"

@@ -68,6 +68,8 @@ import { SendDelay,
   type MailFolder,
   type MailFolderCounts,
   MAIL_FOLDERS,
+  CALLS_FILTERS,
+  type CallsFilter,
   type MailSource,
   type MailMessage,
   type MailMeeting,
@@ -127,7 +129,8 @@ export interface TrameState {
   drafts: DraftItem[];
   logs: LogItem[];
   notices: Notice[];
-  missedCallNotices: { id: string; caller: string }[];
+  /** at : heure de l'appel (ISO local), pour compter les manqués d'après la dernière visite d'Appels. */
+  missedCallNotices: { id: string; caller: string; at?: string | null }[];
   /** Issues des comptes-rendus automatiques (plus récentes d'abord). */
   reportNotices: ReportNotice[];
   /** Gestes que le pilote Teams actif sait faire : réagir, répondre à un message précis. */
@@ -470,6 +473,8 @@ function mapSettings(s: any): Settings {
       mailFolder: toMailFolder(s?.ui?.mail_folder),
       mailSource: s?.ui?.mail_source === "teams" ? "teams" : "outlook",
       activityUnreadOnly: s?.ui?.activity_unread_only === true,
+      callsFilter: (CALLS_FILTERS as readonly unknown[]).includes(s?.ui?.calls_filter) ? s.ui.calls_filter : "all",
+      callsSeenAt: typeof s?.ui?.calls_seen_at === "string" && SEEN_AT.test(s.ui.calls_seen_at) ? s.ui.calls_seen_at : null,
       mailWatch: s?.ui?.mail_watch === true,
       mailKnowledge: s?.ui?.mail_knowledge !== false,
       notifications: s?.ui?.notifications !== false,
@@ -484,6 +489,8 @@ function mapSettings(s: any): Settings {
 const THEME_KEY = "trame.theme";
 const toCalendarView = (v: unknown): CalendarView => (v === "day" || v === "work_week" ? v : "week");
 const toMailFocus = (v: unknown): MailFocus => (v === "other" || v === "all" ? v : "focused");
+// Instant enregistré de la dernière visite de la section Appels (même forme que le moteur).
+const SEEN_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?$/;
 const toMailFolder = (v: unknown): MailFolder => ((MAIL_FOLDERS as readonly unknown[]).includes(v) ? (v as MailFolder) : "inbox");
 /** Niveaux de l'organigramme, 1 à 6 ; 3 par défaut. */
 export const ORG_DEPTH_MAX = 6;
@@ -764,6 +771,8 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.mailWatch !== undefined) u.mail_watch = p.ui.mailWatch;
     if (p.ui.mailKnowledge !== undefined) u.mail_knowledge = p.ui.mailKnowledge;
     if (p.ui.activityUnreadOnly !== undefined) u.activity_unread_only = p.ui.activityUnreadOnly;
+    if (p.ui.callsFilter !== undefined) u.calls_filter = p.ui.callsFilter;
+    if (p.ui.callsSeenAt !== undefined && p.ui.callsSeenAt !== null) u.calls_seen_at = p.ui.callsSeenAt;
     if (p.ui.notifications !== undefined) u.notifications = p.ui.notifications;
     if (p.ui.notifyScope !== undefined) u.notify_scope = p.ui.notifyScope;
     if (p.ui.notifyQuiet !== undefined) u.notify_quiet = p.ui.notifyQuiet;
@@ -871,6 +880,7 @@ let localSettings: Settings = {
     presenceCalendar: true, presenceIdleMinutes: 5,
     mailFocus: "focused", mailFolder: "inbox", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,
     notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00",
+    callsFilter: "all", callsSeenAt: null,
   },
 };
 const localBriefs = new Map<string, Brief>();
@@ -1025,8 +1035,11 @@ export function demoTeamsActivity(now = Date.now()): { activity: TeamsActivityIt
     { ...base, kind: "mention", type: "mention", subtype: "person", at: at(60 * 26), from: "Lucas Bernard", conversation: "Équipe Interop", place: "group", members: 5, threadId: "19:dd44@thread.v2", messageId: "17", preview: "J'ai une PR bloquée par une question RGPD, tu peux regarder ?" },
   ];
   const calls: TeamsCall[] = [
-    { direction: "incoming", missed: true, at: at(33), durationS: 0, with: "Chiara Rossi", threadId: null, callType: "twoParty" },
-    { direction: "outgoing", missed: false, at: at(60 * 5), durationS: 742, with: "Lucas Bernard", threadId: null, callType: "twoParty" },
+    { direction: "incoming", missed: true, at: at(33), durationS: 0, with: "Chiara Rossi", threadId: "19:ee55@thread.v2", callType: "twoParty", mri: "8:orgid:0c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5" },
+    { direction: "incoming", missed: false, at: at(60 * 3), durationS: 305, with: "Sofia Marino", threadId: "19:aa11@thread.v2", callType: "twoParty", mri: "8:orgid:2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e" },
+    { direction: "outgoing", missed: false, at: at(60 * 5), durationS: 742, with: "Lucas Bernard", threadId: "19:bb22@thread.v2", callType: "twoParty", mri: "8:orgid:1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d" },
+    { direction: "outgoing", missed: false, at: at(60 * 27), durationS: 0, with: "Nora Haddad", threadId: null, callType: "twoParty", mri: "8:orgid:3c4d5e6f-7a8b-4c9d-8e0f-2a3b4c5d6e7f" },
+    { direction: "outgoing", missed: false, at: at(60 * 50), durationS: 1830, with: "Équipe Interop", threadId: "19:cc33@thread.v2", callType: "group", mri: null },
   ];
   return { activity, calls };
 }
@@ -1039,7 +1052,8 @@ export type PinnedMessage = { id: string; sender: string; at: string; text: stri
 
 export type SavedMessage = { sender: string; text: string; at: string | null; conversation: string; threadId: string | null };
 /** Un appel de l'historique Teams. */
-export type TeamsCall = { direction: "incoming" | "outgoing"; missed: boolean; at: string | null; durationS: number; with: string; threadId: string | null; callType: string };
+/** mri : l'id Teams du correspondant, pour le rappeler depuis la section Appels. */
+export type TeamsCall = { direction: "incoming" | "outgoing"; missed: boolean; at: string | null; durationS: number; with: string; threadId: string | null; callType: string; mri: string | null };
 // signature des appels API (le jeton reste dans la page, docs/teams-web-api.md).
 /** tried : la voie a servi depuis le démarrage (false : câblée sur l'API mais rien de prouvé encore). */
 export type ApiRoute = { via: "api" | "page"; reason: string | null; at: string; tried?: boolean };
@@ -1630,6 +1644,9 @@ export function useTrame() {
   // Répondre sur Teams avec les mails (recherche dans toute la boîte), enregistré dans config.json.
   const [mailKnowledge, setMailKnowledgeState] = useState<boolean>(localSettings.ui.mailKnowledge);
   const [activityUnreadOnly, setActivityUnreadOnlyState] = useState<boolean>(localSettings.ui.activityUnreadOnly);
+  // Section Appels : filtre et dernière visite (les manqués d'après comptent sur le rail), dans config.json.
+  const [callsFilter, setCallsFilterState] = useState<CallsFilter>(localSettings.ui.callsFilter);
+  const [callsSeenAt, setCallsSeenAtState] = useState<string | null>(localSettings.ui.callsSeenAt);
   // Notifications Windows (interrupteur, portée, heures calmes), enregistrées dans config.json.
   // Tant que l'ancien stockage local n'a pas été repris, c'est lui qui vaut au démarrage.
   const [notifyUi, setNotifyUi] = useState(() => ({ ...localSettings.ui, ...legacyNotify() }));
@@ -1652,6 +1669,8 @@ export function useTrame() {
     setMailWatchState(s.ui.mailWatch);
     setMailKnowledgeState(s.ui.mailKnowledge);
     setActivityUnreadOnlyState(s.ui.activityUnreadOnly);
+    setCallsFilterState(s.ui.callsFilter);
+    setCallsSeenAtState(s.ui.callsSeenAt);
     setNotifyUi(s.ui);
     setConversationSortState(s.ui.conversationSort);
     setUpdateCheckMinutesState(s.ui.updateCheckMinutes);
@@ -1716,7 +1735,7 @@ export function useTrame() {
       for (const call of [...next.missedCallNotices].reverse()) {
         if (previous.has(call.id)) continue;
         const title = "Appel Teams manqué";
-        const body = next.screenSharing || !call.caller ? "Retrouve cet appel dans Activité Teams." : call.caller;
+        const body = next.screenSharing || !call.caller ? "Retrouve cet appel dans Appels." : call.caller;
         if (document.hasFocus()) toast.info(title, { description: body });
         else void notify(title, body, ui.conversationNotificationSound);
       }
@@ -2106,6 +2125,16 @@ export function useTrame() {
     setActivityUnreadOnlyState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { activityUnreadOnly: next } });
   };
+  const setCallsFilter = (next: CallsFilter) => {
+    setCallsFilterState(next);
+    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { callsFilter: next } });
+  };
+  /** La section Appels vient d'être vue : les manqués d'avant ne comptent plus sur le rail. */
+  const markCallsSeen = (at: string) => {
+    if (!SEEN_AT.test(at)) return;
+    setCallsSeenAtState(at);
+    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { callsSeenAt: at } });
+  };
   /** Délai pour annuler un envoi (Discussions) : enregistré dans config.json. */
   const setSendDelay = (next: SendDelay) => {
     setSendDelayState(next);
@@ -2292,6 +2321,24 @@ export function useTrame() {
     }));
     return { ok: true, supported: Boolean(res.supported), saved };
   };
+  /** Le lien Teams d'un appel (audio ou vidéo) vers une conversation, ou une personne de
+   *  l'historique (son id Teams). Rien ne sonne : la fenêtre d'appel de Trame l'ouvre ensuite. */
+  const callLink = async (target: { threadId?: string | null; mri?: string | null; name?: string | null; video: boolean }): Promise<
+    Result<{ url: string; with: string; people: number }>
+  > => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      return { ok: true, url: "https://teams.microsoft.com/l/call/0/0?users=demo%40example.com&msLaunch=false&suppressPrompt=true&directDl=true", with: "Démo", people: 1 };
+    }
+    const res = await request<{ url: string; with: string; people: number }>("POST", "/api/calls/link", {
+      thread_id: target.threadId ?? null,
+      mri: target.mri ?? null,
+      name: target.name ?? null,
+      video: target.video,
+    });
+    if (!res.ok) return res;
+    return { ok: true, url: String(res.url), with: String(res.with ?? ""), people: Number(res.people) || 0 };
+  };
   /** Flux « Activité » de Teams (mentions, réponses, réactions) et derniers appels. */
   const teamsActivity = async (): Promise<
     Result<{ supported: boolean; activity: TeamsActivityItem[]; calls: TeamsCall[]; errors: { activity: string | null; calls: string | null } }>
@@ -2329,6 +2376,7 @@ export function useTrame() {
       with: String(c.with ?? ""),
       threadId: c.thread_id ?? null,
       callType: String(c.type ?? ""),
+      mri: typeof c.mri === "string" && c.mri ? c.mri : null,
     }));
     // Une des deux lectures peut avoir échoué seule : le volet le dit au lieu de montrer une liste vide.
     const errors = {
@@ -4002,6 +4050,11 @@ export function useTrame() {
     mailReady,
     activityUnreadOnly,
     setActivityUnreadOnly,
+    callsFilter,
+    setCallsFilter,
+    callsSeenAt,
+    markCallsSeen,
+    callLink,
     mailInbox,
     mailThread,
     mailPropose,
