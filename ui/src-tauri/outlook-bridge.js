@@ -1398,12 +1398,15 @@
     const action = `${target}/${rsvp[0]}`;
     let responseRequested = info.response_requested;
     const notify = send && responseRequested;
-    let r = await signedWrite(action, "POST", { Comment: notify ? owaCut(comment, 2000) : "", SendResponse: notify });
+    // Exchange exige un commentaire nul quand l'organisateur n'est pas prévenu.
+    const silentResponse = { Comment: null, SendResponse: false };
+    const body = notify ? { Comment: owaCut(comment, 2000), SendResponse: true } : silentResponse;
+    let r = await signedWrite(action, "POST", body);
     // L'événement peut contredire le refus explicite d'Exchange. Seul ce refus autorise
     // un deuxième POST, pour appliquer le même choix dans l'agenda sans notification.
     if (notify && r?.status >= 400 && /the meeting organizer hasn['’]t requested a response\./i.test(r.json?.error?.message || "")) {
       responseRequested = false;
-      r = await signedWrite(action, "POST", { Comment: "", SendResponse: false });
+      r = await signedWrite(action, "POST", silentResponse);
     }
     if (!owaOk(r)) return owaFailure(r, "réponse à l'invitation refusée");
     const confirmed = { ok: true, response: rsvp[1], response_requested: responseRequested };

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import transcripts as t
+import watcher as engine
 from drivers.mock import MockTeamsDriver
 from drivers.web_api import WebApiDriver
 from watcher import calendar_days
@@ -239,7 +240,19 @@ def test_api_channel_transcript_refusals_are_explained(make_client):
     assert denied.status_code == 403 and "Graph" in denied.json()["error"]
 
 
-def test_meetings_list_also_brings_channel_meetings_from_the_calendar(make_client):
+def test_meetings_list_also_brings_channel_meetings_from_the_calendar(make_client, monkeypatch):
+    class CalendarDate(date):
+        @classmethod
+        def today(cls):
+            return NOW.date()
+
+    class CalendarClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz) if tz is not None else NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(engine, "date", CalendarDate)
+    monkeypatch.setattr(engine, "datetime", CalendarClock)
     driver = channel_driver()
     client, _w, _d = make_client(driver=driver)
     listed = client.get("/api/meetings").json()["meetings"]

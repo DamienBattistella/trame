@@ -119,7 +119,11 @@ const page = async (opts: { derived400?: boolean; expandStatus?: number; after?:
         { Id: "EV-C", Subject: "Café", Start: { DateTime: "2099-12-11T12:00:00", TimeZone: "UTC" }, End: { DateTime: "2099-12-11T12:30:00", TimeZone: "UTC" }, ShowAs: "Busy" },
       ] });
     if (method === "POST" && u.includes(`/events/${EID}/`)) {
-      if (opts.rejectNotification && calls.at(-1)?.body?.SendResponse) {
+      const body = calls.at(-1)?.body;
+      if (body?.SendResponse === false && body.Comment != null) {
+        return json({ error: { message: "'SendResponse' must be true when 'Comment' is not null." } }, 400);
+      }
+      if (opts.rejectNotification && body?.SendResponse) {
         return json({ error: { message: "Your request can't be completed. The meeting organizer hasn't requested a response." } }, 400);
       }
       if ((opts.status ?? 202) < 300) response = opts.after ?? ({ accept: "Accepted", tentativelyaccept: "TentativelyAccepted", decline: "Declined" } as any)[u.split("/").pop()!];
@@ -212,7 +216,7 @@ test("répondre : Outlook indique sur l'événement que l'organisateur ne demand
   assert.equal(r.response, "accepted", JSON.stringify(r));
   assert.equal(r.response_requested, false);
   assert.deepEqual(p.calls.filter((c) => c.method === "POST").map((c) => c.body), [
-    { Comment: "", SendResponse: false },
+    { Comment: null, SendResponse: false },
   ]);
 });
 
@@ -223,7 +227,7 @@ test("répondre : Outlook refuse explicitement la notification malgré ResponseR
   assert.equal(r.response_requested, false);
   assert.deepEqual(p.calls.filter((c) => c.method === "POST").map((c) => c.body), [
     { Comment: "Avec plaisir", SendResponse: true },
-    { Comment: "", SendResponse: false },
+    { Comment: null, SendResponse: false },
   ]);
 });
 
@@ -231,7 +235,7 @@ test("répondre : provisoire sans prévenir, refuser ; une réponse non relue es
   let p = await page();
   let r = await p.ops.mailgesture({ action: "respond", id: MID, conversationId: CONV, response: "tentative", sendResponse: false });
   assert.equal(r.response, "tentative");
-  assert.deepEqual(p.calls.find((c) => c.method === "POST")!.body, { Comment: "", SendResponse: false });
+  assert.deepEqual(p.calls.find((c) => c.method === "POST")!.body, { Comment: null, SendResponse: false });
   p = await page({ after: "NotResponded" });
   r = await p.ops.mailgesture({ action: "respond", id: MID, conversationId: CONV, response: "decline" });
   assert.equal(r.ok, false);
@@ -264,7 +268,7 @@ test("calendrier : répondre par l'id de l'événement, relu avant, prouvé apr�
   p = await page();
   r = await p.ops.calendarrespond({ eventId: EID, response: "decline", sendResponse: false, text: "ignoré" });
   assert.equal(r.response, "declined");
-  assert.deepEqual(p.calls.find((c) => c.method === "POST")!.body, { Comment: "", SendResponse: false });
+  assert.deepEqual(p.calls.find((c) => c.method === "POST")!.body, { Comment: null, SendResponse: false });
 });
 
 test("calendrier : rien ne part pour un id illisible, une réponse inconnue, un événement absent ou que j'organise", async () => {
