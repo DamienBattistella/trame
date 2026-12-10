@@ -19,6 +19,8 @@ import { ReflectionPanel } from "@/components/ReflectionPanel";
 import { ResizableListPane } from "@/components/ResizableListPane";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
+import { doneFlashes } from "@/lib/doneFlash";
+import { DoneBadge } from "@/components/ui/done-check";
 import { compareConversationActivity, compareConversationRank } from "@/lib/conversationOrder";
 import { useMedia } from "@/lib/useMedia";
 import { useAgentContext } from "@/lib/agentContext";
@@ -255,7 +257,7 @@ export function Inbox({
     trame.toggleFavorite(c.threadId).then((r) => {
       if (!r.ok) return toast.error("Modification impossible", { description: r.error });
       if (adding) setCollapsed((s) => ({ ...s, favorites: false }));
-      toast.success(adding ? `${c.displayName} épinglée dans les favoris` : `${c.displayName} retirée des favoris`);
+      doneFlashes.flash(rowDone(c.threadId), adding ? `${c.displayName} épinglée dans les favoris` : `${c.displayName} retirée des favoris`);
     });
   };
   /** Déplace un favori d'un cran (menu contextuel, Ctrl+Maj+↑/↓) ; le focus le suit. */
@@ -437,7 +439,7 @@ export function Inbox({
   const archive = async (c: WatchEntity, on: boolean) => {
     const res = await trame.setArchived(c.threadId, on);
     if (!res.ok) return void toast.error(on ? "Archivage impossible" : "Désarchivage impossible", { description: res.error });
-    if (!on) return void toast.success(`${c.displayName} désarchivée`);
+    if (!on) return void doneFlashes.flash(rowDone(c.threadId), `${c.displayName} désarchivée`);
     if (c.threadId === selected) setSelected(null);
     toast.success(`${c.displayName} archivée`, {
       description: "Elle revient d'elle-même au prochain message reçu.",
@@ -448,13 +450,13 @@ export function Inbox({
   const mute = async (c: WatchEntity, on: boolean) => {
     const res = await trame.setMuted(c.threadId, on);
     if (!res.ok) return void toast.error(on ? "Notifications non coupées" : "Notifications non rétablies", { description: res.error });
-    toast.success(on ? `Notifications coupées dans Teams : ${c.displayName}` : `Notifications rétablies dans Teams : ${c.displayName}`);
+    doneFlashes.flash(rowDone(c.threadId), on ? `Notifications coupées dans Teams : ${c.displayName}` : `Notifications rétablies dans Teams : ${c.displayName}`);
   };
   const markRead = async (c: WatchEntity) => {
     listHold.thaw();
     const res = await trame.markRead(c.threadId);
     if (!res.ok) return void toast.error("Impossible de marquer comme lu", { description: res.error });
-    toast.success("Discussion marquée comme lue");
+    doneFlashes.flash(rowDone(c.threadId), `${c.displayName} marquée comme lue`);
   };
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
@@ -535,6 +537,9 @@ export function Inbox({
             />
             <RowMenuButton name={c.displayName} />
             <FavoriteStar favorite={fav} name={c.displayName} onToggle={() => toggleFavorite(c)} />
+            <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center">
+              <DoneBadge flashKey={rowDone(c.threadId)} className="size-5 rounded-full bg-background p-0.5 shadow-xs" />
+            </span>
           </DraggableRow>
         </ContextMenuTrigger>
         <ContextMenuContent className="w-64">
@@ -1004,6 +1009,9 @@ function RowMarkers({ markers, forceOpen }: { markers: Marker[]; forceOpen: bool
 
 /** Étoile au survol d'une ligne (ou au focus) : épingle la conversation dans « Favoris ».
  *  Hors de l'ordre de tabulation : au clavier, Alt+F ou le menu contextuel. */
+/** Clé de la coche d'une ligne : un geste sur cette conversation vient d'être confirmé. */
+const rowDone = (threadId: string) => `row:${threadId}`;
+
 function FavoriteStar({ favorite, name, onToggle }: { favorite: boolean; name: string; onToggle: () => void }) {
   const label = favorite ? `Retirer ${name} des favoris` : `Ajouter ${name} aux favoris`;
   return (

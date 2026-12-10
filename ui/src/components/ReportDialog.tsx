@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowRight, Ban, BookCheck, Brain, Check, ChevronDown, ChevronRight, CircleCheck, CircleDot, Copy, ExternalLink, FileText, FolderOpen, GitPullRequest, Loader2, Lock, NotebookPen, Puzzle, Save, Send } from "lucide-react";
 import { toast } from "sonner";
+import { doneFlashes } from "@/lib/doneFlash";
+import { DoneIcon } from "@/components/ui/done-check";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
@@ -13,6 +15,9 @@ import { cn } from "@/lib/utils";
 import { refusePastedFiles } from "@/lib/pasteRefusal";
 import type { Trame } from "@/api";
 import type { PublishPlan, PublishedRef, ReflectionRun, ReportPhase, ReportSession, ReportTurn } from "@/types";
+
+const REPORT_COPIED = "report:copied";
+const PROMPT_COPIED = "report:prompt-copied";
 
 const VTT_START = "=== Transcription (fichier .vtt, texte complet) ===";
 const VTT_END = "=== Fin de la transcription ===";
@@ -496,7 +501,7 @@ function ReportPane({ trame, s, onChange }: { trame: Trame; s: ReportSession; on
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(s.report);
-      toast.success("Compte-rendu copié");
+      doneFlashes.flash(REPORT_COPIED, "Compte-rendu copié");
     } catch {
       toast.error("Copie impossible");
     }
@@ -517,7 +522,10 @@ function ReportPane({ trame, s, onChange }: { trame: Trame; s: ReportSession; on
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
         <Button size="sm" variant="outline" className="rounded-full" onClick={copy}>
-          <Copy className="size-4" /> Copier
+          <DoneIcon flashKey={REPORT_COPIED}>
+            <Copy className="size-4" />
+          </DoneIcon>{" "}
+          Copier
         </Button>
         <Button size="sm" variant="outline" className="rounded-full" onClick={save} disabled={saving}>
           {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />} Enregistrer (.md)
@@ -763,7 +771,7 @@ function PromptPane({ s }: { s: ReportSession }) {
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(current.prompt);
-      toast.success("Prompt copié", { description: `${current.prompt.length.toLocaleString("fr-FR")} caractères` });
+      doneFlashes.flash(PROMPT_COPIED, `Prompt copié, ${current.prompt.length.toLocaleString("fr-FR")} caractères`);
     } catch {
       toast.error("Copie impossible");
     }
@@ -783,7 +791,10 @@ function PromptPane({ s }: { s: ReportSession }) {
         ))}
         <span className="ml-auto text-xs text-muted-foreground">{current.prompt.length.toLocaleString("fr-FR")} caractères</span>
         <Button size="sm" variant="outline" className="rounded-full" onClick={copy}>
-          <Copy className="size-4" /> Copier le prompt
+          <DoneIcon flashKey={PROMPT_COPIED}>
+            <Copy className="size-4" />
+          </DoneIcon>{" "}
+          Copier le prompt
         </Button>
       </div>
       <pre data-testid="report-prompt" className="min-h-0 flex-1 overflow-auto px-6 py-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words">

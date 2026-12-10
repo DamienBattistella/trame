@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { Copy, Maximize, Minus, Plus, X } from "lucide-react";
 import { toast } from "sonner";
+import { doneFlashes } from "@/lib/doneFlash";
+import { DoneIcon } from "@/components/ui/done-check";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuShortcut, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { copyImage } from "@/lib/copyImage";
 import { cn } from "@/lib/utils";
@@ -113,7 +115,8 @@ export function ImageViewer({
 
   const copy = async () => {
     if (!src) return;
-    if (await copyImage(src)) toast.success("Image copiée");
+    // Copiée : le bouton montre une coche, sans toast par-dessus l'image.
+    if (await copyImage(src)) doneFlashes.flash(IMAGE_COPIED, "Image copiée");
     else toast.error("Copie impossible", { description: "L'image n'a pas pu être mise dans le presse-papiers." });
   };
 
@@ -229,7 +232,9 @@ export function ImageViewer({
               </ToolButton>
               <span className="mx-1 h-5 w-px bg-white/20" aria-hidden />
               <ToolButton label="Copier l'image (Ctrl+C)" onClick={() => void copy()} disabled={!src}>
-                <Copy className="size-4" />
+                <DoneIcon flashKey={IMAGE_COPIED}>
+                  <Copy className="size-4" />
+                </DoneIcon>
               </ToolButton>
               <span className="mx-1 h-5 w-px bg-white/20" aria-hidden />
               <DialogPrimitive.Close asChild>
@@ -258,3 +263,6 @@ function ToolButton({ label, children, ...props }: React.ComponentProps<"button"
     </button>
   );
 }
+
+const IMAGE_COPIED = "image-viewer:copied";
+

@@ -40,6 +40,8 @@ import { jiraBases } from "@/lib/apps";
 import { layoutThread } from "@/lib/threadLayout";
 import { GithubLogo } from "@/brands";
 import { cn } from "@/lib/utils";
+import { doneFlashes } from "@/lib/doneFlash";
+import { DoneBadge, useDone } from "@/components/ui/done-check";
 import { threadOrder } from "@/lib/channelThreads";
 import { CANCELLED, DELETED_TEXT, Trame } from "@/api";
 import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageForward, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionPeople, teamsEmoticonUrl } from "@/types";
@@ -58,6 +60,11 @@ const PAGE = 30;
 const MAX = 500;
 
 /** Clés stables : charger l'historique ajoute des messages en tête sans redessiner les autres. */
+/** Clés de la coche d'un message à moi : l'envoi d'ici (`sendId`) puis le message rendu par Teams (`id`),
+ *  pour que la coche reste quand la bulle locale cède la place à la vraie. */
+const doneKeys = (threadId: string, m: { sendId?: string; id?: string | null }) =>
+  [m.sendId && `sent:${threadId}:${m.sendId}`, m.id && `msg:${threadId}:${m.id}`].filter((k): k is string => Boolean(k));
+
 function keysOf(messages: ThreadMessage[]): string[] {
   // Doublons numérotés depuis la fin : un ajout en tête ne décale pas leur numéro.
   const seen = new Map<string, number>();
@@ -286,6 +293,22 @@ function ReactionIcon({ reaction, emoji }: { reaction: Reaction; emoji?: string 
   if (glyph !== `:${reaction}:`) return <span aria-hidden className="font-emoji text-lg leading-none">{glyph}</span>;
   if (broken) return <span aria-hidden className="text-lg leading-none wrap-anywhere">{glyph}</span>;
   return <img src={teamsEmoticonUrl(reaction)} alt="" draggable={false} className="size-5 shrink-0" onError={() => setBroken(true)} />;
+}
+
+/** Sous un message à moi : l'heure, « Modifié », et la coche d'un geste que Teams vient de confirmer. */
+function MineMeta({ flashKeys, time, edited }: { flashKeys: string[]; time: string; edited: boolean }) {
+  const first = useDone(flashKeys[0]);
+  const second = useDone(flashKeys[1]);
+  const done = first || second;
+  if (!time && !edited && !done) return null;
+  return (
+    <span className="mr-1 flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
+      {done && <DoneBadge flashKey={first ? flashKeys[0] : flashKeys[1]} className="size-3.5" />}
+      {time}
+      {time && edited && " · "}
+      {edited && <Edited />}
+    </span>
+  );
 }
 
 /** Sous un message envoyé d'ici dont l'issue n'est pas sûre : « Envoi… », ou ce qu'il est
@@ -1331,6 +1354,8 @@ export function DiscussionView({
           toast.error("Retouche non envoyée", { description: "Teams n’a pas confirmé l’identifiant du message. Modifie-le dans le fil." });
         updateSent(threadId, id, { state: undefined, error: undefined, at: Date.now(), messageId: res.messageId,
           pendingEdit: res.messageId ? pendingEdit : undefined });
+        // Prouvé : une coche sous la bulle, à la place de « Envoi… ».
+        for (const key of doneKeys(threadId, { sendId: id, id: res.messageId })) doneFlashes.flash(key, "Envoyé");
         return;
       }
       const kept = "Il reste dans le fil : Réessayer, ou le remettre dans la zone de saisie.";
@@ -1442,7 +1467,7 @@ export function DiscussionView({
           links: [], cards: [], quote: null, replyTo: null, forward: null, mentions: [], importance: undefined, edited: false } : x
       )
     );
-    toast.success("Message supprimé dans Teams");
+    for (const key of doneKeys(c.threadId, m)) doneFlashes.flash(key, "Supprimé dans Teams");
   };
 
   // Les actions Teams attendent que le message ait été relu dans la conversation.
@@ -1484,7 +1509,7 @@ export function DiscussionView({
     if (!res.ok) return void toast.error("Message non modifié", { description: res.error });
     setEditing(null);
     updateHistory((list) => list.map((x) => (sameRef(e.ref, x) ? { ...x, text, edited: true, links: [], cards: x.cards?.filter((c) => c.url && text.includes(c.url)) } : x)));
-    toast.success("Message modifié dans Teams");
+    for (const key of doneKeys(c.threadId, e.ref)) doneFlashes.flash(key, "Modifié dans Teams");
   };
 
   const replyToMessage = (m: ThreadMessage) => {
@@ -1952,12 +1977,8 @@ export function DiscussionView({
                               onRestore={() => m.sendId && restoreSend(m.sendId)}
                               onDiscard={() => m.sendId && updateSent(c.threadId, m.sendId, null)}
                             />
-                          ) : ((row.tail && m.at) || edited) && (
-                            <span className="mr-1 text-xs text-muted-foreground tabular-nums">
-                              {row.tail && m.at}
-                              {row.tail && m.at && edited && " · "}
-                              {edited && <Edited />}
-                            </span>
+                          ) : (
+                            <MineMeta flashKeys={doneKeys(c.threadId, m)} time={row.tail ? m.at : ""} edited={edited} />
                           )}
                         </>
                       ) : (
