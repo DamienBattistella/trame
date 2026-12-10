@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { StickToBottom } from "use-stick-to-bottom";
 import {
   AlertTriangle,
   Archive,
@@ -128,10 +129,6 @@ export function MailBox({ trame }: { trame: Trame }) {
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [open, setOpenState] = useState<string | null>(null);
-  const reader = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    if (reader.current) reader.current.scrollTop = 0;
-  }, [open]);
   const [discussion, setDiscussion] = useState<{ source: Trame["mailSource"]; messageId: string } | null>(null);
   const [reflectionOpen, setReflectionOpen] = useState(false);
   useEffect(() => setReflectionOpen(false), [trame.mailSource]);
@@ -729,7 +726,7 @@ export function MailBox({ trame }: { trame: Trame }) {
         )}
 
         {showThread && (
-          <section ref={reader} aria-label="Fil de mails" className="@container/reader flex min-h-0 min-w-0 flex-1 flex-col overflow-auto bg-muted/25">
+          <section aria-label="Fil de mails" className="@container/reader flex min-h-0 min-w-0 flex-1 flex-col bg-muted/25">
             {!open && (
               <div className="m-auto flex flex-col items-center gap-2 p-8 text-center text-sm text-muted-foreground">
                 <Mail className="size-6" aria-hidden />
@@ -737,8 +734,8 @@ export function MailBox({ trame }: { trame: Trame }) {
               </div>
             )}
             {open && (
-              <div className="flex w-full min-w-0 flex-col gap-3 p-3 @sm/reader:gap-4 @sm/reader:p-4">
-                <header className="hidden flex-col items-start gap-2 has-[button,h2]:flex">
+              <>
+                <header className="hidden shrink-0 flex-col items-start gap-2 border-b p-3 has-[button,h2]:flex @sm/reader:px-4">
                   {!wide && (
                     <Button variant="ghost" size="sm" className="-ml-2.5 text-muted-foreground" onClick={() => setOpen(null)}>
                       <ArrowLeft className="size-4" /> Boîte de réception
@@ -798,6 +795,10 @@ export function MailBox({ trame }: { trame: Trame }) {
                     {lastLink && <ToolButton label="Ouvrir dans Outlook" icon={<ExternalLink className="size-4" />} onClick={() => void openExternal(lastLink)} />}
                   </div>
                 </header>
+                {/* Comme une conversation Teams : le fil défile, du plus ancien au plus récent,
+                    collé en bas ; la zone de réponse reste fixe sous le fil. */}
+                <StickToBottom key={`${trame.mailSource}:${open}`} className="relative min-h-0 flex-1" resize="smooth" initial="instant">
+                <StickToBottom.Content className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-3 p-3 @sm/reader:gap-4 @sm/reader:p-4">
                 {threadState === "loading" && !thread && (
                   <p className="flex items-center gap-2 text-sm text-muted-foreground">
                     <Loader2 className="size-4 animate-spin" /> Lecture du fil…
@@ -813,31 +814,6 @@ export function MailBox({ trame }: { trame: Trame }) {
                     <AlertTriangle className="size-3.5 shrink-0" aria-hidden /> Fil très long : Trame n'en montre que les {thread.messages.length} premiers mails. Le reste
                     est dans Outlook.
                   </p>
-                )}
-                {thread && (
-                  <Composer
-                    key={`${trame.mailSource}:${open}`}
-                    trame={trame}
-                    conversationId={open}
-                    thread={thread.messages}
-                    truncated={thread.truncated}
-                    me={me}
-                    myPhoto={myPhoto}
-                    canSend={canSend}
-                    mode={mode}
-                    onMode={setMode}
-                    focusKey={focusKey}
-                    forwardable={voieB}
-                    onReread={() => readThread(open, true)}
-                    onFailure={reportMailFailure}
-                    onProposing={wide ? () => setReflectionOpen(true) : undefined}
-                    onSent={() => {
-                      memory.drafts.delete(open);
-                      memory.files.delete(open);
-                      memory.forwardTo.delete(open);
-                      void readThread(open, true);
-                    }}
-                  />
                 )}
                 {thread?.messages.map((m) => (
                   <article key={m.id} className={cn("min-w-0 rounded-xl border bg-card shadow-xs", samePerson(m.from, me) && "border-primary/30")}>
@@ -902,7 +878,38 @@ export function MailBox({ trame }: { trame: Trame }) {
                     )}
                   </article>
                 ))}
-              </div>
+                </StickToBottom.Content>
+                </StickToBottom>
+                {thread && (
+                  <div className="max-h-[60%] shrink-0 overflow-y-auto border-t px-3 py-3 @sm/reader:px-5">
+                    <div className="mx-auto w-full max-w-3xl">
+                      <Composer
+                        key={`${trame.mailSource}:${open}`}
+                        trame={trame}
+                        conversationId={open}
+                        thread={thread.messages}
+                        truncated={thread.truncated}
+                        me={me}
+                        myPhoto={myPhoto}
+                        canSend={canSend}
+                        mode={mode}
+                        onMode={setMode}
+                        focusKey={focusKey}
+                        forwardable={voieB}
+                        onReread={() => readThread(open, true)}
+                        onFailure={reportMailFailure}
+                        onProposing={wide ? () => setReflectionOpen(true) : undefined}
+                        onSent={() => {
+                          memory.drafts.delete(open);
+                          memory.files.delete(open);
+                          memory.forwardTo.delete(open);
+                          void readThread(open, true);
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </section>
         )}
@@ -1157,7 +1164,6 @@ function Composer({
   const toField = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (!focusKey) return;
-    box.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     (forward && !forwardInput.trim() ? toField.current : textArea.current)?.focus();
   }, [focusKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const [forwardInput, setForwardInputState] = useState(() => memory.forwardTo.get(conversationId) ?? "");
@@ -1340,7 +1346,7 @@ function Composer({
   return (
     <div
       ref={box}
-      className="flex scroll-mb-4 flex-col gap-2"
+      className="flex flex-col gap-2"
       onDragOver={(e) => {
         if (!Array.from(e.dataTransfer.types).includes("Files") || busy !== "idle") return;
         e.preventDefault();
