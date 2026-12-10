@@ -47,7 +47,7 @@ import { threadOrder } from "@/lib/channelThreads";
 import { CANCELLED, DELETED_TEXT, Trame } from "@/api";
 import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageForward, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionPeople, teamsEmoticonUrl } from "@/types";
 import { acceptOf, filledData, isImageFile, knownLimits, limitsShort, limitsText, pastedFiles, rememberLimits, rememberSentPreviews, sentMessage, sentPreview, stageFiles } from "@/lib/attachments";
-import { addSent, beginSendRetry, keepSent, lastRead, latestFailedSend, onSentChange, queueSend, retouchable, retouchSent, sentById, sentIn, trailingRun, updateSent, waitHold, withSent, type SendJob } from "@/lib/sentMessages";
+import { addSent, beginSendRetry, keepSent, lastRead, latestFailedSend, onSentChange, queueSend, retouchable, retouchSent, sentById, sentIn, trailingRun, updateSent, withSent, type SendJob } from "@/lib/sentMessages";
 import { refusePastedFiles } from "@/lib/pasteRefusal";
 import { composeOf, keepCompose, quoteKey, quoteToAdopt, sameQuote } from "@/lib/composeDrafts";
 import { ensureReaction, reactOn, sameMessage } from "@/lib/reactions";
@@ -314,25 +314,8 @@ function MineMeta({ flashKeys, time, edited }: { flashKeys: string[]; time: stri
 
 /** Sous un message envoyé d'ici dont l'issue n'est pas sûre : « Envoi… », ou ce qu'il est
  *  advenu et ce qu'on peut en faire. Jamais « envoyé » avant la preuve. */
-function SendStatus({ message, onRetry, onRestore, onDiscard, onSendNow }: { message: ThreadMessage; onRetry: () => void; onRestore: () => void; onDiscard: () => void; onSendNow: () => void }) {
+function SendStatus({ message, onRetry, onRestore, onDiscard }: { message: ThreadMessage; onRetry: () => void; onRestore: () => void; onDiscard: () => void }) {
   const link = "rounded-sm underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none";
-  const [now, setNow] = useState(() => Date.now());
-  const hold = message.sendState === "sending" ? message.sendHoldUntil ?? 0 : 0;
-  useEffect(() => {
-    if (!hold) return;
-    const t = window.setInterval(() => setNow(Date.now()), 250);
-    return () => window.clearInterval(t);
-  }, [hold]);
-  if (hold && hold > now)
-    return (
-      <span role="status" className="mr-1 flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-        <span className="tabular-nums">Part dans {Math.ceil((hold - now) / 1000)} s</span>
-        <span aria-hidden>·</span>
-        <button type="button" className={link} onClick={onSendNow}>Envoyer maintenant</button>
-        <span aria-hidden>·</span>
-        <button type="button" className={cn(link, "font-medium text-foreground")} onClick={onRestore}>Annuler</button>
-      </span>
-    );
   if (message.sendState === "sending")
     return (
       <span role="status" className="mr-1 flex items-center gap-1 text-xs text-muted-foreground">
@@ -1285,17 +1268,14 @@ export function DiscussionView({
   // saisie se vide aussitôt ; Teams travaille ensuite (dépôt OneDrive compris). L'issue
   // remplace l'état : parti (Teams le rend ensuite), refusé (Réessayer / Remettre dans la
   // zone de saisie), ou incertain (jamais renvoyé sans le demander).
-  const send = (force = false) => {
+  const send = () => {
     const body = text.trim();
     if ((!body && !files.length) || busy !== "idle" || review) return;
     const job: SendJob = { text: body, files, replyTo, mentions: caps.mentions ? mentionsUsed(body, chosen) : [], draftId: draft?.id ?? null };
     // Le dernier message relu avant l'envoi : ce qui arrive après lui est ce message-ci.
     const after = lastRead(messages);
     const id = `send-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    // « Annuler l'envoi » : le message attend quelques secondes dans le fil avant de partir
-    // (Réglages › Général), le temps de le reprendre. Un renvoi demandé ne réattend pas.
-    const hold = !force && trame.sendDelay ? Date.now() + trame.sendDelay * 1000 : undefined;
-    addSent(c.threadId, { id, state: "sending", job, message: sentMessage(body, files, replyTo), names: files.map((f) => f.name), after, afterRun: trailingRun(messages, after), at: Date.now(), ...(hold ? { holdUntil: hold } : {}) });
+    addSent(c.threadId, { id, state: "sending", job, message: sentMessage(body, files, replyTo), names: files.map((f) => f.name), after, afterRun: trailingRun(messages, after), at: Date.now() });
     // La bulle vient d'entrer dans le fil : il la montre.
     toBottom();
     keepCompose(c.threadId, { text: "", files: [], replyTo: null, chosen: [], base: "" });
@@ -1311,21 +1291,18 @@ export function DiscussionView({
       const at = document.activeElement;
       if (!at || at === document.body || at === composer.current || at.closest("[data-send-button]")) composer.current?.focus();
     });
-    deliver(c.threadId, c.displayName, id, force);
+    deliver(c.threadId, c.displayName, id);
   };
 
   // L'envoi lui-même, en file par conversation. Ne touche qu'à l'envoi gardé (`id`) : il se
   // finit même si tu es allé voir une autre conversation entre-temps.
   const deliver = (threadId: string, name: string, id: string, force = false) =>
     queueSend(threadId, async () => {
-      // Retenu : il part à son heure, ou plus tôt (« Envoyer maintenant »), ou jamais (« Annuler »).
-      if (!(await waitHold(threadId, id))) return;
-      if (sentById(threadId, id)?.holdUntil) updateSent(threadId, id, { holdUntil: undefined });
-      const job = sentById(threadId, id)?.job;
+      const before = sentById(threadId, id);
+      const job = before?.job;
       if (!job) return;
       // Le texte part : une retouche (↑) se fera désormais par modification dans Teams.
       // Le message cherché à la relecture porte ce texte-là (une retouche avant un renvoi compris).
-      const before = sentById(threadId, id)!;
       updateSent(threadId, id, { sentText: job.text, pendingEdit: undefined, message: { ...before.message, text: job.text } });
       let files: PendingFile[];
       try {
@@ -1975,7 +1952,6 @@ export function DiscussionView({
                           {m.sendState ? (
                             <SendStatus
                               message={m}
-                              onSendNow={() => m.sendId && updateSent(c.threadId, m.sendId, { holdUntil: undefined })}
                               onRetry={() => m.sendId && retrySend(c.threadId, c.displayName, m.sendId, m.sendState === "uncertain")}
                               onRestore={() => m.sendId && restoreSend(m.sendId)}
                               onDiscard={() => m.sendId && updateSent(c.threadId, m.sendId, null)}
