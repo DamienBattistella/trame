@@ -489,10 +489,12 @@ class MockTeamsDriver(TeamsDriver):
         return {"name": "demo.mp4", "size": 1_048_576, "mime": "video/mp4",
                 "url": "https://example-my.sharepoint.com/_layouts/15/download.aspx?UniqueId=demo"}
 
-    def _send_files_into_active(self, thread_id, text, files, reply_to=None) -> bool:
+    def _send_files_into_active(self, thread_id, text, files, reply_to=None, mentions=()) -> bool:
         if self._active != thread_id:
             return False
         self.sent_files.append((thread_id, text, [(f.name, f.size) for f in files]))
+        if mentions:
+            self.mentioned.append((thread_id, text, list(mentions), True))
         print(f"[mock] ENVOYÉ + {len(files)} fichier(s) -> {thread_id}: {text[:80]}")
         return True
 

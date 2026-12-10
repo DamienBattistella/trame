@@ -39,6 +39,10 @@ class FakeBrain(Brain):
         self.github.append(github_context)
         return self.reply
 
+    def draft_if_needed(self, soul, thread_summary, incoming, github_context="", people_context="", images=()):
+        args = (soul, thread_summary, incoming, github_context, people_context)
+        return self.draft(*args, images=images) if images else self.draft(*args)
+
     def complete(self, prompt: str, timeout: float | None = None) -> str:
         self.prompts.append(prompt)
         if isinstance(self.completion, Exception):

@@ -210,6 +210,7 @@ jobs:
       - name: Tauri build
         shell: pwsh
         env:
+          VITE_TRAME_GIPHY_API_KEY: ${{ vars.VITE_TRAME_GIPHY_API_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |

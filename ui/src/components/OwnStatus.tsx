@@ -8,7 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { PRESENCE, PresenceBadge } from "@/components/kit";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import type { Trame } from "@/api";
-import type { StatusChoice, StatusDuration } from "@/types";
+import { PRESENCE_IDLE_MINUTES, type SettingsPatch, type StatusChoice, type StatusDuration } from "@/types";
 import { cn } from "@/lib/utils";
 import { dayBounds, defaultUntil, halfHours, untilLabel, untilValue } from "@/lib/statusUntil";
 
@@ -45,7 +45,7 @@ const fieldClass =
 export function OwnStatus({ trame }: { trame: Trame }) {
   const presence = trame.state.myPresence;
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState<StatusChoice | "message" | "suggest" | null>(null);
+  const [busy, setBusy] = useState<StatusChoice | "message" | "suggest" | "automatic" | null>(null);
   const [message, setMessage] = useState("");
   const [saved, setSaved] = useState<string | null>(null);
   const [duration, setDuration] = useState<DurationChoice>("");
@@ -108,6 +108,13 @@ export function OwnStatus({ trame }: { trame: Trame }) {
     setMessage(res.message);
     setSaved(res.message);
     toast.success(res.message ? "Message de statut mis à jour" : "Message de statut effacé");
+  };
+
+  const saveAutomatic = async (ui: SettingsPatch["ui"]) => {
+    setBusy("automatic");
+    const res = await trame.updateSettings({ ui });
+    setBusy(null);
+    if (!res.ok) toast.error("Réglage de statut non enregistré", { description: res.error });
   };
 
   // Un message proposé dans ta voix : il remplit la zone, OK l'envoie à Teams.
@@ -233,6 +240,35 @@ export function OwnStatus({ trame }: { trame: Trame }) {
             <span className="flex-1">Réinitialiser le statut</span>
           </button>
         </div>
+        <fieldset disabled={working} className="mt-1.5 space-y-1.5 border-t px-2 pb-1 pt-2 text-xs disabled:opacity-60">
+          <div className="font-medium text-muted-foreground">Statut automatique</div>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={trame.presenceCalendar}
+              onChange={(e) => void saveAutomatic({ presenceCalendar: e.target.checked })}
+            />
+            Occupé pendant les réunions du calendrier
+          </label>
+          <label className="flex items-center justify-between gap-2">
+            Absent après
+            <select
+              aria-label="Délai d’inactivité du clavier et de la souris"
+              value={trame.presenceIdleMinutes}
+              onChange={(e) => {
+                const minutes = PRESENCE_IDLE_MINUTES.find((value) => String(value) === e.target.value);
+                if (minutes !== undefined) void saveAutomatic({ presenceIdleMinutes: minutes });
+              }}
+              className={fieldClass}
+            >
+              {PRESENCE_IDLE_MINUTES.map((minutes) => (
+                <option key={minutes} value={minutes}>
+                  {minutes === 0 ? "Désactivé" : minutes === 1 ? "1 minute" : `${minutes} minutes`}
+                </option>
+              ))}
+            </select>
+          </label>
+        </fieldset>
         <div className="mt-1.5 border-t px-1 pb-1 pt-2.5">
           <div className="flex items-center justify-between px-1">
             <label htmlFor="trame-status-message" className="text-xs font-medium text-muted-foreground">

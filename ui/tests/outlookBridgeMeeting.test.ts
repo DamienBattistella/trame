@@ -1,6 +1,6 @@
 // Voie B (Outlook web) : une invitation de réunion lue avec son événement (créneau en UTC, lieu,
 // organisateur, ma réponse, conflits, agenda autour), et la réponse (accepter, provisoire,
-// refuser) prouvée en relisant l'événement, jamais rejouée.
+// refuser) prouvée en relisant l'événement.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -13,7 +13,7 @@ const EID = "AAMkEVENT0001";
 
 type Call = { url: string; method: string; body: any; prefer: string };
 
-const event = (response = "NotResponded") => ({
+const event = (response = "NotResponded", responseRequested = true) => ({
   Id: EID,
   Start: { DateTime: "2099-12-11T10:00:00.0000000", TimeZone: "UTC" },
   End: { DateTime: "2099-12-11T11:00:00.0000000", TimeZone: "UTC" },
@@ -21,7 +21,7 @@ const event = (response = "NotResponded") => ({
   Location: { DisplayName: "Réunion Microsoft Teams" },
   Organizer: { EmailAddress: { Name: "Edouard", Address: "edouard@ex.fr" } },
   ResponseStatus: { Response: response },
-  ResponseRequested: true,
+  ResponseRequested: responseRequested,
   IsCancelled: false,
   ShowAs: "Tentative",
   Type: "SingleInstance",
@@ -29,7 +29,7 @@ const event = (response = "NotResponded") => ({
   WebLink: "https://outlook.office365.com/owa/?itemid=EV",
 });
 
-const page = async (opts: { derived400?: boolean; expandStatus?: number; after?: string; status?: number } = {}) => {
+const page = async (opts: { derived400?: boolean; expandStatus?: number; after?: string; status?: number; responseRequested?: boolean; rejectNotification?: boolean } = {}) => {
   const ctx: any = {
     location: { hostname: "outlook.cloud.microsoft", origin: "https://outlook.cloud.microsoft", pathname: "/mail/" },
     URL,
@@ -67,8 +67,8 @@ const page = async (opts: { derived400?: boolean; expandStatus?: number; after?:
     }
     if (u.includes(`/messages?$filter=ConversationId eq '${CONV}'`)) return json({ value: [mail(MID, { "@odata.type": "#Microsoft.OutlookServices.EventMessage", MeetingMessageType: "MeetingRequest", UniqueBody: { ContentType: "text", Content: "Hello" } })] });
     if (u.includes(`/messages/${MID}?$select=Id,ConversationId,IsRead`)) return json({ Id: MID, ConversationId: CONV, IsRead: false });
-    if (u.includes(`/messages/${MID}?$select=Id&$expand=`)) return opts.expandStatus ? json({}, opts.expandStatus) : json({ Id: MID, Event: event(response) });
-    if (u.includes(`/messages/${MID}?$expand=`)) return json({ Id: MID, Event: event(response) });
+    if (u.includes(`/messages/${MID}?$select=Id&$expand=`)) return opts.expandStatus ? json({}, opts.expandStatus) : json({ Id: MID, Event: event(response, opts.responseRequested) });
+    if (u.includes(`/messages/${MID}?$expand=`)) return json({ Id: MID, Event: event(response, opts.responseRequested) });
     if (u.includes("/messages/AAMkCANCEL01")) return json({ Id: "AAMkCANCEL01", Event: { ...event(), Id: "AAMkEVENT0002", IsCancelled: true } });
     if (u.includes("/calendarview?"))
       return json({ value: [
@@ -78,6 +78,13 @@ const page = async (opts: { derived400?: boolean; expandStatus?: number; after?:
         { Id: "EV-C", Subject: "Café", Start: { DateTime: "2099-12-11T12:00:00", TimeZone: "UTC" }, End: { DateTime: "2099-12-11T12:30:00", TimeZone: "UTC" }, ShowAs: "Busy" },
       ] });
     if (method === "POST" && u.includes(`/events/${EID}/`)) {
+      const body = calls.at(-1)?.body;
+      if (body?.SendResponse === false && body.Comment != null) {
+        return json({ error: { message: "'SendResponse' must be true when 'Comment' is not null." } }, 400);
+      }
+      if (opts.rejectNotification && body?.SendResponse) {
+        return json({ error: { message: "Your request can't be completed. The meeting organizer hasn't requested a response." } }, 400);
+      }
       if ((opts.status ?? 202) < 300) response = opts.after ?? ({ accept: "Accepted", tentativelyaccept: "TentativelyAccepted", decline: "Declined" } as any)[u.split("/").pop()!];
       return json(null, opts.status ?? 202);
     }
@@ -144,11 +151,34 @@ test("répondre : accepter, prévenir l'organisateur avec un mot, prouvé sur l'
   assert.deepEqual(post[0].body, { Comment: "Avec plaisir", SendResponse: true });
 });
 
+test("répondre : Outlook indique sur l'événement que l'organisateur ne demande pas de réponse", async () => {
+  const p = await page({ responseRequested: false, rejectNotification: true });
+  const thread = await p.ops.mailthread({ conversationId: CONV });
+  assert.equal(thread.messages[0].meeting.response_requested, false);
+  const r = await p.ops.mailgesture({ action: "respond", id: MID, conversationId: CONV, response: "accept", text: "Avec plaisir" });
+  assert.equal(r.response, "accepted", JSON.stringify(r));
+  assert.equal(r.response_requested, false);
+  assert.deepEqual(p.calls.filter((c) => c.method === "POST").map((c) => c.body), [
+    { Comment: null, SendResponse: false },
+  ]);
+});
+
+test("répondre : Outlook refuse explicitement la notification malgré ResponseRequested", async () => {
+  const p = await page({ rejectNotification: true });
+  const r = await p.ops.mailgesture({ action: "respond", id: MID, conversationId: CONV, response: "tentative", text: "Avec plaisir" });
+  assert.equal(r.response, "tentative", JSON.stringify(r));
+  assert.equal(r.response_requested, false);
+  assert.deepEqual(p.calls.filter((c) => c.method === "POST").map((c) => c.body), [
+    { Comment: "Avec plaisir", SendResponse: true },
+    { Comment: null, SendResponse: false },
+  ]);
+});
+
 test("répondre : provisoire sans prévenir, refuser ; une réponse non relue est « uncertain », jamais rejouée", async () => {
   let p = await page();
   let r = await p.ops.mailgesture({ action: "respond", id: MID, conversationId: CONV, response: "tentative", sendResponse: false });
   assert.equal(r.response, "tentative");
-  assert.deepEqual(p.calls.find((c) => c.method === "POST")!.body, { Comment: "", SendResponse: false });
+  assert.deepEqual(p.calls.find((c) => c.method === "POST")!.body, { Comment: null, SendResponse: false });
   p = await page({ after: "NotResponded" });
   r = await p.ops.mailgesture({ action: "respond", id: MID, conversationId: CONV, response: "decline" });
   assert.equal(r.ok, false);
@@ -157,6 +187,11 @@ test("répondre : provisoire sans prévenir, refuser ; une réponse non relue es
   p = await page({ status: 403 });
   r = await p.ops.mailgesture({ action: "respond", id: MID, conversationId: CONV, response: "accept" });
   assert.equal(r.reason, "forbidden");
+  assert.equal(p.calls.filter((c) => c.method === "POST").length, 1);
+  p = await page({ status: 400 });
+  r = await p.ops.mailgesture({ action: "respond", id: MID, conversationId: CONV, response: "accept" });
+  assert.equal(r.ok, false);
+  assert.equal(p.calls.filter((c) => c.method === "POST").length, 1);
   p = await page();
   r = await p.ops.mailgesture({ action: "respond", id: MID, conversationId: CONV, response: "maybe" });
   assert.equal(r.ok, false);

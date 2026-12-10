@@ -82,6 +82,63 @@ test("sans id (ou id qui n'est pas un id de message Teams) : le plus récent de 
   assert.equal(finder([{ id: "", sender: "Ana Martin", text: "ok" }])({ id: OLD, sender: "Ana Martin", text: "ok" })?.id, "");
 });
 
+for (const quoteInEditor of [false, true]) {
+  test(`édition par la page : citation ${quoteInEditor ? "dans l'éditeur, saisie annulée" : "hors de l'éditeur, conservée"}`, async () => {
+    const start = bridge.indexOf("    edit: async ({ name, message, text }) => {");
+    const end = bridge.indexOf("    myphoto:", start);
+    assert.ok(start >= 0 && end > start);
+    const actions: string[] = [];
+    let editing = false;
+    let text = "Je regarde";
+    const quote = { sender: "Ana Martin", at: "08:50", text: "En staging ?" };
+    const editor = { innerText: text, querySelector: () => quoteInEditor ? quote : null };
+    const editButton = {};
+    const saveButton = {};
+    const el = {
+      querySelector: (selector: string) => selector.includes("blockquote") ? quote : null,
+      querySelectorAll: (selector: string) => selector === '[contenteditable="true"]' ? (editing ? [editor] : []) : [saveButton],
+      contains: (node: unknown) => editing && node === editor,
+    };
+    const deps = {
+      isOpen: () => true,
+      lookup: async () => ({ id: OLD, el }),
+      SERVER_ID: /^\d+$/,
+      isDeleted: () => false,
+      escape: () => { actions.push("annuler"); editing = false; },
+      unhover: () => {},
+      toBottom: () => {},
+      partsOf: () => ({ quote, mentions: [], cards: [] }),
+      QUOTE_SEL: "blockquote",
+      filesOf: () => [],
+      imagesOf: () => [],
+      barAction: async () => editButton,
+      isEdit: () => true,
+      late: () => false,
+      press: (button: unknown) => {
+        editing = button === editButton;
+        if (button === saveButton) { actions.push("enregistrer"); text = editor.innerText; }
+      },
+      byId: () => el,
+      visible: () => true,
+      waitFor: async (check: () => unknown) => check(),
+      clear: () => { actions.push("effacer"); editor.innerText = ""; },
+      insert: async (_editor: unknown, value: string) => { editor.innerText = value; return "ckeditor"; },
+      norm: (s: string) => s.toLowerCase(),
+      flat: (s: string) => s.trim(),
+      ACTIONABLE: "button",
+      label: () => "Enregistrer",
+      bodyOf: () => text,
+    };
+    const edit = new Function(...Object.keys(deps), `return ({${bridge.slice(start, end)}}).edit;`)(...Object.values(deps));
+
+    const result = await edit({ name: "Groupe", message: { id: OLD }, text: "Je vérifie" });
+
+    assert.equal(result.ok, !quoteInEditor);
+    assert.deepEqual(actions, quoteInEditor ? ["annuler"] : ["effacer", "enregistrer"]);
+    assert.equal(text, quoteInEditor ? "Je regarde" : "Je vérifie");
+  });
+}
+
 // --- split-mentions ---
 const splitMentions = new Function(`${between("split-mentions")}\nreturn splitMentions;`)() as (
   text: string, names: string[]) => { text?: string; mention?: string }[];
@@ -96,4 +153,91 @@ test("découpage simple inchangé", () => {
   assert.deepEqual(splitMentions("Salut @Ana Lopez, tu vois avec @Marc ?", ["Marc", "Ana Lopez"]), [
     { text: "Salut " }, { mention: "Ana Lopez" }, { text: ", tu vois avec " }, { mention: "Marc" }, { text: " ?" },
   ]);
+});
+
+type DrawnSend = { text: string; files: string[] };
+
+const sendWithFileAndMention = async (afterClick: DrawnSend[], mentionError?: string) => {
+  const start = bridge.indexOf("    type: async ({ name, text, send, quote, mentions, files }) => {");
+  const end = bridge.indexOf("    react: async", start);
+  const mentionsStart = bridge.indexOf("  const insertWithMentions = async ");
+  const mentionsEnd = bridge.indexOf("  // --- Un message précis", mentionsStart);
+  assert.ok(start >= 0 && end > start);
+  assert.ok(mentionsStart >= 0 && mentionsEnd > mentionsStart);
+  const calls: string[] = [];
+  const box = { innerText: "" };
+  const flat = (s: string) => s.replace(/\s+/g, " ").trim();
+  const dependencies = {
+    isOpen: () => true,
+    editor: () => box,
+    occupied: () => false,
+    splitMentions,
+    quoteMessage: async () => { calls.push("quote"); },
+    attach: async () => { calls.push("attach"); return { how: "menu" }; },
+    addMention: async () => {
+      calls.push("mention");
+      return mentionError;
+    },
+    mentionsIn: () => Number(calls.includes("mention")),
+    endsWithSpace: () => true,
+    caretAtEnd: () => {},
+    insert: async (_box: unknown, text: string) => {
+      assert.equal(text, "voici");
+      calls.push("text");
+      return "ckeditor";
+    },
+    hasCode: () => false,
+    shownOf: (text: string) => text,
+    late: () => false,
+    waitFor: async (check: () => boolean) => check(),
+    sendReady: () => true,
+    sendButton: () => ({ click: () => calls.push("send") }),
+    newMessages: () => () => calls.includes("send") ? afterClick : [],
+    bodyOf: (m: DrawnSend) => m.text,
+    messageFiles: {
+      missing: (names: string[], messages: DrawnSend[]) =>
+        names.filter((name) => !messages.some((m) => m.files.includes(name))),
+    },
+    flat,
+    norm: (s: string) => flat(s).toLowerCase(),
+    unquote: () => { calls.push("unquote"); },
+    clear: () => { calls.push("clear"); },
+    dropLateAttachments: async () => { calls.push("dropFiles"); },
+  };
+  const type = new Function(
+    ...Object.keys(dependencies),
+    `${bridge.slice(mentionsStart, mentionsEnd)}\nreturn ({ ${bridge.slice(start, end)} }).type;`,
+  )(...Object.values(dependencies));
+  const result = await type({
+    name: "Discussion",
+    text: "@Ana Lopez voici",
+    send: true,
+    quote: { text: "Tu as le rapport ?" },
+    mentions: ["Ana Lopez"],
+    files: [{ name: "rapport.pdf" }],
+  });
+  return { calls, result };
+};
+
+test("fichier, mention et citation partent en un clic et se confirment sur le même message", async () => {
+  const { calls, result } = await sendWithFileAndMention([{ text: "Ana Lopez voici", files: ["rapport.pdf"] }]);
+  assert.deepEqual(calls, ["quote", "attach", "mention", "text", "send"]);
+  assert.deepEqual(result, { ok: true });
+});
+
+test("voir le texte et le fichier sur deux messages différents ne confirme pas l'envoi", async () => {
+  const { calls, result } = await sendWithFileAndMention([
+    { text: "Ana Lopez voici", files: [] },
+    { text: "Autre message", files: ["rapport.pdf"] },
+  ]);
+  assert.deepEqual(calls, ["quote", "attach", "mention", "text", "send"]);
+  assert.equal(result.ok, false);
+  assert.equal(result.uncertain, true);
+  assert.match(result.error, /rapport\.pdf/);
+});
+
+test("mention refusée : la zone est nettoyée et aucun envoi n'est déclenché", async () => {
+  const { calls, result } = await sendWithFileAndMention([], "mention non créée");
+  assert.deepEqual(calls, ["quote", "attach", "mention", "unquote", "clear", "dropFiles"]);
+  assert.deepEqual(result, { ok: false, error: "mention non créée" });
 });

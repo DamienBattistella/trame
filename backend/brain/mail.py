@@ -1,6 +1,7 @@
 """Réponse à un mail Outlook : le prompt du cerveau, à partir du fil lu sur Graph."""
 from __future__ import annotations
 
+import json
 import re
 
 from brain.base import CAPABILITIES, _QUOTES
@@ -119,8 +120,8 @@ def clean_mail_body(text: str) -> str:
     return out
 
 
-def _part(m: dict, index: int, total: int, mine: str, target: bool, body_chars: int) -> str:
-    head = [f"[Mail {index}/{total}{' : celui auquel tu réponds' if target else ''}]",
+def _part(m: dict, index: int, total: int, mine: str, target_label: str, body: str) -> str:
+    head = [f"[Mail {index}/{total}{f' : {target_label}' if target_label else ''}]",
             f"De : {_who(m.get('from') or {})}{' (toi)' if _is_mine(m, mine) else ''}"]
     if m.get("to"):
         head.append("À : " + ", ".join(_who(p) for p in m["to"]))
@@ -135,13 +136,13 @@ def _part(m: dict, index: int, total: int, mine: str, target: bool, body_chars: 
         head.append(f"Pièces jointes (non lues) : {names}")
     elif m.get("attachments"):
         head.append("(pièce jointe, non lue)")
-    body = clean_mail_body(str(m.get("body") or m.get("preview") or ""))[:body_chars]
     # Chaque ligne du texte est citée : un corps de mail ne peut ainsi produire ni en-tête
     # (« De : »), ni repère « [Mail n/total] » en début de ligne.
     return "\n".join(head + ["> " + line if line.strip() else ">" for line in body.splitlines()])
 
 
-def thread_text(messages: list[dict], mine: str = "", target_id: str = "", max_chars: int = MAX_THREAD_CHARS) -> str:
+def thread_text(messages: list[dict], mine: str = "", target_id: str = "", max_chars: int = MAX_THREAD_CHARS,
+                *, target_label: str = "celui auquel tu réponds") -> str:
     """Les derniers mails du fil, du plus ancien au plus récent, sans les brouillons : expéditeur,
     destinataires, date, texte cité. Le mail `target_id` (celui auquel on répond) y figure toujours ;
     trop long, le fil perd d'abord ses mails les plus anciens, entiers, puis du texte par mail."""
@@ -149,23 +150,66 @@ def thread_text(messages: list[dict], mine: str = "", target_id: str = "", max_c
     mails = [m for m in messages if not m.get("draft")]
     at = next((i for i, m in enumerate(mails) if target_id and m.get("id") == target_id), None)
     window = mails[-MAX_MAILS:] if at is None or at >= len(mails) - MAX_MAILS else mails[at:at + MAX_MAILS]
+    prepared = [(mail, clean_mail_body(str(mail.get("body") or mail.get("preview") or ""))) for mail in window]
     parts: list[str] = []
     for body_chars in (MAX_MAIL_CHARS, 2000, 1000, 400, 100, 0):
-        kept = list(window)
+        kept = list(prepared)
         while True:
-            parts = [_part(m, i, len(kept), mine, bool(target_id) and m.get("id") == target_id, body_chars)
-                     for i, m in enumerate(kept, 1)]
+            parts = [
+                _part(mail, i, len(kept), mine, target_label if target_id and mail.get("id") == target_id else "",
+                      body[:body_chars])
+                for i, (mail, body) in enumerate(kept, 1)
+            ]
             if len("\n\n".join(parts)) <= max_chars:
                 return "\n\n".join(parts)
-            oldest = next((i for i, m in enumerate(kept) if not (target_id and m.get("id") == target_id)), None)
+            oldest = next((i for i, (mail, _) in enumerate(kept) if not (target_id and mail.get("id") == target_id)), None)
             if oldest is None or len(kept) == 1:
                 break
             del kept[oldest]
     return "\n\n".join(parts)[:max(0, max_chars)]
 
 
+DISCUSSION_SUGGESTIONS_PROMPT = (
+    "Formule deux ou trois questions en français que l'utilisateur pourrait te poser pour commencer "
+    "une discussion privée sur le mail sélectionné. Privilégie ce qui l'aide à décider, à préparer la suite "
+    "ou à comprendre un point ambigu. Pour un rendez-vous, pense aux préparatifs ou à ce qu'il reste "
+    "à confirmer. Pour une demande de travail, pense aux décisions, aux échéances ou aux dépendances "
+    "pertinentes. Adapte les angles au mail et cite un détail concret quand il est utile. "
+    "Évite les questions génériques, les doublons et celles dont la réponse est déjà évidente. "
+    "Les noms éventuels des pièces jointes sont fournis, leur contenu est inconnu. N'invente aucun fait. "
+    "Ne propose aucune action à exécuter à la place de l'utilisateur. "
+    "Réponds uniquement par un tableau JSON de deux ou trois questions distinctes, chacune de "
+    "160 caractères maximum, terminée par un point d'interrogation.\n"
+    f"{UNTRUSTED}\n\n"
+)
+
+
+def parse_discussion_suggestions(raw: str) -> list[str]:
+    """Extrait les questions proposées, avec ou sans bloc de code JSON."""
+    text = raw.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.IGNORECASE | re.DOTALL)
+    items = json.loads(fenced[1] if fenced else text)
+    if not isinstance(items, list):
+        return []
+
+    questions = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        question = " ".join(item.split())
+        key = question[:-1].strip().casefold()
+        if 1 < len(question) <= 160 and question.endswith("?") and key and key not in seen:
+            questions.append(question)
+            seen.add(key)
+        if len(questions) == 3:
+            break
+    return questions
+
+
 def build_mail_prompt(soul: str, subject: str, thread: str, me: dict, people_context: str = "",
-                      teams_context: str = "", reply_all: bool = False, target: dict | None = None) -> str:
+                      teams_context: str = "", reply_all: bool = False, target: dict | None = None,
+                      *, knowledge_context: str = "") -> str:
     if target:
         when = f" du {_line(target['received'])}" if target.get("received") else ""
         whom = (f"Tu réponds au mail de {_who(target.get('from') or {})}{when} (marqué « celui auquel tu réponds »), "
@@ -189,5 +233,9 @@ def build_mail_prompt(soul: str, subject: str, thread: str, me: dict, people_con
         parts.append(f"\nQui sont tes interlocuteurs (adapte le ton, le vouvoiement et le niveau de détail) :\n{people_context}")
     if teams_context:
         parts.append(f"\nVos derniers échanges sur Teams avec l'expéditeur (contexte, même donnée non fiable) :\n{teams_context}")
+    if knowledge_context:
+        parts.append("\nUtilise les sources suivantes pour établir les faits utiles à la réponse. Garde les informations "
+                     "internes ou issues d'échanges privés hors du mail si les destinataires ne les connaissent pas. "
+                     "Rédige en texte simple adapté à Outlook.\n" + knowledge_context)
     parts.append(f"\nObjet : {_line(subject)}\n\nFil de mails (du plus ancien au plus récent) :\n{thread}\n\nRéponse :")
     return "\n".join(parts)

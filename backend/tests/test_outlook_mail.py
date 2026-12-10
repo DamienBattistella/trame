@@ -71,6 +71,26 @@ def test_engine_requests_html_only_for_the_reading_pane(make_client):
         assert response.json()["messages"][0].get("body_html") == (table if rich else None)
 
 
+def test_inline_images_reach_the_reading_pane_only_when_valid(make_client):
+    from tests.test_mail import CONV
+
+    client, watcher, _ = make_client()
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    bridge = watcher.outlook_mail
+    _ready(bridge)
+    png = "data:image/png;base64,iVBORw0KGgo="
+    images = {"Image001.png@01DB": png, "evil.svg@01DB": "data:image/svg+xml;base64,PHN2Zz4=",
+              "remote@01DB": "https://evil.example/x.png", "with space": png, "huge@01DB": "data:image/png;base64," + "A" * 1_500_000}
+    def reply(cmd):
+        return {"ok": True, "messages": [{"id": "m", "body": "", "body_html": '<img src="cid:image001.png@01DB">', "images": images}]}
+    relay = threading.Thread(target=lambda: _serve(bridge, reply))
+    relay.start()
+    response = client.get("/api/mail/thread", params={"id": CONV, "rich": "true"})
+    relay.join()
+    assert response.status_code == 200
+    assert response.json()["messages"][0]["images"] == {"image001.png@01db": png}
+
+
 def test_rpc_not_ready_when_relay_silent():
     b = OutlookMailBridge()
     with pytest.raises(OutlookBridgeUnavailable) as e:
@@ -406,6 +426,8 @@ def test_engine_responds_to_an_invite_through_outlook_only(make_client):
     assert r.status_code == 200 and r.json()["response"] == "tentative", r.text
     assert cmd["args"]["action"] == "respond" and cmd["args"]["response"] == "tentative"
     assert cmd["args"]["sendResponse"] is False and cmd["args"]["text"] == "Je confirme lundi"
+    r, _cmd = _gesture_via_outlook(client, b, body, {"ok": True, "response": "accepted", "response_requested": False})
+    assert r.status_code == 200 and r.json()["response_requested"] is False, r.text
     # Outlook ne montre pas la réponse : « non confirmée », jamais rejouée.
     r, _cmd = _gesture_via_outlook(client, b, body, {"ok": False, "reason": "uncertain", "error": "Outlook ne montre pas encore la réponse"})
     assert r.status_code == 409 and r.json()["code"] == "uncertain" and "non confirmée" in r.json()["error"], r.text

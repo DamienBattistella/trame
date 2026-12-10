@@ -247,6 +247,24 @@ def test_diagnose_meetings_adds_the_structure_probe_only_when_asked(make_client)
     assert calls == [1]
 
 
+def test_diagnose_calendar_date_selects_only_the_reminder_probe(make_client):
+    client, _watcher, driver = make_client()
+    token = _enable(client)
+    calls = []
+
+    def probe(day):
+        calls.append(day)
+        return {"ok": True, "date": day, "scanned_events": 1, "events": []}
+
+    driver.calendar_reminder_probe = probe
+    err, msg = _mcp(client, token, "diagnose_teams", {"calendar_date": "2026-02-30"})
+    assert err and "date valide" in msg
+    err, msg = _mcp(client, token, "diagnose_teams", {"calendar_date": "2026-12-08"})
+    assert not err
+    assert msg == {"ok": True, "date": "2026-12-08", "scanned_events": 1, "events": []}
+    assert calls == ["2026-12-08"]
+
+
 def test_settings_screen_lists_every_tool():
     # Réglages › MCP montre ce qu'un assistant peut faire avec le jeton : la liste suit celle du serveur.
     import re

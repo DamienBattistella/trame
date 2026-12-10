@@ -442,10 +442,11 @@ class TeamsDriver(ABC):
     attach_unsupported = "ce pilote Teams ne sait pas joindre de fichier"
 
     def _send_files_into_active(self, thread_id: str, text: str, files: "Sequence[Attachment]",
-                                reply_to: Optional[MessageRef] = None) -> bool:
+                                reply_to: Optional[MessageRef] = None, mentions: Sequence[str] = ()) -> bool:
         """Attach files, then type text (may be empty), in the compose box of the active
-        conversation (still thread_id), quoting reply_to first if given, and send. True only
-        once Teams shows the message; SendUncertain when it may have left unconfirmed."""
+        conversation (still thread_id), quoting reply_to first if given. Resolve mentions
+        in that same message. True only once Teams shows the message; SendUncertain when
+        it may have left unconfirmed."""
         raise NotSupported(self.attach_unsupported)
 
     def type_reply(self, thread_id: str, text: str, send: bool, restore: bool = False) -> bool:
@@ -469,12 +470,12 @@ class TeamsDriver(ABC):
             raise NotSupported("Une pièce jointe part seulement avec un envoi.")
         if files and not self.can_attach:
             raise NotSupported(self.attach_unsupported)
-        if files and mentions:
-            raise NotSupported("Pièce jointe et mention dans le même message : pas encore pris en charge.")
         with self.focused(thread_id, restore=restore) as focus:
             if focus.ok:
                 try:
-                    if files:
+                    if files and mentions:
+                        focus.ok = bool(self._send_files_into_active(thread_id, text, files, reply_to, mentions=mentions))
+                    elif files:
                         focus.ok = bool(self._send_files_into_active(thread_id, text, files, reply_to))
                     elif mentions:
                         focus.ok = bool(self._type_with_mentions(thread_id, text, send, list(mentions), reply_to))

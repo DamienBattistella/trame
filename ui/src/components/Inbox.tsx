@@ -15,8 +15,10 @@ import { OlderConversations } from "@/components/OlderConversations";
 import { TeamsActivity } from "@/components/TeamsActivity";
 import { MessageSearchResults } from "@/components/MessageSearchResults";
 import { ReflectionPanel } from "@/components/ReflectionPanel";
+import { ResizableListPane } from "@/components/ResizableListPane";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
+import { compareConversationActivity, compareConversationRank } from "@/lib/conversationOrder";
 import { useMedia } from "@/lib/useMedia";
 import { Trame } from "@/api";
 import { MessageText } from "@/components/MessageText";
@@ -61,9 +63,6 @@ const savedFilter = (): Filter => {
 const KIND = { dm: "Conversation privée", group: "Groupe", channel: "Canal" } as const;
 
 const norm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
-const byRecent = (a: WatchEntity, b: WatchEntity) =>
-  (a.rank ?? Number.MAX_SAFE_INTEGER) - (b.rank ?? Number.MAX_SAFE_INTEGER) ||
-  a.displayName.replace(/^#/, "").localeCompare(b.displayName.replace(/^#/, ""), "fr", { sensitivity: "base" });
 
 /** Discussions : barre latérale regroupée par statut, discussion choisie à droite. */
 export function Inbox({
@@ -147,7 +146,8 @@ export function Inbox({
   const grouped = useMemo(() => {
     const out: Record<GroupId, WatchEntity[]> = { favorites: [], recent: [], archived: [] };
     for (const c of items) out[groupOf(c)].push(c);
-    for (const g of Object.values(out)) g.sort(byRecent);
+    out.recent.sort(compareConversationActivity);
+    out.archived.sort(compareConversationRank);
     // Les favoris gardent l'ordre choisi par l'utilisateur, pas l'activité.
     out.favorites.sort((a, b) => (favIndex.get(a.threadId) ?? 0) - (favIndex.get(b.threadId) ?? 0));
     return out;
@@ -601,9 +601,17 @@ export function Inbox({
           goTo(threadId, "composer");
         }}
       />
-      <aside ref={sidebar} className="flex w-64 shrink-0 flex-col border-r lg:w-72 3xl:w-80">
+      <ResizableListPane
+        as="aside"
+        paneRef={sidebar}
+        label="Largeur de la liste des discussions"
+        className="flex w-64 shrink-0 flex-col border-r lg:w-72 3xl:w-80"
+        reservedWidth={300 + (wide && dock ? BRIEF_WIDTH : 0)}
+        width={trame.paneWidths.conversationListWidth}
+        onResize={(width) => trame.setPaneWidth("conversationListWidth", width)}
+      >
         <div className="flex items-center gap-1.5 p-3">
-          <div className="relative flex-1">
+          <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               ref={searchInput}
@@ -794,7 +802,7 @@ export function Inbox({
           </DragOverlay>
           </DndContext>
         </ScrollArea>
-      </aside>
+      </ResizableListPane>
 
       <main ref={discussion} className="min-w-0 flex-1">
         {current ? (

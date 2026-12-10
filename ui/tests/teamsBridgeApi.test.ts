@@ -776,6 +776,7 @@ test("chatactivity : mentions, réactions et appels lus dans 48:notifications et
   assert.equal(reaction.thread, ""); // id inattendu : écarté
   assert.equal(reaction.message, "");
   assert.equal(r.calls[0].state, "missed");
+  assert.equal(r.calls[0].id, "9");
   assert.equal(r.calls[0].with, "Ana Lima");
   assert.equal(r.calls[1].direction, "outgoing");
   assert.equal(r.calls[1].duration_s, 600);
@@ -1241,7 +1242,7 @@ const chatServer = (p: any, messages: Record<string, any>, conv: any = {}) => {
     }
     if (method === "PUT" && m && !url.includes("?")) {
       if (!conv.ignoreEdits) {
-        messages[m[1]].content = body.content;
+        messages[m[1]].content = conv.stripEditQuote ? body.content.replace(/<blockquote\b[\s\S]*?<\/blockquote>/i, "") : body.content;
         messages[m[1]].properties.edittime = String(Date.now());
       }
       return fakeResponse("", { status: 200 });
@@ -1368,6 +1369,28 @@ test("chatgesture edit : seulement un de MES messages, nouveau texte prouvé et 
   assert.equal(same.already, true);
   assert.equal(writes.length, 1);
 });
+
+const EDIT_QUOTE = '<blockquote itemscope itemtype="http://schema.skype.com/Reply" itemid="1795777000001">' +
+  '<strong itemprop="mri" itemid="8:orgid:ana">Ana Martin</strong><span itemprop="time" itemid="1795777000001"></span>' +
+  '<p itemprop="preview">En <strong>staging</strong> &amp; QA ?</p></blockquote>';
+
+for (const stripEditQuote of [false, true]) {
+  test(`chatgesture edit : réponse citée ${stripEditQuote ? "incertaine si la citation disparaît à la relecture" : "modifiée avec la citation d'origine"}`, async () => {
+    const p = teamsPage();
+    await withTeamsBearer(p);
+    const id = "1795777000002";
+    const messages = { [id]: msgRaw(id, { from: MY_MRI, imdisplayname: "Alex Moreau", content: `<div>${EDIT_QUOTE}<p>Je regarde</p></div>` }) };
+    const writes = chatServer(p, messages, { stripEditQuote });
+    const ref = { id, sender: "Alex Moreau", text: "Je regarde" };
+
+    const r = (await p.run("chatgesture", { kind: "edit", thread: GROUP_ID, message: ref, text: "Je vérifie <ça>" })).result;
+
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].body.content, `${EDIT_QUOTE}<p>Je vérifie &lt;ça&gt;</p>`);
+    assert.equal(r.ok, !stripEditQuote);
+    if (stripEditQuote) assert.equal(r.uncertain, true);
+  });
+}
 
 test("chatgesture edit : message avec aperçu de lien modifiable, l'aperçu gardé tant que l'adresse reste", async () => {
   const p = teamsPage();
@@ -1651,6 +1674,37 @@ test("teamspeople reset : PUT sans corps, prouvé quand plus aucun statut n'est 
   assert.equal(r.ok, true);
   const put = calls.find((c) => c.method === "PUT")!;
   assert.equal(put.body, null);
+});
+
+test("teamspeople automatic : applique et retire son statut, préserve les choix manuels et la présentation", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const me: { availability: string; activity: string; forcedAvailability?: { availability: string; expiry: string } } =
+    { availability: "Available", activity: "" };
+  const calls = presenceServer(p, { me });
+  const expiry = new Date(Date.now() + 90000).toISOString();
+  const automatic = async (availability: string, previous: unknown = null) =>
+    (await p.run("teamspeople", { kind: "automatic", availability, expiry, previous })).result;
+  const puts = () => calls.filter((c) => c.method === "PUT");
+
+  const busy = await automatic("Busy");
+  assert.equal(busy.owned.availability, "Busy");
+  assert.equal(busy.owned.expiry, expiry);
+  me.activity = "Presenting";
+  await automatic("Away", busy.owned);
+  me.activity = "InAMeeting";
+  await automatic("Away", busy.owned);
+  assert.equal(puts().length, 1);
+  me.activity = "";
+  const away = await automatic("Away", busy.owned);
+  assert.equal(away.owned.availability, "Away");
+  assert.equal((await automatic("", away.owned)).owned, null);
+  assert.equal(puts().length, 3);
+
+  me.forcedAvailability = { availability: "Away", expiry: "2099-01-01T10:00:00.000Z" };
+  assert.equal((await automatic("", away.owned)).owned, null);
+  assert.equal((await automatic("Busy")).owned, null);
+  assert.equal(puts().length, 3);
 });
 
 test("teamspeople force : statut inconnu ou échéance invalide, rien ne part ; refus net, attempted sans doute", async () => {
@@ -2383,7 +2437,7 @@ const MT_AGENDA = (meet: string) => [
     isOnlineMeeting: true, skypeTeamsMeetingUrl: `https://teams.microsoft.com/l/meetup-join/${encodeURIComponent(meet)}/0?context=%7b%7d`,
     organizerName: "Ana Martin", organizerAddress: "ana@x.test", showAs: "Busy", eventType: "Occurrence", myResponseType: "Accepted", location: "Salle 3" },
   { objectId: "m2", subject: "Congés", startTime: "2026-11-24T23:00:00Z", endTime: "2026-11-25T23:00:00Z", isAllDayEvent: true, showAs: 3, isPrivate: true },
-  { objectId: "m0", subject: "Annulée", startTime: "2026-11-24T08:00:00Z", endTime: "2026-11-24T09:00:00Z", isCancelled: true, showAs: "Free" },
+  { objectId: "m0", subject: "Annulée", startTime: "2026-11-24T08:00:00Z", endTime: "2026-11-24T09:00:00Z", isCancelled: true, showAs: "Free", myResponseType: 4 },
 ];
 
 test("calendarevents : sans jeton Graph dans la page, l'agenda passe par le middletier de Teams, signé du jeton middletier", async () => {
@@ -2410,6 +2464,7 @@ test("calendarevents : sans jeton Graph dans la page, l'agenda passe par le midd
   const [cancelled, off, weekly] = r.events;
   assert.equal(cancelled.cancelled, true);
   assert.equal(cancelled.show_as, "free");
+  assert.equal(cancelled.response, "declined");
   assert.equal(weekly.start, "2026-11-25T08:45:00Z");
   assert.equal(weekly.thread, MEET);
   assert.equal(weekly.online, true);
@@ -2423,6 +2478,43 @@ test("calendarevents : sans jeton Graph dans la page, l'agenda passe par le midd
   assert.equal(off.show_as, "oof");
   assert.equal(off.private, true);
   assert.match(off.start_day, /^2026-11-2[45]$/);
+});
+
+test("calendarreminderprobe : relève les champs bruts de Teams et masque les autres données", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  await p.ctx.window.fetch("https://graph.microsoft.com/v1.0/me/events", { headers: { authorization: "Bearer GRAPH-SECRET" } });
+  await new Promise((r) => setImmediate(r));
+  const calls: string[] = [];
+  p.setResponse((url: string) => {
+    calls.push(url);
+    return fakeResponse(JSON.stringify({ value: [
+      { subject: "Sujet privé", objectId: "event-private", isReminderOn: true, reminderMinutesBeforeStart: 30,
+        settings: { alarm: { fireTime: "2026-12-08T09:30:00Z", message: "Texte privé" } } },
+      { reminder: { enabled: false, offset: 0 }, reminderMessage: "Autre texte privé" },
+      { subject: "Événement sans rappel", startTime: "2026-12-08T10:00:00Z" },
+    ] }));
+  });
+  const { result } = await p.run("calendarreminderprobe", { date: "2026-12-08" });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /\/beta\/me\/calendarEvents\?StartDate=/);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), {
+    ok: true, date: "2026-12-08", total_events: 3, scanned_events: 3, matching_events: 2,
+    events: [
+      { row: 1, fields: [
+        { path: "isReminderOn", type: "boolean", value: true },
+        { path: "reminderMinutesBeforeStart", type: "number", value: 30 },
+        { path: "settings.alarm", type: "object" },
+        { path: "settings.alarm.fireTime", type: "string", value: "2026-12-08T09:30:00Z" },
+      ] },
+      { row: 2, fields: [
+        { path: "reminder", type: "object" },
+        { path: "reminder.enabled", type: "boolean", value: false },
+        { path: "reminder.offset", type: "number", value: 0 },
+        { path: "reminderMessage", type: "string" },
+      ] },
+    ],
+  });
 });
 
 test("calendarevents : Graph refuse (jeton révoqué) → l'agenda du middletier ; les deux refusent → l'erreur de Graph", async () => {
@@ -3518,6 +3610,27 @@ test("mailattachment : le mail vérifié, la taille lue avant, le contenu rendu 
   assert.match(p.fetchCalls[p.fetchCalls.length - 1].init.headers.Authorization, /GRAPH/);
 });
 
+test("mailanalysisfiles : inclut les images insérées et revérifie la sensibilité avant le téléchargement", async () => {
+  const p = await mailPage();
+  let sensitivity = "0";
+  p.setResponse((url: string) => {
+    if (url.includes("/attachments?"))
+      return jsonRes({ value: [{ "@odata.type": "#microsoft.graph.fileAttachment", id: ATT_ID, name: "image001.png", isInline: true }] });
+    if (url.includes("isDraft&"))
+      return jsonRes({ id: MAIL_ID, conversationId: MAIL_CONV, isDraft: false, singleValueExtendedProperties: [
+        { id: "Integer 0x0036", value: sensitivity },
+      ] });
+    return attachmentRoute()(url);
+  });
+  const target = { id: MAIL_ID, conversationId: MAIL_CONV };
+  const listed = (await p.run("mailanalysisfiles", { messages: [target] })).result;
+  assert.equal(listed.files[MAIL_ID][0].name, "image001.png");
+  sensitivity = "3";
+  const refused = (await p.run("mailattachment", { ...target, attachmentId: ATT_ID, analysis: true })).result;
+  assert.equal(refused.reason, "forbidden");
+  assert.equal(contentCalls(p), 0);
+});
+
 test("mailattachment : autre conversation, mail joint ou fichier trop lourd, le contenu n'est jamais lu", async () => {
   for (const [over, why] of [
     [{ conv: "AUTRECONVERSATION" }, /plus dans cette conversation/],
@@ -3617,4 +3730,40 @@ test("mailgesture : des fichiers illisibles ou en trop, rien n'est créé", asyn
     assert.equal(r.ok, false);
     assert.ok(!p.fetchCalls.some((c: any) => c.url.includes("/createReply")));
   }
+});
+
+
+test("mailsearch : toute la boîte sur Graph ($search), texte lu pour les mails ouverts seulement", async () => {
+  const p = teamsPage();
+  await graphCall(p, "/v1.0/me/calendarView", graphJwt("Mail.Read", 3600, "GRAPH"));
+  p.setResponse((url: string) => {
+    if (url.includes("/messages?$search"))
+      return fakeResponse(JSON.stringify({ value: [
+        graphMail({ id: "m1xxxxxx" }),
+        graphMail({ id: "m2xxxxxx", singleValueExtendedProperties: [{ id: "Integer 0x36", value: "2" }] }),
+        graphMail({ id: "m3xxxxxx", isDraft: true }),
+      ] }));
+    if (url.includes("/messages/m1xxxxxx?")) return fakeResponse(JSON.stringify({ uniqueBody: { contentType: "text", content: "Le devis est parti." } }));
+    if (url.includes("/messages/m2xxxxxx")) throw new Error("corps d'un mail privé demandé");
+    return fakeResponse(JSON.stringify({ displayName: "Moi", mail: "moi@ex.fr" }));
+  });
+  const before = p.fetchCalls.length;
+  const r = (await p.run("mailsearch", { query: 'devis "allée"', top: 3 })).result;
+  assert.equal(r.ok, true);
+  const call = p.fetchCalls[before];
+  assert.match(decodeURIComponent(call.url), /^https:\/\/graph\.microsoft\.com\/v1\.0\/me\/messages\?\$search="devis allée"&/);
+  assert.match(call.url, /\$top=3\b/);
+  assert.match(call.init.headers.Authorization, /GRAPH/);
+  assert.equal(JSON.stringify(r.messages.map((m: any) => m.id)), JSON.stringify(["m1xxxxxx", "m2xxxxxx"]));
+  assert.equal(r.messages[0].body, "Le devis est parti.");
+  assert.equal(r.messages[1].sensitivity, "private");
+  assert.equal(r.messages[1].body, undefined);
+  assert.ok(!/SECRET-ETAG|Bearer/.test(JSON.stringify(r)));
+});
+
+test("mailsearch : sans jeton Graph, rien n'est appelé", async () => {
+  const p = teamsPage();
+  const r = (await p.run("mailsearch", { query: "devis" })).result;
+  assert.equal(r.reason, "no_graph_token");
+  assert.ok(!p.fetchCalls.some((c: any) => c.url.includes("$search")));
 });

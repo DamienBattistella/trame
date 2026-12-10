@@ -25,8 +25,9 @@ const seconds = (ms: number) => `${(ms / 1000).toLocaleString("fr-FR", { minimum
  * réflexion du modèle quand le cerveau la transmet, résultat, durée), et les dernières
  * actions. Tout reste sur ce poste.
  */
-export function ReflectionPanel({ trame, onClose }: { trame: Trame; onClose: () => void }) {
-  const runs = trame.reflections;
+export function ReflectionPanel({ trame, onClose, runs = trame.reflections }: {
+  trame: Trame; onClose: () => void; runs?: ReflectionRun[];
+}) {
   const [pinned, setPinned] = useState<string | null>(null);
   // Une nouvelle action prend la place de celle qu'on consultait.
   const newest = runs[0]?.id;
@@ -96,7 +97,7 @@ export function ReflectionPanel({ trame, onClose }: { trame: Trame; onClose: () 
 
       <Separator />
       <p className="flex items-center gap-1.5 px-5 py-3 text-xs text-muted-foreground">
-        <Lock className="size-3" /> Reste sur ce poste : jamais envoyé dans Teams.
+        <Lock className="size-3" /> Cet historique reste sur ce poste.
       </p>
     </div>
   );

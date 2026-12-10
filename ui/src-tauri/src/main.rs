@@ -75,6 +75,7 @@ async fn update_on_launch(app: AppHandle) {
             return;
         }
     };
+    notify_update(&app, &update.version, "Téléchargement en cours. Trame redémarrera automatiquement.");
     let _ = app.emit("update-available", update.version.clone());
     let bytes = match update.download(|_, _| {}, || {}).await {
         Ok(bytes) => bytes,
@@ -219,6 +220,7 @@ async fn watch_updates(app: AppHandle) {
         }
         let Ok(updater) = app.updater() else { continue };
         if let Ok(Some(update)) = updater.check().await {
+            notify_update(&app, &update.version, "Installe-la depuis Réglages › Général.");
             if announced.as_deref() != Some(update.version.as_str()) {
                 announced = Some(update.version.clone());
                 let _ = app.emit("update-ready", UpdateInfo::from(&update));
@@ -247,7 +249,10 @@ async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
     }
     let updater = app.updater().map_err(|e| e.to_string())?;
     match updater.check().await {
-        Ok(Some(update)) => Ok(Some(UpdateInfo::from(&update))),
+        Ok(Some(update)) => {
+            notify_update(&app, &update.version, "Installe-la depuis Réglages › Général.");
+            Ok(Some(UpdateInfo::from(&update)))
+        }
         Ok(None) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
@@ -752,7 +757,7 @@ fn teams_bridge_reply(app: AppHandle, payload: serde_json::Value) {
     let _ = app.emit_to("main", "teams-bridge-reply", payload);
 }
 
-/// Windows notification for a message just received (asked by the Trame UI).
+/// Windows notification requested by Trame.
 /// `sound`: a Windows system sound (Default, IM, Mail, Reminder, SMS); none keeps the toast silent.
 #[tauri::command]
 fn notify(app: AppHandle, title: String, body: String, sound: Option<String>) -> Result<(), String> {
@@ -763,6 +768,73 @@ fn notify(app: AppHandle, title: String, body: String, sound: Option<String>) ->
     }
     toast.show().map_err(|e| e.to_string())
 }
+
+/// Read the saved preference even when the launch updater runs before the webview is ready.
+#[cfg(windows)]
+fn update_notification_sound(app: &AppHandle) -> Option<String> {
+    use std::{env, fs, path::PathBuf};
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+
+    let home = env::var_os("TRAME_HOME").filter(|value| !value.is_empty()).map(PathBuf::from);
+    let home = home.or_else(|| {
+        env::var_os("APPDATA")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| app.path().home_dir().ok().map(|path| path.join(".config")))
+            .map(|path| path.join("Trame"))
+    })?;
+    let json = fs::read_to_string(home.join("config.json")).ok()?;
+    let config: serde_json::Value = serde_json::from_str(&json).ok()?;
+    let ui = &config["ui"];
+    if ui["notifications"].as_bool() == Some(false) {
+        return None;
+    }
+    let sound = ui["update_notification_sound"].as_str()?;
+    if !matches!(sound, "Default" | "IM" | "Mail" | "Reminder" | "SMS") {
+        return None;
+    }
+    if ui["notify_quiet"].as_bool() == Some(true) {
+        let from = clock_minutes(&ui["notify_quiet_from"]).unwrap_or(19 * 60);
+        let to = clock_minutes(&ui["notify_quiet_to"]).unwrap_or(8 * 60);
+        // SAFETY: GetLocalTime takes no inputs and returns a SYSTEMTIME by value.
+        let local_time = unsafe { GetLocalTime() };
+        let now = local_time.wHour * 60 + local_time.wMinute;
+        let quiet = if from <= to { (from..to).contains(&now) } else { now >= from || now < to };
+        if quiet {
+            return None;
+        }
+    }
+    Some(sound.to_owned())
+}
+
+#[cfg(windows)]
+fn clock_minutes(value: &serde_json::Value) -> Option<u16> {
+    let (hours, minutes) = value.as_str()?.split_once(':')?;
+    if hours.len() != 2 || minutes.len() != 2
+        || !hours.bytes().chain(minutes.bytes()).all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let hours = hours.parse::<u16>().ok()?;
+    let minutes = minutes.parse::<u16>().ok()?;
+    (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
+}
+
+#[cfg(windows)]
+fn notify_update(app: &AppHandle, version: &str, body: &str) {
+    static NOTIFIED_VERSION: Mutex<Option<String>> = Mutex::new(None);
+    let Ok(mut notified) = NOTIFIED_VERSION.lock() else { return };
+    if notified.as_deref() == Some(version) {
+        return;
+    }
+    let Some(sound) = update_notification_sound(app) else { return };
+    if notify(app.clone(), format!("Trame {version} est disponible"), body.to_owned(), Some(sound)).is_ok() {
+        *notified = Some(version.to_owned());
+    }
+}
+
+#[cfg(not(windows))]
+fn notify_update(_app: &AppHandle, _version: &str, _body: &str) {}
 
 pub(crate) fn quit(app: &AppHandle) {
     let _ = app.save_window_state(StateFlags::all());

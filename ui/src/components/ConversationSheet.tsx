@@ -144,8 +144,8 @@ export function ConversationSheet({ trame, conversation, onClose }: { trame: Tra
                         m.mine ? "rounded-tr-md border border-primary/30 bg-primary/10 dark:bg-primary/15" : "rounded-tl-md bg-muted"
                       )}
                     >
-                      <MessageText text={m.text} links={m.links} github={trame.githubLink} />
-                      <LinkCards cards={m.cards} />
+                      <MessageText text={m.text} links={m.links} github={trame.githubLink} jiraIssue={trame.jiraLink} />
+                      <LinkCards cards={m.cards} message={m} />
                     </div>
                     {m.at && <span className="mx-1 text-xs text-muted-foreground tabular-nums">{m.at}</span>}
                   </motion.div>

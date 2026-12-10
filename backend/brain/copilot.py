@@ -1,4 +1,5 @@
 from __future__ import annotations
+import json
 import subprocess
 
 import reflection
@@ -8,6 +9,39 @@ from brain.base import Brain, build_prompt, clean_reply
 from brain.isolation import sandbox_dir
 
 DEFAULT_ARGS = ["copilot", "--", "-p"]
+
+
+def list_models(command: str = "gh", args: list[str] | None = None) -> list[dict[str, str]]:
+    """Read the CLI's model catalog over its stdio JSON-RPC interface."""
+    args = args if args and "suggest" not in args else DEFAULT_ARGS
+    launcher = ["copilot", "--"] if args[0] == "copilot" else []
+    request = b'{"jsonrpc":"2.0","id":1,"method":"models.list","params":{}}'
+    frame = f"Content-Length: {len(request)}\r\n\r\n".encode("ascii") + request
+    proc = subprocess.run(
+        [command, *launcher, "--headless", "--no-auto-update", "--stdio"],
+        input=frame,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        cwd=sandbox_dir(),
+        creationflags=_creationflags(),
+        timeout=15,
+        check=True,
+    )
+    header, _, body = proc.stdout.partition(b"\r\n\r\n")
+    if not header.lower().startswith(b"content-length:"):
+        raise ValueError("Trame attend une réponse JSON-RPC de Copilot.")
+    response = json.loads(body)
+    result = response.get("result") if isinstance(response, dict) and response.get("id") == 1 else None
+    models = result.get("models") if isinstance(result, dict) else None
+    if not isinstance(models, list):
+        raise ValueError("Copilot n'a pas renvoyé de catalogue.")
+
+    catalog: dict[str, str] = {}
+    for model in models:
+        if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]:
+            name = model.get("name")
+            catalog.setdefault(model["id"], name if isinstance(name, str) and name else model["id"])
+    return [{"id": model_id, "name": name} for model_id, name in catalog.items()]
 
 
 class CopilotBrain(Brain):

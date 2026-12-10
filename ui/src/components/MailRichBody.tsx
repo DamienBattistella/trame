@@ -1,7 +1,8 @@
 import { createElement, Fragment, useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Mail, Phone } from "lucide-react";
 import { openExternal } from "@/desktop";
 import { isTeamsRule } from "@/lib/mailMeeting";
+import { isTrackingPixel, splitLegal, tidyMail } from "@/lib/mailHtml";
 import { cn } from "@/lib/utils";
 
 const ELEMENTS = new Set([
@@ -39,31 +40,67 @@ function mailStyle(element: HTMLElement): CSSProperties {
   return css;
 }
 
-function MailImage({ source, alt }: { source: string; alt: string }) {
+/** Clé d'une image `cid:` : sans le préfixe ni les chevrons, décodée, en minuscules (comme le pont). */
+export function cidKey(source: string): string {
+  let key = source.trim().replace(/^cid:/i, "").replace(/^<|>$/g, "");
+  try {
+    key = decodeURIComponent(key);
+  } catch {
+    // un % isolé : la clé reste telle quelle
+  }
+  return key.toLowerCase().slice(0, 300);
+}
+
+type InlineImages = Readonly<Record<string, string>>;
+
+function MailImage({ source, alt, width, height, contact }: {
+  source: string; alt: string; width?: number; height?: number; contact?: string | null;
+}) {
   const [requested, setRequested] = useState(false);
   const [failed, setFailed] = useState(false);
   const embedded = /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z\d+/\s]+=*$/i.test(source);
   const remote = urlFor(source, ["https:"]);
   const label = alt || "Image du message";
   if (failed || (!embedded && !remote)) {
+    const Icon = contact === "email" ? Mail : contact === "phone" ? Phone : null;
+    if (Icon) return <Icon className="mail-contact-icon" aria-hidden="true" />;
     return <span className="text-muted-foreground">{failed ? `${label} (indisponible)` : `${label} (Outlook)`}</span>;
   }
   if (remote && !requested) {
-    return <button type="button" className="rounded border px-2 py-1 text-link" onClick={() => setRequested(true)}>Afficher l’image{alt ? ` · ${alt}` : ""}</button>;
+    return <button type="button" className="my-1 rounded-md border px-2 py-1 text-xs text-link hover:bg-muted" onClick={() => setRequested(true)}>Afficher l’image{alt ? ` · ${alt}` : ""}</button>;
   }
-  return <img src={embedded ? source : remote!} alt={alt} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
+  return (
+    <img src={embedded ? source : remote!} alt={alt} width={width} height={height} loading="lazy" decoding="async"
+      referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+  );
 }
 
-function renderMailNode(node: Node, key: number, depth: number): ReactNode {
+/** Largeur ou hauteur déclarée par le mail (attribut ou style en px), bornée ; sinon rien. */
+function dimension(element: HTMLElement, name: "width" | "height"): number | undefined {
+  const raw = element.getAttribute(name) || element.style[name] || "";
+  const px = /^\s*(\d{1,5})(?:\.\d+)?\s*(?:px)?\s*$/i.exec(raw);
+  const n = px ? Number(px[1]) : 0;
+  return px ? Math.min(n, 4000) : undefined;
+}
+
+function renderMailNode(node: Node, key: number, depth: number, images: InlineImages): ReactNode {
   if (node.nodeType === Node.TEXT_NODE) return node.nodeValue;
   if (!(node instanceof HTMLElement) || OMIT.has(node.localName) || depth > 80) return null;
   if (node.hidden || node.style.display === "none" || node.style.visibility === "hidden") return null;
   const tag = node.localName;
   if (tag === "img") {
-    const source = node.getAttribute("src") || "";
-    return <MailImage key={`${key}:${source}`} source={source} alt={node.getAttribute("alt") || ""} />;
+    const raw = node.getAttribute("src") || "";
+    // Une image insérée (`cid:`) prend le contenu que le pont a lu pour ce mail, s'il l'a lu.
+    const source = /^\s*cid:/i.test(raw) ? images[cidKey(raw)] || raw : raw;
+    const width = dimension(node, "width");
+    const height = dimension(node, "height");
+    if (isTrackingPixel(width, height)) return null;
+    return <MailImage key={`${key}:${raw}`} source={source} alt={node.getAttribute("alt") || ""}
+      width={width} height={height} contact={node.getAttribute("data-trame-contact-icon")} />;
   }
-  const children = Array.from(node.childNodes, (child, index) => renderMailNode(child, index, depth + 1));
+  // Une suite de lignes vides du mail, ramenée à un seul écart (voir tidyMail).
+  if (node.hasAttribute("data-trame-gap")) return <div key={key} className="mail-gap" aria-hidden />;
+  const children = Array.from(node.childNodes, (child, index) => renderMailNode(child, index, depth + 1, images));
   if (!ELEMENTS.has(tag)) return createElement(Fragment, { key }, children);
 
   const props: Record<string, unknown> = { key, style: mailStyle(node) };
@@ -89,10 +126,16 @@ function renderMailNode(node: Node, key: number, depth: number): ReactNode {
     if (tag === "th" && cell.scope) props.scope = cell.scope;
   }
   if (tag === "col" || tag === "colgroup") props.span = Math.min((node as HTMLTableColElement).span, 100);
+  if (tag === "table" && node.hasAttribute("data-trame-contact-layout")) {
+    props.role = "presentation";
+    props.className = "mail-contact-layout";
+  }
   if (tag === "ol" && node.hasAttribute("start")) props.start = (node as HTMLOListElement).start;
   if (tag === "br" || tag === "hr" || tag === "col") return createElement(tag, props);
   const element = createElement(tag, props, children);
   if (tag !== "table") return element;
+  // Tableau de mise en page (signature, lettre d'information) : ni grille ni région à part.
+  if (node.hasAttribute("data-trame-layout")) return <div key={key} className="mail-layout">{element}</div>;
   return <div key={key} className="mail-table-scroll" tabIndex={0} role="region" aria-label="Tableau du message">{element}</div>;
 }
 
@@ -123,34 +166,56 @@ const hasContent = (nodes: ReactNode[]) => nodes.some((node) => (typeof node ===
 /** Une balise template garde le document inerte pendant l'analyse. React reçoit uniquement
  * les éléments et attributs reconstruits ci-dessus. `meeting` : le pied d'invitation Teams est
  * replié sous un bouton (la carte de la réunion porte déjà « Rejoindre »). */
-export function MailRichBody({ html, fallback, meeting = false }: { html: string; fallback: ReactNode; meeting?: boolean }) {
+const NO_IMAGES: InlineImages = {};
+
+export function MailRichBody({ html, images = NO_IMAGES, fallback, meeting = false }: {
+  html: string; images?: InlineImages; fallback: ReactNode; meeting?: boolean;
+}) {
   const [details, setDetails] = useState(false);
-  const { body, footer } = useMemo(() => {
+  const { body, footer, legal, gaps } = useMemo(() => {
     const template = document.createElement("template");
     template.innerHTML = html;
+    const { gaps } = tidyMail(template.content);
     const cut = meeting ? detachTeamsFooter(template.content) : null;
-    const render = (root: ParentNode) => Array.from(root.childNodes, (node, index) => renderMailNode(node, index, 0));
-    return { body: render(template.content), footer: cut ? render(cut) : [] };
-  }, [html, meeting]);
+    const legal = splitLegal(template.content);
+    const render = (root: ParentNode) => Array.from(root.childNodes, (node, index) => renderMailNode(node, index, 0, images));
+    return { body: render(template.content), footer: cut ? render(cut) : [], legal: legal ? render(legal) : [], gaps };
+  }, [html, images, meeting]);
   if (!hasContent(body) && !hasContent(footer)) return fallback;
   return (
-    <div className="mail-rich-body min-w-0 text-sm leading-relaxed 3xl:text-base">
+    <div className={cn(MAIL_TEXT, "mail-rich-body")} data-gaps={gaps || undefined}>
       {body}
       {hasContent(footer) && <TeamsDetails open={details} onToggle={() => setDetails((v) => !v)}>{footer}</TeamsDetails>}
+      {hasContent(legal) && <MailLegal>{legal}</MailLegal>}
     </div>
+  );
+}
+
+/** Le texte d'un mail, riche ou brut : une seule taille, un seul interligne, à toutes les largeurs. */
+export const MAIL_TEXT = "min-w-0 text-sm leading-relaxed";
+
+/** La clause de confidentialité ou le rappel écologique en fin de mail, repliés. */
+export function MailLegal({ children }: { children: ReactNode }) {
+  return (
+    <details className="mail-legal mt-4 border-t pt-2 text-xs text-muted-foreground">
+      <summary className="w-fit cursor-pointer rounded px-1 py-0.5 select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none">
+        Mentions légales
+      </summary>
+      <div className="mt-2 px-1">{children}</div>
+    </details>
   );
 }
 
 /** Les détails de connexion d'une réunion Teams (numéro, code, téléphone), repliés par défaut. */
 export function TeamsDetails({ open, onToggle, children }: { open: boolean; onToggle: () => void; children: ReactNode }) {
   return (
-    <div className="mt-3 border-t pt-2 text-xs">
+    <div className="mt-4 border-t pt-2 text-xs">
       <button type="button" onClick={onToggle} aria-expanded={open}
         className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none">
         <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} aria-hidden />
         Détails de connexion Teams (numéro, code, téléphone)
       </button>
-      {open && <div className="mt-2 text-sm">{children}</div>}
+      {open && <div className="mt-2 px-1 text-sm">{children}</div>}
     </div>
   );
 }

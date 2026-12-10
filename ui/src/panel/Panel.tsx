@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useId, useRef, useState } from "react";
 import type { PaletteCommand } from "@/lib/commandPalette";
 import { AnimatePresence, motion, useAnimationControls } from "motion/react";
-import { Brain, HeartPulse, AlertTriangle, BellRing, BookOpenText, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, Plug, Puzzle, SlidersHorizontal, Trash2, Users, X } from "lucide-react";
+import { Brain, HeartPulse, AlertTriangle, BellRing, BookOpenText, CalendarDays, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, Plug, Puzzle, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { GithubLogo } from "@/brands";
@@ -20,6 +20,7 @@ import type { BriefTarget } from "@/components/BriefSheet";
 const BriefSheet = lazy(() => import("@/components/BriefSheet").then((m) => ({ default: m.BriefSheet })));
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { GithubConnect } from "@/components/GithubConnect";
+import { GoogleCalendarSettings } from "@/components/GoogleCalendarSettings";
 import { RepoCombobox } from "@/components/RepoCombobox";
 import { EntourageSection } from "@/components/EntourageSection";
 import { SoulSettings } from "@/components/SoulSettings";
@@ -45,7 +46,7 @@ import { cn } from "@/lib/utils";
 import { mergeSettings, Result, Trame } from "@/api";
 import { HealthPane } from "@/components/HealthPane";
 import { autostartEnabled, isDesktop, notify, setAutostart } from "@/desktop";
-import { type NotifyPrefs, type NotifyScope } from "@/lib/notifyPrefs";
+import { type NotifyScope } from "@/lib/notifyPrefs";
 import { AutoReportRecord, DraftItem, RepoAnswer, Settings, SettingsPatch, Surface, NotificationSound, Theme, WatchEntity } from "@/types";
 
 
@@ -78,22 +79,28 @@ function ContextButton({ trame, target, onBrief, compact }: { trame: Trame; targ
   );
 }
 
-export type PanelTab = "inbox" | "mail" | "meetings" | "calendar" | "logs" | "settings";
+export type PanelTab = "inbox" | "mail" | "meetings" | "calendar" | "organigram" | "settings";
 
 export function Panel({
   trame,
   tab,
+  settingsPane,
+  onSettingsPaneChange,
   appCommands,
   onRestartSetup,
   onOpenConversation,
+  onGoogleCalendarSettings,
 }: {
   trame: Trame;
   tab: PanelTab;
+  settingsPane: SettingsPane;
+  onSettingsPaneChange: (pane: SettingsPane) => void;
   /** Commandes de l'application pour la palette Ctrl+K des discussions. */
   appCommands?: PaletteCommand[];
   onRestartSetup: () => void;
   /** Ouvre une conversation de la liste dans Discussions, depuis une autre section. */
   onOpenConversation: (threadId: string) => void;
+  onGoogleCalendarSettings: () => void;
 }) {
   const { state } = trame;
   const [briefFor, setBriefFor] = useState<BriefTarget | null>(null);
@@ -107,11 +114,9 @@ export function Panel({
     <div
       className={cn(
         "mx-auto flex h-full flex-col overflow-hidden",
-        tab === "inbox"
+        tab === "inbox" || tab === "mail"
           ? "w-full"
-          : // Le calendrier est une grille, les mails une liste et un fil côte à côte (le fil garde lui-même
-            // une largeur de lecture) : ils prennent toute la largeur, même au-delà de 1600 px.
-            cn("w-full px-4 pt-5 sm:px-6 xl:px-8", tab !== "calendar" && tab !== "mail" && "max-w-[100rem]")
+          : cn("w-full px-4 pt-5 sm:px-6 xl:px-8", tab !== "calendar" && "max-w-[100rem]")
       )}
     >
       <AnimatePresence initial={false}>
@@ -123,7 +128,7 @@ export function Panel({
             exit={{ height: 0, opacity: 0 }}
             className="shrink-0 overflow-hidden"
           >
-            <div className="mb-4 flex items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-2 text-sm">
+            <div className={cn("mb-4 flex items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-2 text-sm", tab === "mail" && "mx-3 mt-3 mb-0")}>
               <AlertTriangle className="size-4 text-warning" /> Trame est en pause : aucun message n'est lu.
               <Button
                 size="sm"
@@ -150,7 +155,7 @@ export function Panel({
             exit={{ height: 0, opacity: 0 }}
             className="shrink-0 overflow-hidden"
           >
-            <div role="status" className="mb-4 flex items-center gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-2 text-sm">
+            <div role="status" className={cn("mb-4 flex items-center gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-2 text-sm", tab === "mail" && "mx-3 mt-3 mb-0")}>
               <Loader2 className="size-4 animate-spin text-destructive" /> Moteur injoignable. Reconnexion… Rien ne peut partir pour l'instant.
             </div>
           </motion.div>
@@ -177,17 +182,23 @@ export function Panel({
         )}
         {tab === "calendar" && (
           <div className="min-h-0 flex-1 overflow-hidden">
-            <Calendar trame={trame} onOpenConversation={onOpenConversation} />
+            <Calendar trame={trame} onOpenConversation={onOpenConversation} onGoogleSettings={onGoogleCalendarSettings} />
           </div>
         )}
-        {tab === "logs" && (
-          <div className="min-h-0 flex-1 overflow-auto">
-            <ActivityLog logs={state.logs} trame={trame} />
-          </div>
+        {tab === "organigram" && (
+          <ScrollArea className="min-h-0 flex-1 [&_[data-radix-scroll-area-viewport]>div]:!block">
+            <section aria-labelledby="organigram-title" className="flex flex-col gap-4 pb-6 pr-3">
+              <header className="flex flex-col gap-1">
+                <h2 id="organigram-title" className="text-xl font-semibold tracking-tight">Organigram</h2>
+                <p className="text-sm text-muted-foreground">Qui est qui au travail, pour adapter chaque réponse.</p>
+              </header>
+              <EntourageSection trame={trame} />
+            </section>
+          </ScrollArea>
         )}
         {tab === "settings" && (
           <div className="min-h-0 flex-1 overflow-hidden">
-            <SettingsView trame={trame} onRestartSetup={onRestartSetup} onBrief={setBriefFor} />
+            <SettingsView trame={trame} pane={settingsPane} onPaneChange={onSettingsPaneChange} onRestartSetup={onRestartSetup} onBrief={setBriefFor} />
           </div>
         )}
       </div>
@@ -289,10 +300,15 @@ function SaveIndicator({ state }: { state: SaveState }) {
   );
 }
 
-type SettingsPane = "general" | "health" | "brain" | "persona" | "conversations" | "people" | "github" | "brief" | "followUps" | "safety" | "telemetry" | "skills" | "mcp" | "advanced";
+export type SettingsPane = "general" | "health" | "brain" | "persona" | "conversations" | "github" | "googleCalendar" | "brief" | "followUps" | "safety" | "telemetry" | "skills" | "mcp" | "advanced";
 
-function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRestartSetup: () => void; onBrief: OpenBrief }) {
-  const [pane, setPane] = useState<SettingsPane>("general");
+function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
+  trame: Trame;
+  pane: SettingsPane;
+  onPaneChange: (pane: SettingsPane) => void;
+  onRestartSetup: () => void;
+  onBrief: OpenBrief;
+}) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [save, setSave] = useState<Record<Section, SaveState>>({ brain: "idle", github: "idle", safety: "idle", brief: "idle", followUps: "idle", archive: "idle", telemetry: "idle", mcp: "idle" });
@@ -392,7 +408,19 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
           <UpdatesRow checkMinutes={trame.updateCheckMinutes} />
           <UpdateFrequencyRow value={trame.updateCheckMinutes} onChange={trame.setUpdateCheckMinutes} />
           <ChangelogRow />
-          <NotificationsRow on={trame.notifications} onChange={trame.setNotifications} prefs={trame.notifyPrefs} onPrefsChange={trame.setNotifyPrefs} sound={trame.notificationSound} onSoundChange={trame.setNotificationSound} />
+          <NotificationsRow trame={trame} />
+          <ToggleRow
+            label="Me prévenir des nouveaux mails"
+            hint="Pour les nouveaux mails non lus de la boîte Prioritaire."
+            checked={trame.mailWatch}
+            onChange={trame.setMailWatch}
+          />
+          <ToggleRow
+            label="Répondre sur Teams avec mes mails"
+            hint="Recherche dans Outlook les mails utiles aux brouillons de réponse Teams."
+            checked={trame.mailKnowledge}
+            onChange={trame.setMailKnowledge}
+          />
           <AutostartRow />
           <div className="px-4 py-2.5 text-xs text-muted-foreground">
             Fermer la fenêtre garde Trame actif dans la barre des tâches. Pour l'arrêter : clic droit sur l'icône, Quitter.
@@ -400,6 +428,13 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
         </GroupList>
       </div>
       ),
+    },
+    {
+      id: "googleCalendar",
+      label: "Google Agenda",
+      icon: CalendarDays,
+      desc: "Connecte ton agenda Google pour l’afficher dans le calendrier de Trame.",
+      body: <GoogleCalendarSettings trame={trame} />,
     },
     {
       id: "health",
@@ -427,6 +462,7 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
           <SectionLabel>Modèle et effort</SectionLabel>
           <ModelPicker
             brain={settings.brain}
+            copilotConnection={`${trame.connected}:${trame.githubStatus?.loggedIn}:${trame.githubStatus?.account ?? ""}`}
             value={settings.models}
             onChange={(models) => update("brain", { models: { ...settings.models, ...models } })}
           />
@@ -457,14 +493,6 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
           <Watchlist trame={trame} onBrief={onBrief} />
         </div>
       ),
-    },
-    {
-      id: "people",
-      wide: true,
-      label: "Entourage",
-      icon: Users,
-      desc: "Qui est qui au travail, pour adapter chaque réponse.",
-      body: <EntourageSection trame={trame} />,
     },
     {
       id: "github",
@@ -764,18 +792,23 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
     },
     {
       id: "telemetry",
+      wide: true,
       label: "Journaux",
       icon: Activity,
-      desc: "Traces et journaux OpenTelemetry pour comprendre ce que fait Trame.",
+      desc: "Consulte l’activité de Trame et règle l’export des journaux et des traces.",
       state: save.telemetry,
       body: (
-        <motion.div animate={telemetryCtl}>
-          <TelemetrySettingsBody
-            trame={trame}
-            value={settings.telemetry}
-            onChange={(telemetry) => update("telemetry", { telemetry: { ...settings.telemetry, ...telemetry } })}
-          />
-        </motion.div>
+        <>
+          <ActivityLog logs={trame.state.logs} trame={trame} />
+          <motion.div animate={telemetryCtl} className="max-w-3xl">
+            <SectionLabel>Paramètres d’export</SectionLabel>
+            <TelemetrySettingsBody
+              trame={trame}
+              value={settings.telemetry}
+              onChange={(telemetry) => update("telemetry", { telemetry: { ...settings.telemetry, ...telemetry } })}
+            />
+          </motion.div>
+        </>
       ),
     },
     {
@@ -830,7 +863,7 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
 
   return (
     <div className="flex h-full min-h-0 gap-4 py-5 lg:gap-6">
-      <nav aria-label="Rubriques des réglages" className="flex w-40 shrink-0 flex-col gap-0.5 lg:w-48">
+      <nav aria-label="Rubriques des réglages" className="flex w-40 shrink-0 flex-col gap-0.5 overflow-y-auto lg:w-48">
         {panes.map((p) => {
           const Icon = p.icon;
           const active = p.id === current.id;
@@ -839,7 +872,7 @@ function SettingsView({ trame, onRestartSetup, onBrief }: { trame: Trame; onRest
               key={p.id}
               type="button"
               aria-current={active ? "page" : undefined}
-              onClick={() => setPane(p.id)}
+              onClick={() => onPaneChange(p.id)}
               className={cn(
                 "relative flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition-colors",
                 active ? "font-medium text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -1016,7 +1049,7 @@ function DangerZone({ trame, onReset }: { trame: Trame; onReset: () => void }) {
           <div className="flex min-w-0 flex-1 flex-col">
             <span className="text-sm font-medium">Réinitialiser Trame</span>
             <span className="text-xs text-muted-foreground">
-              Réglages par défaut ; mode Auto, brouillons, SOUL.md effacés, entourage remis à celui livré avec Trame. Tes connexions Claude et GitHub sont gardées.
+              Réglages par défaut ; mode Auto, brouillons, SOUL.md effacés, données d’Organigram remises à celles livrées avec Trame. Tes connexions Claude et GitHub sont gardées.
             </span>
           </div>
           <AnimatePresence mode="popLayout" initial={false}>
@@ -1469,7 +1502,7 @@ function ThemeRow({ value, onChange }: { value: Theme; onChange: (t: Theme) => v
 }
 
 const SOUNDS: { value: NotificationSound; label: string }[] = [
-  { value: "off", label: "Aucun (muette)" },
+  { value: "off", label: "Aucun son" },
   { value: "Default", label: "Son par défaut de Windows" },
   { value: "IM", label: "Message instantané" },
   { value: "Mail", label: "Courrier" },
@@ -1477,23 +1510,24 @@ const SOUNDS: { value: NotificationSound; label: string }[] = [
   { value: "SMS", label: "SMS" },
 ];
 
+const SOUND_SETTINGS = [
+  { key: "conversationNotificationSound", label: "Nouveaux messages de conversation" },
+  { key: "mailNotificationSound", label: "Nouveaux mails" },
+  { key: "updateNotificationSound", label: "Nouvelle mise à jour" },
+] as const;
+
 /** Réglages › Général › Notifications. Tout est enregistré dans config.json (section ui). */
-function NotificationsRow({ on, onChange, prefs, onPrefsChange: update, sound, onSoundChange }: {
-  on: boolean;
-  onChange: (on: boolean) => void;
-  prefs: NotifyPrefs;
-  onPrefsChange: (p: NotifyPrefs) => void;
-  sound: NotificationSound;
-  onSoundChange: (s: NotificationSound) => void;
-}) {
-  const active = on && isDesktop();
+function NotificationsRow({ trame }: { trame: Trame }) {
+  const [savingSound, setSavingSound] = useState(false);
+  const { notifyPrefs: prefs, setNotifyPrefs: update } = trame;
+  const active = trame.notifications && isDesktop();
   return (
     <div className="flex flex-col gap-3 px-4 py-3">
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 flex-col">
-          <Label htmlFor="notifications" className="font-normal">Notification Windows à chaque message reçu</Label>
+          <Label htmlFor="notifications" className="font-normal">Notifications Windows</Label>
           <span className="text-xs text-muted-foreground">
-            Rien quand Trame est au premier plan. Plusieurs messages d'affilée sont regroupés.
+            Les messages de conversation sont regroupés et signalés quand Trame est en arrière-plan.
           </span>
         </div>
         <Switch
@@ -1501,8 +1535,8 @@ function NotificationsRow({ on, onChange, prefs, onPrefsChange: update, sound, o
           checked={active}
           disabled={!isDesktop()}
           onCheckedChange={async (v) => {
-            onChange(v);
-            if (v && !(await notify("Trame", "Les notifications sont activées.", sound))) {
+            trame.setNotifications(v);
+            if (v && !(await notify("Trame", "Les notifications sont activées."))) {
               toast.error("Notification non affichée", { description: "Windows a refusé la notification. Vérifie Paramètres › Système › Notifications." });
             }
           }}
@@ -1510,7 +1544,7 @@ function NotificationsRow({ on, onChange, prefs, onPrefsChange: update, sound, o
       </div>
       <div className={cn("flex flex-col gap-2 pl-1 text-sm", !active && "opacity-60")}>
         <label className="flex items-center justify-between gap-3">
-          <span className="text-muted-foreground">Pour</span>
+          <span className="text-muted-foreground">Messages à signaler</span>
           <select
             aria-label="Messages qui donnent une notification"
             value={prefs.scope}
@@ -1525,27 +1559,35 @@ function NotificationsRow({ on, onChange, prefs, onPrefsChange: update, sound, o
             ))}
           </select>
         </label>
-        <label className="flex items-center justify-between gap-3">
-          <span className="text-muted-foreground">Son</span>
-          <select
-            aria-label="Son des notifications"
-            value={sound}
-            disabled={!active}
-            onChange={(e) => {
-              const next = e.target.value as NotificationSound;
-              onSoundChange(next);
-              // Aperçu : on entend tout de suite le son choisi.
-              if (next !== "off") void notify("Trame", "Voici le son des notifications.", next);
-            }}
-            className="h-8 min-w-0 max-w-72 flex-1 rounded-md border bg-background px-2 text-sm"
-          >
-            {SOUNDS.map((s) => (
-              <option key={s.value} value={s.value}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <fieldset className="flex min-w-0 flex-col gap-2">
+          <legend className="mb-2 text-sm font-medium">Sons des notifications</legend>
+          {SOUND_SETTINGS.map(({ key, label }) => (
+            <label key={key} className="flex items-center justify-between gap-3">
+              <span className="text-muted-foreground">{label}</span>
+              <select
+                value={trame[key]}
+                disabled={!active || savingSound}
+                onChange={async (e) => {
+                  const sound = e.target.value as NotificationSound;
+                  setSavingSound(true);
+                  try {
+                    const res = await trame.updateSettings({ ui: { [key]: sound } });
+                    if (!res.ok) {
+                      toast.error("Son non enregistré", { description: res.error });
+                      return;
+                    }
+                    if (sound !== "off") void notify("Trame", label, sound);
+                  } finally {
+                    setSavingSound(false);
+                  }
+                }}
+                className="h-8 min-w-0 max-w-72 flex-1 rounded-md border bg-background px-2 text-sm"
+              >
+                {SOUNDS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+              </select>
+            </label>
+          ))}
+        </fieldset>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="flex items-center gap-2 text-muted-foreground">
             <Switch
@@ -1554,7 +1596,7 @@ function NotificationsRow({ on, onChange, prefs, onPrefsChange: update, sound, o
               disabled={!active}
               onCheckedChange={(v) => update({ ...prefs, quiet: { ...prefs.quiet, on: v } })}
             />
-            Heures calmes, aucune notification
+            Heures calmes pour les notifications Windows
           </label>
           <span className="flex items-center gap-1.5 text-muted-foreground">
             de

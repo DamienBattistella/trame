@@ -75,7 +75,11 @@ Ce que l'exploration prévoyait et qui a changé à la livraison :
 aperçu ou corps borné, noms et tailles des pièces jointes, importance, sensibilité.
 Le volet de lecture demande le HTML (`rich=true`) sur les deux voies. Il reconstruit notamment
 les tableaux, listes et liens à partir d'éléments autorisés. Les images distantes HTTPS se chargent
-sur demande et les images référencées par `cid:` restent visibles dans Outlook. Au-delà de
+sur demande. Les images insérées par `cid:` (logos, captures, signatures) sont lues par la voie B
+pendant la lecture riche : pour les 20 derniers mails qui en montrent, PNG, JPEG, GIF ou WebP,
+1 Mo par image, 12 par mail, 6 Mo par fil, rendues en data URL (`images`, clé = le `cid` en
+minuscules) ; une image hors de ces bornes reste à voir dans Outlook, et une image affichée par
+`cid:` n'est pas listée parmi les fichiers joints. Au-delà de
 250 000 caractères HTML par message ou 2 000 000 par fil, le pont relit le texte des corps concernés.
 
 **Un fil long** : `mailthread` rend `{ ok, messages, me, truncated }`. Il suit
@@ -170,7 +174,7 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 
 **Interface**
 
-- Section **Mails** du rail (Ctrl+2 ; Réunions, Calendrier et Journal passent à Ctrl+3, 4, 5).
+- Section **Mails** du rail (Ctrl+2).
 - Onglets Prioritaire / Autres / Tous, enregistrés dans `config.json` (`ui.mail_focus`).
 - **Rechercher dans la boîte** : un champ en tête de liste filtre les fils déjà lus (objet,
   expéditeur, aperçu ; chaque mot, sans casse ni accents ; Échap efface). Rien n'est demandé à
@@ -178,7 +182,9 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 - Fil en texte ; barre d'actions du fil : « Répondre », « Répondre à tous », « Transférer »,
   « Indicateur », « Marquer comme lu / non lu », « Archiver », « Supprimer » (le fil va dans
   Éléments supprimés, récupérable depuis Outlook), « Ouvrir dans Outlook » (transférer, indicateur
-  et supprimer : source Outlook web). Ouvrir la boîte ne marque rien.
+  et supprimer : source Outlook web).
+- Ouvrir un fil marque comme lus les mails non lus de la boîte affichés dans le volet, une fois
+  le fil chargé. Le compteur se met à jour après confirmation d'Outlook.
 - ↑ / ↓ dans la liste : passer au fil voisin et l'ouvrir.
 - Avatars : la photo Outlook de l'expéditeur (par son adresse), la mienne sur mes mails, sinon
   la photo Teams de la personne, sinon ses initiales.
@@ -202,11 +208,16 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 `draft_mail_reply` (brouillon dans Outlook). **Aucun outil n'envoie un mail**, même avec l'envoi
 autorisé pour Teams. Fil secret ou tronqué : suggestion et brouillon refusés.
 
-**Veille** (« Me prévenir des nouveaux mails », `ui.mail_watch`, **désactivée par défaut**) : une
+**Veille** (Réglages › Général › « Me prévenir des nouveaux mails », `ui.mail_watch`, **désactivée par défaut**) : une
 question à la page par minute ; dès que la boîte est lisible, une lecture au plus toutes les
 3 min. Compteur des fils Prioritaire non lus sur l'entrée Mails du rail ; une seule notification
 par arrivée (toast si Trame est au premier plan, notification Windows sinon, jamais pendant un
 partage d'écran). Rien n'est marqué lu, rien ne part au cerveau.
+
+**Répondre sur Teams avec mes mails** se règle dans Réglages › Général (`ui.mail_knowledge`).
+Activé par défaut, ce réglage permet à Trame de chercher dans Outlook des mails utiles à un
+brouillon de réponse Teams. Les réponses envoyées automatiquement et les mails confidentiels,
+privés ou de sensibilité inconnue sont exclus de cet usage.
 
 ## 8. Voie B, étape 1 : le relevé d'Outlook web
 

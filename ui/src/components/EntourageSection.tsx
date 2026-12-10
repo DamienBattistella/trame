@@ -15,7 +15,7 @@ const dateFr = (iso: string | null) => {
   return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString("fr-FR", { day: "numeric", month: "long" });
 };
 
-/** Réglages › Entourage : qui est qui au travail (ENTOURAGE.json exporté d'Orbite). */
+/** Import et annuaire d’Organigram, alimentés par ENTOURAGE.json exporté d’Orbite. */
 export function EntourageSection({ trame }: { trame: Trame }) {
   const [people, setPeople] = useState<PeopleSummary | null>(null);
   const [list, setList] = useState<Person[]>([]);
@@ -43,17 +43,17 @@ export function EntourageSection({ trame }: { trame: Trame }) {
     const res = await trame.uploadPeople(file.name, await file.text());
     setBusy(false);
     if (input.current) input.current.value = "";
-    if (!res.ok) return fail("Entourage non importé", `${res.error} L'entourage précédent est conservé.`);
+    if (!res.ok) return fail("Import de l’Organigram impossible", `${res.error} Les données précédentes sont conservées.`);
     setPeople(res.people);
     loadList();
-    toast.success(`${res.people.count} personne${res.people.count > 1 ? "s" : ""} dans ton entourage`);
+    toast.success(`${res.people.count} personne${res.people.count > 1 ? "s" : ""} dans l’Organigram`);
   };
 
   const remove = async () => {
     setBusy(true);
     const res = await trame.removePeople();
     setBusy(false);
-    if (!res.ok) return fail("Entourage non retiré", res.error);
+    if (!res.ok) return fail("Impossible de retirer les données de l’Organigram", res.error);
     setPeople({ loaded: false, count: 0, source: null, generatedAt: null });
     setList([]);
   };

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 
+from brain.base import NO_REPLY
+from brain.copilot import CopilotBrain
 from conftest import FakeBrain
 from drivers.mock import MockTeamsDriver
 from github import context as gh
@@ -75,6 +77,37 @@ def test_empty_suggestion_is_an_error(make_client):
     assert client.post(f"/api/threads/{DM}/suggest").status_code == 502
 
 
+def test_spontaneous_reply_can_skip_an_acknowledgement_but_manual_suggestion_still_works(make_client, monkeypatch):
+    brain = CopilotBrain()
+    prompts = []
+
+    def complete(prompt, timeout=None):
+        prompts.append(prompt)
+        return NO_REPLY if NO_REPLY in prompt else "Parfait, merci."
+
+    monkeypatch.setattr(brain, "complete", complete)
+    client, watcher, driver = make_client(driver=ScreenshotDriver(interval=9999), brain=brain)
+    entity = next(c for c in watcher.state.watchlist if c.thread_id == DM)
+    entity.mode = "auto"
+    assert watcher._process(_incoming(entity, "je check ça merci !")) is None
+    assert len(prompts) == 1 and "une vraie demande appelle une réponse" in prompts[0]
+    assert not watcher.state.drafts and not driver.typed and watcher._brain_error is None
+
+    manual = client.post(f"/api/threads/{DM}/suggest")
+    assert manual.json()["text"] == "Parfait, merci."
+    assert NO_REPLY not in prompts[-1]
+
+
+def test_spontaneous_reply_can_still_queue_a_useful_answer(make_client, monkeypatch):
+    brain = CopilotBrain()
+    monkeypatch.setattr(brain, "complete", lambda *_args, **_kwargs: "Oui, je suis disponible à 15 h.")
+    _client, watcher, _driver = make_client(brain=brain)
+    entity = watcher.state.watchlist[0]
+    entity.mode = "draft"
+    assert watcher._process(_incoming(entity, "Merci ! Tu es disponible à 15 h ?")) == "draft"
+    assert watcher.state.drafts[0].proposal == "Oui, je suis disponible à 15 h."
+
+
 # --- « je vérifie » ---
 def test_prompts_no_longer_ask_to_say_it_is_being_checked():
     assert "tu vérifies" not in kn.with_knowledge("", "x")
@@ -140,3 +173,92 @@ def test_brain_switch_drops_the_cached_summaries(make_client):
     current = client.get("/api/settings").json()["settings"]["brain"]
     client.put("/api/settings", json={"brain": "copilot" if current == "claude" else "claude"})
     assert not w._history_images and not w._history
+
+
+# --- stale thread context (>24h or overnight gap >12h) is dropped ---
+class StaleThreadDriver(MockTeamsDriver):
+    def __init__(self, msgs, **kw):
+        super().__init__(**kw)
+        self._msgs = msgs
+
+    def read_context(self, thread_id, last_n):
+        return list(self._msgs)
+
+
+def test_summary_drops_context_older_than_gap_or_24h(make_client):
+    from datetime import datetime
+    from brain.base import build_prompt
+    import follow_ups as fu
+
+    now = datetime(2026, 12, 4, 15, 58)
+    assert fu.parse_teams_time("mardi 10:36", now) == datetime(2026, 12, 1, 10, 36)
+
+    msgs = [
+        IncomingMessage(thread_id=DM, sender="Victor Dumont", text="sshd-session.exe", received_at="Hier 17:12", surface=Surface.dm),
+        IncomingMessage(thread_id=DM, sender="Damien Battistella", text="tu peux tuer ce process et retenter en ssh -v ?", received_at="Hier 17:13", surface=Surface.dm),
+        IncomingMessage(thread_id=DM, sender="Victor Dumont", text="j'ai posé mes RTT pour Noël", received_at="15:58", surface=Surface.dm),
+    ]
+    _client, watcher, _d = make_client(driver=StaleThreadDriver(msgs, interval=9999), brain=BlindBrain())
+    watcher._clock = lambda: now
+
+    summary = watcher._summary(DM, 15, anchor=msgs[-1])
+    assert "ssh -v" not in summary
+    assert "sshd-session" not in summary
+    assert "RTT pour Noël" in summary
+
+    prompt = build_prompt("SOUL", summary, msgs[-1].text, "")
+    assert "nouveau sujet" in prompt
+
+
+def test_spontaneous_reply_can_see_the_answer_after_the_message(make_client, monkeypatch):
+    question = IncomingMessage(thread_id=DM, sender="Alice Martin", text="Tu as relu la PR ?",
+                               received_at="10:00", surface=Surface.dm, id="1")
+    answer = question.model_copy(update={"sender": "Damien Battistella", "text": "Oui, c'est approuvé.",
+                                         "received_at": "10:05", "id": "2"})
+    driver = StaleThreadDriver([question, answer], interval=9999)
+    brain = CopilotBrain()
+
+    def complete(prompt, timeout=None):
+        assert "(Messages arrivés après le message à analyser :)\nDamien Battistella: Oui, c'est approuvé." in prompt
+        return NO_REPLY
+
+    monkeypatch.setattr(brain, "complete", complete)
+    _client, watcher, _driver = make_client(driver=driver, brain=brain)
+    assert watcher._process(question) is None
+    assert not watcher.state.drafts and watcher._brain_error is None
+
+
+def test_suggest_reply_drops_stale_context_before_last_message(make_client):
+    from datetime import datetime
+
+    now = datetime(2026, 12, 4, 15, 58)
+    msgs = [
+        IncomingMessage(thread_id=DM, sender="Victor Dumont", text="Problème SSH hier", received_at="Hier 17:12", surface=Surface.dm),
+        IncomingMessage(thread_id=DM, sender="Damien Battistella", text="Retente en ssh -v", received_at="Hier 17:13", surface=Surface.dm),
+        IncomingMessage(thread_id=DM, sender="Victor Dumont", text="J'ai posé mes congés", received_at="15:58", surface=Surface.dm),
+    ]
+    brain = BlindBrain()
+    _client, watcher, _d = make_client(driver=StaleThreadDriver(msgs, interval=9999), brain=brain)
+    watcher._clock = lambda: now
+
+    watcher.suggest_reply(DM, 15)
+    assert brain.calls == ["J'ai posé mes congés"]
+    assert brain.summaries[0] == ""
+
+
+def test_recent_same_day_context_is_kept(make_client):
+    from datetime import datetime
+
+    now = datetime(2026, 12, 4, 15, 58)
+    msgs = [
+        IncomingMessage(thread_id=DM, sender="Victor Dumont", text="Tu as vu la PR ?", received_at="14:10", surface=Surface.dm),
+        IncomingMessage(thread_id=DM, sender="Damien Battistella", text="Je regarde", received_at="14:15", surface=Surface.dm),
+        IncomingMessage(thread_id=DM, sender="Victor Dumont", text="Merci !", received_at="15:58", surface=Surface.dm),
+    ]
+    brain = BlindBrain()
+    _client, watcher, _d = make_client(driver=StaleThreadDriver(msgs, interval=9999), brain=brain)
+    watcher._clock = lambda: now
+
+    watcher.suggest_reply(DM, 15)
+    assert "Tu as vu la PR ?" in brain.summaries[0]
+    assert "Je regarde" in brain.summaries[0]

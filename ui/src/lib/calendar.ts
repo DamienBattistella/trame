@@ -191,6 +191,19 @@ export function transcriptOffer(
   return m.threadId.startsWith("chan:") ? "search" : "none";
 }
 
+/** Pour une occurrence déjà lue dans Teams, la génération manuelle peut tenter
+ *  la récupération dès la fin d'appel, même si le créneau est encore ouvert. */
+export function canRequestMeetingReport(
+  m: MeetingLike & { transcript: boolean; mid: string },
+  now: Date
+): boolean {
+  const phase = meetingPhase(m, now);
+  if (phase === "upcoming") return false;
+  if (m.transcript || phase === "live") return true;
+  // Le message de fin d'appel est identifié par son horodatage en millisecondes.
+  return meetingPhase(m, new Date(Number(m.mid))) === "live";
+}
+
 export function relativeLabel(m: MeetingLike, now: Date): string | null {
   const day = parseDay(m.date);
   if (!day) return null;
@@ -233,6 +246,7 @@ export interface ReadMeeting extends MeetingLike {
 
 /** Ce que le calendrier lit d'un événement de l'agenda, voir CalendarEvent dans types.ts. */
 export interface AgendaEvent {
+  source?: "outlook" | "google";
   id: string;
   title: string;
   date: string;
@@ -306,6 +320,7 @@ export function joinCalendar<E extends AgendaEvent, M extends ReadMeeting>(
   const alone: M[] = [];
   const perDay = new Map<string, E[]>();
   for (const e of events) {
+    if (e.source === "google") continue;
     const list = perDay.get(e.date);
     if (list) list.push(e);
     else perDay.set(e.date, [e]);
@@ -328,7 +343,7 @@ export function joinCalendar<E extends AgendaEvent, M extends ReadMeeting>(
   const out: CalItem<E, M>[] = [];
   for (const e of events) {
     const meeting = byEvent.get(e.id) ?? null;
-    if (!meeting && !showPersonal && isPersonal(e)) continue;
+    if (e.source !== "google" && !meeting && !showPersonal && isPersonal(e)) continue;
     out.push({ key: `ev:${e.id}`, title: e.title, when: "", date: e.date, start: e.allDay ? null : e.start, end: e.allDay ? null : e.end, event: e, meeting });
   }
   for (const m of alone) {

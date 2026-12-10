@@ -1,7 +1,7 @@
 import { Link2 } from "lucide-react";
 import { GithubLogo, JiraLogo } from "@/brands";
 import { openExternal } from "@/desktop";
-import { cardView, type CardKind } from "@/lib/linkCards";
+import { visibleCardViews, type CardKind, type CardMessage } from "@/lib/linkCards";
 import { cn } from "@/lib/utils";
 import type { LinkCard } from "@/types";
 
@@ -14,12 +14,18 @@ const ICON: Record<CardKind, React.ComponentType<{ className?: string }>> = {
 
 /** Cartes d'aperçu sous un message (Jira, GitHub, un site), en petit : source, titre qui ouvre
  *  l'adresse dans le navigateur du système, un ou deux champs. Jamais les boutons de Teams. */
-export function LinkCards({ cards, interactive = true }: { cards?: LinkCard[]; interactive?: boolean }) {
+export function LinkCards({ cards, message, jira, interactive = true }: {
+  cards?: LinkCard[];
+  message?: CardMessage;
+  jira?: Record<string, string>;
+  interactive?: boolean;
+}) {
   if (!cards?.length) return null;
+  const views = visibleCardViews(cards, message, jira);
+  if (!views.length) return null;
   return (
     <div className="flex flex-col gap-1.5 whitespace-normal">
-      {cards.map((card, i) => {
-        const v = cardView(card);
+      {views.map((v, i) => {
         const Icon = ICON[v.kind];
         const open = (e: React.MouseEvent) => {
           e.preventDefault();

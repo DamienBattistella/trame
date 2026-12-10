@@ -26,10 +26,11 @@ class WatchEntity(BaseModel):
     watch: bool = True
     mode: Mode = "draft"
     named_people: list[str] = Field(default_factory=list)
-    # Live facts from Teams (not saved): rail position (0 = most recent), time of the
+    # Live facts from Teams (not saved): rail position, time of the
     # last message as Teams shows it ("04:49", "25/11"), unread flag.
     rank: Optional[int] = None
     last_activity: Optional[str] = None
+    last_activity_at: Optional[int] = None  # Unix time in milliseconds
     unread: bool = False
     is_self: bool = False
     own_preview: Optional[str] = None
@@ -290,6 +291,11 @@ class ReportNotice(BaseModel):
     at: str
 
 
+class MissedCallNotice(BaseModel):
+    id: str
+    caller: str
+
+
 class Notice(BaseModel):
     """A message just received, whatever the conversation: the UI turns it into a
     Windows notification."""
@@ -350,6 +356,7 @@ class AppState(BaseModel):
     drafts: list[Draft] = Field(default_factory=list)
     logs: list[LogItem] = Field(default_factory=list)
     notices: list[Notice] = Field(default_factory=list)
+    missed_call_notices: list[MissedCallNotice] = Field(default_factory=list)
     report_notices: list[ReportNotice] = Field(default_factory=list)
     capabilities: Capabilities = Field(default_factory=Capabilities)
     # Son propre statut Teams, tel que Teams l'affiche ; None quand il ne le dit pas.

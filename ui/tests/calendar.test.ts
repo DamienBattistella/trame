@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   byDay,
+  canRequestMeetingReport,
   hourRange,
   isoDay,
   isoWeek,
@@ -130,6 +131,22 @@ test("la transcription ne se propose que si Teams en signale une et que la réun
   assert.equal(transcriptOffer(meeting(false, "13:00", "14:00", "chan:19:abc"), now), "live");
 });
 
+test("le compte-rendu peut être demandé dès la fin d'appel, avant l'heure prévue", () => {
+  const early = new Date(2026, 10, 24, 13, 10);
+  const withinSlot = new Date(2026, 10, 24, 13, 20);
+  const afterSlot = new Date(2026, 10, 24, 14, 5);
+  const meeting = {
+    ...m("x", "2026-11-24", "13:00", "14:00"),
+    mid: String(early.getTime()),
+    transcript: false,
+  };
+  assert.equal(canRequestMeetingReport(meeting, withinSlot), true);
+  assert.equal(canRequestMeetingReport(meeting, afterSlot), true);
+  assert.equal(canRequestMeetingReport({ ...meeting, mid: String(afterSlot.getTime()) }, afterSlot), false);
+  assert.equal(canRequestMeetingReport({ ...meeting, transcript: true }, afterSlot), true);
+  assert.equal(canRequestMeetingReport({ ...meeting, transcript: true }, new Date(2026, 10, 24, 12)), false);
+});
+
 test("semaine de travail : du lundi au vendredi ; l'agenda est lu sur la semaine entière", () => {
   assert.deepEqual(visibleDays(new Date(2026, 10, 28), "work_week").map(isoDay), ["2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27"]);
   assert.deepEqual(weekSpan(new Date(2026, 10, 28)), { start: "2026-11-23", end: "2026-11-29" });
@@ -197,4 +214,16 @@ test("la conversation d'une réunion : celle de l'agenda, sinon celle de la réu
   assert.equal(meetingChatId({ event: null, meeting: { threadId: chat } }), chat);
   assert.equal(meetingChatId({ event: { chatId: "" }, meeting: null }), "");
   assert.equal(meetingChatId({ event: { chatId: "19:c@thread.tacv2;messageid=17" }, meeting: { threadId: "chan:19:c@thread.tacv2;messageid=17" } }), "");
+});
+
+test("la vue commune garde les rendez-vous Google et rattache les transcriptions à Outlook", () => {
+  const outlook = event({ source: "outlook", threadId: "", title: "Stratégie GAP" });
+  const google = { ...outlook, id: "google:e1|2026-11-25", source: "google" as const, online: false };
+  const microsoftMeeting = meeting({ transcript: true });
+  const items = joinCalendar([google, outlook], [microsoftMeeting], false);
+  assert.deepEqual(items.map((item) => [item.event?.id, item.meeting?.meetingId]), [
+    [google.id, undefined],
+    [outlook.id, microsoftMeeting.meetingId],
+  ]);
+  assert.deepEqual(joinCalendar([google], [], false).map((item) => item.key), [`ev:${google.id}`]);
 });

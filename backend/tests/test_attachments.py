@@ -98,13 +98,17 @@ def test_send_refuses_bad_file_and_sends_nothing(make_client):
     assert driver.sent_files == [] and driver.typed == [] and driver.opened == []
 
 
-def test_send_draft_with_files(make_client):
+@pytest.mark.parametrize("mentions", [[], ["Lucas Bernard"]])
+def test_send_draft_with_files(make_client, mentions):
     client, watcher, driver = make_client()
     watcher._process(IncomingMessage(thread_id=DM, sender="Lucas Bernard", text="Tu as le rapport ?",
                                      received_at="10:00", surface=Surface.dm))
     d = watcher.state.drafts[0]
-    assert client.post(f"/api/drafts/{d.id}/send", json={"text": "Le voici", "attachments": [pdf()]}).json() == {"ok": True}
-    assert driver.sent_files == [(DM, "Le voici", [("rapport.pdf", 2048)])]
+    text = "@Lucas Bernard le voici" if mentions else "Le voici"
+    r = client.post(f"/api/drafts/{d.id}/send", json={"text": text, "mentions": mentions, "attachments": [pdf()]})
+    assert r.json() == {"ok": True}
+    assert driver.sent_files == [(DM, text, [("rapport.pdf", 2048)])]
+    assert driver.mentioned == ([(DM, text, mentions, True)] if mentions else [])
     assert watcher.state.drafts == []
 
 
@@ -266,22 +270,26 @@ def test_bridge_text_only_send_carries_no_files(bridge):
     assert "files" not in typed["args"]
 
 
-def test_bridge_file_in_reply_to_a_message(bridge):
+@pytest.mark.parametrize("mentions", [[], ["Romain CUREAU"]])
+def test_bridge_file_in_reply_to_a_message(bridge, mentions):
     client, _, page = bridge(lambda a: {"ok": True})
     ref = {"id": "content-1", "sender": "Romain CUREAU", "text": "Tu as le rapport ?"}
+    text = "@Romain CUREAU le voici" if mentions else "Le voici"
     r = client.post("/api/threads/name%3ARomain%20CUREAU/send",
-                    json={"text": "Le voici", "reply_to": ref, "attachments": [pdf()]})
+                    json={"text": text, "reply_to": ref, "mentions": mentions, "attachments": [pdf()]})
     assert r.json() == {"ok": True}
     [typed] = [c for c in page.cmds if c["op"] == "type"]
+    assert typed["args"]["send"] is True and typed["args"]["text"] == text
+    assert typed["args"].get("mentions", []) == mentions
     assert typed["args"]["quote"]["text"] == "Tu as le rapport ?"
     assert [f["name"] for f in typed["args"]["files"]] == ["rapport.pdf"]
 
 
-def test_files_with_mentions_refused_and_nothing_sent(make_client):
+def test_file_with_mention_missing_from_text_is_refused(make_client):
     client, _, driver = make_client()
     r = client.post(f"/api/threads/{DM}/send",
-                    json={"text": "@Lucas Bernard voici", "mentions": ["Lucas Bernard"], "attachments": [pdf()]})
-    assert r.status_code == 422 and "mention" in r.json()["error"]
+                    json={"text": "Voici le rapport", "mentions": ["Lucas Bernard"], "attachments": [pdf()]})
+    assert r.status_code == 422 and "Mention absente du texte" in r.json()["error"]
     assert driver.sent_files == [] and driver.typed == [] and driver.opened == []
 
 

@@ -94,7 +94,7 @@ export function ActivityLog({ logs, trame }: { logs: LogItem[]; trame: Trame }) 
   const loading = items === null && !error;
 
   return (
-    <div className="flex h-full min-h-[28rem] flex-col gap-3 py-5">
+    <div className="flex h-[clamp(24rem,65dvh,48rem)] flex-col gap-3">
       <div className="flex items-end justify-between gap-3">
         <SectionLabel>Activité</SectionLabel>
         <div className="mb-2">
@@ -102,9 +102,8 @@ export function ActivityLog({ logs, trame }: { logs: LogItem[]; trame: Trame }) 
         </div>
       </div>
 
-      {/* Recherche, niveaux et période sur une ligne dès qu'il y a la place (1024 px). */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:gap-4">
-      <div className="relative lg:min-w-64 lg:flex-1">
+      <div className="flex flex-wrap items-center gap-3">
+      <div className="relative min-w-[min(100%,16rem)] flex-1">
         <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input
           value={q}

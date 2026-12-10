@@ -1,4 +1,4 @@
-import type { MailMessage, MailPerson } from "../types.ts";
+import type { MailFocus, MailMessage, MailPerson } from "../types.ts";
 import type { TextLink } from "./linkify.ts";
 
 /** Ce qu'on peut faire quand Graph n'a pas répondu, selon la raison donnée par la page. */
@@ -25,6 +25,9 @@ export const waitingLine = (code?: string) =>
 export const domainOf = (address: string) => address.split("@")[1]?.toLowerCase() ?? "";
 export const samePerson = (a: MailPerson, b: MailPerson | null) =>
   Boolean(b?.address) && a.address.toLowerCase() === b!.address.toLowerCase();
+export const fullDate = (date: Date | null) =>
+  date ? date.toLocaleString("fr-FR", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "";
+export const who = (person: MailPerson) => person.name || person.address || "Inconnu";
 /**
  * Confidentiel ou privé : même règle que le moteur (mail_secret). Tout ce qui n'est pas
  * explicitement normal ou personnel compte comme secret, une valeur inconnue ou absente aussi.
@@ -212,8 +215,12 @@ export function mailBody(raw: string): { text: string; links: TextLink[]; legal:
   return { text: all, links, legal: "" };
 }
 
-const LEGAL_RE =
-  /(?<=^|\n\n)(?:Clause de non-responsabilit|Avertissement de confidentialit|Ce (?:courrier|courriel|message|mail|e-mail)[^\n]{0,60}(?:confidenti|pi[eè]ces? jointes?)|Disclaimer|Confidentiality notice|This (?:e-?mail|message)[^\n]{0,60}(?:confidential|attachments)|Veuillez tenir compte de l.environnement|Please consider the environment)/i;
+const LEGAL_START =
+  "(?:Clause de non-responsabilit|Avertissement de confidentialit|Ce (?:courrier|courriel|message|mail|e-mail)[^\n]{0,60}(?:confidenti|pi[eè]ces? jointes?)|Disclaimer|Confidentiality notice|This (?:e-?mail|message)[^\n]{0,60}(?:confidential|attachments)|Veuillez tenir compte de l.environnement|Please consider the environment)";
+const LEGAL_RE = new RegExp(`(?<=^|\\n\\n)${LEGAL_START}`, "i");
+const LEGAL_HEAD = new RegExp(`^${LEGAL_START}`, "i");
+/** Le texte commence-t-il comme une clause de confidentialité ou un rappel écologique ? */
+export const isLegalStart = (text: string): boolean => LEGAL_HEAD.test(text.trim());
 
 /** Lien Safe Links (`*.safelinks.protection.outlook.com/?url=…`) : l'adresse qu'il protège. */
 export function unwrapSafeLink(url: string): string {
@@ -228,9 +235,13 @@ export function unwrapSafeLink(url: string): string {
 }
 
 /** Aperçu d'un mail dans la liste : le corps nettoyé sur une ligne, sans image coupée en fin
- *  d'aperçu (« … [https://img.ex »). */
+ *  d'aperçu (« … [https://img.ex ») ni ligne de séparation. */
 export const mailPreview = (preview: string): string =>
-  mailBody(preview.replace(/\[(?:https?:\/\/|cid:)[^\]\s]*$/i, "")).text.replace(/\s+/g, " ").trim();
+  mailBody(preview.replace(/\[(?:https?:\/\/|cid:)[^\]\s]*$/i, "")).text
+    // Lignes de séparation (« ______ », « ------ ») : du bruit dans une ligne d'aperçu.
+    .replace(/[_=\-–—*~]{5,}/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 
 /** Minuscules, sans accents : « Réunion » se trouve en tapant « reunion ». */
 const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
@@ -244,4 +255,30 @@ export function mailMatches(m: MailMessage, query: string): boolean {
   if (!words.length) return true;
   const hay = fold(`${m.subject} ${m.from.name} ${m.from.address} ${m.preview}`);
   return words.every((w) => hay.includes(w));
+}
+
+export const mailConversation = (m: MailMessage): string => m.conversationId || m.id;
+
+/** La liste affiche le premier mail de chaque fil qui correspond aux filtres. */
+export function mailRows(inbox: readonly MailMessage[], focus: MailFocus, query: string): MailMessage[] {
+  const seen = new Set<string>();
+  return inbox.filter((m) => {
+    if (focus !== "all" && m.focused !== (focus === "focused")) return false;
+    const conv = mailConversation(m);
+    if (seen.has(conv) || !mailMatches(m, query)) return false;
+    seen.add(conv);
+    return true;
+  });
+}
+
+/** Après le déplacement, préfère le fil suivant encore visible, puis remonte la liste. */
+export function mailConversationAfterMove(
+  rows: readonly MailMessage[], remaining: readonly MailMessage[], moved: string,
+): string | null {
+  const order = rows.map(mailConversation);
+  const index = order.indexOf(moved);
+  if (index === -1) return null;
+  const visible = new Set(remaining.map(mailConversation));
+  const neighbors = [...order.slice(index + 1), ...order.slice(0, index).reverse()];
+  return neighbors.find((conv) => visible.has(conv)) ?? null;
 }

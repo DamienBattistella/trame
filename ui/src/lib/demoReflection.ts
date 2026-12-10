@@ -4,6 +4,7 @@ const TITLES: Record<ReflectionAction, string> = {
   correct: "Corriger",
   check: "Vérifier",
   suggest: "Proposer une réponse",
+  mail: "Réponse à un mail",
   report: "Compte-rendu de réunion",
 };
 

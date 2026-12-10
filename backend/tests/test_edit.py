@@ -82,6 +82,21 @@ def test_edit_with_the_same_text_does_nothing(make_client):
     assert r.status_code == 200 and driver.edited == {} and driver.opened == opened
 
 
+def test_edit_quoted_reply_keeps_the_quote_in_the_thread(make_client):
+    client, watcher, driver = make_client()
+    client.get(f"{DM_URL}/messages")
+    quote = {"sender": "Sofia Marino", "text": "Tu peux regarder ?", "at": "08:50"}
+    with watcher._lock:
+        next(m for m in watcher._thread_cache[DM][1] if m["id"] == "m1")["quote"] = quote
+
+    r = client.post(f"{DM_URL}/edit", json={"message": MINE, "text": NEW})
+
+    assert r.status_code == 200 and driver.edited == {f"{DM}/m1": NEW}
+    messages = client.get(f"{DM_URL}/messages").json()["messages"]
+    edited = next(m for m in messages if m["id"] == "m1")
+    assert edited["edited"] and edited["text"] == NEW and edited["quote"] == quote
+
+
 def test_edit_refuses_a_deleted_message(make_client):
     client, _watcher, driver = make_client()
     client.get(f"{DM_URL}/messages")
@@ -91,7 +106,7 @@ def test_edit_refuses_a_deleted_message(make_client):
 
 
 def test_edit_refuses_a_rich_message(make_client):
-    # Citation, mention, pièce jointe ou carte : réécrites en texte brut, elles seraient perdues.
+    # Une mention réécrite en texte brut serait perdue.
     client, watcher, driver = make_client()
     client.get(f"{DM_URL}/messages")
     with watcher._lock:

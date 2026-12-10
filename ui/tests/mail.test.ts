@@ -2,7 +2,7 @@
 // annoncée, mail secret, cible d'une proposition, issue d'un brouillon ou d'un envoi.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailMatches, mailPreview, unwrapSafeLink, mailHint, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget } from "../src/lib/mail.ts";
+import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailConversationAfterMove, mailMatches, mailPreview, mailRows, unwrapSafeLink, mailHint, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget } from "../src/lib/mail.ts";
 import type { MailMessage } from "../src/types.ts";
 
 const me = { name: "Damien", address: "damien@dedalus.fr" };
@@ -10,6 +10,23 @@ const mail = (over: Partial<MailMessage>): MailMessage => ({
   id: "m", conversationId: "c", subject: "Devis", from: { name: "Ana", address: "ana@dedalus.fr" }, to: [me], cc: [], replyTo: [],
   received: null, read: true, preview: "", attachments: false, importance: "normal", focused: true, sensitivity: "normal",
   draft: false, flagged: false, webLink: "", body: "", ...over,
+});
+
+test("après un déplacement, le fil suivant respecte la boîte, la recherche et le regroupement", () => {
+  const inbox = [
+    mail({ id: "older", conversationId: "older" }),
+    mail({ id: "open-1", conversationId: "open" }),
+    mail({ id: "open-2", conversationId: "open" }),
+    mail({ id: "other", conversationId: "other", focused: false }),
+    mail({ id: "outside-search", conversationId: "outside-search", subject: "Facture" }),
+    mail({ id: "next", conversationId: "next" }),
+  ];
+  const rows = mailRows(inbox, "focused", "devis");
+  const remaining = mailRows(inbox.filter((m) => m.conversationId !== "open"), "focused", "devis");
+  assert.deepEqual(rows.map((m) => m.id), ["older", "open-1", "next"]);
+  assert.equal(mailConversationAfterMove(rows, remaining, "open"), "next");
+  assert.equal(mailConversationAfterMove(rows, remaining.slice(0, 1), "open"), "older");
+  assert.equal(mailConversationAfterMove(rows, [], "open"), null);
 });
 
 test("on répond au dernier mail reçu, jamais au mien ni à un brouillon", () => {

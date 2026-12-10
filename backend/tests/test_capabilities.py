@@ -74,7 +74,7 @@ def test_auto_reply_to_a_request_to_act_stays_a_draft(make_client):
     watcher.state.selftest_ok = True
     watcher.cfg.setdefault("reply", {})["fact_check_before_auto_send"] = False
     watcher._screen_sharing = lambda: False
-    watcher._draft_reply = lambda *a, **k: "Oui je regarde ça."
+    watcher.brain.reply = "Oui je regarde ça."
     msg = IncomingMessage(thread_id=entity.thread_id, sender="Ana Martin", text="Tu peux regarder les logs de la recette ?",
                           received_at="10:00", surface=entity.surface)
     assert watcher._process(msg) == "draft"
@@ -91,7 +91,7 @@ def test_auto_reply_to_an_ordinary_message_still_leaves(make_client):
     watcher.cfg.setdefault("reply", {})["fact_check_before_auto_send"] = False
     watcher.cfg["reply"]["auto_send_countdown_seconds"] = 0
     watcher._screen_sharing = lambda: False
-    watcher._draft_reply = lambda *a, **k: "Avec plaisir !"
-    msg = IncomingMessage(thread_id=entity.thread_id, sender="Ana Martin", text="Merci pour ton aide !",
+    watcher.brain.reply = "Oui, je suis disponible."
+    msg = IncomingMessage(thread_id=entity.thread_id, sender="Ana Martin", text="Tu es disponible à 15 h ?",
                           received_at="10:00", surface=entity.surface)
     assert watcher._process(msg) == "sent"

@@ -392,6 +392,53 @@ test("voie B : archiver et marquer lu, cible vérifiée puis résultat prouvé",
   assert.ok(!/OWA-T/.test(JSON.stringify([arch, rd, wrong])));
 });
 
+test("voie B : images insérées (cid:) lues en lecture riche, bornées, jamais listées comme fichiers", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:d@ex.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  const calls: string[] = [];
+  const PNG = "iVBORw0KGgo=";
+  p.ctx.fetch = async (url: string, init: any) => {
+    const u = decodeURIComponent(url);
+    calls.push(u);
+    const json = (o: any) => ({ status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (u.includes("/messages?$filter")) {
+      const html = /html/.test(String(init?.headers?.Prefer || ""));
+      // Un mail qui n'a que des images insérées : Outlook dit HasAttachments=false.
+      return json({ value: [{ Id: "AAMk00001", ConversationId: "AAQkCONV0001", HasAttachments: false, ReceivedDateTime: "2026-12-01T08:00:00Z",
+        From: { EmailAddress: { Name: "Ana", Address: "ana@x.fr" } },
+        UniqueBody: { ContentType: html ? "HTML" : "Text", Content: html
+          ? '<p>Bonjour</p><img src="cid:image001.png@01DB" alt="logo"><img src=cid:Image002.JPG@01DB><img src="cid:big.png@01DB"><img src="cid:doc.svg@01DB">'
+          : "Bonjour" } }] });
+    }
+    if (u.endsWith("/attachments?$select=Id,Name,ContentType,Size,IsInline,ContentId&$top=50"))
+      return json({ value: [
+        { Id: "AAMkATT00001", Name: "image001.png", ContentType: "image/png", Size: 8, IsInline: true, ContentId: "<image001.png@01DB>" },
+        { Id: "AAMkATT00002", Name: "image002.jpg", ContentType: "image/jpeg", Size: 8, IsInline: false, ContentId: "image002.jpg@01DB" },
+        { Id: "AAMkATT00003", Name: "big.png", ContentType: "image/png", Size: 9_000_000, IsInline: true, ContentId: "big.png@01DB" },
+        { Id: "AAMkATT00004", Name: "doc.svg", ContentType: "image/svg+xml", Size: 8, IsInline: true, ContentId: "doc.svg@01DB" },
+      ] });
+    if (/\/attachments\/AAMkATT0000[12]$/.test(u)) return json({ ContentBytes: PNG });
+    return json({ DisplayName: "D", EmailAddress: "d@x.fr" });
+  };
+  const ops = p.ctx.window.__trameOutlookOps;
+  // Lecture en texte : aucune pièce jointe lue.
+  await ops.mailthread({ conversationId: "AAQkCONV0001" });
+  assert.ok(!calls.some((c) => /\/attachments/.test(c)));
+  calls.length = 0;
+  const th = await ops.mailthread({ conversationId: "AAQkCONV0001", rich: true });
+  const m = th.messages[0];
+  assert.equal(JSON.stringify(m.images), JSON.stringify({
+    "image001.png@01db": `data:image/png;base64,${PNG}`,
+    "image002.jpg@01db": `data:image/jpeg;base64,${PNG}`,
+  }));
+  assert.equal(m.files, undefined); // HasAttachments=false : pas de liste de fichiers
+  // Trop lourde ou d'un format non affiché : jamais téléchargée.
+  assert.ok(!calls.some((c) => /\/attachments\/AAMkATT0000[34]$/.test(c)));
+});
+
 test("voie B : pièces jointes reçues, listées dans le fil puis ouvertes à la demande (mail vérifié, 10 Mo)", async () => {
   const p = outlookPage("outlook.cloud.microsoft");
   await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
@@ -407,7 +454,7 @@ test("voie B : pièces jointes reçues, listées dans le fil puis ouvertes à la
     if (u.includes("/messages?$filter"))
       return json({ value: [{ Id: "AAMk00001", ConversationId: "AAQkCONV0001", HasAttachments: true, ReceivedDateTime: "2026-12-01T08:00:00Z",
         From: { EmailAddress: { Name: "Ana", Address: "ana@x.fr" } }, UniqueBody: { Content: "Ci-joint" } }] });
-    if (u.endsWith("/attachments?$select=Id,Name,ContentType,Size,IsInline&$top=50"))
+    if (u.endsWith("/attachments?$select=Id,Name,ContentType,Size,IsInline,ContentId&$top=50"))
       return json({ value: [
         { "@odata.type": "#Microsoft.OutlookServices.FileAttachment", Id: "AAMkATT00001", Name: "Devis.pdf", ContentType: "application/pdf", Size: 14, IsInline: false },
         { "@odata.type": "#Microsoft.OutlookServices.FileAttachment", Id: "AAMkATT00002", Name: "logo.png", ContentType: "image/png", Size: 9, IsInline: true },
@@ -447,6 +494,34 @@ test("voie B : pièces jointes reçues, listées dans le fil puis ouvertes à la
   const wrong = await ops.mailattachment({ id: "AAMk00001", conversationId: "AAQkOTHER001", attachmentId: "AAMkATT00001" });
   assert.equal(wrong.ok, false);
   assert.ok(!calls.some((c) => /\/attachments/.test(c)));
+});
+
+test("voie B : les fichiers pour la discussion incluent les images insérées des seuls mails ouverts", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:d@ex.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  const id = "AAMk00001", conversationId = "AAQkCONV0001", attachmentId = "AAMkATT00001";
+  const requests: string[] = [];
+  let sensitivity = "0";
+  p.ctx.fetch = async (url: string) => {
+    requests.push(decodeURIComponent(url));
+    const data = url.includes("/attachments?")
+      ? { value: [{ "@odata.type": "#Microsoft.OutlookServices.FileAttachment", Id: attachmentId, Name: "capture.png", IsInline: true }] }
+      : { Id: id, ConversationId: conversationId, IsDraft: false, SingleValueExtendedProperties: [
+        { PropertyId: "Integer 0x0036", Value: sensitivity },
+      ] };
+    return { status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(data) };
+  };
+  const ops = p.ctx.window.__trameOutlookOps;
+  const opened = await ops.mailanalysisfiles({ messages: [{ id, conversationId }] });
+  assert.equal(opened.files[id][0].name, "capture.png");
+  sensitivity = "2";
+  requests.length = 0;
+  const refused = await ops.mailattachment({ id, conversationId, attachmentId, analysis: true });
+  assert.equal(refused.reason, "forbidden");
+  assert.ok(requests.every((url) => !url.includes("/attachments")));
 });
 
 test("voie B : supprimer déplace dans Éléments supprimés (jamais de DELETE), cible vérifiée", async () => {
@@ -612,4 +687,72 @@ test("voie B : photos des personnes, JPEG/PNG en data URL, absence retenue, rien
   assert.equal(asked.find((a) => a.url.includes("Users('ana@ex.fr')"))!.auth, "Bearer OWA-T");
   assert.equal(asked.find((a) => a.url.includes("userphoto"))!.auth, undefined); // service photo : session de la page seule
   assert.ok(!/OWA-T/.test(JSON.stringify(res)));
+});
+
+
+test("voie B : recherche dans toute la boîte ; texte lu pour les seuls mails ouverts, brouillons écartés", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:damien@dedalus.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  const urls: string[] = [];
+  const prefers: string[] = [];
+  const msg = (over: any) => ({
+    Id: "AAMk0001", ConversationId: "AAQkCONV0001", Subject: "Devis allée", IsDraft: false,
+    From: { EmailAddress: { Name: "Damien", Address: "damien@dedalus.fr" } },
+    ToRecipients: [{ EmailAddress: { Name: "Ana", Address: "ana@client.fr" } }],
+    ReceivedDateTime: "2026-11-28T09:30:00Z", ...over,
+  });
+  p.ctx.fetch = async (url: string, init: any) => {
+    urls.push(url);
+    const json = (o: any) => ({ status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (url.includes("/messages?$search")) return json({ value: [
+      msg({}),
+      msg({ Id: "AAMk0002", SingleValueExtendedProperties: [{ PropertyId: "Integer 0x36", Value: "3" }] }),
+      msg({ Id: "AAMk0003", IsDraft: true }),
+    ] });
+    if (url.includes("/messages/AAMk0001?")) {
+      prefers.push(String(init.headers.Prefer || ""));
+      return json({ UniqueBody: { ContentType: "Text", Content: "Le devis est parti.\r\n" } });
+    }
+    if (url.includes("/messages/AAMk0002")) throw new Error("corps d'un mail confidentiel demandé");
+    if (url.includes("$select=DisplayName,EmailAddress")) return json({ DisplayName: "Damien", EmailAddress: "damien@dedalus.fr" });
+    return json({ value: [] });
+  };
+  const r = await p.ctx.window.__trameOutlookOps.mailsearch({ query: 'devis "allée" \\ ana', top: 99, bodies: 4 });
+  assert.equal(r.ok, true);
+  assert.equal(JSON.stringify(r.messages.map((m: any) => m.id)), JSON.stringify(["AAMk0001", "AAMk0002"]));
+  assert.equal(r.messages[0].body, "Le devis est parti.");
+  assert.equal(r.messages[1].sensitivity, "confidential");
+  assert.equal(r.messages[1].body, undefined);
+  const search = decodeURIComponent(urls.find((u) => u.includes("$search")) || "");
+  assert.match(search, /\/api\/beta\/me\/messages\?\$search="devis allée ana"&/);
+  assert.match(search, /\$top=15\b/);
+  assert.match(prefers[0], /outlook\.body-content-type="text"/);
+  assert.ok(!/OWA-T/.test(JSON.stringify(r)));
+});
+
+test("voie B : recherche refusée avec la sensibilité (400), relue sans elle : tout devient secret, aucun texte lu", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:damien@dedalus.fr" },
+  });
+  await new Promise((r) => setImmediate(r));
+  const urls: string[] = [];
+  p.ctx.fetch = async (url: string) => {
+    urls.push(url);
+    const res = (status: number, o: any) => ({ status, ok: status < 300, headers: { get: () => "application/json" }, text: async () => JSON.stringify(o) });
+    if (url.includes("$search") && url.includes("SingleValueExtendedProperties")) return res(400, {});
+    if (url.includes("$search")) return res(200, { value: [{ Id: "AAMk0001", ConversationId: "AAQkCONV0001", Subject: "Devis" }] });
+    if (url.includes("/messages/AAMk0001")) throw new Error("texte lu sans sensibilité connue");
+    return res(200, {});
+  };
+  const r = await p.ctx.window.__trameOutlookOps.mailsearch({ query: "devis" });
+  assert.equal(r.ok, true);
+  assert.equal(r.messages[0].sensitivity, "unknown");
+  assert.equal(r.messages[0].body, undefined);
+  assert.equal(urls.filter((u) => u.includes("$search")).length, 2);
+  const empty = await p.ctx.window.__trameOutlookOps.mailsearch({ query: '  "" ' });
+  assert.equal(empty.ok, false);
 });
