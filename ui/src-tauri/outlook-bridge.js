@@ -479,9 +479,18 @@
     return { name, address };
   };
   // La boîte de réception (au plus 100), du plus récent au plus ancien, signée avec le jeton d'Outlook.
-  const owaList = async ({ top = 50 } = {}) => {
+  // `folder` : un dossier bien connu (inbox, drafts, sentitems, junkemail, archive, deleteditems),
+  // « starred » (indicateur posé, tous dossiers) ou « all » (toute la boîte).
+  const OWA_FOLDERS = ["inbox", "drafts", "sentitems", "junkemail", "archive", "deleteditems"];
+  const owaList = async ({ top = 50, folder = "inbox" } = {}) => {
     const n = Math.max(1, Math.min(100, Math.floor(Number(top)) || 50));
-    const pathFor = (fields) => `${OWA_REST}/mailFolders/inbox/messages?$select=${fields}${OWA_EXPAND}&$orderby=${encodeURIComponent("ReceivedDateTime desc")}&$top=${n}`;
+    const f = String(folder || "inbox");
+    if (!OWA_FOLDERS.includes(f) && f !== "all" && f !== "starred") return { ok: false, reason: "error", error: "dossier de mails inconnu" };
+    const order = `&$orderby=${encodeURIComponent("ReceivedDateTime desc")}`;
+    // Un filtre combiné au tri est souvent refusé : « starred » est filtré seulement, trié ici.
+    const pathFor = (fields) => f === "starred"
+      ? `${OWA_REST}/messages?$filter=${encodeURIComponent("Flag/FlagStatus eq 'Flagged'")}&$select=${fields}${OWA_EXPAND}&$top=${n}`
+      : `${OWA_REST}/${f === "all" ? "" : `mailFolders/${f}/`}messages?$select=${fields}${OWA_EXPAND}${order}&$top=${n}`;
     if (!credsFor(location.origin + pathFor(OWA_FIELDS))) return OWA_NO_TOKEN;
     let r = await signedGet(pathFor(owaListFields()), { readBody: true });
     // Le champ propre aux invitations refusé (400) : relu sans lui, et plus jamais demandé.
@@ -489,10 +498,22 @@
       owaNoDerived = true;
       r = await signedGet(pathFor(OWA_FIELDS), { readBody: true });
     }
-    if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, "boîte de réception illisible");
+    if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, f === "inbox" ? "boîte de réception illisible" : "dossier de mails illisible");
     const messages = r.json.value.filter((m) => m && typeof m === "object").map(owaItem);
+    if (f === "starred") messages.sort((a, b) => String(b.received || "").localeCompare(String(a.received || "")));
     await owaMeetings(messages, { agenda: false });
     return { ok: true, messages, me: await owaMe(), can_send: owaCanSend() };
+  };
+  // Non lus et total de chaque dossier bien connu ; un dossier illisible est simplement absent.
+  const owaFolders = async () => {
+    if (!credsFor(location.origin + `${OWA_REST}/mailFolders/inbox?$select=UnreadItemCount,TotalItemCount`)) return OWA_NO_TOKEN;
+    const folders = {};
+    await Promise.all(OWA_FOLDERS.map(async (f) => {
+      const r = await signedGet(`${OWA_REST}/mailFolders/${f}?$select=UnreadItemCount,TotalItemCount`, { readBody: true });
+      const j = r && r.status === 200 && r.json;
+      if (j && Number.isInteger(j.UnreadItemCount) && Number.isInteger(j.TotalItemCount)) folders[f] = { unread: j.UnreadItemCount, total: j.TotalItemCount };
+    }));
+    return { ok: true, folders };
   };
   // Décompte par date : seuls les identifiants de la boîte de réception sont lus.
   const owaMailCount = async ({ start = "", end = "" } = {}) => {
@@ -1525,6 +1546,21 @@
   const owaAnalysisTarget = (mid) => `${OWA_REST}/messages/${encodeURIComponent(mid)}?$select=Id,ConversationId,IsDraft${OWA_EXPAND}`;
   const owaAnalysisAllowed = (m, conv) =>
     m?.ConversationId === conv && m.IsDraft === false && ["normal", "personal"].includes(owaSensitivity(m));
+  // Les noms des pièces jointes de quelques mails de la liste (jamais leur contenu), pour les
+  // pastilles sous l'objet ; un mail dont Outlook ne donne pas la liste est simplement absent.
+  const owaFiles = async ({ ids = [] } = {}) => {
+    if (!Array.isArray(ids)) return { ok: false, reason: "error", error: "liste de mails illisible" };
+    const targets = [...new Set(ids.map(String))].filter((id) => owaMid.test(id)).slice(0, 30);
+    if (targets.length && !credsFor(location.origin + owaAttachmentsUrl(targets[0]))) return OWA_NO_TOKEN;
+    const files = Object.create(null);
+    for (let i = 0; i < targets.length; i += 6) {
+      await Promise.all(targets.slice(i, i + 6).map(async (id) => {
+        const raw = await owaRawAttachments(id);
+        if (raw) files[id] = owaFileList(raw);
+      }));
+    }
+    return { ok: true, files };
+  };
   const owaAnalysisFiles = async ({ messages = [] } = {}) => {
     if (!Array.isArray(messages)) return { ok: false, reason: "error", error: "liste de mails illisible" };
     const targets = messages.slice(0, 12).filter((m) => owaMid.test(m?.id || "") && owaConv.test(m?.conversationId || ""));
@@ -1749,7 +1785,7 @@
     return { ok: true, messages, me: await owaMe() };
   };
   // Les ops de la voie B, pour le moteur : lecture, pièces jointes reçues, photos des personnes, et les gestes (lu / non lu, indicateur, archiver, supprimer, brouillon, envoi, transfert).
-  window.__trameOutlookOps = { maillist: owaList, mailcount: owaMailCount, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarprepare: owaCalendarPrepare, calendarapply: owaCalendarApply, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarcategories: owaCalendarCategories, calendarmetadata: owaCalendarMetadata, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailanalysisfiles: owaAnalysisFiles, mailmime: owaMime, mailphotos: owaPhotos };
+  window.__trameOutlookOps = { maillist: owaList, mailfolders: owaFolders, mailfiles: owaFiles, mailcount: owaMailCount, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarprepare: owaCalendarPrepare, calendarapply: owaCalendarApply, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarcategories: owaCalendarCategories, calendarmetadata: owaCalendarMetadata, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailanalysisfiles: owaAnalysisFiles, mailmime: owaMime, mailphotos: owaPhotos };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {

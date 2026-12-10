@@ -21,7 +21,7 @@ class OutlookMailBridge(MailOps):
     can_read_mail = True
     RPC_TIMEOUT = 30.0
     # Toutes les ops mail sont « quiet » : un échec ne dit rien de repères à recontrôler.
-    _QUIET_OPS = frozenset({"maillist", "mailcount", "mailthread", "mailsearch", "mailready", "mailme", "mailgesture", "mailattachment", "mailanalysisfiles", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel", "calendarcategories", "calendarmetadata"})
+    _QUIET_OPS = frozenset({"maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailready", "mailme", "mailgesture", "mailattachment", "mailanalysisfiles", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel", "calendarcategories", "calendarmetadata"})
     # Gestes faits en voie B, ouvrir une pièce jointe reçue, transférer et répondre à une invitation compris.
     GESTURES = ("read", "archive", "delete", "flag", "draft", "send", "forward", "attachment", "mime", "respond")
     # L'API REST d'Outlook prend un fichier joint en un seul POST : 3 Mo au plus par fichier.
@@ -89,8 +89,14 @@ class OutlookMailBridge(MailOps):
                 self._pending.pop(cid, None)
 
     # --- noms « pilote » attendus par le watcher (délèguent aux ops de MailOps) ---
-    def mail_list(self, top: int = 50) -> list[dict]:
-        return self.mail_list_api(top)
+    def mail_list(self, top: int = 50, folder: str = "inbox") -> list[dict]:
+        return self.mail_list_api(top, folder)
+
+    def mail_folders(self) -> dict:
+        return self.mail_folders_api()
+
+    def mail_list_files(self, ids: list) -> dict:
+        return self.mail_list_files_api(ids)
 
     def mail_count(self, start: str, end: str) -> dict:
         return self.mail_count_api(start, end)

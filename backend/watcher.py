@@ -916,22 +916,55 @@ class Watcher:
         return {"ready": out.get("ready") is True, "can_send": out.get("can_send") is True, "available": True,
                 "source": self._mail_source()}
 
-    def mail_inbox(self) -> dict:
-        """Les derniers mails de la boîte de réception (au plus 50). Rien n'est écrit dans la
-        boîte, rien n'est envoyé au cerveau : c'est une lecture à la demande de l'interface."""
+    MAIL_FOLDERS = ("inbox", "starred", "drafts", "sentitems", "all", "junkemail", "archive", "deleteditems")
+
+    def mail_folders(self) -> dict:
+        """Non lus et total de chaque dossier de la boîte : lecture seule, à la demande."""
+        d = self._mail_driver()
+        if not getattr(d, "can_read_mail", False):
+            raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
+        if not callable(getattr(d, "mail_folders", None)):
+            return {"folders": {}}
+        try:
+            with telemetry.span("outlook.folders", source=self._mail_source()):
+                folders = d.mail_folders()
+        except Exception as e:
+            raise self._mail_failed(e, "Dossiers de mails non lus", once=True)
+        self._mail_failures.pop("Dossiers de mails non lus", None)
+        return {"folders": folders if isinstance(folders, dict) else {}}
+
+    def mail_list_files(self, ids: list) -> dict:
+        """Les pièces jointes (noms, types, tailles) de quelques mails de la liste : lecture seule.
+        Seuls des noms de fichiers sont rendus, comme Outlook les montre dans sa liste."""
+        d = self._mail_driver()
+        if not getattr(d, "can_read_mail", False):
+            raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
+        if not callable(getattr(d, "mail_list_files", None)):
+            return {"files": {}}
+        try:
+            files = d.mail_list_files([str(i) for i in ids][:30])
+        except Exception as e:
+            raise self._mail_failed(e, "Pièces jointes de la liste non lues", once=True)
+        return {"files": files if isinstance(files, dict) else {}}
+
+    def mail_inbox(self, folder: str = "inbox") -> dict:
+        """Les derniers mails d'un dossier (au plus 50 ; la boîte de réception par défaut). Rien
+        n'est écrit dans la boîte, rien n'est envoyé au cerveau : lecture à la demande de l'interface."""
+        if folder not in self.MAIL_FOLDERS:
+            raise ActionError(422, "Dossier de mails inconnu.")
         d = self._mail_driver()
         if not getattr(d, "can_read_mail", False):
             raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
         try:
-            with telemetry.span("outlook.inbox", source=self._mail_source()) as sp:
-                messages = d.mail_list(50)
+            with telemetry.span("outlook.inbox", source=self._mail_source(), folder=folder) as sp:
+                messages = d.mail_list(50) if folder == "inbox" else d.mail_list(50, folder)
                 telemetry.set_attrs(sp, messages=len(messages))
         except Exception as e:
             raise self._mail_failed(e, "Boîte de réception non lue", once=True)
         self._mail_failures.pop("Boîte de réception non lue", None)
         me = self._mail_me()
         can_send = bool(d.mail_can_send()) if callable(getattr(d, "mail_can_send", None)) else False
-        return {"messages": messages, "me": me, "can_send": can_send, "source": self._mail_source()}
+        return {"messages": messages, "me": me, "can_send": can_send, "source": self._mail_source(), "folder": folder}
 
     def count_inbox_mails(self, start: str, end: str) -> dict:
         try:

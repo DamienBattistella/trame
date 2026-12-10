@@ -151,7 +151,7 @@ export interface Settings {
     updateNotificationSound: NotificationSound;
     calendarView: CalendarView; calendarSource: CalendarSource; calendarPersonal: boolean; emojiTone: SkinTone; sendDelay: SendDelay; entourageView: EntourageView;
     presenceCalendar: boolean; presenceIdleMinutes: PresenceIdleMinutes;
-    orgDepth: number; mailFocus: MailFocus; mailSource: MailSource; activityUnreadOnly: boolean;
+    orgDepth: number; mailFocus: MailFocus; mailFolder: MailFolder; mailSource: MailSource; activityUnreadOnly: boolean;
     mailWatch: boolean; mailKnowledge: boolean; notifications: boolean; notifyScope: "all" | "direct" | "mentions";
     notifyQuiet: boolean; notifyQuietFrom: string; notifyQuietTo: string;
   };
@@ -170,6 +170,14 @@ export type GoogleCalendarStatus =
   | { state: "unconfigured" | "disconnected" | "connected"; error?: string | null };
 /** Mails : l'onglet de la boîte, comme dans Outlook (Prioritaire, Autres), ou tout. */
 export type MailFocus = "focused" | "other" | "all";
+/**
+ * Mails : le dossier ouvert. Les noms bien connus d'Outlook, plus « starred » (les mails avec un
+ * indicateur, tous dossiers) et « all » (toute la boîte).
+ */
+export type MailFolder = "inbox" | "starred" | "drafts" | "sentitems" | "all" | "junkemail" | "archive" | "deleteditems";
+export const MAIL_FOLDERS: readonly MailFolder[] = ["inbox", "starred", "drafts", "sentitems", "all", "junkemail", "archive", "deleteditems"];
+/** Non lus et total d'un dossier, quand Outlook les a donnés. */
+export type MailFolderCounts = Partial<Record<MailFolder, { unread: number; total: number }>>;
 /** D'où Trame lit les mails : « teams » = voie A (jeton de Teams), « outlook » = voie B (Outlook web). */
 export type MailSource = "teams" | "outlook";
 /** Vue d’Organigram : la liste alphabétique ou l’organigramme. */

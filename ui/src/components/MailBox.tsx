@@ -10,8 +10,13 @@ import {
   Download,
   ExternalLink,
   FileText,
+  FilePen,
   Flag,
   FlagOff,
+  Mails,
+  ShieldAlert,
+  Star,
+  CalendarDays,
   Forward,
   ImageIcon,
   Inbox,
@@ -27,13 +32,14 @@ import {
   ReplyAll,
   Search,
   Send,
+  SendHorizontal,
   Trash2,
   Video,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { CANCELLED, type Result, type Trame } from "@/api";
-import type { MailAttachment, MailFocus, MailMessage, MailPerson, MeetingAnswer, PendingFile } from "@/types";
+import type { MailAttachment, MailFocus, MailFolder, MailFolderCounts, MailMessage, MailPerson, MeetingAnswer, PendingFile } from "@/types";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { MeetingCard, MeetingStrip, type Answer } from "@/components/MailMeeting";
 import { AGENT_PANEL_ID } from "@/components/AgentPanel";
@@ -55,7 +61,7 @@ import { cn } from "@/lib/utils";
 import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
 import { useMedia } from "@/lib/useMedia";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
-import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
+import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailWatch, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
 import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailPreview, mailRows, mailWaiting, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
@@ -66,6 +72,21 @@ const FOCUS: readonly { value: MailFocus; label: string }[] = [
   { value: "other", label: "Autres" },
   { value: "all", label: "Tous" },
 ];
+
+/** Les dossiers de la colonne, dans l'ordre de Proton Mail : les principaux, puis les autres. */
+const FOLDERS: readonly { value: MailFolder; label: string; icon: typeof Inbox; more?: boolean }[] = [
+  { value: "inbox", label: "Réception", icon: Inbox },
+  { value: "starred", label: "Suivis", icon: Star },
+  { value: "drafts", label: "Brouillons", icon: FilePen },
+  { value: "sentitems", label: "Envoyés", icon: SendHorizontal },
+  { value: "all", label: "Tous les mails", icon: Mails, more: true },
+  { value: "junkemail", label: "Indésirables", icon: ShieldAlert, more: true },
+  { value: "archive", label: "Archive", icon: Archive, more: true },
+  { value: "deleteditems", label: "Corbeille", icon: Trash2, more: true },
+];
+const folderLabel = (f: MailFolder) => FOLDERS.find((x) => x.value === f)?.label ?? "Réception";
+/** Dossiers où mes propres mails dominent : la ligne montre le destinataire, pas l'expéditeur. */
+const OUTGOING: ReadonlySet<MailFolder> = new Set(["sentitems", "drafts"]);
 
 /** Ce que la zone de réponse prépare : une réponse, une réponse à tous, ou un transfert. */
 type ComposeMode = "reply" | "all" | "forward";
@@ -88,7 +109,16 @@ const memory: {
   unproven: Map<string, "draft" | "send">;
   /** Les destinataires saisis pour un transfert, par conversation. */
   forwardTo: Map<string, string>;
+  /** Les dossiers autres que la réception, lus pendant la session (la réception vit dans lib/mailWatch). */
+  folders: Map<MailFolder, { messages: MailMessage[]; readAt: number }>;
+  /** Non lus et total par dossier, de la dernière lecture. */
+  counts: MailFolderCounts;
+  /** Les pièces jointes des lignes (pastilles), par mail ; null : lecture en cours. */
+  rowFiles: Map<string, MailAttachment[] | null>;
 } = {
+  folders: new Map(),
+  counts: {},
+  rowFiles: new Map(),
   unproven: new Map(),
   forwardTo: new Map(),
   threads: new Map(),
@@ -104,7 +134,12 @@ function when(d: Date | null, now: Date): string {
   if (sameDay(d, now)) return d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   if (sameDay(d, yesterday)) return "Hier";
-  return d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" });
+  const days = (now.getTime() - d.getTime()) / 86_400_000;
+  if (days > 0 && days < 6) {
+    const day = d.toLocaleDateString("fr-FR", { weekday: "long" });
+    return day.charAt(0).toUpperCase() + day.slice(1);
+  }
+  return d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit", ...(d.getFullYear() !== now.getFullYear() ? { year: "2-digit" } : {}) });
 }
 
 /**
@@ -126,6 +161,18 @@ export function MailBox({ trame }: { trame: Trame }) {
   const me = useSyncExternalStore(subscribeMailWatch, () => mailWatchState().me);
   const canSend = useSyncExternalStore(subscribeMailWatch, () => mailWatchState().canSend);
   const readAt = useSyncExternalStore(subscribeMailWatch, () => mailWatchState().readAt);
+  // Le dossier ouvert : la réception vient de lib/mailWatch, les autres sont lus ici, à la demande.
+  const folder = trame.mailFolder;
+  const folderRef = useRef(folder);
+  folderRef.current = folder;
+  const [folderMail, setFolderMail] = useState<MailMessage[] | null>(() => memory.folders.get(folder)?.messages ?? null);
+  const [counts, setCountsState] = useState<MailFolderCounts>(memory.counts);
+  const setCounts = (next: MailFolderCounts) => {
+    memory.counts = next;
+    setCountsState(next);
+  };
+  const list = folder === "inbox" ? inbox : folderMail;
+  const outgoing = OUTGOING.has(folder);
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [open, setOpenState] = useState<string | null>(null);
@@ -190,21 +237,68 @@ export function MailBox({ trame }: { trame: Trame }) {
     if (error) toast.error("Impossible d’ouvrir Outlook", { description: error });
   };
 
+  // Les compteurs des dossiers : relus avec chaque lecture, sans bloquer la liste ; un échec garde les anciens.
+  const loadCounts = async () => {
+    const res = await trame.mailFolders();
+    if (res.ok) setCounts(res.folders);
+  };
   const load = async (again = true): Promise<void> => {
+    const target = folderRef.current;
     setLoading(true);
+    void loadCounts();
+    if (target !== "inbox") {
+      const gen = mailWatchState().gen;
+      const res = await trame.mailInbox(target);
+      // Un geste fait pendant la lecture la rend périmée : relue une fois.
+      if (res.ok && gen !== mailWatchState().gen && again) return load(false);
+      if (res.ok) {
+        memory.folders.set(target, { messages: res.messages, readAt: Date.now() });
+        if (!mailWatchState().me && res.me.address) setMailWatch({ me: res.me, canSend: res.canSend });
+      }
+      // Un autre dossier choisi pendant la lecture : celle-ci ne s'affiche pas.
+      if (folderRef.current !== target) return;
+      setLoading(false);
+      if (res.ok) {
+        setFolderMail(res.messages);
+        setFailure(null);
+      } else setFailure({ message: res.error, status: res.status, code: res.code });
+      return;
+    }
     const gen = mailWatchState().gen;
     const res = await trame.mailInbox();
     // Un geste fait pendant la lecture : elle est périmée (elle ferait revenir un mail archivé), on relit une fois.
     if (res.ok && !setMailInbox(res.messages, res.me, res.canSend, gen) && again) return load(false);
+    if (folderRef.current !== "inbox") return;
     setLoading(false);
     if (!res.ok) setFailure({ message: res.error, status: res.status, code: res.code });
   };
+  const freshFolder = (f: MailFolder) => {
+    const s = mailWatchState();
+    const kept = memory.folders.get(f);
+    return f === "inbox" ? Boolean(s.inbox) && Date.now() - s.readAt < READ_MS : Boolean(kept) && Date.now() - kept!.readAt < READ_MS;
+  };
   // Revenir sur Mails ne relit pas Graph tant que la dernière lecture (la mienne ou celle de la veille) est récente.
   useEffect(() => {
-    const s = mailWatchState();
-    if (!s.inbox || Date.now() - s.readAt >= READ_MS) void load();
+    if (!freshFolder(folder)) void load();
+    else void loadCounts();
     return () => { selection.current += 1; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Changer de dossier : le fil ouvert se ferme, la recherche s'efface, le dossier s'affiche tout
+  // de suite s'il a déjà été lu, et il est relu quand sa lecture date. Le dossier ouvert : relu.
+  const chooseFolder = (next: MailFolder) => {
+    if (next === folder) {
+      void load();
+      return;
+    }
+    folderRef.current = next;
+    trame.setMailFolder(next);
+    setOpen(null);
+    setQuery("");
+    setFailure(null);
+    setLoading(false);
+    setFolderMail(memory.folders.get(next)?.messages ?? null);
+    if (!freshFolder(next)) void load();
+  };
   // Changer de source (Teams / Outlook web) relit la boîte par la nouvelle voie et efface
   // lerreur de lancienne : sans ça, le message « pas de jeton » resterait affiché à tort.
   const sourceSeen = useRef(trame.mailSource);
@@ -214,6 +308,9 @@ export function MailBox({ trame }: { trame: Trame }) {
     setDiscussion(null);
     selection.current += 1;
     setFailure(null);
+    memory.folders.clear();
+    memory.rowFiles.clear();
+    setFolderMail(null);
     void load();
   }, [trame.mailSource]); // eslint-disable-line react-hooks/exhaustive-deps
   // Une boîte vient d'être lue (par la veille aussi) : l'échec affiché n'a plus cours.
@@ -280,36 +377,86 @@ export function MailBox({ trame }: { trame: Trame }) {
   // La boîte a changé (ma lecture, celle de la veille) : seuls les fils où elle montre un mail
   // qu'ils n'ont pas sont oubliés ; le fil ouvert est relu sans toucher à la réponse en cours.
   useEffect(() => {
-    if (!inbox) return;
-    const stale = staleThreads(inbox, memory.threads);
+    if (!list) return;
+    const stale = staleThreads(list, memory.threads);
     for (const conv of stale) memory.threads.delete(conv);
     if (wanted.current && stale.includes(wanted.current)) void readThread(wanted.current, true);
-  }, [inbox]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [list]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Un fil = une conversation : la ligne montre son dernier mail reçu.
-  const rows = useMemo(() => mailRows(inbox ?? [], focus, query), [inbox, focus, query]);
+  // Prioritaire / Autres ne vaut que pour la réception, comme dans Outlook.
+  const listFocus: MailFocus = folder === "inbox" ? focus : "all";
+  const rows = useMemo(() => mailRows(list ?? [], listFocus, query), [list, listFocus, query]);
   const listHold = useListHold();
-  const shownRows = useHeldList(rows, mailConversation, listHold.frozen, `${focus}\n${query}`);
+  const shownRows = useHeldList(rows, mailConversation, listHold.frozen, `${folder}\n${listFocus}\n${query}`);
   // Les filtres peuvent changer pendant qu'Outlook déplace le fil.
-  const mailView = useRef({ focus, query, source: trame.mailSource });
+  const mailView = useRef({ focus: listFocus, query, source: trame.mailSource, folder });
   useLayoutEffect(() => {
-    mailView.current = { focus, query, source: trame.mailSource };
-  }, [focus, query, trame.mailSource]);
-  const inView = (m: MailMessage) => focus === "all" || m.focused === (focus === "focused");
-  const unreadOf = (conv: string) => (inbox ?? []).some((m) => m.conversationId === conv && !m.read);
-  const unread = (inbox ?? []).filter((m) => !m.read && inView(m)).length;
+    mailView.current = { focus: listFocus, query, source: trame.mailSource, folder };
+  }, [listFocus, query, trame.mailSource, folder]);
+  // Les pastilles des pièces jointes : les noms des fichiers des lignes visibles, lus une fois par
+  // mail (30 au plus par lecture), jamais leur contenu.
+  const [rowFiles, setRowFiles] = useState(() => new Map(memory.rowFiles));
+  useEffect(() => {
+    const ids = rows.filter((m) => m.attachments && !memory.rowFiles.has(m.id)).map((m) => m.id).slice(0, 30);
+    if (!ids.length) return;
+    for (const id of ids) memory.rowFiles.set(id, null);
+    void trame.mailListFiles(ids).then((res) => {
+      for (const id of ids) {
+        if (res.ok && res.files[id]) memory.rowFiles.set(id, res.files[id]);
+        // Pas de liste : réessayée à la prochaine lecture de la boîte, pas en boucle.
+        else memory.rowFiles.delete(id);
+      }
+      setRowFiles(new Map(memory.rowFiles));
+    });
+  }, [rows]); // eslint-disable-line react-hooks/exhaustive-deps
+  const inView = (m: MailMessage) => listFocus === "all" || m.focused === (listFocus === "focused");
+  const unreadOf = (conv: string) => (list ?? []).some((m) => m.conversationId === conv && !m.read);
+  const unread = (list ?? []).filter((m) => !m.read && inView(m)).length;
+  // Le nombre de mails d'un fil dans le dossier : « [2] » devant l'objet, comme Proton Mail.
+  const countOf = (conv: string) => (list ?? []).filter((m) => mailConversation(m) === conv).length;
 
-  // Lu / non lu et archive portent sur les mails de la boîte de ce fil (pas sur mes envoyés).
-  const inboxOf = (conv: string) => (inbox ?? []).filter((m) => m.conversationId === conv);
+  // Lu / non lu et archive portent sur les mails du dossier de ce fil (pas sur mes envoyés).
+  const inboxOf = (conv: string) => (list ?? []).filter((m) => m.conversationId === conv);
+  // Le dossier du moment, pas celui du dernier rendu : la réception partagée, ou le dossier lu ici.
+  const liveList = () => (folderRef.current === "inbox" ? mailWatchState().inbox : memory.folders.get(folderRef.current)?.messages) ?? [];
   // Les cibles d'un geste se prennent dans la boîte du moment, pas dans celle du dernier rendu.
-  const liveOf = (conv: string) => (mailWatchState().inbox ?? []).filter((m) => m.conversationId === conv);
+  const liveOf = (conv: string) => liveList().filter((m) => m.conversationId === conv);
+  // Un dossier autre que la réception change au clic comme elle (gestes optimistes) : `undo` remet
+  // comme avant les mails dont le geste a échoué. Un déplacement rend les autres dossiers périmés.
+  const setFolderList = (f: MailFolder, change: (list: MailMessage[]) => MailMessage[]) => {
+    const kept = memory.folders.get(f);
+    if (!kept) return;
+    memory.folders.set(f, { ...kept, messages: change(kept.messages) });
+    if (folderRef.current === f) setFolderMail(memory.folders.get(f)!.messages);
+  };
+  const beginGesture = (ids: string[], patch: Partial<MailMessage> | null) => {
+    const token = startMailGesture(ids, patch);
+    const f = folderRef.current;
+    const wanted = new Set(ids);
+    const before = new Map((memory.folders.get(f)?.messages ?? []).filter((m) => wanted.has(m.id)).map((m) => [m.id, m]));
+    if (f !== "inbox") setFolderList(f, (l) => (patch === null ? l.filter((m) => !wanted.has(m.id)) : l.map((m) => (wanted.has(m.id) ? { ...m, ...patch } : m))));
+    const undo = (failed: Set<string>) => {
+      if (f !== "inbox" && failed.size) {
+        setFolderList(f, (l) => {
+          const out = l.map((m) => (failed.has(m.id) && before.has(m.id) ? before.get(m.id)! : m));
+          for (const [id, m] of before) if (failed.has(id) && !out.some((x) => x.id === id)) out.push(m);
+          return out.sort((a, b) => (b.received?.getTime() ?? 0) - (a.received?.getTime() ?? 0));
+        });
+      }
+      // Lu, suivi ou déplacé : les compteurs changent ; un déplacement périme les autres dossiers.
+      if (patch === null) for (const k of [...memory.folders.keys()]) if (k !== f) memory.folders.delete(k);
+      void loadCounts();
+    };
+    return { token, undo };
+  };
   // Gestes optimistes : la boîte change au clic (startMailGesture) ; Outlook traite ensuite un mail
   // à la fois, chacun vérifié puis prouvé par la page, et les gestes passent l'un après l'autre.
   // Ce qui échoue revient comme avant (endMailGesture), en le disant ; ce qui a réussi reste.
   type Refusal = { ok: false; error: string; status?: number; code?: string };
   const gestures = useRef<Promise<unknown>>(Promise.resolve());
   const runGestures = (
-    token: number,
+    gesture: { token: number; undo: (failed: Set<string>) => void },
     targets: MailMessage[],
     call: (m: MailMessage) => Promise<{ ok: true } | Refusal>,
     onFail: (res: Refusal, done: number) => void,
@@ -336,7 +483,8 @@ export function MailBox({ trame }: { trame: Trame }) {
       } catch {
         for (const m of targets) failed.add(m.id);
       }
-      endMailGesture(token, failed);
+      endMailGesture(gesture.token, failed);
+      gesture.undo(failed);
       if (refused) onFail(refused, done);
       return failed.size === 0;
     });
@@ -346,9 +494,8 @@ export function MailBox({ trame }: { trame: Trame }) {
   const setRead = (conv: string, read: boolean, opened?: { selection: number; ids: Set<string> }) => {
     const targets = liveOf(conv).filter((m) => m.read !== read && (!opened || (!m.draft && opened.ids.has(m.id))));
     if (!targets.length) return Promise.resolve(true);
-    const token = startMailGesture(targets.map((m) => m.id), { read });
     return runGestures(
-      token,
+      beginGesture(targets.map((m) => m.id), { read }),
       targets,
       (m) => trame.mailGesture({ action: "read", messageId: m.id, conversationId: conv, read, subject: m.subject }),
       (res) => void toast.error(read ? "Pas marqué comme lu" : "Pas marqué comme non lu", { description: `${res.error} ${mailHint(res, trame.mailSource)}` }),
@@ -374,9 +521,8 @@ export function MailBox({ trame }: { trame: Trame }) {
     const live = liveOf(conv);
     const targets = flagged ? live.slice(0, 1) : live.filter((m) => m.flagged);
     if (!targets.length) return;
-    const token = startMailGesture(targets.map((m) => m.id), { flagged });
     void runGestures(
-      token,
+      beginGesture(targets.map((m) => m.id), { flagged }),
       targets,
       (m) => trame.mailGesture({ action: "flag", messageId: m.id, conversationId: conv, flagged, subject: m.subject }),
       (res) => void toast.error(flagged ? "Indicateur non posé" : "Indicateur non retiré", { description: `${res.error} ${mailHint(res, trame.mailSource)}` })
@@ -394,9 +540,8 @@ export function MailBox({ trame }: { trame: Trame }) {
     if (!targets.length) return;
     const words = MOVES[action];
     const opened = wanted.current === conv ? selection.current : null;
-    const token = startMailGesture(targets.map((m) => m.id), null);
     void runGestures(
-      token,
+      beginGesture(targets.map((m) => m.id), null),
       targets,
       (m) => trame.mailGesture({ action, messageId: m.id, conversationId: conv, subject: m.subject }),
       (res, n) => {
@@ -406,8 +551,8 @@ export function MailBox({ trame }: { trame: Trame }) {
     ).then((ok) => {
       if (!ok) return;
       const view = mailView.current;
-      if (selection.current === opened && view.source === trame.mailSource && !liveOf(conv).length) {
-        const remaining = mailRows(mailWatchState().inbox ?? [], view.focus, view.query);
+      if (selection.current === opened && view.source === trame.mailSource && view.folder === folderRef.current && !liveOf(conv).length) {
+        const remaining = mailRows(liveList(), view.focus, view.query);
         const next = mailConversationAfterMove(shownRows, remaining, conv);
         if (next) openThread(next);
         else setOpen(null);
@@ -438,6 +583,7 @@ export function MailBox({ trame }: { trame: Trame }) {
         ...x, meeting: { ...x.meeting, response: said.response, showAs, responseRequested: res.responseRequested ?? x.meeting.responseRequested },
       } : x);
       changeMailInbox((list) => list.map(patch));
+      if (folderRef.current !== "inbox") setFolderList(folderRef.current, (l) => l.map(patch));
       const known = memory.threads.get(conv);
       if (known) {
         const next = { ...known, messages: known.messages.map(patch) };
@@ -474,7 +620,10 @@ export function MailBox({ trame }: { trame: Trame }) {
     trame.mailSource === "outlook"
   );
   const voieB = trame.mailSource === "outlook";
-  const flaggedOf = (conv: string) => (inbox ?? []).some((m) => m.conversationId === conv && m.flagged);
+  const flaggedOf = (conv: string) => (list ?? []).some((m) => m.conversationId === conv && m.flagged);
+  // Ni archiver ce qui est dans Archive, ni mettre à la corbeille ce qui y est déjà.
+  const canArchive = folder !== "archive";
+  const canDelete = voieB && folder !== "deleteditems";
   const replyable = thread ? gestureTarget(thread.messages, me, null) : null;
   const several = replyable ? replyable.to.length + replyable.cc.length > 1 : false;
   const lastLink = thread ? [...thread.messages].reverse().find((m) => m.webLink)?.webLink ?? "" : "";
@@ -488,7 +637,8 @@ export function MailBox({ trame }: { trame: Trame }) {
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
         <h1 className="sr-only">Mails</h1>
-        <Segment value={focus} onChange={trame.setMailFocus} label="Boîte" options={FOCUS} />
+        <h2 className="text-base font-semibold">{folderLabel(folder)}</h2>
+        {folder === "inbox" && <Segment value={focus} onChange={trame.setMailFocus} label="Boîte" options={FOCUS} />}
         {unread > 0 && <span className="text-xs text-muted-foreground">{unread} non lu{unread > 1 ? "s" : ""}</span>}
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {canReconnect && (
@@ -497,7 +647,7 @@ export function MailBox({ trame }: { trame: Trame }) {
               Se reconnecter à Outlook
             </Button>
           )}
-          <Button variant="ghost" size="sm" onClick={() => void load()} disabled={loading} aria-label="Relire la boîte de réception">
+          <Button variant="ghost" size="sm" onClick={() => void load()} disabled={loading} aria-label={`Relire ${folder === "inbox" ? "la boîte de réception" : `le dossier ${folderLabel(folder)}`}`}>
             {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
             Relire
           </Button>
@@ -519,7 +669,10 @@ export function MailBox({ trame }: { trame: Trame }) {
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1">
+      <div className={cn("flex min-h-0 flex-1", !wide && "flex-col")}>
+        {showList && (
+          <MailFolders folder={folder} counts={counts} loading={loading} wide={wide} onChoose={chooseFolder} />
+        )}
         {showList && (
           <ResizableListPane
             label="Largeur de la liste des mails"
@@ -528,7 +681,7 @@ export function MailBox({ trame }: { trame: Trame }) {
             width={trame.paneWidths.mailListWidth}
             onResize={(width) => trame.setPaneWidth("mailListWidth", width)}
           >
-          {inbox && inbox.length > 0 && (
+          {list && list.length > 0 && (
             <div className="border-b p-2">
               <div className="relative">
                 <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
@@ -542,7 +695,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                       setQuery("");
                     }
                   }}
-                  placeholder="Rechercher dans la boîte"
+                  placeholder={folder === "inbox" ? "Rechercher dans la boîte" : `Rechercher dans ${folderLabel(folder)}`}
                   aria-label="Rechercher dans la boîte : objet, expéditeur, aperçu"
                   className="h-9 rounded-full pr-9 pl-9 [&::-webkit-search-cancel-button]:hidden"
                 />
@@ -559,21 +712,21 @@ export function MailBox({ trame }: { trame: Trame }) {
               </div>
             </div>
           )}
-          <ul aria-label="Boîte de réception" {...listHold.handlers} className="min-h-0 flex-1 overflow-auto">
-            {!inbox && loading && (
+          <ul aria-label={folderLabel(folder)} {...listHold.handlers} className="min-h-0 flex-1 overflow-auto">
+            {!list && loading && (
               <li className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" /> Lecture de la boîte…
+                <Loader2 className="size-4 animate-spin" /> Lecture {folder === "inbox" ? "de la boîte" : `du dossier ${folderLabel(folder)}`}…
               </li>
             )}
-            {inbox && rows.length === 0 && (
+            {list && rows.length === 0 && (
               <li className="flex flex-col items-center gap-2 p-8 text-center text-sm text-muted-foreground">
                 {query.trim() ? (
                   <>
-                    <Search className="size-6" aria-hidden /> Aucun mail ne correspond à « {query.trim()} » dans les {inbox.length} derniers.
+                    <Search className="size-6" aria-hidden /> Aucun mail ne correspond à « {query.trim()} » dans les {list.length} derniers.
                   </>
                 ) : (
                   <>
-                    <Inbox className="size-6" aria-hidden /> Rien ici dans les {inbox.length} derniers mails.
+                    <Inbox className="size-6" aria-hidden /> {list.length ? `Rien ici dans les ${list.length} derniers mails.` : `${folderLabel(folder)} : aucun mail.`}
                   </>
                 )}
               </li>
@@ -584,10 +737,21 @@ export function MailBox({ trame }: { trame: Trame }) {
               const invite = inviteInInbox(conv);
               const busy = answering !== null;
               const several = m.to.length + m.cc.length > 1;
+              const flagged = flaggedOf(conv);
+              const count = countOf(conv);
+              // Envoyés, Brouillons (et mes mails ailleurs) : la ligne montre à qui, comme Proton Mail.
+              const outgoingRow = outgoing || m.draft || (folder === "all" && samePerson(m.from, me));
+              const recipients = m.to.filter((p) => p.name || p.address);
+              const shown = outgoingRow && recipients[0] ? recipients[0] : m.from;
               return (
                 <ContextMenu key={m.id}>
                 <ContextMenuTrigger asChild>
-                <li className={cn("group/row relative border-b transition-colors hover:bg-accent has-[button:focus-visible]:bg-accent", open === conv && "bg-accent")}>
+                <li className={cn(
+                  "group/row relative border-b transition-colors hover:bg-accent has-[button:focus-visible]:bg-accent",
+                  // Proton Mail : un mail lu se fond dans le fond, un non lu ressort.
+                  !isUnread && "bg-muted/40",
+                  open === conv && "bg-accent before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-primary",
+                )}>
                   <button
                     type="button"
                     onClick={() => openThread(conv)}
@@ -603,25 +767,52 @@ export function MailBox({ trame }: { trame: Trame }) {
                     }}
                     data-conv={conv}
                     aria-current={open === conv ? "true" : undefined}
-                    className="flex w-full gap-3 px-4 pt-3 pb-3 text-left outline-none"
+                    className="flex w-full gap-3 py-2.5 pr-4 pl-3 text-left outline-none"
                   >
-                    <MailAvatar person={m.from} me={me} myPhoto={myPhoto} className="mt-0.5 size-8 shrink-0" />
+                    <MailAvatar person={shown} me={me} myPhoto={myPhoto} className="mt-0.5 size-8 shrink-0 rounded-lg *:rounded-lg" />
+                    {/* La place de l'étoile : le vrai bouton est posé par-dessus, hors du bouton de la ligne. */}
+                    <span className="w-5 shrink-0" aria-hidden />
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="flex items-baseline gap-2">
-                        <span className={cn("truncate text-sm", isUnread ? "font-semibold" : "text-muted-foreground")}>{who(m.from)}</span>
-                        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{when(m.received, now)}</span>
+                        <span className={cn("truncate text-sm", isUnread ? "font-semibold text-foreground" : "text-muted-foreground")}>
+                          {outgoingRow ? (recipients.length ? `À : ${recipients.map(who).join(", ")}` : "(Aucun destinataire)") : who(m.from)}
+                        </span>
+                        {m.draft && folder !== "drafts" && <span className="shrink-0 text-xs font-medium text-destructive">Brouillon</span>}
+                        <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                          {invite?.meeting && <CalendarDays className="size-3.5" aria-label="Invitation" />}
+                          {m.attachments && <Paperclip className="size-3.5" aria-label="Pièce jointe" />}
+                          <span className={cn(isUnread && "font-semibold text-foreground")}>{when(m.received, now)}</span>
+                        </span>
                       </span>
-                      <span className={cn("flex items-center gap-1.5 truncate text-sm", isUnread && "font-medium")}>
+                      <span className={cn("flex items-center gap-1.5 truncate text-sm", isUnread ? "font-semibold" : "text-muted-foreground")}>
                         {isUnread && <span className="size-2 shrink-0 rounded-full bg-primary" aria-label="Non lu" />}
                         {m.importance === "high" && <span className="shrink-0 font-semibold text-destructive" aria-label="Importance haute">!</span>}
+                        {count > 1 && <span className="shrink-0 tabular-nums" aria-label={`${count} mails dans le fil`}>[{count}]</span>}
                         <span className="truncate">{m.subject || "(sans objet)"}</span>
-                        {m.attachments && <Paperclip className="size-3.5 shrink-0 text-muted-foreground" aria-label="Pièce jointe" />}
-                        {flaggedOf(conv) && <Flag className="size-3.5 shrink-0 fill-current text-destructive" aria-label="Indicateur de suivi" />}
                         {isSecret(m) && <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-label="Confidentiel" />}
                       </span>
-                      <span className="line-clamp-2 text-xs text-muted-foreground">{mailPreview(m.preview)}</span>
+                      <span className="truncate text-xs text-muted-foreground">{mailPreview(m.preview)}</span>
                     </span>
                   </button>
+                  {/* L'étoile de Proton Mail = l'indicateur de suivi d'Outlook. */}
+                  {voieB ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void setFlag(conv, !flagged)}
+                      aria-pressed={flagged}
+                      aria-label={flagged ? "Retirer le suivi" : "Suivre (étoile)"}
+                      title={flagged ? "Retirer le suivi" : "Suivre"}
+                      className={cn(
+                        "absolute top-3 left-13 flex size-6 items-center justify-center rounded-md hover:bg-background focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-60",
+                        flagged ? "text-amber-500" : "text-muted-foreground/60 hover:text-foreground",
+                      )}
+                    >
+                      <Star className={cn("size-4", flagged && "fill-current")} />
+                    </button>
+                  ) : flagged ? (
+                    <Star className="absolute top-4 left-14 size-4 fill-current text-amber-500" aria-label="Suivi" />
+                  ) : null}
                   {inboxOf(conv).length > 0 && (
                     // Actions rapides au survol, à droite de la ligne comme dans Outlook : elles couvrent la date
                     // le temps du survol (ou du focus clavier) et restent affichées pendant leur geste.
@@ -634,23 +825,24 @@ export function MailBox({ trame }: { trame: Trame }) {
                         "group-focus-within/row:flex group-focus-within/row:opacity-100 group-focus-within/row:delay-0 group-hover/row:flex group-hover/row:opacity-100 group-hover/row:delay-0",
                       )}
                     >
-                      <RowAction label="Archiver" disabled={busy} onClick={() => void move(conv, "archive")}
-                        icon={<Archive />} />
-                      {voieB && (
+                      {canArchive && (
+                        <RowAction label="Archiver" disabled={busy} onClick={() => void move(conv, "archive")}
+                          icon={<Archive />} />
+                      )}
+                      {canDelete && (
                         <RowAction label="Supprimer" disabled={busy} onClick={() => void move(conv, "delete")} danger
                           icon={<Trash2 />} />
                       )}
                       <RowAction label={isUnread ? "Marquer comme lu" : "Marquer comme non lu"} disabled={busy} onClick={() => void setRead(conv, isUnread)}
                         icon={isUnread ? <MailCheck /> : <MailOpen />} />
-                      {voieB && (
-                        <RowAction label={flaggedOf(conv) ? "Retirer l'indicateur" : "Assurer un suivi"} disabled={busy} onClick={() => void setFlag(conv, !flaggedOf(conv))}
-                          icon={flaggedOf(conv) ? <FlagOff /> : <Flag />} />
-                      )}
                     </div>
+                  )}
+                  {m.attachments && rowFiles.get(m.id) && (
+                    <MailRowFiles trame={trame} message={{ ...m, files: rowFiles.get(m.id)! }} conversationId={conv} onOpenThread={() => openThread(conv)} />
                   )}
                   {invite?.meeting && (
                     // Un clic sur le bandeau ouvre le fil, comme la ligne ; le bouton RSVP garde le sien.
-                    <div className="-mt-1.5 cursor-pointer pr-4 pb-3 pl-15" onClick={() => openThread(conv)}>
+                    <div className="-mt-1 cursor-pointer pr-4 pb-3 pl-22" onClick={() => openThread(conv)}>
                       <MeetingStrip meeting={invite.meeting} now={now} busy={busy}
                         onAnswer={(a) => void respond(conv, invite, a)} />
                     </div>
@@ -1007,12 +1199,13 @@ const ATTACHMENT_ELSEWHERE: Record<MailAttachment["kind"], string> = {
  * Les pièces jointes d'un mail : une image s'ouvre dans la visionneuse, un autre fichier
  * s'enregistre (Téléchargements). Le contenu n'est lu qu'au clic, jamais à l'ouverture du fil.
  */
-function MailFiles({ trame, message, conversationId }: { trame: Trame; message: MailMessage; conversationId: string }) {
+/** Ouvrir une pièce jointe d'un mail : une image dans la visionneuse, un autre fichier enregistré. */
+function useMailFile(trame: Trame, messageId: string, conversationId: string) {
   const [busy, setBusy] = useState<string | null>(null);
   const [zoom, setZoom] = useState<{ src: string; name: string } | null>(null);
   const fetchFile = async (f: MailAttachment) => {
     setBusy(f.id);
-    const res = await trame.mailAttachment(message.id, conversationId, f.id);
+    const res = await trame.mailAttachment(messageId, conversationId, f.id);
     setBusy(null);
     if (!res.ok) toast.error("Pièce jointe non ouverte", { description: res.error });
     return res.ok ? res : null;
@@ -1029,6 +1222,11 @@ function MailFiles({ trame, message, conversationId }: { trame: Trame; message: 
     const res = await fetchFile(f);
     if (res) setZoom({ src: `data:${imageMime(res.name, res.type)};base64,${res.data}`, name: res.name });
   };
+  return { busy, zoom, setZoom, save, view };
+}
+
+function MailFiles({ trame, message, conversationId }: { trame: Trame; message: MailMessage; conversationId: string }) {
+  const { busy, zoom, setZoom, save, view } = useMailFile(trame, message.id, conversationId);
   return (
     <ul aria-label="Pièces jointes" className="flex flex-wrap gap-2">
       {(message.files ?? []).map((f) => {
@@ -1600,5 +1798,137 @@ function MailBodyText({ text, meeting = false }: { text: string; meeting?: boole
       )}
       {body.legal && <MailLegal>{body.legal}</MailLegal>}
     </div>
+  );
+}
+
+/**
+ * La colonne des dossiers, à la Proton Mail : Réception (pastille des non lus), Suivis,
+ * Brouillons, Envoyés, puis Tous les mails, Indésirables, Archive et Corbeille avec leur total.
+ * Sur un écran étroit, une bande qui défile au-dessus de la liste.
+ */
+function MailFolders({ folder, counts, loading, wide, onChoose }: {
+  folder: MailFolder; counts: MailFolderCounts; loading: boolean; wide: boolean; onChoose: (f: MailFolder) => void;
+}) {
+  return (
+    <nav aria-label="Dossiers de mails" className={cn(wide ? "flex w-52 shrink-0 flex-col gap-0.5 overflow-y-auto border-r p-2" : "flex gap-1 overflow-x-auto border-b px-2 py-1.5")}>
+      {FOLDERS.map((f, i) => {
+        const active = f.value === folder;
+        const c = counts[f.value];
+        // Réception : les non lus en pastille ; Brouillons et les dossiers « plus » : le total, discret.
+        const badge = f.value === "inbox" ? (c?.unread ? String(c.unread) : "") : f.more || f.value === "drafts" ? (c?.total ? String(c.total) : "") : "";
+        const Icon = f.icon;
+        return (
+          <div key={f.value} className={cn("contents", wide && f.more && !FOLDERS[i - 1]?.more && "[&>button]:mt-3")}>
+            <button
+              type="button"
+              onClick={() => onChoose(f.value)}
+              aria-current={active ? "page" : undefined}
+              title={active ? `Relire ${f.label}` : f.label}
+              className={cn(
+                "group/folder flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-sm transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+                wide ? "h-9 w-full" : "h-8",
+                active ? "bg-accent font-semibold text-foreground ring-1 ring-primary/40" : "text-muted-foreground",
+              )}
+            >
+              <Icon className="size-4 shrink-0" aria-hidden />
+              <span className="truncate">{f.label}</span>
+              {active && loading ? (
+                <Loader2 className="ml-auto size-3.5 shrink-0 animate-spin" aria-label="Lecture en cours" />
+              ) : (
+                <>
+                  {badge && (
+                    <span
+                      className={cn(
+                        "ml-auto shrink-0 tabular-nums",
+                        f.value === "inbox" ? "rounded-md bg-primary px-1.5 py-px text-xs font-semibold text-primary-foreground" : "text-xs text-muted-foreground",
+                        active && wide && "group-hover/folder:hidden",
+                      )}
+                      aria-label={f.value === "inbox" ? `${badge} non lus` : `${badge} mails`}
+                    >
+                      {badge}
+                    </span>
+                  )}
+                  {/* Comme Proton Mail : le dossier ouvert montre de quoi le relire au survol. */}
+                  {active && wide && <RefreshCw className="ml-auto hidden size-3.5 shrink-0 group-hover/folder:block" aria-hidden />}
+                </>
+              )}
+            </button>
+          </div>
+        );
+      })}
+    </nav>
+  );
+}
+
+/** La couleur de l'icône d'une pastille, à la Proton Mail : rouge pour un PDF, verte pour un tableur, … */
+function chipTone(f: MailAttachment): { icon: typeof FileText; className: string } {
+  const ext = f.name.toLowerCase().split(".").pop() ?? "";
+  if (f.kind === "item") return { icon: Mail, className: "bg-sky-600 text-white" };
+  if (f.kind === "file" && isImageFile(f.name)) return { icon: ImageIcon, className: "bg-muted-foreground/70 text-background" };
+  if (ext === "pdf") return { icon: FileText, className: "bg-red-600 text-white" };
+  if (["xls", "xlsx", "csv", "ods"].includes(ext)) return { icon: FileText, className: "bg-emerald-600 text-white" };
+  if (["doc", "docx", "odt", "rtf"].includes(ext)) return { icon: FileText, className: "bg-blue-600 text-white" };
+  if (["ppt", "pptx", "odp"].includes(ext)) return { icon: FileText, className: "bg-orange-600 text-white" };
+  return { icon: Paperclip, className: "bg-muted-foreground/70 text-background" };
+}
+
+/**
+ * Les pastilles des pièces jointes sous l'objet d'une ligne, comme Proton Mail : deux au plus,
+ * puis « +n ». Un clic ouvre l'image ou enregistre le fichier sans ouvrir le fil ; un mail joint
+ * ou un lien partagé ouvre le fil (il se lit dans Outlook).
+ */
+function MailRowFiles({ trame, message, conversationId, onOpenThread }: {
+  trame: Trame; message: MailMessage; conversationId: string; onOpenThread: () => void;
+}) {
+  const { busy, zoom, setZoom, save, view } = useMailFile(trame, message.id, conversationId);
+  const files = message.files ?? [];
+  if (!files.length) return null;
+  const shown = files.slice(0, 2);
+  const more = files.length - shown.length;
+  return (
+    <ul aria-label="Pièces jointes" className="flex min-w-0 items-center gap-1.5 overflow-hidden pr-4 pb-2.5 pl-22">
+      {shown.map((f) => {
+        const { icon: Icon, className } = chipTone(f);
+        const image = f.kind === "file" && isImageFile(f.name);
+        const label = f.kind !== "file" ? `${f.name} (dans Outlook)` : image ? `Voir ${f.name}` : `Télécharger ${f.name}`;
+        return (
+          <li key={f.id} className="max-w-44 min-w-0 shrink">
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void (f.kind !== "file" ? onOpenThread() : image ? view(f) : save(f))}
+              title={f.size ? `${label} · ${humanSize(f.size)}` : label}
+              aria-label={label}
+              className="flex h-6 w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md border bg-background/60 pr-2 pl-1 text-xs hover:bg-background focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-70"
+            >
+              <span className={cn("flex size-4 shrink-0 items-center justify-center rounded-sm", className)}>
+                {busy === f.id ? <Loader2 className="size-3 animate-spin" /> : <Icon className="size-3" />}
+              </span>
+              <span className="min-w-0 truncate">{f.name}</span>
+            </button>
+          </li>
+        );
+      })}
+      {more > 0 && (
+        <li className="shrink-0">
+          <button
+            type="button"
+            onClick={onOpenThread}
+            aria-label={`${more} autre${more > 1 ? "s" : ""} pièce${more > 1 ? "s" : ""} jointe${more > 1 ? "s" : ""} : ouvrir le fil`}
+            className="flex h-6 items-center rounded-md border bg-background/60 px-1.5 text-xs text-muted-foreground hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+          >
+            +{more}
+          </button>
+        </li>
+      )}
+      <ImageViewer
+        open={zoom !== null}
+        onOpenChange={(o) => !o && setZoom(null)}
+        src={zoom?.src ?? null}
+        width={0}
+        height={0}
+        alt={zoom ? `${zoom.name}, joint par ${who(message.from)}` : ""}
+      />
+    </ul>
   );
 }

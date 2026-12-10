@@ -954,9 +954,22 @@ def create_app(
         return {"ok": True, **watcher.calendar_schedule(body.addresses, body.start, body.end, body.interval)}
 
     @app.get("/api/mail")
-    def mail_inbox():
-        """La boîte de réception Outlook, lue sur Graph dans la page Teams : lecture seule."""
-        return {"ok": True, **watcher.mail_inbox()}
+    def mail_inbox(folder: str = "inbox"):
+        """Un dossier Outlook (la boîte de réception par défaut), lu sur Graph : lecture seule."""
+        return {"ok": True, **watcher.mail_inbox(folder)}
+
+    @app.get("/api/mail/folders")
+    def mail_folders():
+        """Non lus et total de chaque dossier Outlook : lecture seule."""
+        return {"ok": True, **watcher.mail_folders()}
+
+    @app.post("/api/mail/files")
+    def mail_list_files(body: dict = Body(...)):
+        """Les noms des pièces jointes de quelques mails de la liste (jamais leur contenu)."""
+        ids = body.get("ids")
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids) or len(ids) > 30:
+            raise ActionError(422, "Liste de mails illisible.")
+        return {"ok": True, **watcher.mail_list_files(ids)}
 
     @app.post("/api/outlook-web/capture")
     def outlook_web_capture(body: dict = Body(...)):

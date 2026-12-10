@@ -4565,6 +4565,21 @@
   const mailAnalysisTarget = (mid) => `${GRAPH_ME}/messages/${encodeURIComponent(mid)}?$select=id,conversationId,isDraft&${MAIL_EXPAND}`;
   const mailAnalysisAllowed = (m, conv) =>
     m?.conversationId === conv && m.isDraft === false && ["normal", "personal"].includes(mailSensitivity(m));
+  // Les noms des pièces jointes de quelques mails de la liste (jamais leur contenu), pour les
+  // pastilles sous l'objet ; un mail dont Graph ne donne pas la liste est simplement absent.
+  const mailFiles = async ({ ids = [] } = {}) => {
+    if (!Array.isArray(ids)) return { ok: false, reason: "error", error: "liste de mails illisible" };
+    const targets = [...new Set(ids.map(String))].filter((id) => MAIL_ID.test(id)).slice(0, 30);
+    if (targets.length && !apiCapture.signable(attachmentsUrl(targets[0]))) return NO_GRAPH;
+    const files = Object.create(null);
+    for (let i = 0; i < targets.length; i += 6) {
+      await Promise.all(targets.slice(i, i + 6).map(async (id) => {
+        const list = await mailAttachmentList(id);
+        if (list) files[id] = list;
+      }));
+    }
+    return { ok: true, files };
+  };
   const mailAnalysisFiles = async ({ messages = [] } = {}) => {
     if (!Array.isArray(messages)) return { ok: false, reason: "error", error: "liste de mails illisible" };
     const targets = messages.slice(0, 12).filter((m) => MAIL_ID.test(m?.id || "") && MAIL_CONVERSATION.test(m?.conversationId || ""));
@@ -4821,13 +4836,40 @@
   };
   // Les derniers mails reçus (au plus 100), du plus récent au plus ancien ; Prioritaire/Autres
   // dans `focused`. Graph refuse souvent un filtre combiné au tri : le tri seul, le reste ici.
-  const mailList = async ({ top = 50 } = {}) => {
+  // `folder` : un dossier bien connu (inbox, drafts, sentitems, junkemail, archive, deleteditems),
+  // « starred » (indicateur posé, tous dossiers) ou « all » (toute la boîte).
+  const MAIL_FOLDERS = ["inbox", "drafts", "sentitems", "junkemail", "archive", "deleteditems"];
+  const mailList = async ({ top = 50, folder = "inbox" } = {}) => {
     const n = Math.max(1, Math.min(100, Math.floor(Number(top)) || 50));
-    const url = `${GRAPH_ME}/mailFolders/inbox/messages?$select=${MAIL_FIELDS}&${MAIL_EXPAND}&$orderby=${encodeURIComponent("receivedDateTime desc")}&$top=${n}`;
+    const f = String(folder || "inbox");
+    const order = `&$orderby=${encodeURIComponent("receivedDateTime desc")}`;
+    let url;
+    if (MAIL_FOLDERS.includes(f)) url = `${GRAPH_ME}/mailFolders/${f}/messages?$select=${MAIL_FIELDS}&${MAIL_EXPAND}${order}&$top=${n}`;
+    else if (f === "all") url = `${GRAPH_ME}/messages?$select=${MAIL_FIELDS}&${MAIL_EXPAND}${order}&$top=${n}`;
+    // Graph refuse souvent un filtre combiné au tri : filtré seulement, trié ici.
+    else if (f === "starred") url = `${GRAPH_ME}/messages?$filter=${encodeURIComponent("flag/flagStatus eq 'flagged'")}&$select=${MAIL_FIELDS}&${MAIL_EXPAND}&$top=${n}`;
+    else return { ok: false, reason: "error", error: "dossier de mails inconnu" };
     if (!apiCapture.signable(url)) return NO_GRAPH;
     const r = await mailGet(url);
-    if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return mailFailure(r, "boîte de réception illisible");
-    return { ok: true, messages: r.json.value.filter((m) => m && typeof m === "object").map(mailItem), me: await mailWhoAmI(), can_send: mailCanSend() };
+    if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return mailFailure(r, f === "inbox" ? "boîte de réception illisible" : "dossier de mails illisible");
+    const messages = r.json.value.filter((m) => m && typeof m === "object").map(mailItem);
+    if (f === "starred") {
+      for (const m of messages) m.flagged = true;
+      messages.sort((a, b) => String(b.received || "").localeCompare(String(a.received || "")));
+    }
+    return { ok: true, messages, me: await mailWhoAmI(), can_send: mailCanSend() };
+  };
+  // Non lus et total de chaque dossier bien connu ; un dossier illisible est simplement absent.
+  const mailFolders = async () => {
+    const probe = `${GRAPH_ME}/mailFolders/inbox?$select=unreadItemCount,totalItemCount`;
+    if (!apiCapture.signable(probe)) return NO_GRAPH;
+    const folders = {};
+    await Promise.all(MAIL_FOLDERS.map(async (f) => {
+      const r = await mailGet(`${GRAPH_ME}/mailFolders/${f}?$select=unreadItemCount,totalItemCount`);
+      const j = r && r.ok && r.json;
+      if (j && Number.isInteger(j.unreadItemCount) && Number.isInteger(j.totalItemCount)) folders[f] = { unread: j.unreadItemCount, total: j.totalItemCount };
+    }));
+    return { ok: true, folders };
   };
   const mailCount = async ({ start = "", end = "" } = {}) => {
     const utc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
@@ -5884,6 +5926,10 @@
     graphpins: (args) => graphPins(args || {}),
     // La boîte de réception et un fil de mails, lus sur Graph (jeton que Teams a posé), en lecture seule.
     maillist: (args) => mailList(args || {}),
+    // Non lus et total des dossiers (Réception, Brouillons, Envoyés, …).
+    mailfolders: () => mailFolders(),
+    // Les noms des pièces jointes des mails de la liste (pastilles).
+    mailfiles: (args) => mailFiles(args || {}),
     mailcount: (args) => mailCount(args || {}),
     mailthread: (args) => mailThread(args || {}),
     // Recherche dans toute la boîte (reçus, envoyés), pour répondre sur Teams avec les mails.
@@ -7089,7 +7135,7 @@
         const own = op !== probe && op !== ops.mailready;
         // Les opérations mail ne passent que par Graph et ne lisent jamais `late()` : elles
         // n'écrasent pas le délai d'une saisie ou d'un envoi Teams en cours.
-        const graphOnly = op === ops.maillist || op === ops.mailcount || op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.mailattachment || op === ops.mailanalysisfiles;
+        const graphOnly = op === ops.maillist || op === ops.mailfolders || op === ops.mailfiles || op === ops.mailcount || op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.mailattachment || op === ops.mailanalysisfiles;
         if (own && !graphOnly) {
           while (stale()) {
             if (cmd.deadline_ms && Date.now() + 200 > cmd.deadline_ms) throw new Error("geste précédent encore en cours dans Teams");

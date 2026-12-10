@@ -425,10 +425,45 @@ class MailOps:
                 out[a] = v
         return out
 
-    def mail_list_api(self, top: int = 50) -> list[dict]:
-        """Les derniers mails de la boîte de réception, lus DANS la page sur Graph avec le jeton
-        que Teams a posé. Lève ApiError (avec `reason`) si Graph n'est pas joignable ou refuse."""
-        return [self._mail_item(m) for m in self._mail_rpc("maillist", top=int(top))]
+    # Les dossiers lisibles : noms bien connus de Graph, plus « starred » (mails avec indicateur,
+    # tous dossiers) et « all » (toute la boîte). Les compteurs ne portent que sur les vrais dossiers.
+    MAIL_FOLDERS = ("inbox", "starred", "drafts", "sentitems", "all", "junkemail", "archive", "deleteditems")
+    MAIL_COUNTED = ("inbox", "drafts", "sentitems", "junkemail", "archive", "deleteditems")
+
+    def mail_folders_api(self) -> dict[str, dict]:
+        """Non lus et total de chaque dossier, lus dans la page. Un dossier illisible est absent."""
+        res = self._mail_call("mailfolders", timeout=20)
+        raw = res.get("folders")
+        out: dict[str, dict] = {}
+        count = lambda v: v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 10_000_000 else None  # noqa: E731
+        for name in self.MAIL_COUNTED:
+            v = raw.get(name) if isinstance(raw, dict) else None
+            if isinstance(v, dict) and (unread := count(v.get("unread"))) is not None and (total := count(v.get("total"))) is not None:
+                out[name] = {"unread": unread, "total": total}
+        return out
+
+    MAIL_FILES_MAX = 30
+
+    def mail_list_files_api(self, ids: list) -> dict[str, list[dict]]:
+        """Les pièces jointes (noms, types, tailles ; jamais le contenu) de quelques mails de la
+        liste, pour les pastilles sous l'objet. Un mail sans liste lisible est absent."""
+        wanted = list(dict.fromkeys(str(i) for i in ids if isinstance(i, str) and 0 < len(i) <= 400))[: self.MAIL_FILES_MAX]
+        if not wanted:
+            return {}
+        res = self._mail_call("mailfiles", timeout=45, ids=wanted)
+        result = res.get("files")
+        if not isinstance(result, dict):
+            return {}
+        return {mid: files for mid in wanted if (files := self._mail_files(result.get(mid))) is not None}
+
+    def mail_list_api(self, top: int = 50, folder: str = "inbox") -> list[dict]:
+        """Les derniers mails d'un dossier (la boîte de réception par défaut), lus DANS la page sur
+        Graph. Lève ApiError (avec `reason`) si Graph n'est pas joignable ou refuse."""
+        if folder not in self.MAIL_FOLDERS:
+            raise ValueError(f"dossier de mails inconnu : {folder}")
+        if folder == "inbox":
+            return [self._mail_item(m) for m in self._mail_rpc("maillist", top=int(top))]
+        return [self._mail_item(m) for m in self._mail_rpc("maillist", top=int(top), folder=folder)]
 
     def mail_count_api(self, start: str, end: str) -> dict:
         result = self._mail_call("mailcount", timeout=30, start=start, end=end)
