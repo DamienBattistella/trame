@@ -309,6 +309,10 @@ class SendBody(TextBody):
     force: bool = False
 
 
+class ThreadSendBody(SendBody):
+    draft_id: Optional[str] = None
+
+
 class OutboxRetryBody(BaseModel):
     # Renvoyer même si le message, resté « peut-être parti », semble déjà dans le fil.
     force: bool = False
@@ -1109,9 +1113,9 @@ def create_app(
         return {"ok": True, **watcher.open_transcript_file(body.path, body.reveal)}
 
     @app.post("/api/threads/{thread_id:path}/send")
-    def thread_send(thread_id: str, body: SendBody):
+    def thread_send(thread_id: str, body: ThreadSendBody):
         queued = watcher.send_manual(thread_id, body.text or "", body.reply_to, body.mentions, _files(body), force=body.force,
-                                     learn=True)
+                                     learn=True, draft_id=body.draft_id)
         if queued:
             return {"ok": True, "queued": queued.model_dump()}
         message_id = watcher.delivered_message_id()

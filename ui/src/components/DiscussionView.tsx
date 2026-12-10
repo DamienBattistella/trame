@@ -1334,9 +1334,7 @@ export function DiscussionView({
         updateSent(threadId, id, { state: "failed", error: e instanceof Error ? e.message : "Un fichier joint n'a pas pu être lu." });
         return void toast.error(`Envoi impossible à ${name}`, { description: "Un fichier joint n'a pas pu être lu." });
       }
-      const res = job.draftId
-        ? await trame.sendDraft(job.draftId, job.text, job.replyTo, job.mentions, files, force)
-        : await trame.sendInThread(threadId, job.text, job.replyTo, job.mentions, files, force);
+      const res = await trame.sendInThread(threadId, job.text, job.replyTo, job.mentions, files, force, job.draftId);
       if (res.ok) {
         if (job.draftId) trame.removeDraft(job.draftId);
         // Teams rend une image jointe en fichier : son aperçu, lui, est déjà ici.
