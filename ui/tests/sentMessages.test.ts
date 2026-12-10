@@ -2,7 +2,7 @@
 // n'y paraît jamais deux fois.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { anchorOf, keepSent, lastRead, sentIn, SENT_TTL_MS, trailingRun, withSent, type SentLocally } from "../src/lib/sentMessages.ts";
+import { anchorOf, beginSendRetry, keepSent, lastRead, latestFailedSend, sentById, sentIn, SENT_TTL_MS, trailingRun, updateSent, withSent, type SentLocally } from "../src/lib/sentMessages.ts";
 import type { ThreadMessage } from "../src/types.ts";
 
 const msg = (text: string, mine = false, extra: Partial<ThreadMessage> = {}): ThreadMessage => ({ sender: mine ? "Moi" : "Lucas", text, at: "10:00", mine, ...extra });
@@ -14,6 +14,26 @@ const sent = (read: ThreadMessage[] | null, text: string, names: string[] = [], 
   after: lastRead(read),
   afterRun: trailingRun(read, lastRead(read)),
   at,
+});
+
+test("le raccourci reprend le dernier envoi refusé du fil, une seule fois par échec", () => {
+  const thread = "fil-renvoi";
+  const job = { text: "Bien reçu", files: [], replyTo: null, mentions: [], draftId: "proposition" };
+  const older = { ...sent([], job.text), id: "ancien", state: "failed", job } as const;
+  const latest = { ...older, id: "dernier", error: "Envoi refusé" };
+  const uncertain = { ...latest, id: "incertain", state: "uncertain" } as const;
+  keepSent(thread, [older, latest, uncertain]);
+  assert.equal(latestFailedSend(thread), latest);
+  assert.equal(latestFailedSend("autre-fil"), null);
+  assert.equal(beginSendRetry(thread, uncertain.id, false), false);
+  assert.equal(beginSendRetry(thread, latest.id, false), true);
+  assert.equal(beginSendRetry(thread, latest.id, false), false);
+  assert.deepEqual(sentById(thread, latest.id)?.job, job);
+  assert.equal(sentById(thread, latest.id)?.error, undefined);
+  assert.equal(latestFailedSend(thread), older);
+  assert.equal(beginSendRetry(thread, uncertain.id, true), true);
+  updateSent(thread, uncertain.id, { state: undefined });
+  assert.equal(beginSendRetry(thread, uncertain.id, true), false);
 });
 
 test("une relecture qui n'a pas encore le message ne l'efface pas", () => {
