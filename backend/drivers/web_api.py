@@ -1431,9 +1431,19 @@ class WebApiDriver:
     def can_read_mail(self) -> bool:
         return callable(getattr(self._inner, "mail_list_api", None))
 
-    def mail_list(self, top: int = 50) -> list[dict]:
-        """Les derniers mails reçus. Lève si Graph n'est pas joignable ou refuse (`reason`)."""
-        return self._inner.mail_list_api(top)
+    def mail_list(self, top: int = 50, folder: str = "inbox") -> list[dict]:
+        """Les derniers mails d'un dossier. Lève si Graph n'est pas joignable ou refuse (`reason`)."""
+        return self._inner.mail_list_api(top, folder)
+
+    def mail_folders(self) -> dict:
+        """Non lus et total de chaque dossier (vide si le pont ne sait pas les lire)."""
+        folders = getattr(self._inner, "mail_folders_api", None)
+        return folders() if callable(folders) else {}
+
+    def mail_list_files(self, ids: list) -> dict:
+        """Les pièces jointes (noms seulement) de quelques mails de la liste."""
+        files = getattr(self._inner, "mail_list_files_api", None)
+        return files(ids) if callable(files) else {}
 
     def mail_count(self, start: str, end: str) -> dict:
         return self._inner.mail_count_api(start, end)

@@ -65,6 +65,9 @@ import { SendDelay,
   type MailAttachment,
   type MailCalendarAction,
   type MailFocus,
+  type MailFolder,
+  type MailFolderCounts,
+  MAIL_FOLDERS,
   type MailSource,
   type MailMessage,
   type MailMeeting,
@@ -464,6 +467,7 @@ function mapSettings(s: any): Settings {
       entourageView: s?.ui?.entourage_view === "org" ? "org" : "list",
       orgDepth: orgDepthOf(s?.ui?.org_depth),
       mailFocus: toMailFocus(s?.ui?.mail_focus),
+      mailFolder: toMailFolder(s?.ui?.mail_folder),
       mailSource: s?.ui?.mail_source === "teams" ? "teams" : "outlook",
       activityUnreadOnly: s?.ui?.activity_unread_only === true,
       mailWatch: s?.ui?.mail_watch === true,
@@ -480,6 +484,7 @@ function mapSettings(s: any): Settings {
 const THEME_KEY = "trame.theme";
 const toCalendarView = (v: unknown): CalendarView => (v === "day" || v === "work_week" ? v : "week");
 const toMailFocus = (v: unknown): MailFocus => (v === "other" || v === "all" ? v : "focused");
+const toMailFolder = (v: unknown): MailFolder => ((MAIL_FOLDERS as readonly unknown[]).includes(v) ? (v as MailFolder) : "inbox");
 /** Niveaux de l'organigramme, 1 à 6 ; 3 par défaut. */
 export const ORG_DEPTH_MAX = 6;
 export const orgDepthOf = (v: unknown): number =>
@@ -754,6 +759,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.entourageView !== undefined) u.entourage_view = p.ui.entourageView;
     if (p.ui.orgDepth !== undefined) u.org_depth = p.ui.orgDepth;
     if (p.ui.mailFocus !== undefined) u.mail_focus = p.ui.mailFocus;
+    if (p.ui.mailFolder !== undefined) u.mail_folder = p.ui.mailFolder;
     if (p.ui.mailSource !== undefined) u.mail_source = p.ui.mailSource;
     if (p.ui.mailWatch !== undefined) u.mail_watch = p.ui.mailWatch;
     if (p.ui.mailKnowledge !== undefined) u.mail_knowledge = p.ui.mailKnowledge;
@@ -863,7 +869,7 @@ let localSettings: Settings = {
     conversationNotificationSound: "off", mailNotificationSound: "off", updateNotificationSound: "off",
     calendarView: "week", calendarSource: "outlook", calendarPersonal: false, emojiTone: 0, sendDelay: 5, entourageView: "list", orgDepth: 3,
     presenceCalendar: true, presenceIdleMinutes: 5,
-    mailFocus: "focused", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,
+    mailFocus: "focused", mailFolder: "inbox", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,
     notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00",
   },
 };
@@ -1470,8 +1476,41 @@ function demoMail(): MailMessage[] {
     ...(d.invite ? { meeting: demoInvite(false) } : {}),
   }));
 }
+/** Les dossiers de démo : la boîte, puis quelques envoyés, un brouillon, une archive, un indésirable. */
+const DEMO_ME_PERSON: MailPerson = { name: "Damien", address: "damien@exemple.fr" };
+function demoMailFolder(folder: MailFolder): MailMessage[] {
+  const inbox = demoMail();
+  const now = Date.now();
+  const mine = (id: string, to: MailPerson, subject: string, preview: string, hoursAgo: number, draft = false): MailMessage => ({
+    id, conversationId: `demo-${id}`, subject, from: DEMO_ME_PERSON, to: [to], cc: [], replyTo: [], received: new Date(now - hoursAgo * 3600_000),
+    read: true, preview, attachments: false, importance: "normal", focused: true, sensitivity: "normal", draft, flagged: false, webLink: "", body: "",
+  });
+  const sent = [
+    mine("sent-1", inbox[0]?.from ?? DEMO_ME_PERSON, `RE: ${inbox[0]?.subject ?? "Devis"}`, "Merci, je regarde et je reviens vers toi demain.", 2),
+    mine("sent-2", { name: "Équipe projet", address: "projet@exemple.fr" }, "Compte rendu du point d'équipe", "Voici les décisions de ce matin.", 26),
+  ];
+  const drafts = [mine("draft-1", { name: "", address: "" }, "", "", 5, true), mine("draft-2", { name: "Support", address: "support@exemple.fr" }, "Accès VPN", "Bonjour, depuis ce matin…", 30, true)];
+  switch (folder) {
+    case "inbox": return inbox;
+    case "starred": return inbox.slice(0, 2).map((m) => ({ ...m, flagged: true }));
+    case "sentitems": return sent;
+    case "drafts": return drafts;
+    case "all": return [...inbox, ...sent, ...drafts].sort((a, b) => (b.received?.getTime() ?? 0) - (a.received?.getTime() ?? 0));
+    case "archive": return inbox.slice(-2).map((m) => ({ ...m, id: `${m.id}-arch`, conversationId: `${m.conversationId}-arch`, read: true }));
+    case "junkemail": return [{ ...mine("junk-1", DEMO_ME_PERSON, "Vous avez gagné !", "Cliquez ici pour réclamer votre lot.", 40), from: { name: "Loterie", address: "promo@loterie.exemple" }, read: false }];
+    case "deleteditems": return [];
+  }
+}
+function demoMailCounts(): MailFolderCounts {
+  const inbox = demoMail();
+  return { inbox: { unread: inbox.filter((m) => !m.read).length, total: inbox.length }, drafts: { unread: 0, total: 2 }, sentitems: { unread: 0, total: 2 },
+    archive: { unread: 0, total: 2 }, junkemail: { unread: 1, total: 1 }, deleteditems: { unread: 0, total: 0 } };
+}
 function demoMailThread(conversationId: string): MailMessage[] {
-  return demoMail()
+  const inFolders = demoMail().some((m) => m.conversationId === conversationId)
+    ? demoMail()
+    : [...new Map(MAIL_FOLDERS.flatMap(demoMailFolder).map((m) => [m.id, m])).values()];
+  return inFolders
     .filter((m) => m.conversationId === conversationId)
     .map((m) => ({ ...m, body: DEMO_MAIL.find((d) => d.conv === conversationId)?.body ?? "", ...(m.attachments ? { files: DEMO_MAIL_FILES } : {}),
       ...(DEMO_MAIL.find((d) => d.conv === conversationId)?.html ? { bodyHtml: DEMO_MAIL.find((d) => d.conv === conversationId)!.html } : {}),
@@ -1583,6 +1622,8 @@ export function useTrame() {
   const [orgDepth, setOrgDepthState] = useState<number>(localSettings.ui.orgDepth);
   // Onglet de la boîte mail (Prioritaire, Autres, Tous), enregistré dans config.json.
   const [mailFocus, setMailFocusState] = useState<MailFocus>(localSettings.ui.mailFocus);
+  // Le dossier ouvert dans Mails (Réception, Envoyés, …), enregistré dans config.json.
+  const [mailFolder, setMailFolderState] = useState<MailFolder>(localSettings.ui.mailFolder);
   const [mailSource, setMailSourceState] = useState<MailSource>(localSettings.ui.mailSource);
   // Veille des mails (nouveaux Prioritaire, compteur du rail), enregistrée dans config.json.
   const [mailWatch, setMailWatchState] = useState<boolean>(localSettings.ui.mailWatch);
@@ -1606,6 +1647,7 @@ export function useTrame() {
     setEntourageViewState(s.ui.entourageView);
     setOrgDepthState(s.ui.orgDepth);
     setMailFocusState(s.ui.mailFocus);
+    setMailFolderState(s.ui.mailFolder);
     setMailSourceState(s.ui.mailSource);
     setMailWatchState(s.ui.mailWatch);
     setMailKnowledgeState(s.ui.mailKnowledge);
@@ -2054,6 +2096,10 @@ export function useTrame() {
   const setMailFocus = (next: MailFocus) => {
     setMailFocusState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailFocus: next } });
+  };
+  const setMailFolder = (next: MailFolder) => {
+    setMailFolderState(next);
+    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailFolder: next } });
   };
   /** « Non lus » du volet Activité Teams : change tout de suite, puis est enregistré. */
   const setActivityUnreadOnly = (next: boolean) => {
@@ -2803,13 +2849,47 @@ export function useTrame() {
     return res;
   };
   /** La boîte de réception Outlook (au plus 50 mails), lue sur Graph dans la page Teams : lecture seule. */
-  const mailInbox = async (): Promise<Result<{ messages: MailMessage[]; me: MailPerson; canSend: boolean }>> => {
+  const mailInbox = async (folder: MailFolder = "inbox"): Promise<Result<{ messages: MailMessage[]; me: MailPerson; canSend: boolean }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
-      return demo(300, { messages: demoMail(), me: DEMO_ME, canSend: true });
+      return demo(300, { messages: demoMailFolder(folder), me: DEMO_ME, canSend: true });
     }
-    const res = await request<{ messages: any[]; me?: any; can_send?: boolean }>("GET", "/api/mail");
+    const path = folder === "inbox" ? "/api/mail" : `/api/mail?folder=${encodeURIComponent(folder)}`;
+    const res = await request<{ messages: any[]; me?: any; can_send?: boolean }>("GET", path);
     return res.ok ? { ok: true, messages: res.messages.map(mapMail), me: mailPerson(res.me), canSend: res.can_send === true } : res;
+  };
+  /** Les pièces jointes (noms, types, tailles) de quelques mails de la liste, pour les pastilles. */
+  const mailListFiles = async (ids: string[]): Promise<Result<{ files: Record<string, MailAttachment[]> }>> => {
+    const wanted = [...new Set(ids)].slice(0, 30);
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      const all = MAIL_FOLDERS.flatMap(demoMailFolder);
+      return demo(250, { files: Object.fromEntries(wanted.filter((id) => all.some((m) => m.id === id && m.attachments)).map((id) => [id, DEMO_MAIL_FILES])) });
+    }
+    if (!wanted.length) return { ok: true, files: {} };
+    const res = await request<{ files?: Record<string, unknown> }>("POST", "/api/mail/files", { ids: wanted });
+    if (!res.ok) return res;
+    const files: Record<string, MailAttachment[]> = {};
+    for (const id of wanted) {
+      const v = res.files?.[id];
+      if (Array.isArray(v)) files[id] = v.map(mapMailAttachment).filter((a: MailAttachment) => a.id);
+    }
+    return { ok: true, files };
+  };
+  /** Non lus et total de chaque dossier (Réception, Brouillons, Envoyés, …), lus dans Outlook. */
+  const mailFolders = async (): Promise<Result<{ folders: MailFolderCounts }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      return demo(200, { folders: demoMailCounts() });
+    }
+    const res = await request<{ folders?: Record<string, unknown> }>("GET", "/api/mail/folders");
+    if (!res.ok) return res;
+    const folders: MailFolderCounts = {};
+    for (const f of MAIL_FOLDERS) {
+      const v = res.folders?.[f] as { unread?: unknown; total?: unknown } | undefined;
+      if (v && Number.isInteger(v.unread) && Number.isInteger(v.total)) folders[f] = { unread: v.unread as number, total: v.total as number };
+    }
+    return { ok: true, folders };
   };
   /** La boîte est-elle lisible maintenant (jeton Graph posé par Teams) ? Sans appel à Graph, sans journal. */
   const mailReady = async (): Promise<Result<{ ready: boolean; canSend: boolean; available: boolean }>> => {
@@ -3910,6 +3990,10 @@ export function useTrame() {
     presenceIdleMinutes: notifyUi.presenceIdleMinutes,
     mailFocus,
     setMailFocus,
+    mailFolder,
+    setMailFolder,
+    mailFolders,
+    mailListFiles,
     mailSource,
     mailWatch,
     setMailWatch,

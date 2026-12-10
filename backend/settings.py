@@ -201,6 +201,9 @@ CALENDAR_SOURCES = ("outlook", "google", "both")
 # Mails : l'onglet de la boîte de réception, comme dans Outlook (Prioritaire, Autres) ou tout.
 MailFocus = Literal["focused", "other", "all"]
 MAIL_FOCUS = ("focused", "other", "all")
+# Les dossiers de la colonne Mails (noms bien connus de Graph, plus « suivis » et « tous »).
+MailFolder = Literal["inbox", "starred", "drafts", "sentitems", "all", "junkemail", "archive", "deleteditems"]
+MAIL_FOLDERS = ("inbox", "starred", "drafts", "sentitems", "all", "junkemail", "archive", "deleteditems")
 # D'où Trame lit les mails : « teams » = voie A (jeton Graph posé par Teams), « outlook » = voie B
 # (fenêtre Outlook web de Trame, jeton posé par Outlook).
 MailSource = Literal["teams", "outlook"]
@@ -250,6 +253,8 @@ class UiSettings(BaseModel):
     entourage_view: EntourageView = "list"
     org_depth: OrgDepth = 3
     mail_focus: MailFocus = "focused"
+    # Le dossier ouvert dans Mails (Réception par défaut).
+    mail_folder: MailFolder = "inbox"
     mail_source: MailSource = "outlook"
     # Veille des mails : relire la boîte toutes les 3 min et prévenir des nouveaux Prioritaire.
     mail_watch: bool = False
@@ -377,6 +382,7 @@ class UiPatch(_Patch):
     entourage_view: Optional[EntourageView] = None
     org_depth: Optional[OrgDepth] = None
     mail_focus: Optional[MailFocus] = None
+    mail_folder: Optional[MailFolder] = None
     mail_source: Optional[MailSource] = None
     mail_watch: Optional[bool] = None
     mail_knowledge: Optional[bool] = None
@@ -549,6 +555,7 @@ def _ui(u: dict) -> UiSettings:
         entourage_view="org" if u.get("entourage_view") == "org" else "list",
         org_depth=depth if type(depth := u.get("org_depth")) is int and 1 <= depth <= 6 else 3,
         mail_focus=focus if (focus := u.get("mail_focus")) in MAIL_FOCUS else "focused",
+        mail_folder=folder if (folder := u.get("mail_folder")) in MAIL_FOLDERS else "inbox",
         mail_source=src if (src := u.get("mail_source_override")) in MAIL_SOURCES else "outlook",
         mail_watch=u.get("mail_watch") is True,
         mail_knowledge=u.get("mail_knowledge") is not False,
