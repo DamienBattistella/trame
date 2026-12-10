@@ -427,8 +427,7 @@ const EmojiPicker = lazy(async () => {
   return picker;
 });
 
-/** La bibliothèque d'emoji dans une fenêtre : en réaction (elle se ferme au choix) ou à insérer
- *  dans un message (elle reste ouverte pour en mettre plusieurs). */
+/** La bibliothèque d'emoji se ferme après le choix d'une réaction ou d'un emoji à insérer. */
 function EmojiPopover({
   mode,
   tone,
@@ -451,14 +450,7 @@ function EmojiPopover({
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        // Après la fermeture (Échap, clic ailleurs) : le focus retourne où il doit aller.
-        if (!next && onClosed) setTimeout(onClosed);
-      }}
-    >
+    <Popover open={open} onOpenChange={setOpen}>
       <Tooltip>
         <TooltipTrigger asChild>
           <PopoverTrigger asChild>{trigger}</PopoverTrigger>
@@ -470,7 +462,10 @@ function EmojiPopover({
         align="start"
         className="w-auto p-2"
         onCloseAutoFocus={(e) => {
-          if (onClosed) e.preventDefault();
+          if (onClosed) {
+            e.preventDefault();
+            onClosed();
+          }
         }}
       >
         {open && (
@@ -481,7 +476,7 @@ function EmojiPopover({
               onTone={onTone}
               mine={mine}
               onPick={(pick) => {
-                if (mode === "reaction") setOpen(false);
+                setOpen(false);
                 onPick(pick);
               }}
             />
