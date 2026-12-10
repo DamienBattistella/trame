@@ -1254,6 +1254,34 @@ class WebApiDriver:
         members.sort(key=lambda x: (not x["me"], x["name"] == "Personne inconnue", _norm(x["name"])))
         return {"members": members, "total": len(members)}
 
+    # --- Appels : les personnes qu'un appel ferait sonner ------------------------------------
+    @property
+    def can_call(self) -> bool:
+        return callable(getattr(self._inner, "call_people", None))
+
+    def call_people(self, thread_id: Optional[str] = None, mri: Optional[str] = None, name: Optional[str] = None) -> list[dict]:
+        """Sans moi, [{mri, name, upn}] : l'autre d'un tête-à-tête, les membres d'un groupe, la
+        personne de ce mri, ou la seule personne que Teams trouve sous ce nom (« Nouvel appel »).
+        Une conversation repérée par son nom (« name:… ») passe par son id."""
+        if name:
+            res = self._people("search_people", "search", query=name, limit=8)
+            if res is None or not res.get("ok"):
+                raise RuntimeError((res or {}).get("error") or "recherche de personnes indisponible")
+            want = _norm(name)
+            hits = [p for p in res.get("people") or [] if _norm(str(p.get("name") or "")) == want]
+            if not hits:
+                raise RuntimeError(f"« {name} » introuvable dans Teams")
+            if len({str(p.get("mri") or "") for p in hits}) > 1:
+                raise RuntimeError(f"plusieurs « {name} » dans Teams : appelle depuis sa conversation")
+            mri = str(hits[0].get("mri") or "")
+            people = self._inner.call_people(mri=mri)
+            email = str(hits[0].get("email") or "")
+            return [{**p, "upn": p.get("upn") or email} for p in people]
+        tid = thread_id
+        if tid and not mri:
+            tid = self._chat.mapped.get(tid) or tid
+        return self._inner.call_people(thread_id=tid, mri=mri)
+
     # --- Mosaïque des groupes : quelques membres et leur photo -------------------------------
     FACES = 4
 

@@ -651,6 +651,38 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                         "admin": m.get("admin") is True})
         return out[:500]
 
+    UPN = re.compile(r"[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63}){1,8}")
+
+    def call_people(self, thread_id: Optional[str] = None, mri: Optional[str] = None, name: Optional[str] = None) -> list[dict]:
+        """Les personnes qu'un appel ferait sonner, sans moi : l'autre d'un tête-à-tête, les membres
+        d'un groupe, ou la personne de ce mri. [{mri, name, upn}], lues DANS la page (service de chat,
+        profils courts). Lève ApiError sur un refus, un canal ou une conversation de réunion."""
+        args: dict[str, Any] = {}
+        if name:
+            raise self.ApiError("appel par nom : passe par la recherche de personnes")
+        if mri:
+            if not self.MRI.fullmatch(str(mri)):
+                raise self.ApiError("identifiant Teams invalide")
+            args["mris"] = [str(mri)]
+        else:
+            chat = self.chat_aliases.get(thread_id or "") or self.chat_id(thread_id or "")
+            if not chat:
+                raise self.ApiError("conversation inconnue de Teams")
+            args["chat"] = chat
+        res = self._rpc("calltargets", timeout=20, **args)
+        if not isinstance(res, dict) or not res.get("ok"):
+            raise self.ApiError((res or {}).get("error") if isinstance(res, dict) else "réponse illisible de la page",
+                                status=res.get("status") if isinstance(res, dict) else None)
+        out, seen = [], set()
+        for p in res.get("people") or []:
+            m = str(p.get("mri") or "") if isinstance(p, dict) else ""
+            if not self.MRI.fullmatch(m) or m in seen:
+                continue
+            seen.add(m)
+            upn = str(p.get("upn") or "")
+            out.append({"mri": m, "name": _one_line(p.get("name"), 200), "upn": upn if self.UPN.fullmatch(upn) else ""})
+        return out
+
     def starred_api(self, limit: int = 50) -> dict:
         """Messages enregistrés dans Teams (48:starred), lus DANS la page : auteur, texte, date,
         conversation et message d'origine quand la page les retrouve. Lève ApiError sur un refus."""
@@ -754,7 +786,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
             call_list.append({"id": call_id if re.fullmatch(r"\d{1,20}", call_id) else None,
                               "direction": direction, "state": state, "missed": direction == "incoming" and state in {"missed", "declined", "unanswered"},
                               "type": _one_line(c.get("type"), 30), "at": iso(c.get("ts")), "duration_s": duration,
-                              "with": _one_line(c.get("with"), 200), "teams_id": tid(c.get("thread"))})
+                              "with": _one_line(c.get("with"), 200), "teams_id": tid(c.get("thread")),
+                              "mri": str(c.get("mri")) if self.MRI.fullmatch(str(c.get("mri") or "")) else None})
         errors = res.get("errors") if isinstance(res.get("errors"), dict) else {}
         shape = res.get("shape") if isinstance(res.get("shape"), dict) else {}
         return {"activity": activity, "calls": call_list,

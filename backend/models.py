@@ -301,6 +301,8 @@ class ReportNotice(BaseModel):
 class MissedCallNotice(BaseModel):
     id: str
     caller: str
+    # Heure de l'appel (ISO local) : la section Appels compte les manqués d'après sa dernière visite.
+    at: Optional[str] = None
 
 
 class Notice(BaseModel):

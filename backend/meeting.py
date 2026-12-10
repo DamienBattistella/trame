@@ -1,8 +1,9 @@
 """Join link of a Teams meeting, as the page of a meeting chat gives it.
 
-Trame does not take calls or meetings: it only offers to open the meeting in the user's
-Teams. The link comes from Teams' page, so it is kept only when it is a Microsoft Teams
-meeting link (https, a Teams host, a join path): anything else is dropped, never opened.
+Trame joins a meeting in its call window (Teams web, see calls.py) or, outside the desktop
+app, in the user's Teams. The link comes from Teams' page, so it is kept only when it is a
+Microsoft Teams meeting link (https, a Teams host, a join path): anything else is dropped,
+never opened.
 """
 from __future__ import annotations
 

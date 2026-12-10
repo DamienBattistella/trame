@@ -219,6 +219,11 @@ OrgDepth = Literal[1, 2, 3, 4, 5, 6]
 # Notifications Windows : tous les messages ; privés, mentions et suivies ; mentions seulement.
 NotifyScope = Literal["all", "direct", "mentions"]
 NOTIFY_SCOPES = ("all", "direct", "mentions")
+# Appels : tout l'historique, les manqués, les reçus ou les passés.
+CallsFilter = Literal["all", "missed", "incoming", "outgoing"]
+CALLS_FILTERS = ("all", "missed", "incoming", "outgoing")
+# Instant ISO (« 2026-12-10T09:30:00 ») : la dernière visite de la section Appels.
+SEEN_AT = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?$"
 PresenceIdleMinutes = Literal[0, 1, 3, 5, 10, 15, 30, 60]
 PRESENCE_IDLE_MINUTES = (0, 1, 3, 5, 10, 15, 30, 60)
 
@@ -269,6 +274,9 @@ class UiSettings(BaseModel):
     notify_quiet: bool = False
     notify_quiet_from: str = "19:00"
     notify_quiet_to: str = "08:00"
+    # Section Appels : le filtre choisi, et la dernière visite (les manqués d'après comptent sur le rail).
+    calls_filter: CallsFilter = "all"
+    calls_seen_at: Optional[str] = None
 
 
 class Settings(BaseModel):
@@ -392,6 +400,8 @@ class UiPatch(_Patch):
     notify_quiet: Optional[bool] = None
     notify_quiet_from: Optional[str] = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     notify_quiet_to: Optional[str] = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    calls_filter: Optional[CallsFilter] = None
+    calls_seen_at: Optional[str] = Field(default=None, pattern=SEEN_AT)
 
 
 class SettingsPatch(_Patch):
@@ -565,6 +575,8 @@ def _ui(u: dict) -> UiSettings:
         notify_quiet=u.get("notify_quiet") is True,
         notify_quiet_from=_hhmm(u.get("notify_quiet_from"), "19:00"),
         notify_quiet_to=_hhmm(u.get("notify_quiet_to"), "08:00"),
+        calls_filter=cf if (cf := u.get("calls_filter")) in CALLS_FILTERS else "all",
+        calls_seen_at=seen if isinstance(seen := u.get("calls_seen_at"), str) and re.fullmatch(SEEN_AT, seen) else None,
     )
 
 

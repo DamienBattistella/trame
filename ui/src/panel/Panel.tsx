@@ -40,6 +40,7 @@ import { ChangelogRow } from "@/components/Changelog";
 import { ModelPicker } from "@/components/ModelPicker";
 import { Inbox } from "@/components/Inbox";
 import { Meetings } from "@/components/Meetings";
+import { Calls } from "@/components/Calls";
 import { Calendar } from "@/components/Calendar";
 import { MailBox } from "@/components/MailBox";
 import { AutoToggle, CountBadge, GroupList, InitialsAvatar, SectionLabel, Segment, pop, shake, spring } from "@/components/kit";
@@ -197,6 +198,11 @@ export function Panel({
               <EntourageSection trame={trame} />
             </section>
           </ScrollArea>
+        )}
+        {tab === "calls" && (
+          <div className="min-h-0 flex-1 overflow-auto">
+            <Calls trame={trame} onOpenConversation={onOpenConversation} />
+          </div>
         )}
         {tab === "settings" && (
           <div className="min-h-0 flex-1 overflow-hidden">

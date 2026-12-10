@@ -136,6 +136,14 @@ class FileLinkBody(BaseModel):
     thread_id: Optional[str] = Field(default=None, max_length=500)
 
 
+class CallBody(BaseModel):
+    thread_id: Optional[str] = Field(default=None, max_length=400)
+    mri: Optional[str] = Field(default=None, max_length=130)
+    # « Nouvel appel » : une personne choisie dans les suggestions, par son nom.
+    name: Optional[str] = Field(default=None, max_length=200)
+    video: bool = False
+
+
 class PauseBody(BaseModel):
     paused: bool
 
@@ -431,7 +439,7 @@ class MailDiscussionBody(DiscussionBody, MailDiscussionTarget):
 
 
 class AgentScreenContext(BaseModel):
-    section: Literal["inbox", "mail", "meetings", "calendar", "organigram", "settings"]
+    section: Literal["inbox", "mail", "meetings", "calendar", "organigram", "calls", "settings"]
     label: str = Field(max_length=400)
     text: str = Field(default="", max_length=7200)
     meeting_id: str | None = Field(default=None, max_length=700)
@@ -731,6 +739,12 @@ def create_app(
         return {"ok": True, **watcher.teams_preferences(fresh),
                 # Dernier alignement des favoris de Trame sur les épinglées (None : pas encore).
                 "pinned_sync": getattr(watcher, "pinned_sync", None)}
+
+    @app.post("/api/calls/link")
+    def call_link(body: CallBody):
+        """Le lien Teams d'un appel (audio ou vidéo) vers une conversation ou une personne de
+        l'historique. La fenêtre d'appel de Trame l'ouvre ; rien ne sonne avant."""
+        return {"ok": True, **watcher.call_link(body.thread_id, body.mri, body.video, body.name)}
 
     @app.get("/api/teams/activity")
     def teams_activity(limit: int = 50, calls: bool = True, kind: Optional[str] = None):

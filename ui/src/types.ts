@@ -154,8 +154,14 @@ export interface Settings {
     orgDepth: number; mailFocus: MailFocus; mailFolder: MailFolder; mailSource: MailSource; activityUnreadOnly: boolean;
     mailWatch: boolean; mailKnowledge: boolean; notifications: boolean; notifyScope: "all" | "direct" | "mentions";
     notifyQuiet: boolean; notifyQuietFrom: string; notifyQuietTo: string;
+    /** Section Appels : le filtre choisi, et la dernière visite (ISO, heure locale). */
+    callsFilter: CallsFilter; callsSeenAt: string | null;
   };
 }
+
+/** Section Appels : tout l'historique, les manqués, les reçus ou les passés. */
+export type CallsFilter = "all" | "missed" | "incoming" | "outgoing";
+export const CALLS_FILTERS: readonly CallsFilter[] = ["all", "missed", "incoming", "outgoing"];
 
 export type ConversationSort = "recent" | "alpha";
 export type Theme = "dark" | "light";
