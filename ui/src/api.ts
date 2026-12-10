@@ -1,7 +1,7 @@
 import { demoHistory } from "@/demoThread";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentScreen } from "@/lib/agentContext";
-import { SendDelay,
+import {
   Brain,
   Brief,
   BriefGithubItem,
@@ -466,7 +466,6 @@ function mapSettings(s: any): Settings {
       presenceCalendar: s?.ui?.presence_calendar !== false,
       presenceIdleMinutes: PRESENCE_IDLE_MINUTES.find((minutes) => minutes === s?.ui?.presence_idle_minutes) ?? 5,
       emojiTone: toneOf(s?.ui?.emoji_tone),
-      sendDelay: ([0, 3, 5, 10] as const).find((d) => d === s?.ui?.send_delay) ?? 5,
       entourageView: s?.ui?.entourage_view === "org" ? "org" : "list",
       orgDepth: orgDepthOf(s?.ui?.org_depth),
       mailFocus: toMailFocus(s?.ui?.mail_focus),
@@ -762,7 +761,6 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.presenceCalendar !== undefined) u.presence_calendar = p.ui.presenceCalendar;
     if (p.ui.presenceIdleMinutes !== undefined) u.presence_idle_minutes = p.ui.presenceIdleMinutes;
     if (p.ui.emojiTone !== undefined) u.emoji_tone = p.ui.emojiTone;
-    if (p.ui.sendDelay !== undefined) u.send_delay = p.ui.sendDelay;
     if (p.ui.entourageView !== undefined) u.entourage_view = p.ui.entourageView;
     if (p.ui.orgDepth !== undefined) u.org_depth = p.ui.orgDepth;
     if (p.ui.mailFocus !== undefined) u.mail_focus = p.ui.mailFocus;
@@ -876,7 +874,7 @@ let localSettings: Settings = {
     conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off",
     conversationListWidth: null, mailListWidth: null,
     conversationNotificationSound: "off", mailNotificationSound: "off", updateNotificationSound: "off",
-    calendarView: "week", calendarSource: "outlook", calendarPersonal: false, emojiTone: 0, sendDelay: 5, entourageView: "list", orgDepth: 3,
+    calendarView: "week", calendarSource: "outlook", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3,
     presenceCalendar: true, presenceIdleMinutes: 5,
     mailFocus: "focused", mailFolder: "inbox", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,
     notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00",
@@ -1631,7 +1629,6 @@ export function useTrame() {
       // Le classement reste disponible en mémoire si le stockage local est indisponible.
     }
   }, [reactionUsage]);
-  const [sendDelay, setSendDelayState] = useState<SendDelay>(localSettings.ui.sendDelay);
   const [entourageView, setEntourageViewState] = useState<EntourageView>(localSettings.ui.entourageView);
   const [orgDepth, setOrgDepthState] = useState<number>(localSettings.ui.orgDepth);
   // Onglet de la boîte mail (Prioritaire, Autres, Tous), enregistré dans config.json.
@@ -1660,7 +1657,6 @@ export function useTrame() {
     if (!calendarSourceWrite.current) setCalendarSourceState(s.ui.calendarSource);
     setCalendarPersonalState(s.ui.calendarPersonal);
     setEmojiToneState(s.ui.emojiTone);
-    setSendDelayState(s.ui.sendDelay);
     setEntourageViewState(s.ui.entourageView);
     setOrgDepthState(s.ui.orgDepth);
     setMailFocusState(s.ui.mailFocus);
@@ -2120,11 +2116,6 @@ export function useTrame() {
     if (!SEEN_AT.test(at)) return;
     setCallsSeenAtState(at);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { callsSeenAt: at } });
-  };
-  /** Délai pour annuler un envoi (Discussions) : enregistré dans config.json. */
-  const setSendDelay = (next: SendDelay) => {
-    setSendDelayState(next);
-    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { sendDelay: next } });
   };
   /** Teinte de peau des emoji, messages et réactions : enregistrée aussi. */
   const setEmojiTone = (next: SkinTone) => {
@@ -4058,8 +4049,6 @@ export function useTrame() {
     emojiTone,
     setEmojiTone,
     quickReactions: quickReactionsByUsage(reactionUsage),
-    sendDelay,
-    setSendDelay,
     getBrief,
     generateBrief,
     githubStatus,
