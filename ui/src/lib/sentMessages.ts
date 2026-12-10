@@ -21,8 +21,6 @@ export interface SentLocally {
   error?: string;
   /** De quoi le refaire, tant qu'il n'est pas parti à coup sûr. */
   job?: SendJob;
-  /** Pas encore parti : il part à cette heure (ms) et s'annule jusque-là (« Annuler l'envoi »). */
-  holdUntil?: number;
   /** Le texte remis à Teams, dès que l'envoi l'a pris : avant, une retouche change le message lui-même. */
   sentText?: string;
   /** Identifiant confirmé par le service de chat lors de l’envoi. */
@@ -147,20 +145,8 @@ export function withSent(
 
 const shown = (s: SentLocally): ThreadMessage =>
   s.state || s.id
-    ? { ...s.message, ...(s.id ? { sendId: s.id } : {}), ...(s.state ? { sendState: s.state } : {}), ...(s.error ? { sendError: s.error } : {}), ...(s.holdUntil ? { sendHoldUntil: s.holdUntil } : {}), ...(s.pendingEdit ? { text: s.pendingEdit, edited: true } : {}) }
+    ? { ...s.message, ...(s.id ? { sendId: s.id } : {}), ...(s.state ? { sendState: s.state } : {}), ...(s.error ? { sendError: s.error } : {}), ...(s.pendingEdit ? { text: s.pendingEdit, edited: true } : {}) }
     : s.message;
-
-/** Attend l'heure de départ d'un envoi retenu (« Annuler l'envoi »), sans dépasser : rend
- *  `false` s'il a été annulé entre-temps. « Envoyer maintenant » (holdUntil retiré) l'abrège. */
-export async function waitHold(threadId: string, id: string, now: () => number = Date.now, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))): Promise<boolean> {
-  for (;;) {
-    const s = sentById(threadId, id);
-    if (!s?.job) return false;
-    const left = (s.holdUntil ?? 0) - now();
-    if (left <= 0) return true;
-    await sleep(Math.min(250, left));
-  }
-}
 
 // Par conversation, en mémoire : quitter le fil et y revenir ne perd pas le message à peine parti.
 const store = new Map<string, SentLocally[]>();

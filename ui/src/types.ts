@@ -149,7 +149,7 @@ export interface Settings {
     conversationNotificationSound: NotificationSound;
     mailNotificationSound: NotificationSound;
     updateNotificationSound: NotificationSound;
-    calendarView: CalendarView; calendarSource: CalendarSource; calendarPersonal: boolean; emojiTone: SkinTone; sendDelay: SendDelay; entourageView: EntourageView;
+    calendarView: CalendarView; calendarSource: CalendarSource; calendarPersonal: boolean; emojiTone: SkinTone; entourageView: EntourageView;
     presenceCalendar: boolean; presenceIdleMinutes: PresenceIdleMinutes;
     orgDepth: number; mailFocus: MailFocus; mailFolder: MailFolder; mailSource: MailSource; activityUnreadOnly: boolean;
     mailWatch: boolean; mailKnowledge: boolean; notifications: boolean; notifyScope: "all" | "direct" | "mentions";
@@ -193,8 +193,6 @@ export type NotificationSound = "off" | "Default" | "IM" | "Mail" | "Reminder" |
 export const NOTIFICATION_SOUNDS: readonly NotificationSound[] = ["off", "Default", "IM", "Mail", "Reminder", "SMS"];
 /** Minutes entre deux recherches de mise à jour pendant que Trame tourne (0 : au lancement seulement). */
 export type UpdateCheckMinutes = 0 | 5 | 15 | 60 | 360;
-/** Secondes pendant lesquelles un message envoyé peut encore être annulé (0 : aucune). */
-export type SendDelay = 0 | 3 | 5 | 10;
 export const UPDATE_CHECK_CHOICES: readonly UpdateCheckMinutes[] = [5, 15, 60, 360, 0];
 
 /** Ouverture de pull requests GitHub (écriture). Coupée par défaut : tant qu'elle l'est,
@@ -475,8 +473,6 @@ export interface ThreadMessage {
   sendId?: string;
   /** Pourquoi l'envoi a échoué, tel que le moteur l'a dit. */
   sendError?: string;
-  /** Pas encore parti : il part à cette heure (ms), et s'annule jusque-là. */
-  sendHoldUntil?: number;
 }
 
 /** L'origine d'un message transféré, telle que Teams l'affiche en tête : auteur, heure. */
