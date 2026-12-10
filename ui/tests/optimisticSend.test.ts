@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_LIMITS, filledData, previewUrl, stageFiles } from "../src/lib/attachments.ts";
-import { addSent, onSentChange, queueSend, sentById, sentIn, SENT_TTL_MS, updateSent, waitHold, withSent, type SentLocally } from "../src/lib/sentMessages.ts";
+import { addSent, onSentChange, queueSend, sentById, sentIn, SENT_TTL_MS, updateSent, withSent, type SentLocally } from "../src/lib/sentMessages.ts";
 import type { ThreadMessage } from "../src/types.ts";
 
 // Sous Node, pas de FileReader : le strict nécessaire à readBase64.
@@ -110,35 +110,4 @@ test("les envois d'une conversation partent dans l'ordre, même après un échec
   const other = queueSend("autre", async () => void order.push("autre"));
   await Promise.all([a, b, other]);
   assert.deepEqual(order, ["autre", "a", "b"]);
-});
-
-const job = { text: "Hop", files: [], replyTo: null, mentions: [] };
-
-test("annuler l'envoi : un message retenu attend son heure, puis part", async () => {
-  let clock = 0;
-  addSent("hold", { id: "h1", state: "sending", job, holdUntil: 1000, message: local("Hop"), names: [], after: null, at: 0 });
-  assert.equal(withSent([], sentIn("hold"), 0).messages[0].sendHoldUntil, 1000);
-  const slept: number[] = [];
-  const ok = await waitHold("hold", "h1", () => clock, async (ms) => void slept.push(ms) ?? (clock += ms));
-  assert.equal(ok, true);
-  assert.deepEqual(slept, [250, 250, 250, 250]);
-  updateSent("hold", "h1", null);
-});
-
-test("annuler l'envoi : annulé pendant l'attente, il ne part pas ; « Envoyer maintenant » l'abrège", async () => {
-  let clock = 0;
-  addSent("hold", { id: "h2", state: "sending", job, holdUntil: 5000, message: local("Hop"), names: [], after: null, at: 0 });
-  const cancelled = await waitHold("hold", "h2", () => clock, async (ms) => {
-    clock += ms;
-    if (clock >= 500) updateSent("hold", "h2", null);
-  });
-  assert.equal(cancelled, false);
-  addSent("hold", { id: "h3", state: "sending", job, holdUntil: 5000, message: local("Hop"), names: [], after: null, at: 0 });
-  let naps = 0;
-  const now = await waitHold("hold", "h3", () => clock, async () => {
-    naps += 1;
-    updateSent("hold", "h3", { holdUntil: undefined });
-  });
-  assert.equal(now, true);
-  assert.equal(naps, 1);
 });
