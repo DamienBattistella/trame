@@ -198,6 +198,8 @@ class MailOps:
             out["flagged"] = res.get("flagged") is True
         if action == "respond":
             out["response"] = r if (r := _one_line(res.get("response"), 20)) in ("accepted", "tentative", "declined") else ""
+            if isinstance(res.get("response_requested"), bool):
+                out["response_requested"] = res["response_requested"]
         if action in ("draft", "send"):
             out["to"] = [self._mail_who(p) for p in (res.get("to") if isinstance(res.get("to"), list) else [])[:30]]
             out["cc"] = [self._mail_who(p) for p in (res.get("cc") if isinstance(res.get("cc"), list) else [])[:30]]
@@ -232,11 +234,35 @@ class MailOps:
             })
         return out
 
-    def mail_attachment_api(self, message_id: str, conversation_id: str, attachment_id: str) -> dict:
+    MAIL_FILES_MAX = 30
+
+    def mail_list_files_api(self, ids: list) -> dict[str, list[dict]]:
+        """Les pièces jointes (noms, types, tailles ; jamais le contenu) de quelques mails de la
+        liste, pour les pastilles sous l'objet. Un mail sans liste lisible est absent."""
+        wanted = list(dict.fromkeys(str(i) for i in ids if isinstance(i, str) and 0 < len(i) <= 400))[: self.MAIL_FILES_MAX]
+        if not wanted:
+            return {}
+        res = self._mail_call("mailfiles", timeout=45, ids=wanted)
+        result = res.get("files")
+        if not isinstance(result, dict):
+            return {}
+        return {mid: files for mid in wanted if (files := self._mail_files(result.get(mid))) is not None}
+
+    def mail_analysis_files_api(self, messages: list[tuple[str, str]]) -> dict[str, list[dict]]:
+        res = self._mail_call("mailanalysisfiles", timeout=45, messages=[
+            {"id": mid, "conversationId": conv} for mid, conv in messages[:12]
+        ])
+        result = res.get("files")
+        if not isinstance(result, dict):
+            return {}
+        return {mid: files for mid, _ in messages[:12] if (files := self._mail_files(result.get(mid))) is not None}
+
+    def mail_attachment_api(self, message_id: str, conversation_id: str, attachment_id: str, *,
+                            analysis: bool = False) -> dict:
         """Le contenu d'une pièce jointe (10 Mo au plus), lu DANS la page sur Graph : le mail est
         vérifié (même conversation) avant. Rend {name, type, size, data (base64)}."""
         res = self._mail_call("mailattachment", timeout=90, id=str(message_id), conversationId=str(conversation_id),
-                              attachmentId=str(attachment_id))
+                              attachmentId=str(attachment_id), **({"analysis": True} if analysis else {}))
         data = str(res.get("data") or "")
         try:
             raw = base64.b64decode(data, validate=True)
@@ -267,22 +293,84 @@ class MailOps:
                 out[a] = v
         return out
 
-    def mail_list_api(self, top: int = 50) -> list[dict]:
-        """Les derniers mails de la boîte de réception, lus DANS la page sur Graph avec le jeton
-        que Teams a posé. Lève ApiError (avec `reason`) si Graph n'est pas joignable ou refuse."""
-        return [self._mail_item(m) for m in self._mail_rpc("maillist", top=int(top))]
+    # Les dossiers lisibles : noms bien connus de Graph, plus « starred » (mails avec indicateur,
+    # tous dossiers) et « all » (toute la boîte). Les compteurs ne portent que sur les vrais dossiers.
+    MAIL_FOLDERS = ("inbox", "starred", "drafts", "sentitems", "all", "junkemail", "archive", "deleteditems")
+    MAIL_COUNTED = ("inbox", "drafts", "sentitems", "junkemail", "archive", "deleteditems")
+
+    def mail_list_api(self, top: int = 50, folder: str = "inbox") -> list[dict]:
+        """Les derniers mails d'un dossier (la boîte de réception par défaut), lus DANS la page sur
+        Graph. Lève ApiError (avec `reason`) si Graph n'est pas joignable ou refuse."""
+        if folder not in self.MAIL_FOLDERS:
+            raise ValueError(f"dossier de mails inconnu : {folder}")
+        if folder == "inbox":
+            return [self._mail_item(m) for m in self._mail_rpc("maillist", top=int(top))]
+        return [self._mail_item(m) for m in self._mail_rpc("maillist", top=int(top), folder=folder)]
+
+    def mail_folders_api(self) -> dict[str, dict]:
+        """Non lus et total de chaque dossier, lus dans la page. Un dossier illisible est absent."""
+        res = self._mail_call("mailfolders", timeout=20)
+        raw = res.get("folders")
+        out: dict[str, dict] = {}
+        count = lambda v: v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 10_000_000 else None  # noqa: E731
+        for name in self.MAIL_COUNTED:
+            v = raw.get(name) if isinstance(raw, dict) else None
+            if isinstance(v, dict) and (unread := count(v.get("unread"))) is not None and (total := count(v.get("total"))) is not None:
+                out[name] = {"unread": unread, "total": total}
+        return out
+
+    MAIL_SEARCH_MAX = 15
+
+    def mail_search_api(self, query: str, top: int = 10, bodies: int = 4) -> list[dict]:
+        """Les mails de TOUTE la boîte (reçus, envoyés, archivés) que la recherche d'Outlook trouve
+        pour `query`, lus dans la page. Le texte propre (sans citation) n'est rendu que pour
+        quelques mails ouverts (normal, personnel). Brouillons écartés. Lève ApiError."""
+        q = _one_line(query, 200)
+        if not q:
+            return []
+        out = []
+        for m in self._mail_rpc("mailsearch", query=q, top=max(1, min(self.MAIL_SEARCH_MAX, int(top))),
+                                bodies=max(0, min(6, int(bodies)))):
+            item = self._mail_item(m)
+            if item["draft"]:
+                continue
+            body = m.get("body")
+            if isinstance(body, str) and body.strip() and item["sensitivity"] in ("normal", "personal"):
+                item["body"] = body[:6000]
+            out.append(item)
+        return out
+
+    # Images insérées d'un mail HTML (`cid:`), rendues par la page en data URL : 12 par mail,
+    # 1 Mo chacune (en base64, un peu plus), seulement des formats que le volet affiche.
+    MAIL_INLINE_IMAGE = re.compile(r"data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}")
+    MAIL_INLINE_IMAGE_CHARS = 1_400_000
+
+    def _mail_inline_images(self, raw: Any) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for cid, data in (raw.items() if isinstance(raw, dict) else []):
+            if len(out) >= 12:
+                break
+            if (isinstance(cid, str) and 0 < len(cid) <= 300 and not any(c.isspace() for c in cid)
+                    and isinstance(data, str) and len(data) <= self.MAIL_INLINE_IMAGE_CHARS
+                    and self.MAIL_INLINE_IMAGE.fullmatch(data)):
+                out[cid.lower()] = data
+        return out
 
     def mail_thread_api(self, conversation_id: str, *, rich: bool = False) -> list[dict]:
         """Les mails d'une conversation, du plus ancien au plus récent, sans la citation
         des précédents. Le HTML est réservé aux lectures avec rich=True."""
         out = []
-        options = {"rich": True} if rich else {}
+        # En lecture riche, la page lit aussi les images insérées : un peu plus de temps.
+        options: dict[str, Any] = {"rich": True, "timeout": 60} if rich else {}
         for m in self._mail_rpc("mailthread", conversationId=str(conversation_id), **options):
             item = self._mail_item(m)
             item["body"] = str(m.get("body") or "")[:20000]
             html = m.get("body_html")
             if rich and isinstance(html, str) and 0 < len(html) <= 250_000:
                 item["body_html"] = html
+                images = self._mail_inline_images(m.get("images"))
+                if images:
+                    item["images"] = images
             files = self._mail_files(m.get("files"))
             if files is not None:
                 item["files"] = files

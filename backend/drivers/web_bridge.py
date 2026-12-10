@@ -271,7 +271,7 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         return err
 
     # Opérations sans geste dans Teams : leur échec ne dit rien des repères.
-    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailthread", "mailgesture", "mailready", "mailattachment"})
+    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailfolders", "mailfiles", "mailthread", "mailsearch", "mailgesture", "mailready", "mailattachment", "mailanalysisfiles", "calendarreminderprobe"})
 
     def _page_failed(self) -> None:
         hook = self.on_page_failure
@@ -744,7 +744,9 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                 duration = max(0, int(c.get("duration_s") or 0))
             except (TypeError, ValueError):
                 duration = 0
-            call_list.append({"direction": direction, "state": state, "missed": direction == "incoming" and state in {"missed", "declined", "unanswered"},
+            call_id = str(c.get("id") or "")
+            call_list.append({"id": call_id if re.fullmatch(r"\d{1,20}", call_id) else None,
+                              "direction": direction, "state": state, "missed": direction == "incoming" and state in {"missed", "declined", "unanswered"},
                               "type": _one_line(c.get("type"), 30), "at": iso(c.get("ts")), "duration_s": duration,
                               "with": _one_line(c.get("with"), 200), "teams_id": tid(c.get("thread"))})
         errors = res.get("errors") if isinstance(res.get("errors"), dict) else {}
@@ -854,6 +856,16 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                     recaps.append({"mid": mid, "when": _one_line(r.get("when"), 80), "transcript": bool(r.get("transcript"))})
             out.append({"thread": str(c["thread"]), "recaps": recaps})
         return out
+
+    def calendar_reminder_probe(self, date: str) -> dict:
+        """Relève les champs de rappel de l'agenda Teams dans la page, avant normalisation."""
+        try:
+            result = self._rpc("calendarreminderprobe", date=date, timeout=30)
+        except BridgeUnavailable as e:
+            return {"ok": False, "error": str(e)}
+        if not isinstance(result, dict):
+            return {"ok": False, "error": "réponse illisible de la page Teams"}
+        return result
 
     def calendar_api(self, start: str, end: str, timeout: float = 30.0) -> list[dict]:
         """L'agenda du jour `start` au jour `end` (AAAA-MM-JJ, inclus), lu DANS la page sur Graph
@@ -1058,10 +1070,10 @@ class WebBridgeDriver(MailOps, TeamsDriver):
     can_attach = True
     ATTACH_TIMEOUT = 90.0
 
-    def _send_files_into_active(self, thread_id, text, files, reply_to=None) -> bool:
+    def _send_files_into_active(self, thread_id, text, files, reply_to=None, mentions=()) -> bool:
         # Only the bytes the user chose travel to the page: never a path for it to read.
         return self._type(thread_id, text, True, quote=self._ref(reply_to) if reply_to else None,
-                          files=[f.wire() for f in files])
+                          mentions=list(mentions), files=[f.wire() for f in files])
 
     def _type(self, thread_id: str, text: str, send: bool, quote: Optional[dict] = None,
               mentions: Optional[list[str]] = None, files: Optional[list[dict]] = None) -> bool:
@@ -1073,7 +1085,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         if files:
             args["files"] = files
         # Each mention waits for Teams' suggestions: a few more seconds per person.
-        timeout = self.ATTACH_TIMEOUT if files else (self.GESTURE_TIMEOUT + 6 if quote else 15) + 6 * len(mentions or [])
+        timeout = (self.ATTACH_TIMEOUT + 9 * len(mentions or []) if files
+                   else (self.GESTURE_TIMEOUT + 6 if quote else 15) + 6 * len(mentions or []))
         try:
             res = self._rpc("type", timeout=timeout, **args)
         except BridgeUnavailable as e:

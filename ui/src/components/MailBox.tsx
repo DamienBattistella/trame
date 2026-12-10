@@ -1,15 +1,21 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   AlertTriangle,
   Archive,
+  Brain,
   Check,
   CircleHelp,
   ArrowLeft,
   Download,
   ExternalLink,
   FileText,
+  FilePen,
   Flag,
   FlagOff,
+  CalendarDays,
+  Mails,
+  ShieldAlert,
+  Star,
   Forward,
   ImageIcon,
   Inbox,
@@ -18,40 +24,45 @@ import {
   Mail,
   MailCheck,
   MailOpen,
+  MessageCircle,
   Paperclip,
-  PenLine,
   RefreshCw,
   Reply,
   ReplyAll,
   Search,
   Send,
+  SendHorizontal,
   Trash2,
   Video,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import type { Trame } from "@/api";
-import type { MailAttachment, MailFocus, MailMessage, MailPerson, MeetingAnswer, PendingFile } from "@/types";
+import { CANCELLED, type Result, type Trame } from "@/api";
+import type { MailAttachment, MailFocus, MailFolder, MailFolderCounts, MailMessage, MailPerson, MeetingAnswer, PendingFile } from "@/types";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { MeetingCard, MeetingStrip, type Answer } from "@/components/MailMeeting";
+import { MAIL_DISCUSSION_ID, MailDiscussion } from "@/components/MailDiscussion";
 import { ANSWERS, answerable, inviteOf, RECEIVED_LABEL, splitTeamsFooter, teamsJoinIn } from "@/lib/mailMeeting";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { isReplyProposalShortcut, ProposeReplyButton, ReplyProposal, replyComposerSurface, replyProposalTextarea } from "@/components/ReplyProposal";
+import { ReflectionPanel } from "@/components/ReflectionPanel";
 import { BadgedAvatar, Segment } from "@/components/kit";
 import { ImageViewer } from "@/components/ImageViewer";
 import { PendingFiles } from "@/components/PendingFiles";
+import { ResizableListPane } from "@/components/ResizableListPane";
 import { isDesktop, openExternal, outlookWebClose, outlookWebOpen } from "@/desktop";
 import { cn } from "@/lib/utils";
 import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
 import { useMedia } from "@/lib/useMedia";
-import { changeMailInbox, mailWatchState, READ_MS, setMailInbox, staleThreads, subscribeMailWatch } from "@/lib/mailWatch";
-import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, gestureFailure, gestureTarget, isSecret, mailBody, mailHint, mailMatches, mailPreview, mailWaiting, outsiders, replyRecipients, samePerson, threadFor, waitingLine } from "@/lib/mail";
+import { changeMailInbox, mailWatchState, setMailWatch, READ_MS, setMailInbox, staleThreads, subscribeMailWatch } from "@/lib/mailWatch";
+import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailPreview, mailRows, mailWaiting, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
-import { MailRichBody, TeamsDetails } from "@/components/MailRichBody";
+import { MAIL_TEXT, MailLegal, MailRichBody, TeamsDetails } from "@/components/MailRichBody";
 
 const SOURCES: readonly { value: "teams" | "outlook"; label: string }[] = [
   { value: "teams", label: "Teams" },
@@ -63,11 +74,28 @@ const FOCUS: readonly { value: MailFocus; label: string }[] = [
   { value: "all", label: "Tous" },
 ];
 
+/** Les dossiers de la colonne, dans l'ordre de Proton Mail : les principaux, puis les autres. */
+const FOLDERS: readonly { value: MailFolder; label: string; icon: typeof Inbox; more?: boolean }[] = [
+  { value: "inbox", label: "Réception", icon: Inbox },
+  { value: "starred", label: "Suivis", icon: Star },
+  { value: "drafts", label: "Brouillons", icon: FilePen },
+  { value: "sentitems", label: "Envoyés", icon: SendHorizontal },
+  { value: "all", label: "Tous les mails", icon: Mails, more: true },
+  { value: "junkemail", label: "Indésirables", icon: ShieldAlert, more: true },
+  { value: "archive", label: "Archive", icon: Archive, more: true },
+  { value: "deleteditems", label: "Corbeille", icon: Trash2, more: true },
+];
+const folderLabel = (f: MailFolder) => FOLDERS.find((x) => x.value === f)?.label ?? "Réception";
+/** Dossiers où mes propres mails dominent : la ligne montre le destinataire, pas l'expéditeur. */
+const OUTGOING: ReadonlySet<MailFolder> = new Set(["sentitems", "drafts"]);
+
 /** Ce que la zone de réponse prépare : une réponse, une réponse à tous, ou un transfert. */
 type ComposeMode = "reply" | "all" | "forward";
 
 /** Un fil lu, rangé avec sa conversation : il ne s'affiche que sous elle. */
 type Thread = { id: string; messages: MailMessage[]; truncated: boolean };
+type MailProposal = { text: string; messageId: string };
+const mailProposals = new Map<string, Promise<Result<MailProposal>> | null>();
 
 /**
  * Les fils ouverts et les réponses en cours pendant la session. La boîte elle-même vit dans
@@ -75,7 +103,7 @@ type Thread = { id: string; messages: MailMessage[]; truncated: boolean };
  */
 const memory: {
   threads: Map<string, Thread>;
-  drafts: Map<string, string>;
+  drafts: Map<string, { text: string; accepted: MailProposal | null }>;
   /** Les fichiers choisis pour la réponse, par conversation : gardés avec le texte. */
   files: Map<string, PendingFile[]>;
   /** Envoi ou brouillon non prouvé, par conversation : survit au changement de fil ou de section. */
@@ -83,7 +111,16 @@ const memory: {
   /** Les destinataires saisis pour un transfert, par conversation. */
   forwardTo: Map<string, string>;
   owa: boolean;
+  /** Les dossiers autres que la réception, lus pendant la session (la réception vit dans lib/mailWatch). */
+  folders: Map<MailFolder, { messages: MailMessage[]; readAt: number }>;
+  /** Non lus et total par dossier, de la dernière lecture. */
+  counts: MailFolderCounts;
+  /** Les pièces jointes des lignes (pastilles), par mail ; null : lecture en cours. */
+  rowFiles: Map<string, MailAttachment[] | null>;
 } = {
+  rowFiles: new Map(),
+  folders: new Map(),
+  counts: {},
   unproven: new Map(),
   forwardTo: new Map(),
   threads: new Map(),
@@ -116,11 +153,13 @@ function when(d: Date | null, now: Date): string {
   if (sameDay(d, now)) return d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   if (sameDay(d, yesterday)) return "Hier";
-  return d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" });
+  const days = (now.getTime() - d.getTime()) / 86_400_000;
+  if (days > 0 && days < 6) {
+    const day = d.toLocaleDateString("fr-FR", { weekday: "long" });
+    return day.charAt(0).toUpperCase() + day.slice(1);
+  }
+  return d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit", ...(d.getFullYear() !== now.getFullYear() ? { year: "2-digit" } : {}) });
 }
-const fullDate = (d: Date | null) =>
-  d ? d.toLocaleString("fr-FR", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "";
-const who = (p: MailPerson) => p.name || p.address || "Inconnu";
 
 /**
  * L'avatar d'une personne d'un mail : sa photo Outlook (par son adresse), la mienne pour mes
@@ -143,12 +182,46 @@ export function MailBox({ trame }: { trame: Trame }) {
   const me = useSyncExternalStore(subscribeMailWatch, () => mailWatchState().me);
   const canSend = useSyncExternalStore(subscribeMailWatch, () => mailWatchState().canSend);
   const readAt = useSyncExternalStore(subscribeMailWatch, () => mailWatchState().readAt);
+  // Le dossier ouvert : la réception vient de lib/mailWatch, les autres sont lus ici, à la demande.
+  const folder = trame.mailFolder;
+  const folderRef = useRef(folder);
+  folderRef.current = folder;
+  const [folderMail, setFolderMail] = useState<MailMessage[] | null>(() => memory.folders.get(folder)?.messages ?? null);
+  const [counts, setCountsState] = useState<MailFolderCounts>(memory.counts);
+  const setCounts = (next: MailFolderCounts) => {
+    memory.counts = next;
+    setCountsState(next);
+  };
+  const list = folder === "inbox" ? inbox : folderMail;
+  const outgoing = OUTGOING.has(folder);
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [open, setOpenState] = useState<string | null>(null);
+  const reader = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (reader.current) reader.current.scrollTop = 0;
+  }, [open]);
+  const [discussion, setDiscussion] = useState<{ source: Trame["mailSource"]; messageId: string } | null>(null);
+  const [reflectionOpen, setReflectionOpen] = useState(false);
+  const showReflection = () => {
+    setDiscussion(null);
+    setReflectionOpen(true);
+  };
+  const discussionTrigger = useRef<HTMLButtonElement>(null);
+  const closeDiscussion = () => {
+    setDiscussion(null);
+    requestAnimationFrame(() => discussionTrigger.current?.focus());
+  };
   // Le fil voulu maintenant : une lecture lente qui aboutit après un changement de fil ne s'affiche pas.
   const wanted = useRef<string | null>(null);
+  const selection = useRef(0);
   const setOpen = (conversationId: string | null) => {
+    if (conversationId !== wanted.current) {
+      setDiscussion(null);
+      setReflectionOpen(false);
+      setFocusKey(0);
+    }
+    selection.current += 1;
     wanted.current = conversationId;
     setOpenState(conversationId);
   };
@@ -166,12 +239,21 @@ export function MailBox({ trame }: { trame: Trame }) {
     setFocusKey((k) => k + 1);
   };
   const actingRef = useRef(false);
+  // Le fil suivant peut finir de charger pendant que le précédent attend encore Outlook.
+  const automaticRead = useRef(Promise.resolve());
   // Recherche dans la boîte déjà lue (objet, expéditeur, aperçu) : rien n'est demandé à Outlook.
   const [query, setQuery] = useState("");
   const wide = useMedia("(min-width: 64rem)");
   const now = new Date();
   const focus = trame.mailFocus;
   const thread = threadFor(open, loaded);
+  const discussionBlocked = thread?.truncated
+    ? "Discussion indisponible : le fil n’a pas été lu en entier."
+    : thread?.messages.some(isSecret) ? "Discussion indisponible en raison de la sensibilité du fil." : "";
+  const discussionMail = !discussionBlocked && discussion?.source === trame.mailSource
+    ? thread?.messages.find((message) => message.id === discussion.messageId && !message.draft) ?? null
+    : null;
+  const proposalRuns = reflectionOpen ? trame.reflections.filter((run) => run.action === "mail" && run.threadId === open) : [];
   const [owa, setOwaState] = useState(memory.owa);
   const setOwa = (next: boolean) => {
     memory.owa = next;
@@ -209,28 +291,81 @@ export function MailBox({ trame }: { trame: Trame }) {
     });
   };
 
+  // Les compteurs des dossiers : relus avec chaque lecture, sans bloquer la liste ; un échec garde les anciens.
+  const loadCounts = async () => {
+    const res = await trame.mailFolders();
+    if (res.ok) setCounts(res.folders);
+  };
   const load = async (again = true): Promise<void> => {
+    const target = folderRef.current;
     setLoading(true);
     setFailure(null);
+    void loadCounts();
+    if (target !== "inbox") {
+      const gen = mailWatchState().gen;
+      const res = await trame.mailInbox(target);
+      // Un geste fait pendant la lecture la rend périmée : relue une fois.
+      if (res.ok && gen !== mailWatchState().gen && again) return load(false);
+      if (res.ok) {
+        memory.folders.set(target, { messages: res.messages, readAt: Date.now() });
+        if (!mailWatchState().me && res.me.address) setMailWatch({ me: res.me, canSend: res.canSend });
+      }
+      // Un autre dossier choisi pendant la lecture : celle-ci ne s'affiche pas.
+      if (folderRef.current !== target) return;
+      setLoading(false);
+      if (res.ok) setFolderMail(res.messages);
+      else setFailure({ message: res.error, status: res.status, code: res.code });
+      return;
+    }
     const gen = mailWatchState().gen;
     const res = await trame.mailInbox();
     // Un geste fait pendant la lecture : elle est périmée (elle ferait revenir un mail archivé), on relit une fois.
     if (res.ok && !setMailInbox(res.messages, res.me, res.canSend, gen) && again) return load(false);
+    if (folderRef.current !== "inbox") return;
     setLoading(false);
     if (!res.ok) setFailure({ message: res.error, status: res.status, code: res.code });
   };
   // Revenir sur Mails ne relit pas Graph tant que la dernière lecture (la mienne ou celle de la veille) est récente.
   useEffect(() => {
     const s = mailWatchState();
-    if (!s.inbox || Date.now() - s.readAt >= READ_MS) void load();
+    const kept = memory.folders.get(folder);
+    const fresh = folder === "inbox" ? s.inbox && Date.now() - s.readAt < READ_MS : kept && Date.now() - kept.readAt < READ_MS;
+    if (!fresh) void load();
+    else void loadCounts();
+    return () => { selection.current += 1; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Changer de dossier : le fil ouvert se ferme, la recherche s'efface, le dossier s'affiche tout
+  // de suite s'il a déjà été lu, et il est relu quand sa lecture date.
+  const chooseFolder = (next: MailFolder) => {
+    if (next === folder) {
+      void load();
+      return;
+    }
+    folderRef.current = next;
+    trame.setMailFolder(next);
+    setOpen(null);
+    setQuery("");
+    setFailure(null);
+    setLoading(false);
+    const kept = memory.folders.get(next);
+    setFolderMail(kept?.messages ?? null);
+    const s = mailWatchState();
+    const fresh = next === "inbox" ? s.inbox && Date.now() - s.readAt < READ_MS : kept && Date.now() - kept.readAt < READ_MS;
+    if (!fresh) void load();
+  };
   // Changer de source (Teams / Outlook web) relit la boîte par la nouvelle voie et efface
   // lerreur de lancienne : sans ça, le message « pas de jeton » resterait affiché à tort.
   const sourceSeen = useRef(trame.mailSource);
   useEffect(() => {
     if (sourceSeen.current === trame.mailSource) return;
     sourceSeen.current = trame.mailSource;
+    setDiscussion(null);
+    setReflectionOpen(false);
+    selection.current += 1;
     setFailure(null);
+    memory.folders.clear();
+    memory.rowFiles.clear();
+    setFolderMail(null);
     void load();
   }, [trame.mailSource]); // eslint-disable-line react-hooks/exhaustive-deps
   // Une boîte vient d'être lue (par la veille aussi) : l'échec affiché n'a plus cours.
@@ -283,52 +418,79 @@ export function MailBox({ trame }: { trame: Trame }) {
     setThreadState("idle");
     return res.messages;
   };
-  const openThread = (conversationId: string) => {
-    if (conversationId !== wanted.current) setMode("reply");
-    setOpen(conversationId);
-    void readThread(conversationId);
-  };
   // La boîte a changé (ma lecture, celle de la veille) : seuls les fils où elle montre un mail
   // qu'ils n'ont pas sont oubliés ; le fil ouvert est relu sans toucher à la réponse en cours.
   useEffect(() => {
-    if (!inbox) return;
-    const stale = staleThreads(inbox, memory.threads);
+    if (!list) return;
+    const stale = staleThreads(list, memory.threads);
     for (const conv of stale) memory.threads.delete(conv);
     if (wanted.current && stale.includes(wanted.current)) void readThread(wanted.current, true);
-  }, [inbox]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [list]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Un fil = une conversation : la ligne montre son dernier mail reçu.
-  const rows = useMemo(() => {
-    const seen = new Set<string>();
-    const out: MailMessage[] = [];
-    for (const m of inbox ?? []) {
-      if (focus === "focused" && !m.focused) continue;
-      if (focus === "other" && m.focused) continue;
-      if (!mailMatches(m, query)) continue;
-      const key = m.conversationId || m.id;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(m);
-    }
-    return out;
-  }, [inbox, focus, query]);
-  const inView = (m: MailMessage) => focus === "all" || m.focused === (focus === "focused");
-  const unreadOf = (conv: string) => (inbox ?? []).some((m) => m.conversationId === conv && !m.read);
-  const unread = (inbox ?? []).filter((m) => !m.read && inView(m)).length;
+  // Prioritaire / Autres ne vaut que pour la réception, comme dans Outlook.
+  const listFocus: MailFocus = folder === "inbox" ? focus : "all";
+  const rows = useMemo(() => mailRows(list ?? [], listFocus, query), [list, listFocus, query]);
+  // Les filtres et la liste peuvent changer pendant qu'Outlook déplace le fil.
+  const mailView = useMemo(() => ({ rows, focus: listFocus, query, source: trame.mailSource, folder }), [rows, listFocus, query, trame.mailSource, folder]);
+  const visibleMail = useRef<typeof mailView | null>(null);
+  useLayoutEffect(() => {
+    visibleMail.current = mailView;
+    return () => { visibleMail.current = null; };
+  }, [mailView]);
+  // Les pastilles des pièces jointes : les noms des fichiers des lignes visibles, lus une fois par
+  // mail (30 au plus par lecture), jamais leur contenu.
+  const [rowFiles, setRowFiles] = useState(() => new Map(memory.rowFiles));
+  useEffect(() => {
+    const ids = rows.filter((m) => m.attachments && !memory.rowFiles.has(m.id)).map((m) => m.id).slice(0, 30);
+    if (!ids.length) return;
+    for (const id of ids) memory.rowFiles.set(id, null);
+    void trame.mailListFiles(ids).then((res) => {
+      for (const id of ids) {
+        if (res.ok && res.files[id]) memory.rowFiles.set(id, res.files[id]);
+        // Pas de liste : réessayée à la prochaine lecture de la boîte, pas en boucle.
+        else memory.rowFiles.delete(id);
+      }
+      setRowFiles(new Map(memory.rowFiles));
+    });
+  }, [rows]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Lu / non lu et archive portent sur les mails de la boîte de ce fil (pas sur mes envoyés).
-  const inboxOf = (conv: string) => (inbox ?? []).filter((m) => m.conversationId === conv);
+  const inView = (m: MailMessage) => listFocus === "all" || m.focused === (listFocus === "focused");
+  const unreadOf = (conv: string) => (list ?? []).some((m) => m.conversationId === conv && !m.read);
+  const unread = (list ?? []).filter((m) => !m.read && inView(m)).length;
+  // Le nombre de mails d'un fil dans le dossier : « [2] » devant l'objet, comme Proton Mail.
+  const countOf = (conv: string) => (list ?? []).filter((m) => mailConversation(m) === conv).length;
+
+  // Lu / non lu et archive portent sur les mails du dossier de ce fil (pas sur mes envoyés).
+  const inboxOf = (conv: string) => (list ?? []).filter((m) => m.conversationId === conv);
+  // Le dossier du moment, pas celui du dernier rendu : la réception partagée, ou le dossier lu ici.
+  const liveList = () => (folderRef.current === "inbox" ? mailWatchState().inbox : memory.folders.get(folderRef.current)?.messages) ?? [];
   // Les cibles d'un geste se prennent dans la boîte du moment, pas dans celle du dernier rendu.
-  const liveOf = (conv: string) => (mailWatchState().inbox ?? []).filter((m) => m.conversationId === conv);
+  const liveOf = (conv: string) => liveList().filter((m) => m.conversationId === conv);
+  // Un geste réussi est reporté partout où le mail se montre : la réception et chaque dossier lu.
+  // Un déplacement (`moved`) rend les autres dossiers périmés : ils seront relus à leur ouverture.
+  const changeList = (change: (list: MailMessage[]) => MailMessage[], moved = false) => {
+    changeMailInbox(change);
+    for (const [f, kept] of memory.folders) {
+      if (moved && f !== folderRef.current) memory.folders.delete(f);
+      else memory.folders.set(f, { ...kept, messages: change(kept.messages) });
+    }
+    if (folderRef.current !== "inbox") setFolderMail(memory.folders.get(folderRef.current)?.messages ?? null);
+    // Lu, suivi ou déplacé : les compteurs de la colonne changent aussi.
+    void loadCounts();
+  };
   // Un mail à la fois, chacun vérifié puis prouvé par la page. Ce qui a réussi est reporté dans la
   // boîte même si un mail suivant échoue : liste, rail et Outlook restent d'accord.
-  const setRead = async (conv: string, read: boolean) => {
+  const setRead = async (conv: string, read: boolean, opened?: { selection: number; ids: Set<string> }) => {
     if (actingRef.current) return;
+    const targets = liveOf(conv).filter((m) => m.read !== read && (!opened || (!m.draft && opened.ids.has(m.id))));
+    if (!targets.length) return;
     actingRef.current = true;
     setActing("read");
     const done = new Set<string>();
     try {
-      for (const m of liveOf(conv).filter((m) => m.read !== read)) {
+      for (const m of targets) {
+        if (opened && selection.current !== opened.selection) break;
         const res = await trame.mailGesture({ action: "read", messageId: m.id, conversationId: conv, read, subject: m.subject });
         if (!res.ok) {
           toast.error(read ? "Pas marqué comme lu" : "Pas marqué comme non lu", { description: `${res.error} ${mailHint(res)}` });
@@ -337,10 +499,23 @@ export function MailBox({ trame }: { trame: Trame }) {
         done.add(m.id);
       }
     } finally {
-      if (done.size) changeMailInbox((list) => list.map((m) => (done.has(m.id) ? { ...m, read } : m)));
+      if (done.size) changeList((list) => list.map((m) => (done.has(m.id) ? { ...m, read } : m)));
       actingRef.current = false;
       setActing(null);
     }
+  };
+  const openThread = (conversationId: string) => {
+    if (conversationId !== wanted.current) setMode("reply");
+    setOpen(conversationId);
+    const opened = selection.current;
+    const unreadIds = new Set(liveOf(conversationId).filter((m) => !m.read && !m.draft).map((m) => m.id));
+    void readThread(conversationId).then((messages) => {
+      if (!messages || !unreadIds.size || selection.current !== opened) return;
+      const ids = new Set(messages.filter((m) => !m.draft && unreadIds.has(m.id)).map((m) => m.id));
+      automaticRead.current = automaticRead.current.then(() => {
+        if (selection.current === opened) return setRead(conversationId, true, { selection: opened, ids });
+      });
+    });
   };
   // L'indicateur de suivi du fil : posé sur son dernier mail reçu, retiré de tous ceux qui l'ont.
   const setFlag = async (conv: string, flagged: boolean) => {
@@ -361,7 +536,7 @@ export function MailBox({ trame }: { trame: Trame }) {
         done.add(m.id);
       }
     } finally {
-      if (done.size) changeMailInbox((list) => list.map((m) => (done.has(m.id) ? { ...m, flagged } : m)));
+      if (done.size) changeList((list) => list.map((m) => (done.has(m.id) ? { ...m, flagged } : m)));
       actingRef.current = false;
       setActing(null);
     }
@@ -379,6 +554,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     const words = MOVES[action];
     const done = new Set<string>();
     let failed = false;
+    let viewBeforeRemoval: typeof visibleMail.current = null;
     try {
       for (const m of liveOf(conv)) {
         const res = await trame.mailGesture({ action, messageId: m.id, conversationId: conv, subject: m.subject });
@@ -392,34 +568,46 @@ export function MailBox({ trame }: { trame: Trame }) {
         done.add(m.id);
       }
     } finally {
+      viewBeforeRemoval = visibleMail.current;
       // Seuls les mails vraiment déplacés quittent la liste : celui qui a échoué reste, à réessayer.
-      if (done.size) changeMailInbox((list) => list.filter((m) => !done.has(m.id)));
+      if (done.size) changeList((list) => list.filter((m) => !done.has(m.id)), true);
       actingRef.current = false;
       setActing(null);
     }
     if (failed) return;
-    if (wanted.current === conv) setOpen(null);
+    if (done.size && wanted.current === conv && viewBeforeRemoval?.source === trame.mailSource && viewBeforeRemoval.folder === folderRef.current && !liveOf(conv).length) {
+      const { rows: currentRows, focus: currentFocus, query: currentQuery } = viewBeforeRemoval;
+      const remaining = mailRows(liveList(), currentFocus, currentQuery);
+      // La veille peut avoir retiré la ligne avant la fin du geste.
+      const next = mailConversationAfterMove(currentRows, remaining, conv)
+        ?? (currentFocus === listFocus && currentQuery === query ? mailConversationAfterMove(rows, remaining, conv) : null);
+      if (next) openThread(next);
+      else setOpen(null);
+    }
     toast.success(words.done, action === "delete" ? { description: "Il se récupère depuis Outlook." } : undefined);
   };
 
   // Répondre à une invitation (accepter, provisoire, refuser) : une seule réponse à la fois, jamais
-  // rejouée. Réussie, ma réponse est reportée sur le mail dans la boîte et dans le fil lu.
+  // renvoyée si le résultat est incertain. Réussie, ma réponse est reportée dans la boîte et le fil.
   const [answering, setAnswering] = useState<{ conv: string; answer: MeetingAnswer } | null>(null);
   const respond = async (conv: string, m: MailMessage, a: Answer) => {
     if (actingRef.current) return;
     actingRef.current = true;
     setAnswering({ conv, answer: a.answer });
     const said = ANSWERS.find((x) => x.answer === a.answer)!;
+    const notify = a.send && m.meeting?.responseRequested !== false;
     try {
-      const res = await trame.mailGesture({ action: "respond", messageId: m.id, conversationId: conv, response: a.answer, sendResponse: a.send,
-        text: a.comment || undefined, subject: m.subject });
+      const res = await trame.mailGesture({ action: "respond", messageId: m.id, conversationId: conv, response: a.answer, sendResponse: notify,
+        text: notify && a.comment ? a.comment : undefined, subject: m.subject });
       if (!res.ok) {
         toast.error(res.code === "uncertain" ? "Réponse non confirmée" : "Pas de réponse à l'invitation", { description: `${res.error} ${mailHint(res)}` });
         return;
       }
       const showAs = a.answer === "accept" ? "busy" : a.answer === "tentative" ? "tentative" : "free";
-      const patch = (x: MailMessage): MailMessage => (x.id === m.id && x.meeting ? { ...x, meeting: { ...x.meeting, response: said.response, showAs } } : x);
-      changeMailInbox((list) => list.map(patch));
+      const patch = (x: MailMessage): MailMessage => (x.id === m.id && x.meeting ? {
+        ...x, meeting: { ...x.meeting, response: said.response, showAs, responseRequested: res.responseRequested ?? x.meeting.responseRequested },
+      } : x);
+      changeList((list) => list.map(patch));
       const known = memory.threads.get(conv);
       if (known) {
         const next = { ...known, messages: known.messages.map(patch) };
@@ -427,8 +615,11 @@ export function MailBox({ trame }: { trame: Trame }) {
         if (wanted.current === conv) setLoaded(next);
       }
       const organizer = m.meeting?.organizer ?? m.from;
+      const responseRequested = res.responseRequested ?? m.meeting?.responseRequested;
       toast.success(said.done, {
-        description: a.send ? `${who(organizer)} est prévenu${a.comment ? ", avec ton mot" : ""}.` : "Sans prévenir l'organisateur.",
+        description: responseRequested === false
+          ? "L’organisateur ne demande pas de réponse."
+          : notify ? `${who(organizer)} est prévenu${a.comment ? ", avec ton mot" : ""}.` : "Sans prévenir l'organisateur.",
       });
     } finally {
       actingRef.current = false;
@@ -453,34 +644,33 @@ export function MailBox({ trame }: { trame: Trame }) {
     trame.mailSource === "outlook"
   );
   const voieB = trame.mailSource === "outlook";
-  const flaggedOf = (conv: string) => (inbox ?? []).some((m) => m.conversationId === conv && m.flagged);
+  const flaggedOf = (conv: string) => (list ?? []).some((m) => m.conversationId === conv && m.flagged);
+  // Ni archiver ce qui est dans Archive, ni mettre à la corbeille ce qui y est déjà.
+  const canArchive = folder !== "archive";
+  const canDelete = voieB && folder !== "deleteditems";
   const replyable = thread ? gestureTarget(thread.messages, me, null) : null;
   const several = replyable ? replyable.to.length + replyable.cc.length > 1 : false;
   const lastLink = thread ? [...thread.messages].reverse().find((m) => m.webLink)?.webLink ?? "" : "";
+  const lastMessage = thread?.messages[thread.messages.length - 1];
   // L'invitation du fil ouvert : sa carte se montre sur ce mail-là seulement.
   const threadInvite = thread ? inviteOf(thread.messages) : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
-        <h1 className="flex items-center gap-2 text-base font-semibold">
-          <Mail className="size-4" aria-hidden /> Mails
-          {unread > 0 && <span className="text-sm font-normal text-muted-foreground">· {unread} non lu{unread > 1 ? "s" : ""}</span>}
-        </h1>
-        <Segment value={focus} onChange={trame.setMailFocus} label="Boîte" options={FOCUS} />
+        <h1 className="sr-only">Mails</h1>
+        <h2 className="text-base font-semibold">{folderLabel(folder)}</h2>
+        {folder === "inbox" && <Segment value={focus} onChange={trame.setMailFocus} label="Boîte" options={FOCUS} />}
         {isDesktop() && (
           <Segment value={trame.mailSource} onChange={trame.setMailSource} label="Source des mails" options={SOURCES} />
         )}
-        <label className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Switch checked={trame.mailWatch} onCheckedChange={trame.setMailWatch} aria-label="Me prévenir des nouveaux mails" />
-          Me prévenir des nouveaux mails
-        </label>
+        {unread > 0 && <span className="text-xs text-muted-foreground">{unread} non lu{unread > 1 ? "s" : ""}</span>}
         {isDesktop() && (
           <Button variant="ghost" size="sm" className="ml-auto" onClick={() => void toggleOwa()} aria-pressed={owa}>
             <ExternalLink className="size-4" /> {owa ? "Fermer Outlook web" : "Outlook web"}
           </Button>
         )}
-        <Button variant="ghost" size="sm" className={isDesktop() ? "" : "ml-auto"} onClick={() => void load()} disabled={loading || acting !== null} aria-label="Relire la boîte de réception">
+        <Button variant="ghost" size="sm" className={isDesktop() ? "" : "ml-auto"} onClick={() => void load()} disabled={loading || acting !== null} aria-label={`Relire ${folder === "inbox" ? "la boîte de réception" : `le dossier ${folderLabel(folder)}`}`}>
           {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
           Relire
         </Button>
@@ -501,10 +691,20 @@ export function MailBox({ trame }: { trame: Trame }) {
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1">
+      <div className={cn("flex min-h-0 flex-1", !wide && "flex-col")}>
         {showList && (
-          <div className={cn("flex min-h-0 min-w-0 flex-col", wide ? "w-[clamp(16rem,24vw,30rem)] shrink-0 border-r" : "flex-1")}>
-          {inbox && inbox.length > 0 && (
+          <MailFolders folder={folder} counts={counts} loading={loading} wide={wide} onChoose={chooseFolder} />
+        )}
+        {showList && (
+          <ResizableListPane
+            label="Largeur de la liste des mails"
+            className={cn("flex min-h-0 min-w-0 flex-col", wide ? "w-[clamp(16rem,24vw,36rem)] shrink-0 border-r" : "flex-1", discussionMail && "max-xl:hidden")}
+            enabled={wide}
+            reservedWidth={discussionMail ? 780 : 300}
+            width={trame.paneWidths.mailListWidth}
+            onResize={(width) => trame.setPaneWidth("mailListWidth", width)}
+          >
+          {list && list.length > 0 && (
             <div className="border-b p-2">
               <div className="relative">
                 <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
@@ -518,7 +718,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                       setQuery("");
                     }
                   }}
-                  placeholder="Rechercher dans la boîte"
+                  placeholder={folder === "inbox" ? "Rechercher dans la boîte" : `Rechercher dans ${folderLabel(folder)}`}
                   aria-label="Rechercher dans la boîte : objet, expéditeur, aperçu"
                   className="h-9 rounded-full pr-9 pl-9 [&::-webkit-search-cancel-button]:hidden"
                 />
@@ -535,35 +735,46 @@ export function MailBox({ trame }: { trame: Trame }) {
               </div>
             </div>
           )}
-          <ul aria-label="Boîte de réception" className="min-h-0 flex-1 overflow-auto">
-            {!inbox && loading && (
+          <ul aria-label={folderLabel(folder)} className="min-h-0 flex-1 overflow-auto">
+            {!list && loading && (
               <li className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" /> Lecture de la boîte…
+                <Loader2 className="size-4 animate-spin" /> Lecture {folder === "inbox" ? "de la boîte" : `du dossier ${folderLabel(folder)}`}…
               </li>
             )}
-            {inbox && rows.length === 0 && (
+            {list && rows.length === 0 && (
               <li className="flex flex-col items-center gap-2 p-8 text-center text-sm text-muted-foreground">
                 {query.trim() ? (
                   <>
-                    <Search className="size-6" aria-hidden /> Aucun mail ne correspond à « {query.trim()} » dans les {inbox.length} derniers.
+                    <Search className="size-6" aria-hidden /> Aucun mail ne correspond à « {query.trim()} » dans les {list.length} derniers.
                   </>
                 ) : (
                   <>
-                    <Inbox className="size-6" aria-hidden /> Rien ici dans les {inbox.length} derniers mails.
+                    <Inbox className="size-6" aria-hidden /> {list.length ? `Rien ici dans les ${list.length} derniers mails.` : `${folderLabel(folder)} : aucun mail.`}
                   </>
                 )}
               </li>
             )}
             {rows.map((m) => {
-              const conv = m.conversationId || m.id;
+              const conv = mailConversation(m);
               const isUnread = unreadOf(conv);
               const invite = inviteInInbox(conv);
               const busy = acting !== null || answering !== null;
               const several = m.to.length + m.cc.length > 1;
+              const flagged = flaggedOf(conv);
+              const count = countOf(conv);
+              // Envoyés, Brouillons (et mes mails ailleurs) : la ligne montre à qui, comme Proton Mail.
+              const outgoingRow = outgoing || m.draft || (folder === "all" && samePerson(m.from, me));
+              const recipients = m.to.filter((p) => p.name || p.address);
+              const shown = outgoingRow && recipients[0] ? recipients[0] : m.from;
               return (
                 <ContextMenu key={m.id}>
                 <ContextMenuTrigger asChild>
-                <li className={cn("border-b transition-colors hover:bg-accent has-[button:focus-visible]:bg-accent", open === conv && "bg-accent")}>
+                <li className={cn(
+                  "group/row relative border-b transition-colors hover:bg-accent has-[button:focus-visible]:bg-accent",
+                  // Proton Mail : un mail lu se fond dans le fond, un non lu ressort.
+                  !isUnread && "bg-muted/40",
+                  open === conv && "bg-accent before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-primary",
+                )}>
                   <button
                     type="button"
                     onClick={() => openThread(conv)}
@@ -579,28 +790,74 @@ export function MailBox({ trame }: { trame: Trame }) {
                     }}
                     data-conv={conv}
                     aria-current={open === conv ? "true" : undefined}
-                    className="flex w-full gap-3 px-4 pt-3 pb-3 text-left outline-none"
+                    className="flex w-full gap-3 py-2.5 pr-4 pl-3 text-left outline-none"
                   >
-                    <MailAvatar person={m.from} me={me} myPhoto={myPhoto} className="mt-0.5 size-8 shrink-0" />
+                    <MailAvatar person={shown} me={me} myPhoto={myPhoto} className="mt-0.5 size-8 shrink-0 rounded-lg *:rounded-lg" />
+                    {/* La place de l'étoile : le vrai bouton est posé par-dessus, hors du bouton de la ligne. */}
+                    <span className="w-5 shrink-0" aria-hidden />
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="flex items-baseline gap-2">
-                        <span className={cn("truncate text-sm", isUnread ? "font-semibold" : "text-muted-foreground")}>{who(m.from)}</span>
-                        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{when(m.received, now)}</span>
+                        <span className={cn("truncate text-sm", isUnread ? "font-semibold text-foreground" : "text-muted-foreground")}>
+                          {outgoingRow ? (recipients.length ? `À : ${recipients.map(who).join(", ")}` : "(Aucun destinataire)") : who(m.from)}
+                        </span>
+                        {m.draft && folder !== "drafts" && <span className="shrink-0 text-xs font-medium text-destructive">Brouillon</span>}
+                        <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground group-hover/row:invisible group-has-[button:focus-visible]/row:invisible">
+                          {invite?.meeting && <CalendarDays className="size-3.5" aria-label="Invitation" />}
+                          {m.attachments && <Paperclip className="size-3.5" aria-label="Pièce jointe" />}
+                          <span className={cn(isUnread && "font-semibold text-foreground")}>{when(m.received, now)}</span>
+                        </span>
                       </span>
-                      <span className={cn("flex items-center gap-1.5 truncate text-sm", isUnread && "font-medium")}>
+                      <span className={cn("flex items-center gap-1.5 truncate text-sm", isUnread ? "font-semibold" : "text-muted-foreground")}>
                         {isUnread && <span className="size-2 shrink-0 rounded-full bg-primary" aria-label="Non lu" />}
                         {m.importance === "high" && <span className="shrink-0 font-semibold text-destructive" aria-label="Importance haute">!</span>}
+                        {count > 1 && <span className="shrink-0 tabular-nums" aria-label={`${count} mails dans le fil`}>[{count}]</span>}
                         <span className="truncate">{m.subject || "(sans objet)"}</span>
-                        {m.attachments && <Paperclip className="size-3.5 shrink-0 text-muted-foreground" aria-label="Pièce jointe" />}
-                        {flaggedOf(conv) && <Flag className="size-3.5 shrink-0 fill-current text-destructive" aria-label="Indicateur de suivi" />}
                         {isSecret(m) && <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-label="Confidentiel" />}
                       </span>
-                      <span className="line-clamp-2 text-xs text-muted-foreground">{mailPreview(m.preview)}</span>
+                      <span className="truncate text-xs text-muted-foreground">{mailPreview(m.preview)}</span>
                     </span>
                   </button>
+                  {/* L'étoile de Proton Mail = l'indicateur de suivi d'Outlook. */}
+                  {voieB ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void setFlag(conv, !flagged)}
+                      aria-pressed={flagged}
+                      aria-label={flagged ? "Retirer le suivi" : "Suivre (étoile)"}
+                      title={flagged ? "Retirer le suivi" : "Suivre"}
+                      className={cn(
+                        "absolute top-3 left-13 flex size-6 items-center justify-center rounded-md hover:bg-background focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-60",
+                        flagged ? "text-amber-500" : "text-muted-foreground/60 hover:text-foreground",
+                      )}
+                    >
+                      <Star className={cn("size-4", flagged && "fill-current")} />
+                    </button>
+                  ) : flagged ? (
+                    <Star className="absolute top-4 left-14 size-4 fill-current text-amber-500" aria-label="Suivi" />
+                  ) : null}
+                  {/* Au survol, comme Proton Mail : les gestes rapides prennent la place de l'heure. */}
+                  <div role="group" aria-label="Actions rapides" className="absolute top-1.5 right-2 hidden items-center gap-0.5 rounded-md bg-accent group-hover/row:flex group-has-[button:focus-visible]/row:flex">
+                    <QuickAction label={isUnread ? "Marquer comme lu" : "Marquer comme non lu"} disabled={busy} onClick={() => void setRead(conv, isUnread)}>
+                      {isUnread ? <MailCheck /> : <MailOpen />}
+                    </QuickAction>
+                    {canArchive && (
+                      <QuickAction label="Archiver" disabled={busy} onClick={() => void move(conv, "archive")}>
+                        <Archive />
+                      </QuickAction>
+                    )}
+                    {canDelete && (
+                      <QuickAction label="Supprimer" disabled={busy} onClick={() => void move(conv, "delete")}>
+                        <Trash2 />
+                      </QuickAction>
+                    )}
+                  </div>
+                  {m.attachments && rowFiles.get(m.id) && (
+                    <MailRowFiles trame={trame} message={{ ...m, files: rowFiles.get(m.id)! }} conversationId={conv} onOpenThread={() => openThread(conv)} />
+                  )}
                   {invite?.meeting && (
                     // Un clic sur le bandeau ouvre le fil, comme la ligne ; le bouton RSVP garde le sien.
-                    <div className="-mt-1.5 cursor-pointer pr-4 pb-3 pl-15" onClick={() => openThread(conv)}>
+                    <div className="-mt-1 cursor-pointer pr-4 pb-3 pl-22" onClick={() => openThread(conv)}>
                       <MeetingStrip meeting={invite.meeting} now={now} busy={busy}
                         onAnswer={(a) => void respond(conv, invite, a)} />
                     </div>
@@ -612,7 +869,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                     <>
                       {ANSWERS.map((a) => (
                         <ContextMenuItem key={a.answer} disabled={busy || invite.meeting!.response === a.response}
-                          onSelect={() => void respond(conv, invite, { answer: a.answer, send: true, comment: "" })}>
+                          onSelect={() => void respond(conv, invite, { answer: a.answer, send: invite.meeting!.responseRequested, comment: "" })}>
                           {a.answer === "accept" ? <Check className="text-success" /> : a.answer === "tentative" ? <CircleHelp className="text-warning" /> : <X className="text-destructive" />}
                           {a.label}
                         </ContextMenuItem>
@@ -642,21 +899,23 @@ export function MailBox({ trame }: { trame: Trame }) {
                     </ContextMenuItem>
                   )}
                   <ContextMenuSeparator />
-                  {voieB && (
+                  {canDelete && (
                     <ContextMenuItem disabled={busy} onSelect={() => void move(conv, "delete")}>
                       <Trash2 /> Supprimer
                     </ContextMenuItem>
                   )}
-                  <ContextMenuItem disabled={busy} onSelect={() => void move(conv, "archive")}>
-                    <Archive /> Archiver
-                  </ContextMenuItem>
+                  {canArchive && (
+                    <ContextMenuItem disabled={busy} onSelect={() => void move(conv, "archive")}>
+                      <Archive /> Archiver
+                    </ContextMenuItem>
+                  )}
                   <ContextMenuSeparator />
                   <ContextMenuItem disabled={busy} onSelect={() => void setRead(conv, isUnread)}>
                     {isUnread ? <MailCheck /> : <MailOpen />} {isUnread ? "Marquer comme lu" : "Marquer comme non lu"}
                   </ContextMenuItem>
                   {voieB && (
                     <ContextMenuItem disabled={busy} onSelect={() => void setFlag(conv, !flaggedOf(conv))}>
-                      {flaggedOf(conv) ? <FlagOff /> : <Flag />} {flaggedOf(conv) ? "Retirer l'indicateur" : "Assurer un suivi"}
+                      {flagged ? <FlagOff /> : <Star />} {flagged ? "Retirer le suivi" : "Suivre (étoile)"}
                     </ContextMenuItem>
                   )}
                   {m.webLink && (
@@ -672,11 +931,11 @@ export function MailBox({ trame }: { trame: Trame }) {
               );
             })}
           </ul>
-          </div>
+          </ResizableListPane>
         )}
 
         {showThread && (
-          <section aria-label="Fil de mails" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
+          <section ref={reader} aria-label="Fil de mails" className={cn("@container/reader flex min-h-0 min-w-0 flex-1 flex-col overflow-auto bg-muted/25", discussionMail && "max-md:hidden")}>
             {!open && (
               <div className="m-auto flex flex-col items-center gap-2 p-8 text-center text-sm text-muted-foreground">
                 <Mail className="size-6" aria-hidden />
@@ -684,67 +943,72 @@ export function MailBox({ trame }: { trame: Trame }) {
               </div>
             )}
             {open && (
-              <div className="mx-auto flex w-full max-w-[56rem] min-w-0 flex-col gap-4 p-4 xl:px-8 xl:py-6 3xl:max-w-[64rem] min-[120rem]:max-w-[76rem] min-[160rem]:max-w-[96rem]">
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="flex w-full min-w-0 flex-col gap-3 p-3 @sm/reader:gap-4 @sm/reader:p-4">
+                <header className="hidden flex-col items-start gap-2 has-[button,h2]:flex">
                   {!wide && (
-                    <Button variant="ghost" size="sm" onClick={() => setOpen(null)}>
+                    <Button variant="ghost" size="sm" className="-ml-2.5 text-muted-foreground" onClick={() => setOpen(null)}>
                       <ArrowLeft className="size-4" /> Boîte de réception
                     </Button>
                   )}
-                  <span role="toolbar" aria-label="Actions sur le fil" className="ml-auto flex flex-wrap justify-end gap-1">
-                    {thread && replyable && (
-                      <>
-                        <ToolButton label="Répondre" icon={<Reply className="size-4" />} onClick={() => compose("reply")} pressed={mode === "reply"} primary />
-                        {several && <ToolButton label="Répondre à tous" icon={<ReplyAll className="size-4" />} onClick={() => compose("all")} pressed={mode === "all"} primary />}
-                      </>
-                    )}
-                    {thread && voieB && forwardTarget(thread.messages) && (
-                      <ToolButton label="Transférer" icon={<Forward className="size-4" />} onClick={() => compose("forward")} pressed={mode === "forward"} primary />
-                    )}
-                    {inboxOf(open).length > 0 && (
-                      <>
-                        {voieB && (
+                  {lastMessage && (
+                    <h2 className="text-xl leading-snug font-semibold tracking-tight wrap-anywhere @2xl/reader:text-2xl">{lastMessage.subject || "(sans objet)"}</h2>
+                  )}
+                  <div role="group" aria-label="Actions sur le fil" className="flex max-w-full flex-wrap items-center gap-1 empty:hidden">
+                      {thread && replyable && (
+                        <>
+                          <ToolButton label="Répondre" icon={<Reply className="size-4" />} onClick={() => compose("reply")} pressed={mode === "reply"} primary />
+                          {several && <ToolButton label="Répondre à tous" icon={<ReplyAll className="size-4" />} onClick={() => compose("all")} pressed={mode === "all"} primary />}
+                        </>
+                      )}
+                      {thread && voieB && forwardTarget(thread.messages) && (
+                        <ToolButton label="Transférer" icon={<Forward className="size-4" />} onClick={() => compose("forward")} pressed={mode === "forward"} primary />
+                      )}
+                      {inboxOf(open).length > 0 && (
+                        <>
+                          {voieB && (
+                            <ToolButton
+                              label={flaggedOf(open) ? "Retirer l'indicateur" : "Indicateur"}
+                              icon={acting === "flag" ? <Loader2 className="size-4 animate-spin" /> : flaggedOf(open) ? <FlagOff className="size-4" /> : <Flag className="size-4" />}
+                              disabled={acting !== null}
+                              onClick={() => void setFlag(open, !flaggedOf(open))}
+                            />
+                          )}
+                          {unreadOf(open) ? (
+                            <ToolButton
+                              label="Marquer comme lu"
+                              icon={acting === "read" ? <Loader2 className="size-4 animate-spin" /> : <MailCheck className="size-4" />}
+                              disabled={acting !== null}
+                              onClick={() => void setRead(open, true)}
+                            />
+                          ) : (
+                            <ToolButton
+                              label="Marquer comme non lu"
+                              icon={acting === "read" ? <Loader2 className="size-4 animate-spin" /> : <MailOpen className="size-4" />}
+                              disabled={acting !== null}
+                              onClick={() => void setRead(open, false)}
+                            />
+                          )}
                           <ToolButton
-                            label={flaggedOf(open) ? "Retirer l'indicateur" : "Indicateur"}
-                            icon={acting === "flag" ? <Loader2 className="size-4 animate-spin" /> : flaggedOf(open) ? <FlagOff className="size-4" /> : <Flag className="size-4" />}
+                            label="Archiver"
+                            icon={acting === "archive" ? <Loader2 className="size-4 animate-spin" /> : <Archive className="size-4" />}
                             disabled={acting !== null}
-                            onClick={() => void setFlag(open, !flaggedOf(open))}
+                            onClick={() => void move(open, "archive")}
                           />
-                        )}
-                        {unreadOf(open) ? (
-                          <ToolButton
-                            label="Marquer comme lu"
-                            icon={acting === "read" ? <Loader2 className="size-4 animate-spin" /> : <MailCheck className="size-4" />}
-                            disabled={acting !== null}
-                            onClick={() => void setRead(open, true)}
-                          />
-                        ) : (
-                          <ToolButton
-                            label="Marquer comme non lu"
-                            icon={acting === "read" ? <Loader2 className="size-4 animate-spin" /> : <MailOpen className="size-4" />}
-                            disabled={acting !== null}
-                            onClick={() => void setRead(open, false)}
-                          />
-                        )}
-                        <ToolButton
-                          label="Archiver"
-                          icon={acting === "archive" ? <Loader2 className="size-4 animate-spin" /> : <Archive className="size-4" />}
-                          disabled={acting !== null}
-                          onClick={() => void move(open, "archive")}
-                        />
-                        {voieB && (
-                          <ToolButton
-                            label="Supprimer"
-                            icon={acting === "delete" ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-                            disabled={acting !== null}
-                            onClick={() => void move(open, "delete")}
-                          />
-                        )}
-                      </>
-                    )}
-                    {lastLink && <ToolButton label="Ouvrir dans Outlook" icon={<ExternalLink className="size-4" />} onClick={() => void openExternal(lastLink)} />}
-                  </span>
-                </div>
+                          {voieB && (
+                            <ToolButton
+                              label="Supprimer"
+                              icon={acting === "delete" ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
+                              disabled={acting !== null}
+                              onClick={() => void move(open, "delete")}
+                            />
+                          )}
+                        </>
+                      )}
+                      {lastLink && <ToolButton label="Ouvrir dans Outlook" icon={<ExternalLink className="size-4" />} onClick={() => void openExternal(lastLink)} />}
+                    {thread && <ToolButton label="Réflexion du modèle" icon={<Brain className="size-4" />} pressed={reflectionOpen}
+                      onClick={() => reflectionOpen ? setReflectionOpen(false) : showReflection()} />}
+                  </div>
+                </header>
                 {threadState === "loading" && !thread && (
                   <p className="flex items-center gap-2 text-sm text-muted-foreground">
                     <Loader2 className="size-4 animate-spin" /> Lecture du fil…
@@ -755,9 +1019,6 @@ export function MailBox({ trame }: { trame: Trame }) {
                     {threadError}
                   </p>
                 )}
-                {thread && thread.messages.length > 0 && (
-                  <h2 className="text-lg font-semibold wrap-anywhere">{thread.messages[thread.messages.length - 1].subject || "(sans objet)"}</h2>
-                )}
                 {thread?.truncated && (
                   <p className="flex items-center gap-2 text-xs text-muted-foreground">
                     <AlertTriangle className="size-3.5 shrink-0" aria-hidden /> Fil très long : Trame n'en montre que les {thread.messages.length} premiers mails. Le reste
@@ -765,48 +1026,72 @@ export function MailBox({ trame }: { trame: Trame }) {
                   </p>
                 )}
                 {thread?.messages.map((m) => (
-                  <article key={m.id} className={cn("flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4", samePerson(m.from, me) && "border-primary/30")}>
-                    <header className="flex gap-3">
+                  <article key={m.id} className={cn("min-w-0 rounded-xl border bg-card shadow-xs", samePerson(m.from, me) && "border-primary/30")}>
+                    <header className="flex items-start gap-3 rounded-t-xl border-b bg-muted/25 p-3 @sm/reader:px-4">
                       <MailAvatar person={m.from} me={me} myPhoto={myPhoto} className="size-9 shrink-0" />
-                      <div className="flex min-w-0 flex-1 flex-col text-sm">
-                        <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                          <span className="min-w-0 font-medium wrap-anywhere">{samePerson(m.from, me) ? "Moi" : who(m.from)}</span>
-                          {m.from.address && <span className="truncate text-xs text-muted-foreground">{m.from.address}</span>}
-                          <span className="ml-auto shrink-0 text-xs text-muted-foreground">{fullDate(m.received)}</span>
+                      <div className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted-foreground wrap-anywhere">
+                        <span className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                          <span className="text-sm font-semibold text-card-foreground">{samePerson(m.from, me) ? "Moi" : who(m.from)}</span>
+                          {m.received && <time dateTime={m.received.toISOString()} className="tabular-nums">{fullDate(m.received)}</time>}
                         </span>
-                        {m.to.length > 0 && <span className="truncate text-xs text-muted-foreground">À : {m.to.map(who).join(", ")}</span>}
-                        {m.cc.length > 0 && <span className="truncate text-xs text-muted-foreground">Cc : {m.cc.map(who).join(", ")}</span>}
+                        {m.from.address && <span>{m.from.address}</span>}
+                        {m.to.length > 0 && <span>À : {m.to.map(who).join(", ")}</span>}
+                        {m.cc.length > 0 && <span>Cc : {m.cc.map(who).join(", ")}</span>}
                       </div>
+                      {!m.draft && (
+                        <Button
+                          variant={discussionMail?.id === m.id ? "secondary" : "outline"}
+                          size="sm"
+                          className="shrink-0"
+                          aria-label="Discuter de ce mail"
+                          aria-expanded={discussionMail?.id === m.id}
+                          aria-controls={discussionMail?.id === m.id ? MAIL_DISCUSSION_ID : undefined}
+                          title={discussionBlocked || "Discuter de ce mail"}
+                          onClick={(event) => {
+                            if (discussionMail?.id === m.id) return closeDiscussion();
+                            setReflectionOpen(false);
+                            discussionTrigger.current = event.currentTarget;
+                            setDiscussion({ source: trame.mailSource, messageId: m.id });
+                          }}
+                          disabled={Boolean(discussionBlocked)}
+                        >
+                          <MessageCircle className="size-4" />
+                          <span className="hidden @2xl/reader:inline">Discuter de ce mail</span>
+                        </Button>
+                      )}
                     </header>
-                    {m.draft && <span className="text-xs font-medium text-muted-foreground">Brouillon</span>}
-                    {m.meeting && m.id === threadInvite?.id && (
-                      <MeetingCard message={m} now={now} busy={answering?.conv === open ? answering.answer : null}
-                        meeting={{ ...m.meeting, joinUrl: m.meeting.joinUrl || teamsJoinIn((m.bodyHtml || m.body).replace(/&amp;/g, "&")) }}
-                        onAnswer={(a) => void respond(open, m, a)} />
-                    )}
-                    {m.meeting && RECEIVED_LABEL[m.meeting.kind] && (
-                      <p className="flex items-center gap-2 text-sm text-muted-foreground">
-                        {m.meeting.kind === "declined" ? <X className="size-4 shrink-0 text-destructive" aria-hidden /> : <Check className="size-4 shrink-0 text-success" aria-hidden />}
-                        {who(m.from)} {RECEIVED_LABEL[m.meeting.kind]} l'invitation
-                      </p>
-                    )}
-                    {m.bodyHtml
-                      ? <MailRichBody html={m.bodyHtml} meeting={Boolean(m.meeting)} fallback={<MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />} />
-                      : <MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />}
-                    {m.files && m.files.length > 0 ? (
-                      <MailFiles trame={trame} message={m} conversationId={open} />
-                    ) : (
-                      m.attachments && (
-                        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                          <Paperclip className="size-3.5" aria-hidden /> Pièce jointe (à ouvrir dans Outlook)
-                        </span>
-                      )
+                    <div className="flex min-w-0 flex-col gap-3 px-3 py-4 @sm/reader:px-4">
+                      {m.draft && <span className="text-xs font-medium text-muted-foreground">Brouillon</span>}
+                      {m.meeting && m.id === threadInvite?.id && (
+                        <MeetingCard message={m} now={now} busy={answering?.conv === open ? answering.answer : null}
+                          meeting={{ ...m.meeting, joinUrl: m.meeting.joinUrl || teamsJoinIn((m.bodyHtml || m.body).replace(/&amp;/g, "&")) }}
+                          onAnswer={(a) => void respond(open, m, a)} />
+                      )}
+                      {m.meeting && RECEIVED_LABEL[m.meeting.kind] && (
+                        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                          {m.meeting.kind === "declined" ? <X className="size-4 shrink-0 text-destructive" aria-hidden /> : <Check className="size-4 shrink-0 text-success" aria-hidden />}
+                          {who(m.from)} {RECEIVED_LABEL[m.meeting.kind]} l'invitation
+                        </p>
+                      )}
+                      {m.bodyHtml
+                        ? <MailRichBody html={m.bodyHtml} images={m.inlineImages} meeting={Boolean(m.meeting)} fallback={<MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />} />
+                        : <MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />}
+                    </div>
+                    {(Boolean(m.files?.length) || m.attachments) && (
+                      <footer className="rounded-b-xl border-t bg-muted/25 px-3 py-2.5 @sm/reader:px-4">
+                        {m.files?.length ? <MailFiles trame={trame} message={m} conversationId={open} /> : (
+                          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                            <Paperclip className="size-3.5 shrink-0" aria-hidden /> Pièce jointe (à ouvrir dans Outlook)
+                          </span>
+                        )}
+                      </footer>
                     )}
                   </article>
                 ))}
+                {/* Comme Proton Mail : on lit le fil d'abord, la réponse vient dessous. */}
                 {thread && (
                   <Composer
-                    key={open}
+                    key={`${trame.mailSource}:${open}`}
                     trame={trame}
                     conversationId={open}
                     thread={thread.messages}
@@ -819,6 +1104,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                     focusKey={focusKey}
                     forwardable={voieB}
                     onReread={() => readThread(open, true)}
+                    onProposing={wide ? showReflection : undefined}
                     onSent={() => {
                       memory.drafts.delete(open);
                       memory.files.delete(open);
@@ -831,18 +1117,30 @@ export function MailBox({ trame }: { trame: Trame }) {
             )}
           </section>
         )}
+        <MailDiscussion trame={trame} message={discussionMail} onClose={closeDiscussion} />
+        {reflectionOpen && wide && (
+          <aside aria-label="Réflexion du modèle" className="w-[420px] shrink-0 border-l bg-sidebar">
+            <ReflectionPanel trame={trame} runs={proposalRuns}
+              onClose={() => setReflectionOpen(false)} />
+          </aside>
+        )}
+        <Sheet open={reflectionOpen && !wide} onOpenChange={setReflectionOpen}>
+          <SheetContent side="right" className="w-full gap-0 sm:max-w-[420px] [&>button]:hidden">
+            <SheetTitle className="sr-only">Réflexion du modèle</SheetTitle>
+            <ReflectionPanel trame={trame} runs={proposalRuns}
+              onClose={() => setReflectionOpen(false)} />
+          </SheetContent>
+        </Sheet>
       </div>
     </div>
   );
 }
 
-/** Un bouton de la barre du fil : icône seule (libellé au survol) ; libellé affiché à partir de
- *  2xl pour répondre et transférer, sur les très grands écrans pour les autres. */
 function ToolButton({ label, icon, onClick, disabled, pressed, primary }: { label: string; icon: React.ReactNode; onClick: () => void; disabled?: boolean; pressed?: boolean; primary?: boolean }) {
   return (
-    <Button variant="ghost" size="sm" disabled={disabled} onClick={onClick} aria-label={label} title={label} aria-pressed={pressed}>
+    <Button variant={primary ? "outline" : "ghost"} size="sm" className={cn("aria-pressed:bg-accent", !primary && "size-8 px-0 text-muted-foreground")} disabled={disabled} onClick={onClick} aria-label={label} title={label} aria-pressed={pressed}>
       {icon}
-      <span className={primary ? "hidden 2xl:inline" : "hidden min-[160rem]:inline"}>{label}</span>
+      {primary && <span className="hidden @lg/reader:inline">{label}</span>}
     </Button>
   );
 }
@@ -858,12 +1156,13 @@ const ATTACHMENT_ELSEWHERE: Record<MailAttachment["kind"], string> = {
  * Les pièces jointes d'un mail : une image s'ouvre dans la visionneuse, un autre fichier
  * s'enregistre (Téléchargements). Le contenu n'est lu qu'au clic, jamais à l'ouverture du fil.
  */
-function MailFiles({ trame, message, conversationId }: { trame: Trame; message: MailMessage; conversationId: string }) {
+/** Ouvrir une pièce jointe d'un mail : une image dans la visionneuse, un autre fichier enregistré. */
+function useMailFile(trame: Trame, messageId: string, conversationId: string) {
   const [busy, setBusy] = useState<string | null>(null);
   const [zoom, setZoom] = useState<{ src: string; name: string } | null>(null);
   const fetchFile = async (f: MailAttachment) => {
     setBusy(f.id);
-    const res = await trame.mailAttachment(message.id, conversationId, f.id);
+    const res = await trame.mailAttachment(messageId, conversationId, f.id);
     setBusy(null);
     if (!res.ok) toast.error("Pièce jointe non ouverte", { description: res.error });
     return res.ok ? res : null;
@@ -880,6 +1179,11 @@ function MailFiles({ trame, message, conversationId }: { trame: Trame; message: 
     const res = await fetchFile(f);
     if (res) setZoom({ src: `data:${imageMime(res.name, res.type)};base64,${res.data}`, name: res.name });
   };
+  return { busy, zoom, setZoom, save, view };
+}
+
+function MailFiles({ trame, message, conversationId }: { trame: Trame; message: MailMessage; conversationId: string }) {
+  const { busy, zoom, setZoom, save, view } = useMailFile(trame, message.id, conversationId);
   return (
     <ul aria-label="Pièces jointes" className="flex flex-wrap gap-2">
       {(message.files ?? []).map((f) => {
@@ -956,6 +1260,7 @@ function Composer({
   focusKey,
   forwardable,
   onReread,
+  onProposing,
   onSent,
 }: {
   trame: Trame;
@@ -974,9 +1279,16 @@ function Composer({
   forwardable: boolean;
   /** Relit le fil sans toucher à la réponse en cours ; rend ses mails, null si la lecture a échoué. */
   onReread: () => Promise<MailMessage[] | null>;
+  onProposing?: () => void;
   onSent: () => void;
 }) {
-  const [text, setTextState] = useState(() => memory.drafts.get(conversationId) ?? "");
+  const [{ text, accepted }, setDraft] = useState(() => memory.drafts.get(conversationId) ?? { text: "", accepted: null });
+  const acceptedId = accepted?.messageId ?? null;
+  const setText = (value: string, basedOn = accepted) => {
+    const next = { text: value, accepted: value.trim() ? basedOn : null };
+    setDraft(next);
+    memory.drafts.set(conversationId, next);
+  };
   // Les fichiers joints à la réponse : mêmes limites que dans Teams, relus sur le brouillon par la page.
   const [files, setFilesState] = useState<PendingFile[]>(() => memory.files.get(conversationId) ?? []);
   const filesRef = useRef(files);
@@ -1014,11 +1326,10 @@ function Composer({
     if (v.trim()) memory.forwardTo.set(conversationId, v);
     else memory.forwardTo.delete(conversationId);
   };
-  const [busy, setBusy] = useState<"idle" | "propose" | "draft" | "send" | "reread">("idle");
+  const [busy, setBusy] = useState<"idle" | "draft" | "send" | "reread">("idle");
   // Ce que la fenêtre d'envoi montre est figé à son ouverture : le mail visé et ses destinataires.
   const [confirm, setConfirm] = useState<null | { targetId: string; expect: string[]; recipients: MailPerson[]; outside: MailPerson[] }>(null);
-  // Le mail auquel le moteur a répondu en proposant : le brouillon ou l'envoi doit viser le même.
-  const [proposedId, setProposedId] = useState<string | null>(null);
+  const cancelSend = useRef<HTMLButtonElement>(null);
   // Un envoi ou un brouillon que rien n'a prouvé : il est peut-être parti, on ne le rejoue pas à l'aveugle.
   const [unproven, setUnprovenState] = useState<null | "draft" | "send">(() => memory.unproven.get(conversationId) ?? null);
   const setUnproven = (v: null | "draft" | "send") => {
@@ -1026,15 +1337,96 @@ function Composer({
     if (v) memory.unproven.set(conversationId, v);
     else memory.unproven.delete(conversationId);
   };
-  const replyTo = gestureTarget(thread, me, proposedId);
+  const replyTo = gestureTarget(thread, me, acceptedId);
   const target = forward ? forwardTarget(thread) : replyTo;
-  const setText = (t: string) => {
-    setTextState(t);
-    memory.drafts.set(conversationId, t);
-    if (!t.trim()) setProposedId(null);
-  };
-  if (!target) return null;
   const blocked = thread.some(isSecret);
+  const latest = forwardTarget(thread);
+  const incoming = replyTarget(thread, me);
+  const expectedId = incoming?.id;
+  const ready = trame.connected || trame.demoMode;
+  const proposalScope = expectedId && me?.address && !forward && !truncated && !blocked
+    ? JSON.stringify([trame.mailSource, conversationId, expectedId, latest?.id, mode]) : null;
+  const replyAll = mode === "all" && Boolean(incoming && incoming.to.length + incoming.cc.length > 1);
+  const [offer, setOffer] = useState<{ scope: string; proposal: MailProposal } | null>(null);
+  const [pendingScope, setPendingScope] = useState<string | null>(null);
+  const [ghostHidden, setGhostHidden] = useState(false);
+  const ghostId = useId();
+  const currentScope = useRef(proposalScope);
+  currentScope.current = proposalScope;
+  const proposal = proposalScope && offer?.scope === proposalScope ? offer.proposal : null;
+  const proposing = Boolean(proposalScope && pendingScope === proposalScope);
+  const showGhost = !text && Boolean(proposal) && !ghostHidden;
+  const waiting = Boolean(expectedId && expectedId === latest?.id);
+
+  const requestProposal = (scope: string, messageId: string) => {
+    const request = trame.mailPropose(conversationId, replyAll, messageId).then((result): Result<MailProposal> =>
+      result.ok && (result.messageId !== messageId || !result.text.trim())
+        ? { ok: false, error: "Le fil a changé.", code: "mail_changed" }
+        : result);
+    const previous = mailProposals.get(scope);
+    mailProposals.set(scope, request);
+    void request.then((result) => {
+      if (result.ok || mailProposals.get(scope) !== request) return;
+      if (previous === undefined) mailProposals.delete(scope);
+      else mailProposals.set(scope, previous);
+    });
+    return request;
+  };
+
+  // Comme dans Teams, un dernier message reçu déclenche une proposition en arrière-plan.
+  useEffect(() => {
+    if (!proposalScope || !expectedId) return;
+    setGhostHidden(false);
+    const known = mailProposals.get(proposalScope);
+    const request = known === undefined && ready && waiting ? requestProposal(proposalScope, expectedId) : known;
+    setPendingScope(request ? proposalScope : null);
+    if (!request) return;
+    let active = true;
+    void request.then((result) => {
+      if (!active || currentScope.current !== proposalScope) return;
+      setPendingScope(null);
+      if (result.ok && mailProposals.get(proposalScope) === request) setOffer({ scope: proposalScope, proposal: result });
+    });
+    return () => { active = false; };
+  }, [proposalScope, expectedId, ready, waiting]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const propose = async () => {
+    if (!proposalScope || !expectedId || proposing) return;
+    setPendingScope(proposalScope);
+    onProposing?.();
+    const request = requestProposal(proposalScope, expectedId);
+    const result = await request;
+    if (!box.current || currentScope.current !== proposalScope) return;
+    setPendingScope(null);
+    if (!result.ok) {
+      if (result.error === CANCELLED) return;
+      if (result.code === "mail_changed") void onReread();
+      toast.error("Proposition impossible", { description: result.error });
+      return;
+    }
+    if (mailProposals.get(proposalScope) !== request) return;
+    setOffer({ scope: proposalScope, proposal: result });
+    setGhostHidden(false);
+    textArea.current?.focus({ preventScroll: true });
+  };
+
+  const acceptProposal = () => {
+    if (!proposal || busy !== "idle") return;
+    setText(proposal.text, proposal);
+    requestAnimationFrame(() => {
+      textArea.current?.focus();
+      textArea.current?.setSelectionRange(proposal.text.length, proposal.text.length);
+    });
+  };
+  const dismissProposal = () => {
+    if (!proposalScope) return;
+    mailProposals.set(proposalScope, null);
+    setOffer(null);
+    if (proposal && proposal === accepted && text === proposal.text) setText("");
+  };
+
+  if (!target) return null;
+  const targetMissing = !forward && Boolean(acceptedId && replyTo?.id !== acceptedId);
   const typed = forwardAddresses(forwardInput);
   // « Répondre à tous » se juge sur le mail auquel on répondrait, même pendant un transfert.
   const several = replyTo ? replyTo.to.length + replyTo.cc.length > 1 : false;
@@ -1052,29 +1444,6 @@ function Composer({
     ...(forwardable ? [{ value: "forward" as const, label: "Transférer" }] : []),
   ];
 
-  const propose = async () => {
-    setBusy("propose");
-    const res = await trame.mailPropose(conversationId, all);
-    if (!res.ok) {
-      setBusy("idle");
-      toast.error("Pas de proposition", { description: res.error });
-      return;
-    }
-    if (res.messageId && res.messageId !== target.id) {
-      // Le fil a bougé depuis sa lecture : on le relit pour que la cible et les destinataires
-      // soient ceux du mail auquel le moteur a répondu.
-      const fresh = await onReread();
-      if (!fresh?.some((m) => m.id === res.messageId && !m.draft)) {
-        setBusy("idle");
-        toast.error("Pas de proposition", { description: "Le fil a changé pendant la rédaction et Trame n'a pas pu le relire. Relis la boîte, puis redemande." });
-        return;
-      }
-      toast.info("Le fil a reçu un nouveau mail", { description: "La réponse proposée répond au dernier mail : vérifie les destinataires." });
-    }
-    setBusy("idle");
-    setText(res.text);
-    setProposedId(res.messageId || null);
-  };
   const reread = async () => {
     setBusy("reread");
     const fresh = await onReread();
@@ -1083,6 +1452,7 @@ function Composer({
     else toast.error("Fil non relu", { description: "Réessaie dans un instant, ou vérifie dans Outlook." });
   };
   const gesture = async (action: "draft" | "send") => {
+    if (targetMissing) return;
     if (action === "send" && !(confirm && confirmationHolds(confirm, target.id, expect))) {
       setConfirm(null);
       toast.error("Pas envoyé", { description: "Le fil a changé pendant la confirmation : vérifie les destinataires, puis confirme à nouveau." });
@@ -1106,7 +1476,8 @@ function Composer({
       return;
     }
     setUnproven(null);
-    setProposedId(null);
+    if (proposalScope) mailProposals.set(proposalScope, null);
+    setOffer(null);
     const joined = res.files?.length ? ` Pièce${res.files.length > 1 ? "s" : ""} jointe${res.files.length > 1 ? "s" : ""} : ${res.files.join(", ")}.` : "";
     if (action === "draft") {
       const link = res.webLink;
@@ -1128,7 +1499,7 @@ function Composer({
   return (
     <div
       ref={box}
-      className={cn("flex scroll-mb-4 flex-col gap-3 rounded-xl border bg-card p-4", dragging && "border-link ring-2 ring-link/30")}
+      className="flex scroll-mb-4 flex-col gap-2"
       onDragOver={(e) => {
         if (!Array.from(e.dataTransfer.types).includes("Files") || busy !== "idle") return;
         e.preventDefault();
@@ -1145,23 +1516,17 @@ function Composer({
         if (busy === "idle") void attach(Array.from(e.dataTransfer.files));
       }}
     >
-      <div className="flex flex-wrap items-center gap-3 text-sm">
+      <div className="flex flex-wrap items-center gap-3 text-sm [&>[role=radiogroup]]:max-w-full [&>[role=radiogroup]]:flex-wrap">
         {modes.length > 1 ? (
           <Segment value={forward ? "forward" : all ? "all" : "reply"} onChange={onMode} label="Répondre ou transférer" options={modes} disabled={busy !== "idle"} />
         ) : (
           <span className="font-medium">Répondre</span>
         )}
         {!forward && recipients[0] && (
-          <span className="flex min-w-0 items-center gap-2 text-muted-foreground">
+          <span className="flex min-w-0 items-center gap-2 text-muted-foreground" title={recipients.map(who).join(", ")}>
             <MailAvatar person={recipients[0]} me={me} myPhoto={myPhoto} className="size-6 text-3xs" />
             <span className="truncate">{who(recipients[0])}{recipients.length > 1 ? ` et ${recipients.length - 1} autre${recipients.length > 2 ? "s" : ""}` : ""}</span>
           </span>
-        )}
-        {!forward && (
-          <Button variant="outline" size="sm" className="ml-auto" disabled={blocked || truncated || busy !== "idle"} onClick={() => void propose()}>
-            {busy === "propose" ? <Loader2 className="size-4 animate-spin" /> : <PenLine className="size-4" />}
-            Proposer une réponse
-          </Button>
         )}
       </div>
       {forward && (
@@ -1197,70 +1562,108 @@ function Composer({
       {truncated && !blocked && !forward && (
         <p className="text-xs text-muted-foreground">Fil trop long pour être lu en entier : pas de proposition sur un fil incomplet. Tu peux écrire toi-même.</p>
       )}
-      <Textarea
-        ref={textArea}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onPaste={(e) => {
-          const picked = pastedFiles(e.clipboardData);
-          if (!picked.length) return;
-          e.preventDefault();
-          void attach(picked);
-        }}
-        placeholder={forward ? "Ton message. Le mail transféré est ajouté par Outlook." : "Ta réponse. La citation du mail d'origine est ajoutée par Outlook."}
-        className="min-h-32"
-        disabled={busy !== "idle"}
-        aria-label={forward ? "Message du transfert" : "Réponse au mail"}
-      />
-      <PendingFiles files={files} disabled={busy !== "idle"} onRemove={(id) => setFiles(filesRef.current.filter((f) => f.id !== id))} />
-      {dragging && <p className="text-center text-xs text-link">Dépose ici pour joindre · {limitsText(limits)}</p>}
-      <div className="flex flex-wrap items-center gap-2">
-        <input
-          ref={picker}
-          type="file"
-          multiple
-          hidden
-          accept={acceptOf(limits)}
-          onChange={(e) => {
-            const picked = Array.from(e.target.files ?? []);
-            e.target.value = "";
-            void attach(picked);
-          }}
-        />
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={busy !== "idle"}
-          onClick={() => picker.current?.click()}
-          title={`Joindre un fichier, ou Ctrl+V d'une capture. ${limitsText(limits)}`}
-          aria-label="Joindre un fichier"
-        >
-          <Paperclip className="size-4" /> Joindre
-        </Button>
-        {!forward && <span className="text-xs text-muted-foreground">À : {recipients.map(who).join(", ")}</span>}
-          <Button size="sm" className="ml-auto" disabled={!text.trim() || busy !== "idle" || disarmed || unaddressed} onClick={() => void gesture("draft")}>
-            {busy === "draft" ? <Loader2 className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
-            Déposer dans Brouillons
-          </Button>
+      {targetMissing && (
+        <p role="alert" className="text-xs text-destructive">Le mail auquel répond ce texte a quitté le fil. Vide le champ ou utilise une nouvelle proposition.</p>
+      )}
+      {proposal && text && proposal !== accepted && (
+        <div className="flex items-center justify-end gap-1 text-xs text-muted-foreground">
+          Nouvelle proposition
+          <Button size="sm" variant="ghost" className="h-6 rounded-full px-2 text-link" disabled={busy !== "idle"} onClick={acceptProposal}>Utiliser</Button>
+        </div>
+      )}
+      <div className={cn(replyComposerSurface, dragging && "border-dashed border-primary")}>
+        <div className="grid [&>*]:col-start-1 [&>*]:row-start-1">
+          <Textarea
+            ref={textArea}
+            value={text}
+            rows={2}
+            onChange={(event) => {
+              setText(event.target.value);
+              setGhostHidden(false);
+            }}
+            onKeyDown={(event) => {
+              if (!showGhost || busy !== "idle" || event.nativeEvent.isComposing) return;
+              if (isReplyProposalShortcut(event)) {
+                event.preventDefault();
+                acceptProposal();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                setGhostHidden(true);
+              }
+            }}
+            onPaste={(e) => {
+              const picked = pastedFiles(e.clipboardData);
+              if (!picked.length || busy !== "idle") return;
+              e.preventDefault();
+              void attach(picked);
+            }}
+            placeholder={showGhost ? undefined : proposing && !text ? "Trame prépare une réponse…" : forward ? "Ton message. Le mail transféré est ajouté par Outlook." : "Ta réponse. La citation du mail d'origine est ajoutée par Outlook."}
+            className={replyProposalTextarea}
+            readOnly={busy !== "idle"}
+            aria-describedby={showGhost ? ghostId : undefined}
+            aria-label={forward ? "Message du transfert" : "Réponse au mail"}
+          />
+          {showGhost && proposal && <ReplyProposal id={ghostId} text={proposal.text} onAccept={acceptProposal} />}
+        </div>
+        <PendingFiles files={files} disabled={busy !== "idle"} onRemove={(id) => setFiles(filesRef.current.filter((f) => f.id !== id))} />
+        <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1.5">
+          <input
+            ref={picker}
+            type="file"
+            multiple
+            hidden
+            accept={acceptOf(limits)}
+            onChange={(e) => {
+              const picked = Array.from(e.target.files ?? []);
+              e.target.value = "";
+              void attach(picked);
+            }}
+          />
           <Button
-            size="sm"
-            variant="outline"
-            disabled={!canSend || !text.trim() || busy !== "idle" || disarmed || unaddressed || expect.length === 0}
-            onClick={() => setConfirm({ targetId: target.id, expect, recipients, outside })}
-            title={canSend ? undefined : `Le jeton de ${tokenOf} n'a pas le droit d'envoyer un mail : dépose un brouillon et envoie-le depuis Outlook.`}
+            variant="ghost"
+            size="icon"
+            className="size-8 rounded-full text-muted-foreground hover:text-foreground"
+            disabled={busy !== "idle"}
+            onClick={() => picker.current?.click()}
+            title={`Joindre un fichier, ou Ctrl+V d'une capture. ${limitsText(limits)}`}
+            aria-label="Joindre un fichier"
           >
-            <Send className="size-4" /> Envoyer…
+            <Paperclip className="size-4" />
           </Button>
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+            {proposal && (
+              <Button variant="ghost" size="sm" className="rounded-full text-muted-foreground" disabled={busy !== "idle" || proposing} onClick={dismissProposal}>
+                Ignorer
+              </Button>
+            )}
+            {!forward && <ProposeReplyButton busy={proposing} disabled={!proposalScope || !ready || busy !== "idle" || proposing}
+              another={Boolean(proposal)} onClick={() => void propose()} />}
+            <Button size="sm" variant="outline" className="h-auto min-h-8 max-w-full rounded-full py-1 text-left whitespace-normal" disabled={!text.trim() || busy !== "idle" || disarmed || unaddressed || targetMissing} onClick={() => void gesture("draft")}>
+              {busy === "draft" ? <Loader2 className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
+              <span>Déposer dans Brouillons</span>
+            </Button>
+            <Button
+              size="sm"
+              className="min-w-24 rounded-full"
+              disabled={!canSend || !text.trim() || busy !== "idle" || disarmed || unaddressed || targetMissing || expect.length === 0}
+              onClick={() => setConfirm({ targetId: target.id, expect, recipients, outside })}
+              title={canSend ? undefined : `Le jeton de ${tokenOf} n'a pas le droit d'envoyer un mail : dépose un brouillon et envoie-le depuis Outlook.`}
+            >
+              {busy === "send" ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />} Envoyer…
+            </Button>
+          </div>
+        </div>
       </div>
+      {dragging && <p className="text-center text-xs text-link">Dépose ici pour joindre · {limitsText(limits)}</p>}
       {unproven === "send" && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs">
           <AlertTriangle className="size-3.5 shrink-0 text-destructive" aria-hidden />
           <span className="min-w-0 flex-1">
             Envoi non confirmé : {forward ? "le transfert est peut-être parti" : "la réponse est peut-être partie"}. Vérifie Éléments envoyés dans Outlook avant de renvoyer ; ton texte est gardé.
           </span>
-          <Button size="sm" variant="outline" disabled={busy !== "idle"} onClick={() => void reread()}>
+          <Button size="sm" variant="outline" className="h-auto min-h-8 max-w-full py-1 text-left whitespace-normal" disabled={busy !== "idle"} onClick={() => void reread()}>
             {busy === "reread" ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
-            J'ai vérifié, relire le fil
+            <span>J'ai vérifié, relire le fil</span>
           </Button>
         </div>
       )}
@@ -1275,16 +1678,27 @@ function Composer({
         </p>
       )}
       <Dialog open={confirm !== null} onOpenChange={(o) => busy === "idle" && !o && setConfirm(null)}>
-        <DialogContent>
-          <DialogHeader>
+        <DialogContent
+          className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-xl"
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            cancelSend.current?.focus();
+          }}
+        >
+          <DialogHeader className="shrink-0 pr-6 text-left">
             <DialogTitle>{forward ? "Envoyer ce transfert ?" : "Envoyer cette réponse ?"}</DialogTitle>
-            <DialogDescription>Elle part tout de suite depuis ta boîte Outlook. Un mail envoyé ne se rattrape pas.</DialogDescription>
+            <DialogDescription>Le message sera envoyé immédiatement depuis ta boîte Outlook.</DialogDescription>
           </DialogHeader>
-          <div className="flex flex-col gap-2 text-sm">
-            <span>
+          <div
+            role="region"
+            aria-label="Aperçu du message"
+            tabIndex={0}
+            className="min-h-0 min-w-0 space-y-2 overflow-y-auto rounded-lg text-sm [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          >
+            <p>
               <span className="text-muted-foreground">À : </span>
               {(confirm?.recipients ?? []).map((p) => `${who(p)}${p.address ? ` <${p.address}>` : ""}`).join(", ")}
-            </span>
+            </p>
             {(confirm?.outside.length ?? 0) > 0 && (
               <span className="flex items-start gap-2 text-destructive">
                 <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -1303,10 +1717,12 @@ function Composer({
                 Le texte annonce une pièce jointe, mais aucune n'est jointe.
               </span>
             )}
-            <p className="line-clamp-6 whitespace-pre-wrap rounded-lg bg-muted p-3">{text}</p>
+            <div className="rounded-lg border bg-muted/40 px-4 py-3">
+              <MailBodyText text={text} />
+            </div>
           </div>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setConfirm(null)} disabled={busy !== "idle"}>
+          <DialogFooter className="shrink-0">
+            <Button ref={cancelSend} variant="ghost" onClick={() => setConfirm(null)} disabled={busy !== "idle"}>
               Annuler
             </Button>
             <Button onClick={() => void gesture("send")} disabled={busy !== "idle"}>
@@ -1328,19 +1744,162 @@ function MailBodyText({ text, meeting = false }: { text: string; meeting?: boole
   const footer = useMemo(() => (parts.footer ? mailBody(parts.footer) : null), [parts.footer]);
   const [details, setDetails] = useState(false);
   return (
-    <div className="max-w-[90ch] whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] 3xl:text-base">
+    <div className={cn(MAIL_TEXT, "max-w-[80ch] whitespace-pre-wrap [overflow-wrap:anywhere]")}>
       <MessageText text={body.text} links={body.links} />
       {footer && (
         <TeamsDetails open={details} onToggle={() => setDetails((v) => !v)}>
           <MessageText text={footer.text} links={footer.links} />
         </TeamsDetails>
       )}
-      {body.legal && (
-        <details className="mt-3 text-xs text-muted-foreground">
-          <summary className="cursor-pointer select-none">Mentions légales</summary>
-          <div className="mt-1">{body.legal}</div>
-        </details>
-      )}
+      {body.legal && <MailLegal>{body.legal}</MailLegal>}
     </div>
+  );
+}
+
+/** Un geste rapide au survol d'une ligne (lu, archiver, supprimer). */
+function QuickAction({ label, disabled, onClick, children }: { label: string; disabled?: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-60 [&_svg]:size-4"
+    >
+      {children}
+    </button>
+  );
+}
+
+/**
+ * La colonne des dossiers, à la Proton Mail : Réception (pastille des non lus), Suivis,
+ * Brouillons, Envoyés, puis Tous les mails, Indésirables, Archive et Corbeille avec leur total.
+ * Sur un écran étroit, une bande qui défile au-dessus de la liste.
+ */
+function MailFolders({ folder, counts, loading, wide, onChoose }: {
+  folder: MailFolder; counts: MailFolderCounts; loading: boolean; wide: boolean; onChoose: (f: MailFolder) => void;
+}) {
+  return (
+    <nav aria-label="Dossiers de mails" className={cn(wide ? "flex w-52 shrink-0 flex-col gap-0.5 overflow-y-auto border-r p-2" : "flex gap-1 overflow-x-auto border-b px-2 py-1.5")}>
+      {FOLDERS.map((f, i) => {
+        const active = f.value === folder;
+        const c = counts[f.value];
+        // Réception : les non lus en pastille ; Brouillons et les dossiers « plus » : le total, discret.
+        const badge = f.value === "inbox" ? (c?.unread ? String(c.unread) : "") : f.more || f.value === "drafts" ? (c?.total ? String(c.total) : "") : "";
+        const Icon = f.icon;
+        return (
+          <div key={f.value} className={cn("contents", wide && f.more && !FOLDERS[i - 1]?.more && "[&>button]:mt-3")}>
+            <button
+              type="button"
+              onClick={() => onChoose(f.value)}
+              aria-current={active ? "page" : undefined}
+              title={active ? `Relire ${f.label}` : f.label}
+              className={cn(
+                "group/folder flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-sm transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+                wide ? "h-9 w-full" : "h-8",
+                active ? "bg-accent font-semibold text-foreground ring-1 ring-primary/40" : "text-muted-foreground",
+              )}
+            >
+              <Icon className="size-4 shrink-0" aria-hidden />
+              <span className="truncate">{f.label}</span>
+              {active && loading ? (
+                <Loader2 className="ml-auto size-3.5 shrink-0 animate-spin" aria-label="Lecture en cours" />
+              ) : (
+                <>
+                  {badge && (
+                    <span
+                      className={cn(
+                        "ml-auto shrink-0 tabular-nums",
+                        f.value === "inbox" ? "rounded-md bg-primary px-1.5 py-px text-xs font-semibold text-primary-foreground" : "text-xs text-muted-foreground",
+                        active && wide && "group-hover/folder:hidden",
+                      )}
+                      aria-label={f.value === "inbox" ? `${badge} non lus` : `${badge} mails`}
+                    >
+                      {badge}
+                    </span>
+                  )}
+                  {/* Comme Proton Mail : le dossier ouvert montre de quoi le relire au survol. */}
+                  {active && wide && <RefreshCw className="ml-auto hidden size-3.5 shrink-0 group-hover/folder:block" aria-hidden />}
+                </>
+              )}
+            </button>
+          </div>
+        );
+      })}
+    </nav>
+  );
+}
+
+/** La couleur de l'icône d'une pastille, à la Proton Mail : rouge pour un PDF, verte pour un tableur, … */
+function chipTone(f: MailAttachment): { icon: typeof FileText; className: string } {
+  const ext = f.name.toLowerCase().split(".").pop() ?? "";
+  if (f.kind === "item") return { icon: Mail, className: "bg-sky-600 text-white" };
+  if (f.kind === "file" && isImageFile(f.name)) return { icon: ImageIcon, className: "bg-muted-foreground/70 text-background" };
+  if (ext === "pdf") return { icon: FileText, className: "bg-red-600 text-white" };
+  if (["xls", "xlsx", "csv", "ods"].includes(ext)) return { icon: FileText, className: "bg-emerald-600 text-white" };
+  if (["doc", "docx", "odt", "rtf"].includes(ext)) return { icon: FileText, className: "bg-blue-600 text-white" };
+  if (["ppt", "pptx", "odp"].includes(ext)) return { icon: FileText, className: "bg-orange-600 text-white" };
+  return { icon: Paperclip, className: "bg-muted-foreground/70 text-background" };
+}
+
+/**
+ * Les pastilles des pièces jointes sous l'objet d'une ligne, comme Proton Mail : deux au plus,
+ * puis « +n ». Un clic ouvre l'image ou enregistre le fichier sans ouvrir le fil ; un mail joint
+ * ou un lien partagé ouvre le fil (il se lit dans Outlook).
+ */
+function MailRowFiles({ trame, message, conversationId, onOpenThread }: {
+  trame: Trame; message: MailMessage; conversationId: string; onOpenThread: () => void;
+}) {
+  const { busy, zoom, setZoom, save, view } = useMailFile(trame, message.id, conversationId);
+  const files = message.files ?? [];
+  if (!files.length) return null;
+  const shown = files.slice(0, 2);
+  const more = files.length - shown.length;
+  return (
+    <ul aria-label="Pièces jointes" className="flex min-w-0 items-center gap-1.5 overflow-hidden pr-4 pb-2.5 pl-22">
+      {shown.map((f) => {
+        const { icon: Icon, className } = chipTone(f);
+        const image = f.kind === "file" && isImageFile(f.name);
+        const label = f.kind !== "file" ? `${f.name} (dans Outlook)` : image ? `Voir ${f.name}` : `Télécharger ${f.name}`;
+        return (
+          <li key={f.id} className="max-w-44 min-w-0 shrink">
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void (f.kind !== "file" ? onOpenThread() : image ? view(f) : save(f))}
+              title={f.size ? `${label} · ${humanSize(f.size)}` : label}
+              aria-label={label}
+              className="flex h-6 w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md border bg-background/60 pr-2 pl-1 text-xs hover:bg-background focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-70"
+            >
+              <span className={cn("flex size-4 shrink-0 items-center justify-center rounded-sm", className)}>
+                {busy === f.id ? <Loader2 className="size-3 animate-spin" /> : <Icon className="size-3" />}
+              </span>
+              <span className="min-w-0 truncate">{f.name}</span>
+            </button>
+          </li>
+        );
+      })}
+      {more > 0 && (
+        <li className="shrink-0">
+          <button
+            type="button"
+            onClick={onOpenThread}
+            aria-label={`${more} autre${more > 1 ? "s" : ""} pièce${more > 1 ? "s" : ""} jointe${more > 1 ? "s" : ""} : ouvrir le fil`}
+            className="flex h-6 items-center rounded-md border bg-background/60 px-1.5 text-xs text-muted-foreground hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+          >
+            +{more}
+          </button>
+        </li>
+      )}
+      <ImageViewer
+        open={zoom !== null}
+        onOpenChange={(o) => !o && setZoom(null)}
+        src={zoom?.src ?? null}
+        width={0}
+        height={0}
+        alt={zoom ? `${zoom.name}, joint par ${who(message.from)}` : ""}
+      />
+    </ul>
   );
 }

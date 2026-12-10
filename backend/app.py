@@ -2,13 +2,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from datetime import datetime
+from datetime import date, datetime, timedelta
 import re
+import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePath
 from typing import Annotated, Any, Callable, Literal, Optional
 
-from fastapi import Body, FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -17,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import attachments as attachmod
 import config as cfgmod
+import jira as jiractx
 import presence as presencemod
 import journal as journalmod
 import lan as lanmod
@@ -24,15 +26,16 @@ import soul_template as soultpl
 from mcp_server import make_router as make_mcp_router
 import settings as settingsmod
 from settings import BriefRange, SettingsPatch
-from watcher import ActionError, Watcher
+from watcher import ActionError, Watcher, calendar_days
 from models import MessageRef, Reaction
 from brain.base import Brain
 from brain.claude import ClaudeBrain
-from brain.copilot import CopilotBrain
+from brain.copilot import CopilotBrain, list_models as list_copilot_models
 from drivers.base import TeamsDriver
 from github import context as ghctx
 from github.auth import GithubAuth
 from brain.auth import ClaudeAuth
+from google_calendar import GoogleCalendar
 
 
 def make_driver() -> TeamsDriver:
@@ -130,6 +133,11 @@ WS_REFLECTION_POLL = 0.08
 class FileLinkBody(BaseModel):
     url: str = Field(max_length=2000)
     thread_id: Optional[str] = Field(default=None, max_length=500)
+
+
+class GoogleCalendarClient(BaseModel):
+    client_id: str = Field(max_length=255, pattern=r"^[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$")
+    client_secret: str = Field(min_length=1, max_length=255, pattern=r"^[a-zA-Z0-9_-]+$")
 
 
 class PauseBody(BaseModel):
@@ -367,6 +375,27 @@ class BridgeReply(BaseModel):
 class MailProposeBody(BaseModel):
     conversation_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
     reply_all: bool = False
+    expected_message_id: Optional[str] = Field(default=None, min_length=1, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
+
+
+class MailDiscussionTurn(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    answer: str = Field(min_length=1, max_length=2000)
+
+
+class MailDiscussionTarget(BaseModel):
+    conversation_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
+    message_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
+
+
+class MailDiscussionBody(MailDiscussionTarget):
+    question: str = Field(min_length=1, max_length=2000)
+    history: list[MailDiscussionTurn] = Field(default_factory=list, max_length=4)
+    request_id: Optional[str] = Field(default=None, min_length=1, max_length=64, pattern=r"^[a-f0-9]+$")
+
+
+class CalendarActionConfirmation(BaseModel):
+    proposal_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
 class MailGestureBody(BaseModel):
@@ -480,10 +509,12 @@ def create_app(
     brain_factory: Callable[[dict], Brain] = make_brain,
     github_auth: Optional[GithubAuth] = None,
     claude_auth: Optional[ClaudeAuth] = None,
+    google_calendar: Optional[GoogleCalendar] = None,
 ) -> FastAPI:
     watcher = Watcher(driver or make_driver(), brain or brain_factory(cfgmod.load()), brain_factory=brain_factory)
     gh_auth = github_auth or GithubAuth()
     cl_auth = claude_auth or ClaudeAuth()
+    google = google_calendar or GoogleCalendar.for_home(cfgmod.HOME)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -492,6 +523,7 @@ def create_app(
         watcher.stop()
         gh_auth.cancel()
         cl_auth.cancel()
+        google.cancel()
 
     app = FastAPI(title="Trame", lifespan=lifespan)
     app.state.watcher = watcher
@@ -675,6 +707,17 @@ def create_app(
     def put_settings(body: SettingsPatch):
         return {"ok": True, "settings": watcher.update_settings(body).model_dump()}
 
+    @app.get("/api/settings/copilot/models")
+    def copilot_models():
+        if os.environ.get("TRAME_BRAIN") == "mock":
+            return {"ok": True, "models": []}
+        config = watcher.cfg.get("brain", {}).get("copilot") or {}
+        try:
+            models = list_copilot_models(config.get("command", "gh"), config.get("args"))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise ActionError(503, "Catalogue Copilot indisponible. Vérifie que la CLI Copilot est installée, à jour et connectée.") from None
+        return {"ok": True, "models": models}
+
     @app.get("/api/mcp/network")
     def mcp_network():
         """Where other machines reach the MCP server. `listening` says whether this run of
@@ -740,10 +783,50 @@ def create_app(
         et les réunions connues (transcriptions) : rien n'est ouvert dans la fenêtre Teams."""
         return {"ok": True, **watcher.calendar(start, end)}
 
+    @app.get("/api/calendar/google/status")
+    def google_calendar_status(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return {"ok": True, **google.status()}
+
+    @app.put("/api/calendar/google/client")
+    def google_calendar_configure(body: GoogleCalendarClient):
+        google.configure(body.client_id, body.client_secret)
+        return {"ok": True, **google.status()}
+
+    @app.post("/api/calendar/google/connect")
+    def google_calendar_connect(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return {"ok": True, **google.connect()}
+
+    @app.delete("/api/calendar/google/connection")
+    def google_calendar_disconnect():
+        google.disconnect()
+        return {"ok": True}
+
+    @app.get("/api/calendar/google")
+    def google_calendar_events(start: date, end: date, response: Response):
+        if not (date.min < start <= end < date.max - timedelta(days=1)) or (end - start).days >= watcher.CALENDAR_MAX_DAYS:
+            raise ActionError(422, "Période Google Agenda invalide.")
+        response.headers["Cache-Control"] = "no-store"
+        return {"ok": True, "events": calendar_days(google.events(start, end), start, end)}
+
     @app.get("/api/mail")
-    def mail_inbox():
-        """La boîte de réception Outlook, lue sur Graph dans la page Teams : lecture seule."""
-        return {"ok": True, **watcher.mail_inbox()}
+    def mail_inbox(folder: str = "inbox"):
+        """Un dossier Outlook (la boîte de réception par défaut), lu sur Graph : lecture seule."""
+        return {"ok": True, **watcher.mail_inbox(folder)}
+
+    @app.post("/api/mail/files")
+    def mail_list_files(body: dict = Body(...)):
+        """Les noms des pièces jointes de quelques mails de la liste (jamais leur contenu)."""
+        ids = body.get("ids")
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids) or len(ids) > 30:
+            raise ActionError(422, "Liste de mails illisible.")
+        return {"ok": True, **watcher.mail_list_files(ids)}
+
+    @app.get("/api/mail/folders")
+    def mail_folders():
+        """Non lus et total de chaque dossier Outlook : lecture seule."""
+        return {"ok": True, **watcher.mail_folders()}
 
     @app.post("/api/outlook-web/capture")
     def outlook_web_capture(body: dict = Body(...)):
@@ -780,7 +863,24 @@ def create_app(
     @app.post("/api/mail/propose")
     def mail_propose(body: MailProposeBody):
         """Une réponse au dernier mail du fil, rédigée par le cerveau : rien n'est écrit dans Outlook."""
-        return {"ok": True, **watcher.mail_propose(body.conversation_id, body.reply_all)}
+        return {"ok": True, **watcher.mail_propose(body.conversation_id, body.reply_all, body.expected_message_id)}
+
+    @app.post("/api/mail/discuss/suggestions")
+    def mail_discussion_suggestions(body: MailDiscussionTarget):
+        """Deux ou trois questions pour ouvrir la discussion privée sur le mail."""
+        return {"ok": True, "questions": watcher.mail_discussion_suggestions(body.conversation_id, body.message_id)}
+
+    @app.post("/api/mail/discuss")
+    def mail_discuss(body: MailDiscussionBody):
+        """Une question privée à propos d'un mail, avec propositions d’agenda à confirmer."""
+        return {"ok": True, **watcher.mail_discuss(body.conversation_id, body.message_id, body.question,
+                                                  [turn.model_dump() for turn in body.history],
+                                                  request_id=body.request_id)}
+
+    @app.post("/api/mail/discuss/calendar/confirm")
+    def confirm_calendar_action(body: CalendarActionConfirmation):
+        watcher.apply_calendar_action(body.proposal_id)
+        return {"ok": True}
 
     @app.post("/api/mail/gesture")
     def mail_gesture(body: MailGestureBody):
@@ -1010,6 +1110,10 @@ def create_app(
             return {"ok": True, "link": None}
         hit = ghctx.link_info(kind, repo, number)
         return {"ok": True, "link": hit.model_dump() if hit else None}
+
+    @app.get("/api/jira/link")
+    def jira_link(site: str, key: str):
+        return {"ok": True, "link": jiractx.link_info(site, key)}
 
     @app.get("/api/github/auto-reports")
     def github_auto_reports():

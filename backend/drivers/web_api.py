@@ -481,7 +481,8 @@ class WebApiDriver:
                 kinds.setdefault(tid, surface)
             last = r.get("last") or {}
             out.append(WatchEntity(thread_id=tid, display_name=name, surface=surface, rank=start_rank + len(out),
-                                   last_activity=_list_label(last.get("ts")), unread=self._unread(r),
+                                   last_activity=_list_label(last.get("ts")), last_activity_at=last.get("ts"),
+                                   unread=self._unread(r),
                                    is_self=tid == "48:notes"))
             if len(out) >= self.MAX_EXTRA:
                 break
@@ -618,7 +619,8 @@ class WebApiDriver:
             table = getattr(self._inner, attr, None)
             if isinstance(table, dict):
                 table[thread_id] = value
-        return WatchEntity(thread_id=thread_id, display_name=name, surface=surface, last_activity=_list_label(ts))
+        return WatchEntity(thread_id=thread_id, display_name=name, surface=surface,
+                           last_activity=_list_label(ts), last_activity_at=ts or None)
 
     def open_meeting_chat(self, chat_id: str) -> Optional[WatchEntity]:
         """Relie la conversation d'une réunion (« 19:meeting_… ») pour l'ouvrir depuis le calendrier,
@@ -678,6 +680,9 @@ class WebApiDriver:
                 row = st.rows.get(mapped.get(e.thread_id, ""))
                 if row is not None:
                     e.unread = self._unread(row)
+                    ts = (row.get("last") or {}).get("ts")
+                    if ts and (not e.last_activity or _same_when(e.last_activity, ts)):
+                        e.last_activity_at = ts
             self._route("unread", "api")
         if api:
             extra = self._service_entities(entities, len(entities))
@@ -1353,15 +1358,29 @@ class WebApiDriver:
     def can_read_mail(self) -> bool:
         return callable(getattr(self._inner, "mail_list_api", None))
 
-    def mail_list(self, top: int = 50) -> list[dict]:
-        """Les derniers mails reçus. Lève si Graph n'est pas joignable ou refuse (`reason`)."""
-        return self._inner.mail_list_api(top)
+    def mail_list(self, top: int = 50, folder: str = "inbox") -> list[dict]:
+        """Les derniers mails d'un dossier. Lève si Graph n'est pas joignable ou refuse (`reason`)."""
+        return self._inner.mail_list_api(top, folder)
+
+    def mail_folders(self) -> dict:
+        """Non lus et total de chaque dossier (vide si le pont ne sait pas les lire)."""
+        folders = getattr(self._inner, "mail_folders_api", None)
+        return folders() if callable(folders) else {}
+
+    def mail_list_files(self, ids: list) -> dict:
+        """Les pièces jointes (noms seulement) de quelques mails de la liste."""
+        files = getattr(self._inner, "mail_list_files_api", None)
+        return files(ids) if callable(files) else {}
 
     def mail_thread(self, conversation_id: str, *, rich: bool = False) -> list[dict]:
         """Les mails d'une conversation, du plus ancien au plus récent."""
         if rich:
             return self._inner.mail_thread_api(conversation_id, rich=True)
         return self._inner.mail_thread_api(conversation_id)
+
+    def mail_search(self, query: str, top: int = 10, bodies: int = 4) -> list[dict]:
+        """Les mails de toute la boîte (reçus, envoyés) trouvés pour `query`, lus sur Graph."""
+        return self._inner.mail_search_api(query, top, bodies)
 
     def mail_thread_truncated(self) -> bool:
         """Le dernier fil lu était-il incomplet ? Vrai aussi quand le pont ne sait pas le dire."""
@@ -1395,9 +1414,14 @@ class WebApiDriver:
     def can_open_mail_attachments(self) -> bool:
         return callable(getattr(self._inner, "mail_attachment_api", None))
 
-    def mail_attachment(self, message_id: str, conversation_id: str, attachment_id: str) -> dict:
+    def mail_analysis_files(self, messages: list[tuple[str, str]]) -> dict[str, list[dict]]:
+        return self._inner.mail_analysis_files_api(messages)
+
+    def mail_attachment(self, message_id: str, conversation_id: str, attachment_id: str, *,
+                        analysis: bool = False) -> dict:
         """Le contenu d'une pièce jointe d'un mail (base64, 10 Mo au plus), lu dans la page."""
-        return self._inner.mail_attachment_api(message_id, conversation_id, attachment_id)
+        return self._inner.mail_attachment_api(message_id, conversation_id, attachment_id,
+                                               **({"analysis": True} if analysis else {}))
 
     # Fil d'une réunion de canal : le canal et la publication qui l'annonce.
     CHANNEL_MEETING = re.compile(r"19:[A-Za-z0-9_.=-]{1,200}@thread\.tacv2;messageid=\d{1,20}")
@@ -1717,6 +1741,11 @@ class WebApiDriver:
             # Partie sans preuve : jamais réécrite par la page (le moteur dit de vérifier).
             raise RuntimeError(res.get("error") or "message de statut non confirmé : vérifie dans Teams")
         return " ".join(str(res.get("message") or "").split())
+
+    def set_automatic_status(self, choice: Optional[str], expiry: str, previous: Optional[dict]) -> Optional[dict]:
+        # L'automatisation vérifie le choix manuel avec le service de présence.
+        return self._people("automatic_status", "automatic", availability=self.AVAILABILITY[choice] if choice else "",
+                            expiry=expiry, previous=previous)
 
     @property
     def can_search_people(self) -> bool:

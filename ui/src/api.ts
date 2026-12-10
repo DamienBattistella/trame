@@ -4,6 +4,7 @@ import {
   Brain,
   Brief,
   BriefGithubItem,
+  JiraLinkItem,
   GithubState,
   FactCheck,
   BriefRange,
@@ -40,6 +41,7 @@ import {
   AttachmentLimits,
   PendingFile,
   Presence,
+  PRESENCE_IDLE_MINUTES,
   StatusChoice, StatusDuration,
   ReflectionRun,
   Meeting,
@@ -57,8 +59,14 @@ import {
   NOTIFICATION_SOUNDS,
   type NotificationSound,
   type CalendarView,
+  type CalendarSource,
+  type GoogleCalendarStatus,
   type MailAttachment,
+  type MailCalendarAction,
   type MailFocus,
+  type MailFolder,
+  type MailFolderCounts,
+  MAIL_FOLDERS,
   type MailSource,
   type MailMessage,
   type MailMeeting,
@@ -72,10 +80,11 @@ import { demoSoulDetails, mapSoulDetails, SoulDetails } from "@/lib/persona";
 import { setRecentReactions, type SkinTone } from "@/lib/emoji";
 import { mockBrief, mockConversations, mockDrafts, mockFavorites, mockFollowUps, mockLogs } from "@/mockData";
 import { isDesktop, notify, setUpdateCheckMinutes as setDesktopUpdateCheckMinutes } from "@/desktop";
-import { clearLegacyNotify, hhmm, legacyNotify, prefsOfUi, reportToasts, toasts, toScope, type NotifyPrefs, type NotifyUi } from "@/lib/notifyPrefs";
+import { clearLegacyNotify, hhmm, inQuietHours, legacyNotify, prefsOfUi, reportToasts, toasts, toScope, type NotifyPrefs, type NotifyUi } from "@/lib/notifyPrefs";
 import { toast } from "sonner";
 import { DemoArchive, demoTeamsSearch } from "@/lib/textSearch";
 import type { GithubRef } from "@/lib/linkify";
+import type { JiraTicketRef } from "@/lib/apps";
 import { DEFAULT_LIMITS } from "@/lib/attachments";
 import { filterLogs, isFiltered, logParams } from "@/lib/logFilters";
 import { demoCorrect } from "@/lib/demoCorrect";
@@ -84,6 +93,7 @@ import { demoSkills } from "@/lib/demoSkills";
 import { demoPrompt, demoSession, demoTurn } from "@/lib/demoReport";
 import { setPhotos } from "@/lib/photos";
 import { lostAnswer } from "@/lib/mail";
+import { DiscussionHistoryCache, type DiscussionHistory } from "@/lib/discussionHistory";
 
 const BRIEF_RANGES: readonly unknown[] = ["messages", "today", "24h", "7d", "30d"] satisfies BriefRange[];
 
@@ -110,6 +120,7 @@ export interface TrameState {
   drafts: DraftItem[];
   logs: LogItem[];
   notices: Notice[];
+  missedCallNotices: { id: string; caller: string }[];
   /** Issues des comptes-rendus automatiques (plus récentes d'abord). */
   reportNotices: ReportNotice[];
   /** Gestes que le pilote Teams actif sait faire : réagir, répondre à un message précis. */
@@ -271,6 +282,7 @@ function mapWatch(w: any): WatchEntity {
     namedPeople: w.named_people ?? [],
     rank: typeof w.rank === "number" ? w.rank : null,
     lastActivity: w.last_activity ?? null,
+    lastActivityAt: typeof w.last_activity_at === "number" ? w.last_activity_at : null,
     unread: Boolean(w.unread),
     presence: w.presence ?? null,
     muted: Boolean(w.muted),
@@ -317,6 +329,7 @@ function mapState(s: any): TrameState {
       mentioned: Boolean(n.mentioned),
       followed: Boolean(n.followed),
     })),
+    missedCallNotices: s.missed_call_notices ?? [],
     reportNotices: (s.report_notices ?? []).map((n: any) => ({
       id: String(n.id),
       title: String(n.title ?? ""),
@@ -361,6 +374,7 @@ function mapSettings(s: any): Settings {
   const g = s?.github ?? {};
   const f = s?.safety ?? {};
   const b = s?.brief ?? {};
+  const legacySound = toSound(s?.ui?.notification_sound);
   return {
     onboarded: Boolean(s?.onboarded),
     brain: s?.brain === "copilot" ? "copilot" : "claude",
@@ -426,18 +440,28 @@ function mapSettings(s: any): Settings {
     teamsWeb: { enabled: Boolean(s?.teams_web?.enabled) },
     ui: {
       conversationSort: toSort(s?.ui?.conversation_sort),
+      conversationListWidth: toListWidth(s?.ui?.conversation_list_width),
+      mailListWidth: toListWidth(s?.ui?.mail_list_width),
       updateCheckMinutes: toCheckMinutes(s?.ui?.update_check_minutes),
       theme: s?.ui?.theme === "light" ? "light" : "dark",
-      notificationSound: toSound(s?.ui?.notification_sound),
+      notificationSound: legacySound,
+      conversationNotificationSound: toSound(s?.ui?.conversation_notification_sound, legacySound),
+      mailNotificationSound: toSound(s?.ui?.mail_notification_sound, legacySound),
+      updateNotificationSound: toSound(s?.ui?.update_notification_sound),
       calendarView: toCalendarView(s?.ui?.calendar_view),
+      calendarSource: s?.ui?.calendar_source === "google" || s?.ui?.calendar_source === "both" ? s.ui.calendar_source : "outlook",
       calendarPersonal: s?.ui?.calendar_personal === true,
+      presenceCalendar: s?.ui?.presence_calendar !== false,
+      presenceIdleMinutes: PRESENCE_IDLE_MINUTES.find((minutes) => minutes === s?.ui?.presence_idle_minutes) ?? 5,
       emojiTone: toneOf(s?.ui?.emoji_tone),
       entourageView: s?.ui?.entourage_view === "org" ? "org" : "list",
       orgDepth: orgDepthOf(s?.ui?.org_depth),
       mailFocus: toMailFocus(s?.ui?.mail_focus),
+      mailFolder: toMailFolder(s?.ui?.mail_folder),
       mailSource: s?.ui?.mail_source === "teams" ? "teams" : "outlook",
       activityUnreadOnly: s?.ui?.activity_unread_only === true,
       mailWatch: s?.ui?.mail_watch === true,
+      mailKnowledge: s?.ui?.mail_knowledge !== false,
       notifications: s?.ui?.notifications !== false,
       notifyScope: toScope(s?.ui?.notify_scope),
       notifyQuiet: s?.ui?.notify_quiet === true,
@@ -450,13 +474,18 @@ function mapSettings(s: any): Settings {
 const THEME_KEY = "trame.theme";
 const toCalendarView = (v: unknown): CalendarView => (v === "day" || v === "work_week" ? v : "week");
 const toMailFocus = (v: unknown): MailFocus => (v === "other" || v === "all" ? v : "focused");
+const toMailFolder = (v: unknown): MailFolder => ((MAIL_FOLDERS as readonly unknown[]).includes(v) ? (v as MailFolder) : "inbox");
 /** Niveaux de l'organigramme, 1 à 6 ; 3 par défaut. */
 export const ORG_DEPTH_MAX = 6;
 export const orgDepthOf = (v: unknown): number =>
   typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= ORG_DEPTH_MAX ? v : 3;
 const toneOf = (v: unknown): SkinTone => (typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 5 ? (v as SkinTone) : 0);
-const toSound = (v: unknown): NotificationSound => (NOTIFICATION_SOUNDS.includes(v as NotificationSound) ? (v as NotificationSound) : "off");
+const toSound = (v: unknown, fallback: NotificationSound = "off"): NotificationSound =>
+  NOTIFICATION_SOUNDS.includes(v as NotificationSound) ? (v as NotificationSound) : fallback;
 const toSort = (v: unknown): ConversationSort => (v === "alpha" ? v : "recent");
+const toListWidth = (v: unknown): number | null =>
+  typeof v === "number" && Number.isInteger(v) && v >= 240 && v <= 640 ? v : null;
+type PaneWidths = Pick<Settings["ui"], "conversationListWidth" | "mailListWidth">;
 const toCheckMinutes = (v: unknown): UpdateCheckMinutes =>
   UPDATE_CHECK_CHOICES.includes(v as UpdateCheckMinutes) ? (v as UpdateCheckMinutes) : 15;
 function mapCheck(c: any): FactCheck {
@@ -703,17 +732,27 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
   if (p.ui) {
     const u: Record<string, unknown> = {};
     if (p.ui.conversationSort !== undefined) u.conversation_sort = p.ui.conversationSort;
+    if (p.ui.conversationListWidth !== undefined) u.conversation_list_width = p.ui.conversationListWidth;
+    if (p.ui.mailListWidth !== undefined) u.mail_list_width = p.ui.mailListWidth;
     if (p.ui.updateCheckMinutes !== undefined) u.update_check_minutes = p.ui.updateCheckMinutes;
     if (p.ui.theme !== undefined) u.theme = p.ui.theme;
     if (p.ui.notificationSound !== undefined) u.notification_sound = p.ui.notificationSound;
+    if (p.ui.conversationNotificationSound !== undefined) u.conversation_notification_sound = p.ui.conversationNotificationSound;
+    if (p.ui.mailNotificationSound !== undefined) u.mail_notification_sound = p.ui.mailNotificationSound;
+    if (p.ui.updateNotificationSound !== undefined) u.update_notification_sound = p.ui.updateNotificationSound;
     if (p.ui.calendarView !== undefined) u.calendar_view = p.ui.calendarView;
+    if (p.ui.calendarSource !== undefined) u.calendar_source = p.ui.calendarSource;
     if (p.ui.calendarPersonal !== undefined) u.calendar_personal = p.ui.calendarPersonal;
+    if (p.ui.presenceCalendar !== undefined) u.presence_calendar = p.ui.presenceCalendar;
+    if (p.ui.presenceIdleMinutes !== undefined) u.presence_idle_minutes = p.ui.presenceIdleMinutes;
     if (p.ui.emojiTone !== undefined) u.emoji_tone = p.ui.emojiTone;
     if (p.ui.entourageView !== undefined) u.entourage_view = p.ui.entourageView;
     if (p.ui.orgDepth !== undefined) u.org_depth = p.ui.orgDepth;
     if (p.ui.mailFocus !== undefined) u.mail_focus = p.ui.mailFocus;
+    if (p.ui.mailFolder !== undefined) u.mail_folder = p.ui.mailFolder;
     if (p.ui.mailSource !== undefined) u.mail_source = p.ui.mailSource;
     if (p.ui.mailWatch !== undefined) u.mail_watch = p.ui.mailWatch;
+    if (p.ui.mailKnowledge !== undefined) u.mail_knowledge = p.ui.mailKnowledge;
     if (p.ui.activityUnreadOnly !== undefined) u.activity_unread_only = p.ui.activityUnreadOnly;
     if (p.ui.notifications !== undefined) u.notifications = p.ui.notifications;
     if (p.ui.notifyScope !== undefined) u.notify_scope = p.ui.notifyScope;
@@ -751,7 +790,7 @@ export function mergeSettings(s: Settings, p: SettingsPatch): Settings {
  *  (jamais de fausses conversations à l'écran d'un vrai poste). */
 function mockState(): TrameState {
   if (isDesktop()) {
-    return { paused: false, screenSharing: false, brain: "claude", selftestOk: false, readiness: { page: "waiting", chat: "off", since: "" }, onboarded: false, watchlist: [], drafts: [], logs: [], notices: [], reportNotices: [], capabilities: { react: false, reply: false, mentions: false, ownStatus: false, delete: false, edit: false }, myPresence: null, myPhoto: null, photosRev: 0, outbox: [], threadUpdates: {}, undoable: [], autoToday: [], teamsCheck: null, followUps: [], favorites: [], archived: {} };
+    return { paused: false, screenSharing: false, brain: "claude", selftestOk: false, readiness: { page: "waiting", chat: "off", since: "" }, onboarded: false, watchlist: [], drafts: [], logs: [], notices: [], missedCallNotices: [], reportNotices: [], capabilities: { react: false, reply: false, mentions: false, ownStatus: false, delete: false, edit: false }, myPresence: null, myPhoto: null, photosRev: 0, outbox: [], threadUpdates: {}, undoable: [], autoToday: [], teamsCheck: null, followUps: [], favorites: [], archived: {} };
   }
   return {
     paused: false,
@@ -764,6 +803,7 @@ function mockState(): TrameState {
     drafts: mockDrafts.map((d) => ({ ...d })),
     logs: mockLogs.map((l) => ({ ...l })),
     notices: [],
+    missedCallNotices: [],
     reportNotices: [],
     capabilities: { react: true, reply: true, mentions: true, ownStatus: true, delete: true, edit: true },
     myPresence: "available",
@@ -813,7 +853,15 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false, lan: false },
   teamsWeb: { enabled: false },
-  ui: { conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off", calendarView: "week", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3, mailFocus: "focused", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00" },
+  ui: {
+    conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off",
+    conversationListWidth: null, mailListWidth: null,
+    conversationNotificationSound: "off", mailNotificationSound: "off", updateNotificationSound: "off",
+    calendarView: "week", calendarSource: "outlook", calendarPersonal: false, presenceCalendar: true, presenceIdleMinutes: 5,
+    emojiTone: 0, entourageView: "list", orgDepth: 3,
+    mailFocus: "focused", mailFolder: "inbox", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,
+    notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00",
+  },
 };
 const localBriefs = new Map<string, Brief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).
@@ -1026,6 +1074,12 @@ async function request<T = {}>(method: string, path: string, body?: unknown): Pr
   }
 }
 
+export type CopilotModel = { id: string; name: string };
+
+export function fetchCopilotModels(): Promise<Result<{ models: CopilotModel[] }>> {
+  return request("GET", "/api/settings/copilot/models");
+}
+
 /** Ce que le moteur écoute vraiment : le choix des interfaces se fait à son démarrage. */
 export type McpNetwork = { listening: boolean; addresses: string[] };
 /** Adresses du poste sur le réseau local, pour le MCP. null : moteur injoignable (ou démo). */
@@ -1074,7 +1128,8 @@ function demoMeetings(): Meeting[] {
     return saved ? { ...m, saved: { path: `${DEMO_TRANSCRIPTS_DIR}\\${demoFileName(m)}`, name: demoFileName(m) } } : m;
   });
 }
-const mapEvent = (e: any): CalendarEvent => ({
+const mapEvent = (e: any, source: CalendarEvent["source"] = "outlook"): CalendarEvent => ({
+  source,
   id: String(e.id), eventId: String(e.event_id || ""), title: String(e.title || "Occupé"), date: String(e.date),
   start: e.start ?? null, end: e.end ?? null, allDay: Boolean(e.all_day), showAs: String(e.show_as || ""),
   private: Boolean(e.private), online: Boolean(e.online), chatId: String(e.chat_id || ""), threadId: String(e.thread_id || ""),
@@ -1087,7 +1142,7 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
   const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const today = iso(now);
   const tomorrow = iso(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
-  const base = { allDay: false, showAs: "busy", private: false, recurring: false, location: "", organizer: "Sofia Marino" };
+  const base = { source: "outlook" as const, allDay: false, showAs: "busy", private: false, recurring: false, location: "", organizer: "Sofia Marino" };
   // Comme le moteur : commencée et terminée se lisent à l'horloge, pour qu'une réunion du jour puisse être en cours.
   const at = (date: string, hm: string | null) => new Date(`${date}T${hm ?? "00:00"}:00`).getTime();
   const out: CalendarEvent[] = meetings.map((m) => ({
@@ -1101,6 +1156,15 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
   out.push({ ...base, id: "ev-oof", eventId: "ev-oof", title: "Absent", date: tomorrow, start: "14:00", end: "18:00", showAs: "oof",
     online: false, chatId: "", threadId: "", joinUrl: "", organizer: "", started: false, ended: false });
   return out.filter((e) => e.date >= start && e.date <= end);
+}
+
+function demoGoogleCalendar(start: string, end: string): CalendarEvent[] {
+  const today = new Date();
+  const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+  const date = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
+  if (date < start || date > end) return [];
+  return [mapEvent({ id: "google:demo", event_id: "google:demo", title: "Rendez-vous personnel", date,
+    start: "10:30", end: "11:30", show_as: "busy" }, "google")];
 }
 const mailPerson = (p: any): MailPerson => ({ name: String(p?.name || ""), address: String(p?.address || "") });
 const MAIL_ATTACHMENT_KINDS = ["file", "item", "reference"] as const;
@@ -1135,6 +1199,14 @@ export const mapMailMeeting = (v: any): MailMeeting | undefined => {
       : {}),
   };
 };
+/** Les images insérées d'un mail (`cid:` → data URL), seulement des formats que le volet affiche. */
+const mapInlineImages = (v: any): Record<string, string> | undefined => {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [cid, data] of Object.entries(v).slice(0, 12))
+    if (cid && typeof data === "string" && /^data:image\/(?:png|jpeg|gif|webp);base64,/.test(data)) out[cid.toLowerCase()] = data;
+  return Object.keys(out).length ? out : undefined;
+};
 const mapMail = (m: any): MailMessage => {
   const at = m.received ? new Date(String(m.received)) : null;
   return {
@@ -1147,6 +1219,7 @@ const mapMail = (m: any): MailMessage => {
     flagged: m.flagged === true,
     webLink: typeof m.web_link === "string" && /^https:\/\/outlook\.(office365\.com|office\.com|cloud\.microsoft)\//.test(m.web_link) ? m.web_link : "",
     ...(typeof m.body_html === "string" && m.body_html ? { bodyHtml: m.body_html } : {}),
+    ...((images) => (images ? { inlineImages: images } : {}))(mapInlineImages(m.images)),
     ...(Array.isArray(m.files) ? { files: m.files.map(mapMailAttachment).filter((a: MailAttachment) => a.id) } : {}),
     ...((meeting) => (meeting ? { meeting } : {}))(mapMailMeeting(m.meeting)),
   };
@@ -1253,8 +1326,41 @@ function demoMail(): MailMessage[] {
     ...(d.invite ? { meeting: demoInvite(false) } : {}),
   }));
 }
+/** Les dossiers de démo : la boîte, puis quelques envoyés, un brouillon, une archive, un indésirable. */
+const DEMO_ME_PERSON: MailPerson = { name: "Damien", address: "damien@exemple.fr" };
+function demoMailFolder(folder: MailFolder): MailMessage[] {
+  const inbox = demoMail();
+  const now = Date.now();
+  const mine = (id: string, to: MailPerson, subject: string, preview: string, hoursAgo: number, draft = false): MailMessage => ({
+    id, conversationId: `demo-${id}`, subject, from: DEMO_ME_PERSON, to: [to], cc: [], replyTo: [], received: new Date(now - hoursAgo * 3600_000),
+    read: true, preview, attachments: false, importance: "normal", focused: true, sensitivity: "normal", draft, flagged: false, webLink: "", body: "",
+  });
+  const sent = [
+    mine("sent-1", inbox[0]?.from ?? DEMO_ME_PERSON, `RE: ${inbox[0]?.subject ?? "Devis"}`, "Merci, je regarde et je reviens vers toi demain.", 2),
+    mine("sent-2", { name: "Équipe projet", address: "projet@exemple.fr" }, "Compte rendu du point d'équipe", "Voici les décisions de ce matin.", 26),
+  ];
+  const drafts = [mine("draft-1", { name: "", address: "" }, "", "", 5, true), mine("draft-2", { name: "Support", address: "support@exemple.fr" }, "Accès VPN", "Bonjour, depuis ce matin…", 30, true)];
+  switch (folder) {
+    case "inbox": return inbox;
+    case "starred": return inbox.slice(0, 2).map((m) => ({ ...m, flagged: true }));
+    case "sentitems": return sent;
+    case "drafts": return drafts;
+    case "all": return [...inbox, ...sent, ...drafts].sort((a, b) => (b.received?.getTime() ?? 0) - (a.received?.getTime() ?? 0));
+    case "archive": return inbox.slice(-2).map((m) => ({ ...m, id: `${m.id}-arch`, conversationId: `${m.conversationId}-arch`, read: true }));
+    case "junkemail": return [{ ...mine("junk-1", DEMO_ME_PERSON, "Vous avez gagné !", "Cliquez ici pour réclamer votre lot.", 40), from: { name: "Loterie", address: "promo@loterie.exemple" }, read: false }];
+    case "deleteditems": return [];
+  }
+}
+function demoMailCounts(): MailFolderCounts {
+  const inbox = demoMail();
+  return { inbox: { unread: inbox.filter((m) => !m.read).length, total: inbox.length }, drafts: { unread: 0, total: 2 }, sentitems: { unread: 0, total: 2 },
+    archive: { unread: 0, total: 2 }, junkemail: { unread: 1, total: 1 }, deleteditems: { unread: 0, total: 0 } };
+}
 function demoMailThread(conversationId: string): MailMessage[] {
-  return demoMail()
+  const inFolders = demoMail().some((m) => m.conversationId === conversationId)
+    ? demoMail()
+    : [...new Map(MAIL_FOLDERS.flatMap(demoMailFolder).map((m) => [m.id, m])).values()];
+  return inFolders
     .filter((m) => m.conversationId === conversationId)
     .map((m) => ({ ...m, body: DEMO_MAIL.find((d) => d.conv === conversationId)?.body ?? "", ...(m.attachments ? { files: DEMO_MAIL_FILES } : {}),
       ...(m.meeting ? { meeting: demoInvite(true) } : {}) }));
@@ -1282,6 +1388,7 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Live state via WebSocket, with mock fallback when the backend is offline. */
 export function useTrame() {
   const [state, setState] = useState<TrameState>(mockState);
+  const [discussionHistory] = useState(() => new DiscussionHistoryCache());
   const [connected, setConnected] = useState(false);
   const [everConnected, setEverConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
@@ -1299,6 +1406,11 @@ export function useTrame() {
   const [briefPrefs, setBriefPrefs] = useState<BriefPrefs>(prefsOf(localSettings));
   // Tri de la liste des conversations, enregistré dans config.json.
   const [conversationSort, setConversationSortState] = useState<ConversationSort>(localSettings.ui.conversationSort);
+  const [paneWidths, setPaneWidths] = useState<PaneWidths>(() => ({
+    conversationListWidth: localSettings.ui.conversationListWidth,
+    mailListWidth: localSettings.ui.mailListWidth,
+  }));
+  const paneWidthWrites = useRef<Partial<Record<keyof PaneWidths, Promise<void>>>>({});
   // Fréquence de recherche des mises à jour, enregistrée dans config.json et transmise à l'application.
   const [updateCheckMinutes, setUpdateCheckMinutesState] = useState<UpdateCheckMinutes>(localSettings.ui.updateCheckMinutes);
   // Thème clair ou sombre, enregistré dans config.json ; recopié en local pour peindre le bon thème dès le démarrage.
@@ -1307,39 +1419,41 @@ export function useTrame() {
     document.documentElement.classList.toggle("dark", theme === "dark");
     localStorage.setItem(THEME_KEY, theme);
   }, [theme]);
-  // Son des notifications Windows, enregistré dans config.json ; lu par une ref à l'arrivée des messages.
-  const [notificationSound, setNotificationSoundState] = useState<NotificationSound>(localSettings.ui.notificationSound);
   // Vue du calendrier (semaine ou jour), enregistrée dans config.json.
   const [calendarView, setCalendarViewState] = useState<CalendarView>(localSettings.ui.calendarView);
+  const [calendarSource, setCalendarSourceState] = useState<CalendarSource>(localSettings.ui.calendarSource);
   const [calendarPersonal, setCalendarPersonalState] = useState<boolean>(localSettings.ui.calendarPersonal);
   const [emojiTone, setEmojiToneState] = useState<SkinTone>(localSettings.ui.emojiTone);
   const [entourageView, setEntourageViewState] = useState<EntourageView>(localSettings.ui.entourageView);
   const [orgDepth, setOrgDepthState] = useState<number>(localSettings.ui.orgDepth);
   // Onglet de la boîte mail (Prioritaire, Autres, Tous), enregistré dans config.json.
   const [mailFocus, setMailFocusState] = useState<MailFocus>(localSettings.ui.mailFocus);
+  // Le dossier ouvert dans Mails (Réception, Envoyés, …), enregistré dans config.json.
+  const [mailFolder, setMailFolderState] = useState<MailFolder>(localSettings.ui.mailFolder);
   const [mailSource, setMailSourceState] = useState<MailSource>(localSettings.ui.mailSource);
   // Veille des mails (nouveaux Prioritaire, compteur du rail), enregistrée dans config.json.
   const [mailWatch, setMailWatchState] = useState<boolean>(localSettings.ui.mailWatch);
+  const [mailKnowledge, setMailKnowledgeState] = useState<boolean>(localSettings.ui.mailKnowledge);
   const [activityUnreadOnly, setActivityUnreadOnlyState] = useState<boolean>(localSettings.ui.activityUnreadOnly);
-  const soundRef = useRef(notificationSound);
-  soundRef.current = notificationSound;
   // Notifications Windows (interrupteur, portée, heures calmes), enregistrées dans config.json.
   // Tant que l'ancien stockage local n'a pas été repris, c'est lui qui vaut au démarrage.
-  const [notifyUi, setNotifyUi] = useState<NotifyUi>(() => ({ ...localSettings.ui, ...legacyNotify() }));
+  const [notifyUi, setNotifyUi] = useState(() => ({ ...localSettings.ui, ...legacyNotify() }));
   const notifyRef = useRef(notifyUi);
   notifyRef.current = notifyUi;
   const applyPrefs = (s: Settings) => {
     setBriefPrefs(prefsOf(s));
     setThemeState(s.ui.theme);
-    setNotificationSoundState(s.ui.notificationSound);
     setCalendarViewState(s.ui.calendarView);
+    setCalendarSourceState(s.ui.calendarSource);
     setCalendarPersonalState(s.ui.calendarPersonal);
     setEmojiToneState(s.ui.emojiTone);
     setEntourageViewState(s.ui.entourageView);
     setOrgDepthState(s.ui.orgDepth);
     setMailFocusState(s.ui.mailFocus);
+    setMailFolderState(s.ui.mailFolder);
     setMailSourceState(s.ui.mailSource);
     setMailWatchState(s.ui.mailWatch);
+    setMailKnowledgeState(s.ui.mailKnowledge);
     setActivityUnreadOnlyState(s.ui.activityUnreadOnly);
     setNotifyUi(s.ui);
     setConversationSortState(s.ui.conversationSort);
@@ -1395,7 +1509,21 @@ export function useTrame() {
     // Les messages déjà annoncés. À la première trame après une connexion, tout ce qui
     // est là est ancien : on le note sans le rejouer.
     let announced: Set<string> | null = null;
+    let announcedMissedCalls: Set<string> | null = null;
     let announcedReports: Set<string> | null = null;
+    const announceMissedCalls = (next: TrameState) => {
+      const previous = announcedMissedCalls;
+      announcedMissedCalls = new Set(next.missedCallNotices.map((call) => call.id));
+      const ui = notifyRef.current;
+      if (!previous || !ui.notifications || inQuietHours(prefsOfUi(ui), new Date())) return;
+      for (const call of [...next.missedCallNotices].reverse()) {
+        if (previous.has(call.id)) continue;
+        const title = "Appel Teams manqué";
+        const body = next.screenSharing || !call.caller ? "Retrouve cet appel dans Activité Teams." : call.caller;
+        if (document.hasFocus()) toast.info(title, { description: body });
+        else void notify(title, body, ui.conversationNotificationSound);
+      }
+    };
     // Comptes-rendus automatiques : notification Windows, ou simple toast quand Trame est
     // au premier plan (la notification Windows passerait inaperçue).
     const announceReports = (next: TrameState) => {
@@ -1406,17 +1534,20 @@ export function useTrame() {
       if (document.hasFocus()) {
         for (const t of shown) toast.info(t.title, { description: t.body });
       } else if (notifyRef.current.notifications) {
-        for (const t of shown) notify(t.title, t.body, soundRef.current);
+        for (const t of shown) notify(t.title, t.body, notifyRef.current.notificationSound);
       }
     };
     const announce = (next: TrameState) => {
+      announceMissedCalls(next);
       announceReports(next);
       const fresh = announced ? next.notices.filter((n) => !announced!.has(n.id)) : [];
       announced = new Set(next.notices.map((n) => n.id));
       // Trame au premier plan : la liste montre déjà le message.
       if (!fresh.length || !notifyRef.current.notifications || document.hasFocus()) return;
       // Filtrées (portée, heures calmes) et regroupées selon les réglages de notification.
-      for (const t of toasts(fresh.reverse(), prefsOfUi(notifyRef.current), new Date(), next.screenSharing)) notify(t.title, t.body, soundRef.current);
+      for (const t of toasts(fresh.reverse(), prefsOfUi(notifyRef.current), new Date(), next.screenSharing)) {
+        notify(t.title, t.body, notifyRef.current.conversationNotificationSound);
+      }
     };
 
     // Le moteur démarre en même temps que l'interface : on réessaie vite au début (250 ms),
@@ -1436,6 +1567,7 @@ export function useTrame() {
       ws.onopen = () => {
         if (closed) return;
         delay = 0;
+        discussionHistory.clear();
         setConnected(true);
         setEverConnected(true);
         // Le moteur renvoie toutes ses actions à chaque connexion ; redémarré, il en recompte les numéros.
@@ -1630,9 +1762,21 @@ export function useTrame() {
     connectedRef.current ? request<{ queued: number; unread?: number }>("POST", "/api/catchup") : demo(1200, { queued: 0 });
 
   const getSettings = async (): Promise<Result<{ settings: Settings }>> => {
+    const writes = paneWidthWrites.current;
+    await Promise.all(Object.values(writes));
+    const applyLoadedPrefs = (settings: Settings) => {
+      const currentWrites = paneWidthWrites.current;
+      setPaneWidths((current) => ({
+        conversationListWidth: writes.conversationListWidth === currentWrites.conversationListWidth
+          ? settings.ui.conversationListWidth : current.conversationListWidth,
+        mailListWidth: writes.mailListWidth === currentWrites.mailListWidth
+          ? settings.ui.mailListWidth : current.mailListWidth,
+      }));
+      applyPrefs(settings);
+    };
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
-      applyPrefs(localSettings);
+      applyLoadedPrefs(localSettings);
       return { ok: true, settings: localSettings };
     }
     const res = await request<{ settings: unknown }>("GET", "/api/settings");
@@ -1651,7 +1795,7 @@ export function useTrame() {
         clearLegacyNotify();
       }
     }
-    applyPrefs(settings);
+    applyLoadedPrefs(settings);
     return { ok: true, settings };
   };
   useEffect(() => {
@@ -1684,6 +1828,19 @@ export function useTrame() {
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { conversationSort: sort } });
   };
 
+  const setPaneWidth = (pane: keyof PaneWidths, width: number) => {
+    setPaneWidths((current) => ({ ...current, [pane]: width }));
+    // Deux réglages successifs de la même colonne doivent être enregistrés dans l'ordre.
+    const writes = paneWidthWrites.current;
+    const save = (writes[pane] ?? Promise.resolve()).then(async () => {
+      const result = await updateSettings({ ui: { [pane]: width } });
+      if (!result.ok && paneWidthWrites.current[pane] === save) {
+        toast.error("Largeur non enregistrée", { description: result.error });
+      }
+    });
+    paneWidthWrites.current = { ...writes, [pane]: save };
+  };
+
   /** Optimiste, comme le tri : l'application applique la fréquence tout de suite, le moteur l'enregistre. */
   const setUpdateCheckMinutes = (minutes: UpdateCheckMinutes) => {
     setUpdateCheckMinutesState(minutes);
@@ -1695,11 +1852,6 @@ export function useTrame() {
   const setTheme = (next: Theme) => {
     setThemeState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { theme: next } });
-  };
-  /** Optimiste, comme le thème : le son vaut dès la prochaine notification, puis est enregistré. */
-  const setNotificationSound = (next: NotificationSound) => {
-    setNotificationSoundState(next);
-    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { notificationSound: next } });
   };
   /** Notifications : le choix vaut tout de suite, puis est enregistré. Un ancien stockage local
    *  pas encore repris part dans le même enregistrement, pour ne pas revenir par-dessus. */
@@ -1725,6 +1877,10 @@ export function useTrame() {
     setCalendarViewState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { calendarView: next } });
   };
+  const setCalendarSource = (next: CalendarSource) => {
+    setCalendarSourceState(next);
+    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { calendarSource: next } });
+  };
   /** Absences, événements privés et sans réunion Teams dans le calendrier : enregistré aussi. */
   const setCalendarPersonal = (next: boolean) => {
     setCalendarPersonalState(next);
@@ -1736,9 +1892,17 @@ export function useTrame() {
     setMailWatchState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailWatch: next } });
   };
+  const setMailKnowledge = async (next: boolean) => {
+    const res = await updateSettings({ ui: { mailKnowledge: next } });
+    if (!res.ok) toast.error("Réglage non enregistré", { description: res.error });
+  };
   const setMailFocus = (next: MailFocus) => {
     setMailFocusState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailFocus: next } });
+  };
+  const setMailFolder = (next: MailFolder) => {
+    setMailFolderState(next);
+    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { mailFolder: next } });
   };
   const setMailSource = (next: MailSource) => {
     setMailSourceState(next);
@@ -2113,7 +2277,7 @@ export function useTrame() {
     threadId: string,
     fresh = false,
     last = 30
-  ): Promise<Result<{ messages: ThreadMessage[]; top: boolean; meeting: MeetingLink | null }>> => {
+  ): Promise<Result<DiscussionHistory>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       await wait(700);
@@ -2247,6 +2411,26 @@ export function useTrame() {
     const res = await request<{ link: any }>("GET", `/api/github/link?${query}`);
     return res.ok && res.link ? mapGithub(res.link) : null;
   };
+  const jiraLink = async (ref: JiraTicketRef): Promise<JiraLinkItem | null> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current || ref.site !== "https://example.atlassian.net") return null;
+      await wait(300);
+      return {
+        key: ref.key,
+        project: ref.key.split("-")[0],
+        title: ref.key === "HL7-12" ? "Typage OBX-2" : "Vérifier le format des résultats HL7",
+        summary: "Contrôler le type et l’unité de chaque résultat et signaler les valeurs inconnues dans le rapport d’import.",
+        status: "En cours",
+        statusCategory: "indeterminate",
+        author: "Lucas Bernard",
+        labels: ["HL7", "recette"],
+        updatedAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
+      };
+    }
+    const query = new URLSearchParams(ref);
+    const res = await request<{ link: JiraLinkItem | null }>("GET", `/api/jira/link?${query}`);
+    return res.ok ? res.link : null;
+  };
   /** Recherche dans les messages déjà lus par le moteur (rien n'est relu dans Teams). */
   const searchMessages = async (q: string): Promise<Result<{ results: MessageHit[]; scope: SearchScope }>> => {
     if (!connectedRef.current) {
@@ -2275,16 +2459,66 @@ export function useTrame() {
     }
     const res = await request<{ events: any[]; meetings: any[]; directory: string }>(
       "GET", `/api/calendar?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`);
-    return res.ok ? { ok: true, events: res.events.map(mapEvent), meetings: res.meetings.map(mapMeeting), directory: res.directory } : res;
+    return res.ok ? { ok: true, events: res.events.map((event) => mapEvent(event)), meetings: res.meetings.map(mapMeeting), directory: res.directory } : res;
+  };
+  const googleCalendarStatus = (): Promise<Result<GoogleCalendarStatus>> => {
+    if (demoRef.current) return Promise.resolve({ ok: true, state: "connected" });
+    return request("GET", "/api/calendar/google/status");
+  };
+  const configureGoogleCalendar = (clientId: string, clientSecret: string): Promise<Result<GoogleCalendarStatus>> =>
+    request("PUT", "/api/calendar/google/client", { client_id: clientId, client_secret: clientSecret });
+  const connectGoogleCalendar = (): Promise<Result<GoogleCalendarStatus>> =>
+    request("POST", "/api/calendar/google/connect");
+  const disconnectGoogleCalendar = (): Promise<Result> =>
+    request("DELETE", "/api/calendar/google/connection");
+  const googleCalendar = async (start: string, end: string): Promise<Result<{ events: CalendarEvent[] }>> => {
+    if (demoRef.current) return demo(300, { events: demoGoogleCalendar(start, end) });
+    const query = new URLSearchParams({ start, end });
+    const res = await request<{ events: any[] }>("GET", `/api/calendar/google?${query}`);
+    return res.ok ? { ok: true, events: res.events.map((event) => mapEvent(event, "google")) } : res;
   };
   /** La boîte de réception Outlook (au plus 50 mails), lue sur Graph dans la page Teams : lecture seule. */
-  const mailInbox = async (): Promise<Result<{ messages: MailMessage[]; me: MailPerson; canSend: boolean }>> => {
+  const mailInbox = async (folder: MailFolder = "inbox"): Promise<Result<{ messages: MailMessage[]; me: MailPerson; canSend: boolean }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
-      return demo(300, { messages: demoMail(), me: DEMO_ME, canSend: true });
+      return demo(300, { messages: demoMailFolder(folder), me: DEMO_ME, canSend: true });
     }
-    const res = await request<{ messages: any[]; me?: any; can_send?: boolean }>("GET", "/api/mail");
+    const path = folder === "inbox" ? "/api/mail" : `/api/mail?folder=${encodeURIComponent(folder)}`;
+    const res = await request<{ messages: any[]; me?: any; can_send?: boolean }>("GET", path);
     return res.ok ? { ok: true, messages: res.messages.map(mapMail), me: mailPerson(res.me), canSend: res.can_send === true } : res;
+  };
+  /** Les pièces jointes (noms, types, tailles) de quelques mails de la liste, pour les pastilles. */
+  const mailListFiles = async (ids: string[]): Promise<Result<{ files: Record<string, MailAttachment[]> }>> => {
+    const wanted = [...new Set(ids)].slice(0, 30);
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      const all = MAIL_FOLDERS.flatMap(demoMailFolder);
+      return demo(250, { files: Object.fromEntries(wanted.filter((id) => all.some((m) => m.id === id && m.attachments)).map((id) => [id, DEMO_MAIL_FILES])) });
+    }
+    if (!wanted.length) return { ok: true, files: {} };
+    const res = await request<{ files?: Record<string, unknown> }>("POST", "/api/mail/files", { ids: wanted });
+    if (!res.ok) return res;
+    const files: Record<string, MailAttachment[]> = {};
+    for (const id of wanted) {
+      const v = res.files?.[id];
+      if (Array.isArray(v)) files[id] = v.map(mapMailAttachment).filter((a: MailAttachment) => a.id);
+    }
+    return { ok: true, files };
+  };
+  /** Non lus et total de chaque dossier (Réception, Brouillons, Envoyés, …), lus dans Outlook. */
+  const mailFolders = async (): Promise<Result<{ folders: MailFolderCounts }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      return demo(200, { folders: demoMailCounts() });
+    }
+    const res = await request<{ folders?: Record<string, unknown> }>("GET", "/api/mail/folders");
+    if (!res.ok) return res;
+    const folders: MailFolderCounts = {};
+    for (const f of MAIL_FOLDERS) {
+      const v = res.folders?.[f] as { unread?: unknown; total?: unknown } | undefined;
+      if (v && Number.isInteger(v.unread) && Number.isInteger(v.total)) folders[f] = { unread: v.unread as number, total: v.total as number };
+    }
+    return { ok: true, folders };
   };
   /** La boîte est-elle lisible maintenant (jeton Graph posé par Teams) ? Sans appel à Graph, sans journal. */
   const mailReady = async (): Promise<Result<{ ready: boolean; canSend: boolean; available: boolean }>> => {
@@ -2299,17 +2533,52 @@ export function useTrame() {
    * Une réponse au dernier mail reçu du fil, rédigée par le cerveau : rien n'est écrit dans Outlook.
    * `messageId` : le mail auquel le moteur a répondu, cible du brouillon ou de l'envoi qui suit.
    */
-  const mailPropose = async (conversationId: string, replyAll: boolean): Promise<Result<{ text: string; messageId: string }>> => {
+  const mailPropose = async (conversationId: string, replyAll: boolean, expectedMessageId: string): Promise<Result<{ text: string; messageId: string }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
-      const last = demoMailThread(conversationId).pop();
-      return demo(1400, { text: `Bonjour ${last?.from.name.split(" ")[0] ?? ""},\n\nMerci pour ton message, je regarde et je reviens vers toi dans la journée.\n\nDamien`, messageId: last?.id ?? "" });
+      const last = demoMailThread(conversationId).find((mail) => mail.id === expectedMessageId);
+      if (!last) return { ok: false, error: "Le fil a changé.", code: "mail_changed" };
+      const text = `Bonjour ${last.from.name.split(" ")[0]},\n\nMerci pour ton message, je regarde et je reviens vers toi dans la journée.\n\nDamien`;
+      return demoReflect({ action: "mail", threadId: conversationId, conversation: last.subject,
+        before: ["Lecture du fil", "Contexte rassemblé : fil, dépôts et échanges précédents"],
+        thinking: "Je prépare une réponse à partir du dernier mail et des échanges précédents.",
+        after: "Réponse proposée", result: text }, { text, messageId: last.id });
     }
-    const res = await request<{ text: string; message_id: string }>("POST", "/api/mail/propose", { conversation_id: conversationId, reply_all: replyAll });
+    const res = await request<{ text: string; message_id: string }>("POST", "/api/mail/propose", {
+      conversation_id: conversationId, reply_all: replyAll, expected_message_id: expectedMessageId,
+    });
     return res.ok ? { ok: true, text: res.text, messageId: String(res.message_id || "") } : res;
   };
+  const mailDiscussionSuggestions = useCallback(async (
+    conversationId: string,
+    messageId: string,
+  ): Promise<Result<{ questions: string[] }>> => {
+    if (!connectedRef.current) return { ok: false, error: OFFLINE };
+    return request("POST", "/api/mail/discuss/suggestions", {
+      conversation_id: conversationId, message_id: messageId,
+    });
+  }, []);
+  const discussMail = async (
+    conversationId: string,
+    messageId: string,
+    question: string,
+    history: { question: string; answer: string }[],
+    requestId: string,
+  ): Promise<Result<{ answer: string; attachment_note?: string; run?: ReflectionRun; calendar_action?: MailCalendarAction }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      return demo(700, { answer: "En démo, la recherche dans Outlook et les dépôts GitHub n’est pas disponible." });
+    }
+    return request("POST", "/api/mail/discuss", {
+      conversation_id: conversationId, message_id: messageId, question, history, request_id: requestId,
+    });
+  };
+  const confirmCalendarAction = async (proposalId: string): Promise<Result<{}>> => {
+    if (!connectedRef.current) return { ok: false, error: OFFLINE };
+    return request("POST", "/api/mail/discuss/calendar/confirm", { proposal_id: proposalId });
+  };
   /** Un geste sur un mail dans Outlook (lu / non lu, archive, brouillon de réponse, envoi), vérifié puis prouvé. */
-  const mailGesture = async (g: MailGesture): Promise<Result<{ webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string }>> => {
+  const mailGesture = async (g: MailGesture): Promise<Result<{ webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string; responseRequested?: boolean }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       await wait(700);
@@ -2320,7 +2589,7 @@ export function useTrame() {
       }
       return { ok: true };
     }
-    const res = await request<{ web_link?: string; to?: any[]; cc?: any[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string }>("POST", "/api/mail/gesture", {
+    const res = await request<{ web_link?: string; to?: any[]; cc?: any[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string; response_requested?: boolean }>("POST", "/api/mail/gesture", {
       action: g.action, message_id: g.messageId, conversation_id: g.conversationId, text: g.text ?? null,
       reply_all: Boolean(g.replyAll), read: g.read ?? true, subject: g.subject ?? null,
       ...(g.expect ? { expect: g.expect } : {}),
@@ -2331,7 +2600,8 @@ export function useTrame() {
     });
     return res.ok
       ? { ok: true, webLink: res.web_link || undefined, to: (res.to || []).map(mailPerson), cc: (res.cc || []).map(mailPerson), sent: res.sent,
-          files: Array.isArray(res.files) ? res.files.map(String) : [], flagged: res.flagged === true, response: typeof res.response === "string" ? res.response : undefined }
+          files: Array.isArray(res.files) ? res.files.map(String) : [], flagged: res.flagged === true, response: typeof res.response === "string" ? res.response : undefined,
+          responseRequested: res.response_requested }
       : lostAnswer(g.action, res);
   };
   /**
@@ -2884,10 +3154,13 @@ export function useTrame() {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       await wait(600);
+      discussionHistory.clear();
       setState((s) => ({ ...s, drafts: [], logs: [], onboarded: false, watchlist: s.watchlist.map((w) => ({ ...w, mode: "draft" })) }));
       return { ok: true };
     }
-    return request("POST", "/api/reset", { confirm: "RESET" });
+    const res = await request("POST", "/api/reset", { confirm: "RESET" });
+    if (res.ok) discussionHistory.clear();
+    return res;
   };
 
   const uploadSoul = async (filename: string, content: string): Promise<Result> => {
@@ -3208,42 +3481,58 @@ export function useTrame() {
     briefPrefs,
     conversationSort,
     setConversationSort,
+    paneWidths,
+    setPaneWidth,
     updateCheckMinutes,
     setUpdateCheckMinutes,
     theme,
     setTheme,
     toggleTheme,
-    notificationSound,
+    conversationNotificationSound: notifyUi.conversationNotificationSound,
+    mailNotificationSound: notifyUi.mailNotificationSound,
+    updateNotificationSound: notifyUi.updateNotificationSound,
     notifications: notifyUi.notifications,
     setNotifications,
     notifyPrefs: prefsOfUi(notifyUi),
     setNotifyPrefs,
     calendarView,
     setCalendarView,
+    calendarSource,
+    setCalendarSource,
     entourageView,
     setEntourageView,
     orgDepth,
     setOrgDepth,
     calendarPersonal,
     setCalendarPersonal,
+    presenceCalendar: notifyUi.presenceCalendar,
+    presenceIdleMinutes: notifyUi.presenceIdleMinutes,
     mailFocus,
     setMailFocus,
+    mailFolder,
+    setMailFolder,
+    mailFolders,
+    mailListFiles,
     mailSource,
     setMailSource,
     mailWatch,
     setMailWatch,
+    mailKnowledge,
+    setMailKnowledge,
     mailReady,
     activityUnreadOnly,
     setActivityUnreadOnly,
     mailInbox,
     mailThread,
     mailPropose,
+    mailDiscussionSuggestions,
+    discussMail,
+    confirmCalendarAction,
     mailGesture,
     mailAttachment,
     mailPhotos,
     emojiTone,
     setEmojiTone,
-    setNotificationSound,
     getBrief,
     generateBrief,
     githubStatus,
@@ -3267,15 +3556,22 @@ export function useTrame() {
     getSoul,
     getSoulTemplate,
     factoryReset,
+    discussionHistory,
     threadMessages,
     threadActivity,
     threadMembers,
     githubLink,
+    jiraLink,
     searchMessages,
     searchTeams,
     listMeetings,
     knownMeetings,
     calendar,
+    googleCalendar,
+    googleCalendarStatus,
+    configureGoogleCalendar,
+    connectGoogleCalendar,
+    disconnectGoogleCalendar,
     saveTranscript,
     fileLink,
     openTranscriptsFolder,

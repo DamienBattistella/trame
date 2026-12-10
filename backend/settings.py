@@ -2,7 +2,7 @@ from __future__ import annotations
 import copy
 import re
 import secrets
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -196,9 +196,14 @@ NOTIFICATION_SOUNDS = ("off", "Default", "IM", "Mail", "Reminder", "SMS")
 # « week » : 7 jours ; « work_week » : du lundi au vendredi, comme la vue « Work week » de Teams.
 CalendarView = Literal["week", "work_week", "day"]
 CALENDAR_VIEWS = ("week", "work_week", "day")
+CalendarSource = Literal["outlook", "google", "both"]
+CALENDAR_SOURCES = ("outlook", "google", "both")
 # Mails : l'onglet de la boîte de réception, comme dans Outlook (Prioritaire, Autres) ou tout.
 MailFocus = Literal["focused", "other", "all"]
 MAIL_FOCUS = ("focused", "other", "all")
+# Les dossiers de la colonne Mails (noms bien connus de Graph, plus « suivis » et « tous »).
+MailFolder = Literal["inbox", "starred", "drafts", "sentitems", "all", "junkemail", "archive", "deleteditems"]
+MAIL_FOLDERS = ("inbox", "starred", "drafts", "sentitems", "all", "junkemail", "archive", "deleteditems")
 # D'où Trame lit les mails : « teams » = voie A (jeton Graph posé par Teams), « outlook » = voie B
 # (fenêtre Outlook web de Trame, jeton posé par Outlook).
 MailSource = Literal["teams", "outlook"]
@@ -211,25 +216,47 @@ OrgDepth = Literal[1, 2, 3, 4, 5, 6]
 # Notifications Windows : tous les messages ; privés, mentions et suivies ; mentions seulement.
 NotifyScope = Literal["all", "direct", "mentions"]
 NOTIFY_SCOPES = ("all", "direct", "mentions")
+PresenceIdleMinutes = Literal[0, 1, 3, 5, 10, 15, 30, 60]
+PRESENCE_IDLE_MINUTES = (0, 1, 3, 5, 10, 15, 30, 60)
+
+
+ListWidth = Annotated[int, Field(strict=True, ge=240, le=640)]
+
+
+def _list_width(value: object) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) and 240 <= value <= 640 else None
 
 
 class UiSettings(BaseModel):
     """Interface preferences, kept in config.json (in %APPDATA%) so updates keep them."""
     conversation_sort: ConversationSort = "recent"
+    conversation_list_width: Optional[ListWidth] = None
+    mail_list_width: Optional[ListWidth] = None
     update_check_minutes: UpdateCheckMinutes = 15
     theme: Theme = "dark"
     notification_sound: NotificationSound = "off"
+    conversation_notification_sound: NotificationSound = "off"
+    mail_notification_sound: NotificationSound = "off"
+    update_notification_sound: NotificationSound = "off"
     calendar_view: CalendarView = "week"
+    calendar_source: CalendarSource = "outlook"
     # Absences, événements privés et événements sans réunion Teams dans le calendrier.
     calendar_personal: bool = False
+    presence_calendar: bool = True
+    presence_idle_minutes: PresenceIdleMinutes = 5
     # Teinte de peau des emoji (0 : sans ; 1 à 5 : 🏻 à 🏿), messages et réactions.
     emoji_tone: EmojiTone = 0
     entourage_view: EntourageView = "list"
     org_depth: OrgDepth = 3
     mail_focus: MailFocus = "focused"
+    # Le dossier ouvert dans Mails (Réception par défaut).
+    mail_folder: MailFolder = "inbox"
     mail_source: MailSource = "outlook"
     # Veille des mails : relire la boîte toutes les 3 min et prévenir des nouveaux Prioritaire.
     mail_watch: bool = False
+    # Répondre sur Teams avec les mails : chercher dans la boîte (reçus et envoyés) ce qui répond
+    # au message, en brouillon seulement. Coupé par défaut.
+    mail_knowledge: bool = True
     # Volet « Activité Teams » : ne montrer que ce que Teams tient pour non lu.
     activity_unread_only: bool = False
     # Notifications Windows : interrupteur, portée et heures calmes (avant : localStorage seul).
@@ -333,17 +360,27 @@ class McpPatch(_Patch):
 
 class UiPatch(_Patch):
     conversation_sort: Optional[ConversationSort] = None
+    conversation_list_width: Optional[ListWidth] = None
+    mail_list_width: Optional[ListWidth] = None
     update_check_minutes: Optional[UpdateCheckMinutes] = None
     theme: Optional[Theme] = None
     notification_sound: Optional[NotificationSound] = None
+    conversation_notification_sound: Optional[NotificationSound] = None
+    mail_notification_sound: Optional[NotificationSound] = None
+    update_notification_sound: Optional[NotificationSound] = None
     calendar_view: Optional[CalendarView] = None
+    calendar_source: Optional[CalendarSource] = None
     calendar_personal: Optional[bool] = None
+    presence_calendar: Optional[bool] = None
+    presence_idle_minutes: Optional[PresenceIdleMinutes] = None
     emoji_tone: Optional[EmojiTone] = None
     entourage_view: Optional[EntourageView] = None
     org_depth: Optional[OrgDepth] = None
     mail_focus: Optional[MailFocus] = None
+    mail_folder: Optional[MailFolder] = None
     mail_source: Optional[MailSource] = None
     mail_watch: Optional[bool] = None
+    mail_knowledge: Optional[bool] = None
     activity_unread_only: Optional[bool] = None
     notifications: Optional[bool] = None
     notify_scope: Optional[NotifyScope] = None
@@ -443,7 +480,11 @@ def normalize_notification_prefs(cfg: dict) -> tuple[dict, bool]:
     if not isinstance(ui_value, dict):
         return out, False
     ui = ui_value
+    legacy_sound = _notification_sound(ui.get("notification_sound"))
     defaults = {
+        "conversation_notification_sound": legacy_sound,
+        "mail_notification_sound": legacy_sound,
+        "update_notification_sound": "off",
         "notifications": True,
         "notify_scope": "all",
         "notify_quiet": False,
@@ -480,22 +521,38 @@ def _github_write(w: dict) -> GithubWriteSettings:
         return GithubWriteSettings()
 
 
+def _notification_sound(value, fallback: NotificationSound = "off") -> NotificationSound:
+    return value if value in NOTIFICATION_SOUNDS else fallback
+
+
 def _ui(u: dict) -> UiSettings:
     u = u if isinstance(u, dict) else {}
     sort, every = u.get("conversation_sort"), u.get("update_check_minutes")
+    legacy_sound = _notification_sound(u.get("notification_sound"))
     return UiSettings(
         conversation_sort=sort if sort in ("recent", "alpha") else "recent",
+        conversation_list_width=_list_width(u.get("conversation_list_width")),
+        mail_list_width=_list_width(u.get("mail_list_width")),
         update_check_minutes=every if type(every) is int and every in UPDATE_CHECK_CHOICES else 15,
         theme="light" if u.get("theme") == "light" else "dark",
-        notification_sound=sound if (sound := u.get("notification_sound")) in NOTIFICATION_SOUNDS else "off",
+        # Le son historique reste utilisé pour les comptes-rendus automatiques.
+        notification_sound=legacy_sound,
+        conversation_notification_sound=_notification_sound(u.get("conversation_notification_sound"), legacy_sound),
+        mail_notification_sound=_notification_sound(u.get("mail_notification_sound"), legacy_sound),
+        update_notification_sound=_notification_sound(u.get("update_notification_sound")),
         calendar_view=view if (view := u.get("calendar_view")) in CALENDAR_VIEWS else "week",
+        calendar_source=source if (source := u.get("calendar_source")) in CALENDAR_SOURCES else "outlook",
         calendar_personal=u.get("calendar_personal") is True,
+        presence_calendar=u.get("presence_calendar") is not False,
+        presence_idle_minutes=idle if type(idle := u.get("presence_idle_minutes")) is int and idle in PRESENCE_IDLE_MINUTES else 5,
         emoji_tone=tone if type(tone := u.get("emoji_tone")) is int and 0 <= tone <= 5 else 0,
         entourage_view="org" if u.get("entourage_view") == "org" else "list",
         org_depth=depth if type(depth := u.get("org_depth")) is int and 1 <= depth <= 6 else 3,
         mail_focus=focus if (focus := u.get("mail_focus")) in MAIL_FOCUS else "focused",
+        mail_folder=folder if (folder := u.get("mail_folder")) in MAIL_FOLDERS else "inbox",
         mail_source=src if (src := u.get("mail_source")) in MAIL_SOURCES else "outlook",
         mail_watch=u.get("mail_watch") is True,
+        mail_knowledge=u.get("mail_knowledge") is not False,
         activity_unread_only=u.get("activity_unread_only") is True,
         notifications=u.get("notifications") is not False,
         notify_scope=scope if (scope := u.get("notify_scope")) in NOTIFY_SCOPES else "all",

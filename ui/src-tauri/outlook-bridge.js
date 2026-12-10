@@ -107,14 +107,15 @@
     return out;
   };
   // Une écriture signée avec le jeton d'Outlook (jamais rendu au moteur), même origine : seulement
-  // pour les gestes que l'utilisateur demande (lu / non lu, archiver, brouillon, envoi). Corps
+  // pour les gestes que l'utilisateur demande sur ses mails ou son agenda. Corps
   // JSON (aucun corps quand `body` est null : /send), réponse lue.
-  const signedWrite = async (path, method, body) => {
+  const signedWrite = async (path, method, body, etag = "") => {
     const url = location.origin + path;
     const c = credsFor(url);
     const headers = { Accept: "application/json", "Content-Type": "application/json" };
     if (c && c.authorization) headers.Authorization = c.authorization;
     if (c && c.anchor) headers["X-AnchorMailbox"] = c.anchor;
+    if (etag) headers["If-Match"] = etag;
     let res;
     try {
       const init = { method, credentials: "include", cache: "no-store", headers };
@@ -478,9 +479,18 @@
     return { name, address };
   };
   // La boîte de réception (au plus 100), du plus récent au plus ancien, signée avec le jeton d'Outlook.
-  const owaList = async ({ top = 50 } = {}) => {
+  // `folder` : un dossier bien connu (inbox, drafts, sentitems, junkemail, archive, deleteditems),
+  // « starred » (indicateur posé, tous dossiers) ou « all » (toute la boîte).
+  const OWA_FOLDERS = ["inbox", "drafts", "sentitems", "junkemail", "archive", "deleteditems"];
+  const owaList = async ({ top = 50, folder = "inbox" } = {}) => {
     const n = Math.max(1, Math.min(100, Math.floor(Number(top)) || 50));
-    const pathFor = (fields) => `${OWA_REST}/mailFolders/inbox/messages?$select=${fields}${OWA_EXPAND}&$orderby=${encodeURIComponent("ReceivedDateTime desc")}&$top=${n}`;
+    const f = String(folder || "inbox");
+    if (!OWA_FOLDERS.includes(f) && f !== "all" && f !== "starred") return { ok: false, reason: "error", error: "dossier de mails inconnu" };
+    const order = `&$orderby=${encodeURIComponent("ReceivedDateTime desc")}`;
+    // Un filtre combiné au tri est souvent refusé : « starred » est filtré seulement, trié ici.
+    const pathFor = (fields) => f === "starred"
+      ? `${OWA_REST}/messages?$filter=${encodeURIComponent("Flag/FlagStatus eq 'Flagged'")}&$select=${fields}${OWA_EXPAND}&$top=${n}`
+      : `${OWA_REST}/${f === "all" ? "" : `mailFolders/${f}/`}messages?$select=${fields}${OWA_EXPAND}${order}&$top=${n}`;
     if (!credsFor(location.origin + pathFor(OWA_FIELDS))) return OWA_NO_TOKEN;
     let r = await signedGet(pathFor(owaListFields()), { readBody: true });
     // Le champ propre aux invitations refusé (400) : relu sans lui, et plus jamais demandé.
@@ -488,10 +498,22 @@
       owaNoDerived = true;
       r = await signedGet(pathFor(OWA_FIELDS), { readBody: true });
     }
-    if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, "boîte de réception illisible");
+    if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, f === "inbox" ? "boîte de réception illisible" : "dossier de mails illisible");
     const messages = r.json.value.filter((m) => m && typeof m === "object").map(owaItem);
+    if (f === "starred") messages.sort((a, b) => String(b.received || "").localeCompare(String(a.received || "")));
     await owaMeetings(messages, { agenda: false });
     return { ok: true, messages, me: await owaMe(), can_send: owaCanSend() };
+  };
+  // Non lus et total de chaque dossier bien connu ; un dossier illisible est simplement absent.
+  const owaFolders = async () => {
+    if (!credsFor(location.origin + `${OWA_REST}/mailFolders/inbox?$select=UnreadItemCount,TotalItemCount`)) return OWA_NO_TOKEN;
+    const folders = {};
+    await Promise.all(OWA_FOLDERS.map(async (f) => {
+      const r = await signedGet(`${OWA_REST}/mailFolders/${f}?$select=UnreadItemCount,TotalItemCount`, { readBody: true });
+      const j = r && r.status === 200 && r.json;
+      if (j && Number.isInteger(j.UnreadItemCount) && Number.isInteger(j.TotalItemCount)) folders[f] = { unread: j.UnreadItemCount, total: j.TotalItemCount };
+    }));
+    return { ok: true, folders };
   };
   // Un fil : chacun de ses corps uniques, en texte ou en HTML pour le volet de lecture.
   const owaThread = async ({ conversationId = "", rich = false } = {}) => {
@@ -553,14 +575,33 @@
     all.sort((a, b) => (a.received < b.received ? -1 : a.received > b.received ? 1 : 0));
     // Les pièces jointes des 20 mails les plus récents qui en ont, quatre lectures à la fois. Une
     // liste qu'Outlook refuse laisse le mail sans `files` (l'interface renvoie alors à Outlook).
-    const withFiles = all.filter((m) => m.attachments && owaMid.test(m.id)).slice(-20);
+    // En lecture riche, les mails dont le corps affiche des images `cid:` sont lus aussi (Outlook
+    // dit HasAttachments=false quand un mail n'a que des images insérées), puis ces images.
+    const cidsOf = new Map();
+    if (rich) for (const m of all) if (m.body_html) {
+      const cids = owaCidsIn(m.body_html);
+      if (cids.size) cidsOf.set(m, cids);
+    }
+    const withFiles = all.filter((m) => (m.attachments || cidsOf.has(m)) && owaMid.test(m.id)).slice(-20);
+    const raws = new Map();
     for (let i = 0; i < withFiles.length; i += 4)
       await Promise.all(
         withFiles.slice(i, i + 4).map(async (m) => {
-          const list = await owaAttachmentList(m.id);
-          if (list) m.files = list;
+          const raw = await owaRawAttachments(m.id);
+          if (!raw) return;
+          raws.set(m, raw);
+          if (m.attachments) m.files = owaFileList(raw, cidsOf.get(m));
         })
       );
+    // Les images insérées, du mail le plus récent au plus ancien, tant que le budget du fil le permet.
+    const budget = { left: OWA_INLINE_PER_THREAD };
+    for (const m of withFiles.slice().reverse()) {
+      const raw = raws.get(m);
+      const cids = cidsOf.get(m);
+      if (!raw || !cids || budget.left <= 0) continue;
+      const images = await owaInlineImages(m.id, raw, cids, budget);
+      if (Object.keys(images).length) m.images = images;
+    }
     // Les invitations du fil : l'événement lié, les conflits et l'agenda du jour autour.
     await owaMeetings(all, { agenda: true });
     return { ok: true, messages: all, me: await owaMe(), truncated };
@@ -582,7 +623,7 @@
   //   delete  : déplacer dans Éléments supprimés (récupérable, comme dans Outlook) ;
   //   flag    : poser (flagged=true) ou retirer l'indicateur de suivi, relu après.
   //   respond : répondre à une invitation (response = accept, tentative, decline ; sendResponse :
-  //             prévenir l'organisateur ; text : un mot facultatif), relu sur l'événement.
+  //             prévenir l'organisateur s'il demande une réponse ; text : un mot facultatif), relu sur l'événement.
   const owaMid = /^[A-Za-z0-9+/=_-]{8,400}$/;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const owaOk = (r) => Boolean(r && r.status >= 200 && r.status < 300);
@@ -898,6 +939,122 @@
     if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return null;
     return r.json.value.filter((e) => e && typeof e === "object");
   };
+  const calendarIssue = (reason, error) => ({ ok: false, reason, error });
+  const CALENDAR_CHANGED = calendarIssue("changed", "L’événement ou le compte Outlook a changé. Demande une nouvelle proposition.");
+  const CALENDAR_UNCERTAIN = calendarIssue("uncertain", "Vérifie l’agenda Outlook avant de renouveler ta demande.");
+  const CALENDAR_FIELDS = "Id,Subject,Start,End,IsAllDay,IsCancelled,Location,Type,IsOrganizer,Attendees,ChangeKey";
+  const calendarSnapshot = (event) => {
+    if (!event || !owaMid.test(String(event.Id || "")) || event.IsCancelled === true) return null;
+    const start = owaUtc(event.Start), end = owaUtc(event.End);
+    if (!start || !end) return null;
+    return {
+      id: event.Id,
+      subject: String(event.Subject || ""),
+      start, end,
+      location: String(event.Location?.DisplayName || ""),
+      all_day: event.IsAllDay === true,
+      meeting: event.IsOrganizer === false || (Array.isArray(event.Attendees) && event.Attendees.length > 0),
+      version: String(event.ChangeKey || ""),
+      etag: String(event["@odata.etag"] || ""),
+      type: String(event.Type || "").toLowerCase(),
+    };
+  };
+  const calendarResource = (id) => `${OWA_REST}/events/${encodeURIComponent(id)}`;
+  const calendarRead = (id) => signedGet(`${calendarResource(id)}?$select=${CALENDAR_FIELDS}`,
+    { readBody: true, headers: OWA_UTC });
+  const calendarSubject = (subject) => String(subject || "").trim().normalize("NFC").toLowerCase();
+  const calendarCredentials = () => credsFor(location.origin + OWA_REST);
+  const sameCalendarCredentials = (initial) => {
+    const current = calendarCredentials();
+    return current?.authorization === initial.authorization && current?.anchor === initial.anchor;
+  };
+  const owaCalendarPrepare = async ({ target = null } = {}) => {
+    const credentials = calendarCredentials();
+    if (!credentials?.authorization) return OWA_NO_TOKEN;
+    const account = (await owaMe()).address.toLowerCase();
+    if (!account) return calendarIssue("not_ready", "Le compte Outlook connecté est introuvable.");
+    if (!sameCalendarCredentials(credentials)) return CALENDAR_CHANGED;
+    if (!target) return { ok: true, account };
+    const query = `startDateTime=${encodeURIComponent(target.from)}&endDateTime=${encodeURIComponent(target.to)}`;
+    const r = await signedGet(`${OWA_REST}/calendarview?${query}&$select=Id,Subject,Start,IsCancelled&$top=100`,
+      { readBody: true, headers: OWA_UTC });
+    if (r.status !== 200 || !Array.isArray(r.json?.value)) return owaFailure(r, "agenda Outlook non lu");
+    if (r.json["@odata.nextLink"] || r.json["odata.nextLink"]) {
+      return calendarIssue("ambiguous", "La liste des événements Outlook est incomplète. Ouvre l’événement dans Outlook.");
+    }
+    const matches = r.json.value.filter((e) => {
+      const start = owaUtc(e?.Start);
+      return start && start >= target.from && start < target.to && e.IsCancelled !== true &&
+        calendarSubject(e.Subject) === calendarSubject(target.subject) && (!target.start || start === target.start);
+    });
+    if (!matches.length) return calendarIssue("not_found", "Aucun événement Outlook ne correspond. Précise son titre exact et son jour.");
+    if (matches.length !== 1) return calendarIssue("ambiguous", "Plusieurs événements Outlook correspondent. Précise l’heure de début.");
+    const id = String(matches[0].Id || "");
+    if (!owaMid.test(id)) return CALENDAR_CHANGED;
+    const found = await calendarRead(id);
+    if (found.status !== 200) return owaFailure(found, "événement Outlook non lu");
+    const event = calendarSnapshot(found.json);
+    if (!sameCalendarCredentials(credentials) || !event || event.id !== id || event.start !== owaUtc(matches[0].Start) ||
+        calendarSubject(event.subject) !== calendarSubject(target.subject) || event.type === "seriesmaster") {
+      return CALENDAR_CHANGED;
+    }
+    return { ok: true, account, event };
+  };
+  const CALENDAR_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+  const owaCalendarApply = async ({ action, event, account, fields, deadlineMs } = {}) => {
+    if (!["create", "update", "delete"].includes(action) || !fields || typeof fields !== "object") {
+      return calendarIssue("error", "Action d’agenda illisible.");
+    }
+    const credentials = calendarCredentials();
+    if (!credentials?.authorization) return OWA_NO_TOKEN;
+    if (!account || (await owaMe()).address.toLowerCase() !== account) return CALENDAR_CHANGED;
+    const creating = action === "create", deleting = action === "delete";
+    const body = {};
+    if (!deleting) {
+      if (typeof fields.subject === "string" && fields.subject.trim()) body.Subject = fields.subject;
+      if (typeof fields.location === "string") body.Location = { DisplayName: fields.location };
+      for (const [field, key] of [["start", "Start"], ["end", "End"]]) {
+        if (CALENDAR_TIME.test(fields[field] || "")) body[key] = { DateTime: fields[field].slice(0, -1), TimeZone: "UTC" };
+      }
+      if (!Object.keys(body).length || (creating && !(body.Subject && body.Start && body.End))) {
+        return calendarIssue("error", "Détails du rendez-vous incomplets.");
+      }
+    }
+    if (!creating && (!event || !owaMid.test(String(event.id || "")))) return CALENDAR_CHANGED;
+    const path = creating ? `${OWA_REST}/events` : calendarResource(event.id);
+    let etag = "";
+    if (!creating) {
+      const read = await calendarRead(event.id);
+      if (read.status === 404) return CALENDAR_CHANGED;
+      if (read.status !== 200) return owaFailure(read, "événement Outlook non relu");
+      const current = calendarSnapshot(read.json);
+      if (!current || current.type === "seriesmaster" || Object.keys(current).some((key) => current[key] !== event[key])) {
+        return CALENDAR_CHANGED;
+      }
+      etag = current.etag;
+    }
+    if (!sameCalendarCredentials(credentials)) return CALENDAR_CHANGED;
+    if (!Number.isFinite(deadlineMs) || Date.now() >= deadlineMs) {
+      return calendarIssue("not_ready", "La demande a expiré avant l’écriture dans Outlook.");
+    }
+    const r = await signedWrite(path, creating ? "POST" : deleting ? "DELETE" : "PATCH", deleting ? null : body, etag);
+    if (r.status === 412 || r.status === 404 && !creating) return CALENDAR_CHANGED;
+    if (!r.status || r.status >= 500) return CALENDAR_UNCERTAIN;
+    if (!owaOk(r)) return owaFailure(r, "action d’agenda refusée");
+    const id = creating ? String(r.json?.Id || "") : event.id;
+    if (!owaMid.test(id)) return CALENDAR_UNCERTAIN;
+    for (let i = 0; i < 3 && Date.now() < deadlineMs; i++) {
+      const back = await calendarRead(id);
+      if (!sameCalendarCredentials(credentials)) break;
+      if (deleting && back.status === 404) return { ok: true };
+      const saved = deleting ? null : calendarSnapshot(back.json);
+      if (back.status === 200 && saved?.id === id &&
+          Object.entries(fields).every(([key, value]) => saved[key] === value)) return { ok: true };
+      if (back.status === 401 || back.status === 403) break;
+      if (i < 2) await sleep(500);
+    }
+    return CALENDAR_UNCERTAIN;
+  };
   // Complète les invitations d'une liste de mails (au plus 15, quatre à la fois) : l'événement
   // lié, le nombre de conflits et, pour le volet de lecture (agenda), les événements du jour
   // autour du créneau. Une lecture ratée laisse l'invitation avec son seul genre.
@@ -950,7 +1107,7 @@
   };
   // Répondre à une invitation : accepter, provisoire ou refuser, avec ou sans réponse envoyée à
   // l'organisateur, et un mot facultatif. Prouvé en relisant ma réponse sur l'événement (un refus
-  // retire l'événement de l'agenda : un 404 le prouve aussi). Jamais rejoué.
+  // retire l'événement de l'agenda : un 404 le prouve aussi).
   const OWA_RSVP = { accept: ["accept", "accepted"], tentative: ["tentativelyaccept", "tentative"], decline: ["decline", "declined"] };
   const owaRespond = async (mid, { response = "", send = true, comment = "" } = {}) => {
     const rsvp = OWA_RSVP[response];
@@ -961,14 +1118,27 @@
     if (info.response === "organizer") return { ok: false, reason: "error", error: "tu organises cette réunion : rien à accepter" };
     if (info.cancelled) return { ok: false, reason: "error", error: "cette réunion est annulée" };
     const target = `${OWA_REST}/events/${encodeURIComponent(String(event.Id))}`;
-    const r = await signedWrite(`${target}/${rsvp[0]}`, "POST", { Comment: owaCut(comment, 2000), SendResponse: send !== false });
+    const action = `${target}/${rsvp[0]}`;
+    let responseRequested = info.response_requested;
+    const notify = send && responseRequested;
+    // Exchange exige un commentaire nul quand l'organisateur n'est pas prévenu.
+    const silentResponse = { Comment: null, SendResponse: false };
+    const body = notify ? { Comment: owaCut(comment, 2000), SendResponse: true } : silentResponse;
+    let r = await signedWrite(action, "POST", body);
+    // L'événement peut contredire le refus explicite d'Exchange. Seul ce refus autorise
+    // un deuxième POST, pour appliquer le même choix dans l'agenda sans notification.
+    if (notify && r?.status >= 400 && /the meeting organizer hasn['’]t requested a response\./i.test(r.json?.error?.message || "")) {
+      responseRequested = false;
+      r = await signedWrite(action, "POST", silentResponse);
+    }
     if (!owaOk(r)) return owaFailure(r, "réponse à l'invitation refusée");
     owaEvents.delete(mid);
+    const confirmed = { ok: true, response: rsvp[1], response_requested: responseRequested };
     for (let i = 0; i < 3; i++) {
       const back = await signedGet(`${target}?$select=Id,ResponseStatus`, { readBody: true });
-      if (back && back.status === 404 && response === "decline") return { ok: true, response: rsvp[1] };
+      if (back && back.status === 404 && response === "decline") return confirmed;
       const now = OWA_RESPONSES[String((back && back.json && back.json.ResponseStatus && back.json.ResponseStatus.Response) || "").toLowerCase()];
-      if (back && back.status === 200 && now === rsvp[1]) return { ok: true, response: rsvp[1] };
+      if (back && back.status === 200 && now === rsvp[1]) return confirmed;
       await sleep(1000);
     }
     return { ok: false, reason: "uncertain", error: "Outlook ne montre pas encore la réponse : vérifie l'agenda avant de répondre à nouveau" };
@@ -999,28 +1169,109 @@
     };
   };
   const owaAttachmentsUrl = (mid) => `${OWA_REST}/messages/${encodeURIComponent(mid)}/attachments`;
-  // La liste des pièces jointes d'un mail ; null si Outlook ne l'a pas donnée (le fil reste lisible).
-  const owaAttachmentList = async (mid) => {
+  // Les pièces jointes d'un mail telles qu'Outlook les décrit (sans contenu) ; null si Outlook ne
+  // les a pas données (le fil reste lisible).
+  const owaRawAttachments = async (mid) => {
     if (!owaMid.test(String(mid || ""))) return null;
-    const r = await signedGet(`${owaAttachmentsUrl(mid)}?$select=Id,Name,ContentType,Size,IsInline&$top=50`, { readBody: true });
+    const r = await signedGet(`${owaAttachmentsUrl(mid)}?$select=Id,Name,ContentType,Size,IsInline,ContentId&$top=50`, { readBody: true });
     if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return null;
-    return r.json.value
-      .filter((a) => a && typeof a === "object" && a.IsInline !== true && OWA_ATTACHMENT_ID.test(String(a.Id || "")))
-      .slice(0, 50)
-      .map(owaAttachmentItem);
+    return r.json.value.filter((a) => a && typeof a === "object" && OWA_ATTACHMENT_ID.test(String(a.Id || ""))).slice(0, 50);
+  };
+  // La liste des fichiers d'un mail : ni les images insérées (IsInline), ni celles que le corps
+  // affiche par `cid:` (une signature n'est pas un fichier joint).
+  const owaFileList = (raw, cids = new Set()) =>
+    raw.filter((a) => a.IsInline !== true && !cids.has(owaCid(a.ContentId))).map(owaAttachmentItem);
+  // --- Images insérées (`cid:`) -------------------------------------------------------------------
+  // Le volet de lecture affiche les images qu'un mail HTML référence par `cid:` (logos, captures,
+  // signatures). Lues seulement en lecture riche, pour les 20 derniers mails qui en montrent, et
+  // rendues en data URL : PNG, JPEG, GIF ou WebP, 1 Mo par image, 12 par mail, 6 Mo par fil.
+  const OWA_INLINE_TYPES = /^image\/(png|jpeg|gif|webp)$/;
+  const OWA_INLINE_MAX = 1024 * 1024;
+  const OWA_INLINE_PER_MAIL = 12;
+  const OWA_INLINE_PER_THREAD = 6 * 1024 * 1024;
+  const owaCid = (v) => {
+    let s = String(v || "").trim().replace(/^cid:/i, "").replace(/^<|>$/g, "");
+    try {
+      s = decodeURIComponent(s);
+    } catch {}
+    return s.toLowerCase().slice(0, 300);
+  };
+  // Les `cid:` que le corps affiche dans une balise <img>, dans leur ordre d'apparition.
+  const owaCidsIn = (html) => {
+    const out = new Set();
+    const re = /<img\b[^>]*?\bsrc\s*=\s*["']?\s*cid:([^"'\s>]+)/gi;
+    for (let m = re.exec(String(html || "")); m && out.size < 50; m = re.exec(String(html || ""))) {
+      const cid = owaCid(m[1]);
+      if (cid) out.add(cid);
+    }
+    return out;
+  };
+  const owaInlineImages = async (mid, raw, cids, budget) => {
+    const images = {};
+    const wanted = raw.filter((a) => {
+      const cid = owaCid(a.ContentId);
+      const size = Number(a.Size) || 0;
+      return cid && cids.has(cid) && OWA_INLINE_TYPES.test(String(a.ContentType || "").toLowerCase()) && size <= OWA_INLINE_MAX * 1.4;
+    });
+    const read = await Promise.all(
+      wanted.slice(0, OWA_INLINE_PER_MAIL).map((a) => signedGet(`${owaAttachmentsUrl(mid)}/${encodeURIComponent(String(a.Id))}`, { readBody: true }))
+    );
+    read.forEach((r, i) => {
+      const a = wanted[i];
+      const data = String((r && r.status === 200 && r.json && r.json.ContentBytes) || "");
+      if (!data || !B64.test(data) || data.length % 4 !== 0) return;
+      const size = b64Size(data);
+      if (size > OWA_INLINE_MAX || size > budget.left) return;
+      budget.left -= size;
+      images[owaCid(a.ContentId)] = `data:${String(a.ContentType).toLowerCase()};base64,${data}`;
+    });
+    return images;
   };
   // Le contenu d'une pièce jointe, à la demande de l'utilisateur : le mail est vérifié (même
   // conversation), la taille lue avant le contenu (rien de plus de 10 Mo n'est téléchargé).
-  const owaAttachment = async ({ id = "", conversationId = "", attachmentId = "" } = {}) => {
+  const owaAnalysisTarget = (mid) => `${OWA_REST}/messages/${encodeURIComponent(mid)}?$select=Id,ConversationId,IsDraft${OWA_EXPAND}`;
+  const owaAnalysisAllowed = (m, conv) =>
+    m?.ConversationId === conv && m.IsDraft === false && ["normal", "personal"].includes(owaSensitivity(m));
+  // Les noms des pièces jointes de quelques mails de la liste (jamais leur contenu), pour les
+  // pastilles sous l'objet ; un mail dont Outlook ne donne pas la liste est simplement absent.
+  const owaFiles = async ({ ids = [] } = {}) => {
+    if (!Array.isArray(ids)) return { ok: false, reason: "error", error: "liste de mails illisible" };
+    const targets = [...new Set(ids.map(String))].filter((id) => owaMid.test(id)).slice(0, 30);
+    if (targets.length && !credsFor(location.origin + owaAttachmentsUrl(targets[0]))) return OWA_NO_TOKEN;
+    const files = Object.create(null);
+    for (let i = 0; i < targets.length; i += 6) {
+      await Promise.all(targets.slice(i, i + 6).map(async (id) => {
+        const raw = await owaRawAttachments(id);
+        if (raw) files[id] = owaFileList(raw);
+      }));
+    }
+    return { ok: true, files };
+  };
+  const owaAnalysisFiles = async ({ messages = [] } = {}) => {
+    if (!Array.isArray(messages)) return { ok: false, reason: "error", error: "liste de mails illisible" };
+    const targets = messages.slice(0, 12).filter((m) => owaMid.test(m?.id || "") && owaConv.test(m?.conversationId || ""));
+    const files = Object.create(null);
+    for (let i = 0; i < targets.length; i += 4) {
+      await Promise.all(targets.slice(i, i + 4).map(async ({ id, conversationId }) => {
+        const seen = await signedGet(owaAnalysisTarget(id), { readBody: true });
+        if (seen?.status !== 200 || !owaAnalysisAllowed(seen.json, conversationId)) return;
+        const list = await owaRawAttachments(id);
+        if (list) files[id] = list.map(owaAttachmentItem);
+      }));
+    }
+    return { ok: true, files };
+  };
+  const owaAttachment = async ({ id = "", conversationId = "", attachmentId = "", analysis = false } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     const aid = String(attachmentId || "");
     if (!owaMid.test(mid) || !owaConv.test(conv) || !OWA_ATTACHMENT_ID.test(aid)) return { ok: false, reason: "error", error: "pièce jointe illisible" };
     const target = `${OWA_REST}/messages/${encodeURIComponent(mid)}`;
     if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
-    const seen = await signedGet(`${target}?$select=Id,ConversationId`, { readBody: true });
+    const seen = await signedGet(analysis ? owaAnalysisTarget(mid) : `${target}?$select=Id,ConversationId`, { readBody: true });
     if (!seen || seen.status !== 200 || !seen.json) return owaFailure(seen, "mail introuvable");
     if (String(seen.json.ConversationId || "") !== conv) return { ok: false, reason: "error", error: "ce mail n'est plus dans cette conversation" };
+    if (analysis && !owaAnalysisAllowed(seen.json, conv)) return { ok: false, reason: "forbidden", error: "mail exclu de l’analyse" };
     const url = `${owaAttachmentsUrl(mid)}/${encodeURIComponent(aid)}`;
     const meta = await signedGet(`${url}?$select=Id,Name,ContentType,Size,IsInline`, { readBody: true });
     if (!meta || meta.status !== 200 || !meta.json) return owaFailure(meta, "pièce jointe introuvable");
@@ -1138,8 +1389,45 @@
     } catch {}
     return out;
   };
+  // --- Recherche dans les mails (voie B), pour répondre sur Teams avec ce que disent les mails ---
+  // Toute la boîte (reçus, envoyés, archivés) par $search, au plus 15 résultats, brouillons
+  // écartés. Le texte propre (UniqueBody, sans la citation) n'est lu que pour les `bodies`
+  // premiers mails ouverts : ni confidentiel, ni privé, ni de sensibilité inconnue. Lecture seule.
+  const owaSearchTerms = (q) => owaCut(String(q == null ? "" : q).replace(/["\\]/g, " "), 200);
+  const owaSearch = async ({ query = "", top = 10, bodies = 4 } = {}) => {
+    const q = owaSearchTerms(query);
+    if (!q) return { ok: false, reason: "error", error: "recherche vide" };
+    const n = Math.max(1, Math.min(15, Math.floor(Number(top)) || 10));
+    const pathFor = (expand) => `${OWA_REST}/messages?$search=${encodeURIComponent(`"${q}"`)}&$select=${OWA_FIELDS}${expand ? OWA_EXPAND : ""}&$top=${n}`;
+    if (!credsFor(location.origin + pathFor(true))) return OWA_NO_TOKEN;
+    let r = await signedGet(pathFor(true), { readBody: true });
+    // $search avec $expand refusé (400) : relu sans la sensibilité, qui devient « unknown » (secret).
+    let blind = false;
+    if (r && r.status === 400) {
+      blind = true;
+      r = await signedGet(pathFor(false), { readBody: true });
+    }
+    if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, "recherche dans les mails impossible");
+    const messages = r.json.value
+      .filter((m) => m && typeof m === "object" && m.IsDraft !== true)
+      .map((m) => ({ ...owaItem(m), ...(blind ? { sensitivity: "unknown" } : {}) }));
+    const k = Math.max(0, Math.min(6, Math.floor(Number(bodies)) || 0));
+    const open = messages.filter((m) => (m.sensitivity === "normal" || m.sensitivity === "personal") && owaMid.test(m.id)).slice(0, k);
+    await Promise.all(
+      open.map(async (m) => {
+        const b = await signedGet(`${OWA_REST}/messages/${encodeURIComponent(m.id)}?$select=UniqueBody`, {
+          readBody: true,
+          headers: { Prefer: 'outlook.body-content-type="text"' },
+        });
+        const c = b && b.status === 200 && b.json && b.json.UniqueBody;
+        if (c && String(c.ContentType || "").toLowerCase() !== "html") m.body = owaText(c.Content).slice(0, 6000);
+      })
+    );
+    return { ok: true, messages, me: await owaMe() };
+  };
   // Les ops de la voie B, pour le moteur : lecture, pièces jointes reçues, photos des personnes, et les gestes (lu / non lu, indicateur, archiver, supprimer, brouillon, envoi, transfert).
-  window.__trameOutlookOps = { maillist: owaList, mailthread: owaThread, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, mailattachment: owaAttachment, mailphotos: owaPhotos };
+  window.__trameOutlookOps = { maillist: owaList, mailfolders: owaFolders, mailfiles: owaFiles, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, mailattachment: owaAttachment, mailanalysisfiles: owaAnalysisFiles, mailphotos: owaPhotos,
+    calendarprepare: owaCalendarPrepare, calendarapply: owaCalendarApply };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {
@@ -1157,7 +1445,7 @@
       const op = cmd && cmd.op;
       const fn = op && window.__trameOutlookOps[op];
       if (typeof fn !== "function") return reply(false, null, "op inconnue : " + String(op));
-      const result = await fn((cmd && cmd.args) || {});
+      const result = await fn({ ...cmd.args, deadlineMs: cmd.deadline_ms });
       reply(true, result, null);
     } catch (e) {
       reply(false, null, String((e && e.message) || e));

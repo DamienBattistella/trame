@@ -75,6 +75,50 @@ def test_web_api_driver_reads_mail_through_the_page():
     assert d.mail_list()[0]["id"] == "m1" and d.mail_thread(CONV)[0]["body"] == "x"
 
 
+def test_bridge_reads_a_folder_and_its_counts():
+    """Un dossier autre que la réception est demandé par son nom ; les compteurs sont bornés."""
+    page = Page({"maillist": {"ok": True, "messages": [raw(id="s1")]},
+                 "mailfolders": {"ok": True, "folders": {"inbox": {"unread": 15, "total": 300}, "sentitems": {"unread": 0, "total": 42},
+                                                         "archive": {"unread": "beaucoup", "total": 1}, "outbox": {"unread": 1, "total": 1}}}})
+    d = WebApiDriver(page)
+    assert [m["id"] for m in d.mail_list(50, "sentitems")] == ["s1"]
+    assert page.calls[-1] == ("maillist", {"top": 50, "folder": "sentitems"})
+    d.mail_list(50)
+    assert page.calls[-1] == ("maillist", {"top": 50})
+    assert d.mail_folders() == {"inbox": {"unread": 15, "total": 300}, "sentitems": {"unread": 0, "total": 42}}
+    with pytest.raises(ValueError):
+        page.mail_list_api(50, "outbox")
+
+
+def test_api_reads_a_folder_and_refuses_an_unknown_one(make_client):
+    d = mail_driver()
+    asked = []
+    d.mail_list = lambda top=50, folder="inbox": asked.append(folder) or [raw(id=folder)]
+    d.mail_folders = lambda: {"drafts": {"unread": 0, "total": 3}}
+    client, _w, _ = make_client(driver=d)
+    r = client.get("/api/mail?folder=drafts")
+    assert r.status_code == 200 and r.json()["folder"] == "drafts" and r.json()["messages"][0]["id"] == "drafts"
+    assert client.get("/api/mail").json()["folder"] == "inbox" and asked == ["drafts", "inbox"]
+    assert client.get("/api/mail?folder=outbox").status_code == 422
+    assert client.get("/api/mail/folders").json() == {"ok": True, "folders": {"drafts": {"unread": 0, "total": 3}}}
+
+
+def test_list_files_keep_names_only_and_are_bounded(make_client):
+    """Les pastilles : noms, types et tailles des pièces jointes de la liste, jamais le contenu."""
+    good = {"id": "AAMkATTACH01", "name": "Devis.pdf", "type": "application/pdf", "size": 2048, "kind": "file", "data": "secret"}
+    page = Page({"mailfiles": {"ok": True, "files": {"m1": [good, {"id": "!"}], "m2": "illisible", "autre": [good]}}})
+    d = WebApiDriver(page)
+    out = d.mail_list_files(["m1", "m2", "m1", 3])
+    assert page.calls[-1] == ("mailfiles", {"ids": ["m1", "m2"]})
+    assert out == {"m1": [{"id": "AAMkATTACH01", "name": "Devis.pdf", "type": "application/pdf", "size": 2048, "kind": "file"}]}
+    md = mail_driver()
+    md.mail_list_files = lambda ids: {i: [] for i in ids}
+    client, _w, _ = make_client(driver=md)
+    assert client.post("/api/mail/files", json={"ids": ["a", "b"]}).json() == {"ok": True, "files": {"a": [], "b": []}}
+    assert client.post("/api/mail/files", json={"ids": ["x"] * 31}).status_code == 422
+    assert client.post("/api/mail/files", json={"ids": "a"}).status_code == 422
+
+
 def mail_driver(inbox=None, thread=None, fail=None):
     d = MockTeamsDriver(interval=9999)
     d.can_read_mail = True
@@ -154,6 +198,15 @@ def test_api_mail_propose_answers_the_last_mail_from_someone_else(make_client):
     r = client.post("/api/mail/propose", json={"conversation_id": CONV}).json()
     assert r["ok"] and r["text"].startswith("Bonjour Ana") and r["message_id"] == "m1"
     assert "Peux-tu valider le lot 2 ?" in brain.prompts[-1]
+
+
+def test_api_mail_propose_refuses_a_reply_for_a_stale_mail(make_client):
+    latest = raw(id="latest123", body="Le deuxième lot remplace le premier.")
+    brain = FakeBrain(completion="Bonjour Ana")
+    client, _watcher, driver = make_client(driver=full_driver([raw(id=MID), latest]), brain=brain)
+    response = client.post("/api/mail/propose", json={"conversation_id": CONV, "expected_message_id": MID})
+    assert response.status_code == 409 and response.json()["code"] == "mail_changed"
+    assert brain.prompts == [] and driver.gestures == []
 
 
 def test_api_mail_propose_never_sends_a_confidential_thread_to_the_brain(make_client):
@@ -549,6 +602,38 @@ def test_long_thread_drops_whole_old_mails_and_always_keeps_the_target():
 class SmallBrain(FakeBrain):
     label = "Copilot"
     max_prompt_chars = 24_000
+
+
+def test_mail_proposal_includes_repositories_and_past_mail_within_model_budget(make_client, monkeypatch):
+    older = raw(id="previous123", body="Historique de la demande. " + "x" * 4_000)
+    selected = raw(id=MID, body="Quelle est la procédure pour le lot 2 ? " + "x" * 4_000)
+    driver = full_driver([older, selected])
+    driver.mail_search = lambda *_: [raw(id="related123", body="Le devis est parti vendredi."),
+                                     raw(id="private123", sensitivity="private", body="Contenu exclu")]
+    brain = SmallBrain(completion="devis allée")
+    client, watcher, _driver = make_client(driver=driver, brain=brain)
+    watcher.soul = "# SOUL\n" + "voix " * 2_500
+    settings = watcher.get_settings()
+    settings.github.enabled = settings.github.knowledge = True
+    settings.github.all_repos = False
+    settings.github.repos_allowlist = ["exemple/devis"]
+    monkeypatch.setattr(watcher, "get_settings", lambda: settings)
+
+    def gather(_complete, message, context, repos, _all_repos):
+        assert "Quelle est la procédure" in message and "Historique de la demande" in context
+        assert repos == ["exemple/devis"]
+        return "=== exemple/devis — docs/lots.md ===\nRègle du lot 2. " + "x" * 12_000
+
+    monkeypatch.setattr("watcher.ghknow.gather", gather)
+    response = client.post("/api/mail/propose", json={"conversation_id": CONV, "expected_message_id": MID})
+    assert response.status_code == 200 and response.json()["message_id"] == MID
+    prompt = brain.prompts[-1]
+    assert len(prompt) <= brain.max_prompt_chars and "celui auquel tu réponds" in prompt
+    assert "Règle du lot 2." in prompt and "Le devis est parti vendredi." in prompt
+    assert "Contenu exclu" not in prompt and driver.gestures == []
+    run = watcher.reflections.changed_since({})[-1]
+    assert run["action"] == "mail" and run["threadId"] == CONV and run["status"] == "done"
+    assert any("docs/lots.md" in step["text"] for step in run["steps"])
 
 
 def test_prompt_fits_a_bounded_brain_or_is_refused(make_client):

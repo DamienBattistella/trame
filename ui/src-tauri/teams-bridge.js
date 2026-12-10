@@ -1658,7 +1658,7 @@
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
   };
-  const attach = async (box, files) => {
+  const attach = async (box, files, mentionCount = 0) => {
     const list = toFiles(files);
     const transfer = () => {
       const dt = new DataTransfer();
@@ -1705,7 +1705,7 @@
         // Teams téléverse le fichier (OneDrive) avant de permettre l'envoi, sans griser
         // Envoyer : on attend la fin, en gardant de quoi envoyer et confirmer avant que le
         // moteur abandonne.
-        const end = Math.max(Date.now() + 2000, (due() || Date.now() + 60000) - 20000);
+        const end = Math.max(Date.now() + 2000, (due() || Date.now() + 60000) - 20000 - 9000 * mentionCount);
         if (!(await uploaded(box, end))) return { how, error: "téléversement toujours en cours" };
         await waitFor(sendReady, 1500);
         return { how };
@@ -2589,7 +2589,7 @@
         return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
       },
     });
-    const parseHtml = (html) => {
+    const parseHtml = (html, ranges) => {
       const root = element("div", {});
       const stack = [root];
       const re = /<!--[\s\S]*?-->|<\/([a-zA-Z0-9-]+)\s*>|<([a-zA-Z0-9-]+)((?:\s+[^\s=>/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)|</g;
@@ -2597,19 +2597,39 @@
         const top = stack[stack.length - 1];
         if (m[1]) {
           const at = stack.map((e) => e.tagName).lastIndexOf(m[1].toUpperCase());
-          if (at > 0) stack.length = at;
+          if (at > 0) {
+            if (ranges) ranges.get(stack[at])[1] = m.index + m[0].length;
+            stack.length = at;
+          }
         } else if (m[2]) {
           const attrs = {};
           for (const a of (m[3] || "").matchAll(/([^\s=>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g))
             attrs[a[1].toLowerCase()] = decode(a[2] ?? a[3] ?? a[4] ?? "");
           const el = element(m[2], attrs);
           top.childNodes.push(el);
+          if (ranges) ranges.set(el, [m.index]);
           if (!m[4] && !VOID.has(m[2].toLowerCase()) && stack.length < 64) stack.push(el);
         } else if (m[5] || m[0] === "<") {
           top.childNodes.push({ nodeType: 3, data: decode(m[5] || "<") });
         }
       }
       return root;
+    };
+    // Recopie le HTML d'origine de chaque citation, y compris ses métadonnées Teams.
+    const quoteBlocks = (content) => {
+      const html = String(content || "").replace(/\r\n?/g, "\n");
+      const ranges = new Map();
+      const root = parseHtml(html, ranges);
+      const quotes = all(root, (el) => /schema\.skype\.com\/Reply/i.test(attr(el, "itemtype")) || /quoted-reply/i.test(attr(el, "data-tid")));
+      const blocks = [];
+      let previousEnd = 0;
+      for (const el of quotes) {
+        const [start, end] = ranges.get(el);
+        if (el.tagName !== "BLOCKQUOTE" || !end || start < previousEnd) return null;
+        blocks.push(html.slice(start, end));
+        previousEnd = end;
+      }
+      return blocks;
     };
     // Citation (« Répondre ») : le HTML ne porte l'heure du message cité que dans l'itemid d'un
     // <span itemprop="time"> vide ; la page l'affiche sur sa ligne (« 05/11/2026 14:02 »).
@@ -2732,7 +2752,7 @@
         ts: Number.isFinite(ts) ? ts : null,
       };
     };
-    return { convert, isUser, shown, parseHtml };
+    return { convert, isUser, shown, parseHtml, quoteBlocks };
   })();
   // <<< chat-message
 
@@ -3240,10 +3260,8 @@
       if (!w.ok && !w.unknown && w.status >= 400 && w.status < 500) return notSent(`envoi refusé par le service de chat (HTTP ${w.status})`);
       return uncertain("envoi non confirmé : vérifie dans Teams avant de renvoyer");
     };
-    // Modifier un de SES messages, en texte (aperçus de lien compris) : réécrire en texte brut un
-    // message cité, avec mention ou pièce jointe les perdrait. Ce refus est définitif
-    // (attempted : la page ne ferait pas mieux). Prouvé quand la relecture montre le nouveau
-    // texte, marqué « Modifié ».
+    // Modifier le texte d'un de SES messages en conservant ses citations. La relecture
+    // doit montrer le nouveau texte, marqué « Modifié », et les mêmes citations.
     const refused = (error) => ({ ok: false, attempted: true, refused: true, error });
     const edit = async ({ thread, message, text }) => {
       const body = String(text || "").trim();
@@ -3255,8 +3273,10 @@
       if (!me || mriOf(t.raw.from) !== me) return notSent("ce message n'est pas à toi : rien n'a été modifié");
       if ((t.raw.properties || {}).deletetime) return refused("message supprimé : rien n'a été modifié");
       const s = t.seen;
-      if (s.quote || s.mentions.length || s.files.length || s.images.length)
-        return refused("message avec citation, mention ou pièce jointe : modifie-le dans Teams");
+      if (s.forward || s.mentions.length || s.files.length || s.images.length)
+        return refused("message transféré, avec mention ou pièce jointe : modifie-le dans Teams");
+      const quotes = chatMessage.quoteBlocks(t.raw.content);
+      if (!quotes || (s.quote && !quotes.length)) return notSent("citation illisible par le service de chat");
       const want = fold(body);
       if (fold(s.text) === want) return { ok: true, already: true };
       // Aperçus de lien : gardés tels que Teams les a faits, comme quand on modifie dans Teams,
@@ -3271,7 +3291,7 @@
       const properties = { importance: "", subject: "" };
       if (links.length) properties.links = JSON.stringify(links);
       const w = await chatsvc.write("edit", thread, t.mid, {
-        content: toHtml(body),
+        content: quotes.join("") + toHtml(body),
         messagetype: "RichText/Html",
         contenttype: "text",
         amsreferences: [],
@@ -3284,7 +3304,9 @@
         const v = await getMsg(thread, t.mid);
         if (!v.ok) return false;
         const after = convertOf(v.json);
-        return after.edited && fold(after.text) === want;
+        const readQuotes = chatMessage.quoteBlocks(v.json.content);
+        return after.edited && fold(after.text) === want && readQuotes?.length === quotes.length &&
+          readQuotes.every((quote, i) => quote === quotes[i]) && JSON.stringify(after.quote) === JSON.stringify(s.quote);
       });
       return ok ? { ok: true } : uncertain("modification non confirmée par le service de chat");
     };
@@ -3860,6 +3882,7 @@
       const thread = String(c.threadId || "");
       const otherMri = String((outgoing ? c.target : c.originator) || (other && other.id) || "");
       return {
+        id: /^\d{1,20}$/.test(String(raw.id || "")) ? String(raw.id) : "",
         other: /^8:[A-Za-z0-9:._-]{3,120}$/.test(otherMri) ? otherMri : "",
         direction: outgoing ? "outgoing" : "incoming",
         state: String(c.callState || "").toLowerCase().slice(0, 30),
@@ -4117,7 +4140,7 @@
   // jamais lancées, réunions de canal, absences, événements sur la journée. Chaque réunion Teams
   // porte sa conversation (lien de la réunion) : le moteur y rattache les transcriptions.
   // Rendu : uniquement ce qu'affiche un agenda (sujet, horaires, organisateur, lieu, lien).
-  const calendarEvents = async ({ start = "", end = "" } = {}) => {
+  const calendarPeriod = (start, end) => {
     const day = /^(\d{4})-(\d{2})-(\d{2})$/;
     const a = day.exec(String(start));
     const b = day.exec(String(end));
@@ -4125,6 +4148,12 @@
     const from = new Date(Number(a[1]), Number(a[2]) - 1, Number(a[3]));
     const to = new Date(Number(b[1]), Number(b[2]) - 1, Number(b[3]) + 1);
     if (!(to > from) || to - from > 62 * 86400000) return { ok: false, error: "période trop longue" };
+    return { ok: true, from, to };
+  };
+  const calendarEvents = async ({ start = "", end = "" } = {}) => {
+    const period = calendarPeriod(start, end);
+    if (!period.ok) return period;
+    const { from, to } = period;
     // Graph n'est signable que si Teams l'a appelé dans cette page avec un jeton encore valide :
     // ce n'est pas le cas après un rechargement (Teams ne repasse plus par Graph depuis la
     // fenêtre). Le middletier de Teams, lui, sert l'agenda avec le jeton middletier que la page
@@ -4163,9 +4192,8 @@
     };
   };
   // Agenda par le middletier de Teams (`beta/me/calendarEvents`, l'appel de Teams lui-même),
-  // signé avec le jeton middletier. Les champs sont ramenés au vocabulaire de Graph.
-  const MT_SHOW_AS = ["free", "tentative", "busy", "oof", "workingElsewhere"];
-  const mtCalendar = async (from, to) => {
+  // signé avec le jeton middletier. Les données brutes restent dans la page.
+  const mtCalendarRows = async (from, to) => {
     const base = apiCapture.mtBase();
     const bearer = apiCapture.mtBearer();
     if (!base || !bearer) return { ok: false, error: "Teams n'a pas encore posé de jeton dans cette session : réessaie dans un instant" };
@@ -4174,12 +4202,59 @@
     try {
       res = await fetch(url, { method: "GET", credentials: "omit", headers: { Authorization: bearer, Accept: "application/json" } });
       body = res.ok ? JSON.parse(await res.text()) : null;
-    } catch (e) {
-      return { ok: false, error: `agenda illisible : ${String((e && e.message) || e)}` };
+    } catch {
+      return { ok: false, error: "agenda illisible" };
     }
     if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
     const list = Array.isArray(body) ? body : body && Array.isArray(body.value) ? body.value : null;
     if (!list) return { ok: false, error: "agenda illisible" };
+    return { ok: true, rows: list };
+  };
+  const reminderKey = /remind|alarm/i;
+  const reminderValueKey = /^(?:enabled|active|isSet|isOn|value|offset|minutes|seconds|hours|days|(?:fire|start|trigger)?(?:dateTime|time))$/i;
+  const reminderString = /^(?:true|false|-?\d{1,13}|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,7})?)?(?:Z|[+-]\d{2}:\d{2})?)$/i;
+  const reminderFields = (event) => {
+    const fields = [];
+    const scan = (object, prefix, inReminder, depth) => {
+      if (depth === 0 || !object || typeof object !== "object" || Array.isArray(object)) return;
+      for (const [key, value] of Object.entries(object)) {
+        if (fields.length === 20) return;
+        if (!/^[a-z][a-z0-9_]{0,63}$/i.test(key)) continue;
+        const path = prefix ? `${prefix}.${key}` : key;
+        const named = reminderKey.test(key);
+        if (named || (inReminder && reminderValueKey.test(key))) {
+          const type = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+          const field = { path, type };
+          if (type === "null" || type === "boolean" || Number.isFinite(value) ||
+              (type === "string" && reminderString.test(value))) field.value = value;
+          fields.push(field);
+        }
+        scan(value, path, inReminder || named, depth - 1);
+      }
+    };
+    scan(event, "", false, 4);
+    return fields;
+  };
+  const calendarReminderProbe = async ({ date = "" } = {}) => {
+    const period = calendarPeriod(date, date);
+    if (!period.ok) return period;
+    const result = await mtCalendarRows(period.from, period.to);
+    if (!result.ok) return result;
+    const rows = result.rows.slice(0, 500);
+    const events = [];
+    let matching = 0;
+    for (const [index, row] of rows.entries()) {
+      const fields = reminderFields(row);
+      if (!fields.length) continue;
+      matching++;
+      if (events.length < 20) events.push({ row: index + 1, fields });
+    }
+    return { ok: true, date, total_events: result.rows.length, scanned_events: rows.length, matching_events: matching, events };
+  };
+  const MT_SHOW_AS = ["free", "tentative", "busy", "oof", "workingElsewhere"];
+  const mtCalendar = async (from, to) => {
+    const result = await mtCalendarRows(from, to);
+    if (!result.ok) return result;
     const at = (v) => {
       const t = Date.parse(String(v || ""));
       return Number.isFinite(t) ? `${new Date(t).toISOString().slice(0, 19)}Z` : "";
@@ -4193,7 +4268,8 @@
     };
     const showAs = (v) => (typeof v === "number" ? MT_SHOW_AS[v] || "" : String(v || "").replace(/^./, (c) => c.toLowerCase()));
     const events = [];
-    for (const e of list.slice(0, 500)) {
+    const responses = ["none", "organizer", "tentativelyAccepted", "accepted", "declined", "notResponded"];
+    for (const e of result.rows.slice(0, 500)) {
       if (!e || typeof e !== "object") continue;
       const start = at(e.startTime);
       const end = at(e.endTime);
@@ -4213,7 +4289,7 @@
         organizer: e.organizerName,
         location: typeof e.location === "string" ? e.location : e.location && (e.location.displayName || e.location.DisplayName),
         recurring: kind === "occurrence" || kind === "exception",
-        response: showAs(e.myResponseType),
+        response: typeof e.myResponseType === "number" ? responses[e.myResponseType] : showAs(e.myResponseType),
       }));
     }
     events.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
@@ -4427,12 +4503,12 @@
   };
   const attachmentsUrl = (messageId) => `${GRAPH_ME}/messages/${encodeURIComponent(messageId)}/attachments`;
   // La liste des pièces jointes d'un mail ; null si Graph ne l'a pas donnée (le fil reste lisible).
-  const mailAttachmentList = async (messageId) => {
+  const mailAttachmentList = async (messageId, includeInline = false) => {
     if (!MAIL_ID.test(String(messageId || ""))) return null;
     const r = await mailGet(`${attachmentsUrl(messageId)}?$select=id,name,contentType,size,isInline&$top=50`);
     if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return null;
     return r.json.value
-      .filter((a) => a && typeof a === "object" && a.isInline !== true && MAIL_ATTACHMENT_ID.test(String(a.id || "")))
+      .filter((a) => a && typeof a === "object" && (includeInline || a.isInline !== true) && MAIL_ATTACHMENT_ID.test(String(a.id || "")))
       .slice(0, 50)
       .map(mailAttachmentItem);
   };
@@ -4441,16 +4517,49 @@
   // Le contenu d'une pièce jointe, à la demande de l'utilisateur : le mail est vérifié (même
   // conversation), la taille lue avant le contenu (rien de plus de 10 Mo n'est téléchargé).
   // Un mail joint ou un lien OneDrive ne se télécharge pas ici : il s'ouvre dans Outlook.
-  const mailAttachment = async ({ id = "", conversationId = "", attachmentId = "" } = {}) => {
+  const mailAnalysisTarget = (mid) => `${GRAPH_ME}/messages/${encodeURIComponent(mid)}?$select=id,conversationId,isDraft&${MAIL_EXPAND}`;
+  const mailAnalysisAllowed = (m, conv) =>
+    m?.conversationId === conv && m.isDraft === false && ["normal", "personal"].includes(mailSensitivity(m));
+  // Les noms des pièces jointes de quelques mails de la liste (jamais leur contenu), pour les
+  // pastilles sous l'objet ; un mail dont Graph ne donne pas la liste est simplement absent.
+  const mailFiles = async ({ ids = [] } = {}) => {
+    if (!Array.isArray(ids)) return { ok: false, reason: "error", error: "liste de mails illisible" };
+    const targets = [...new Set(ids.map(String))].filter((id) => MAIL_ID.test(id)).slice(0, 30);
+    if (targets.length && !apiCapture.signable(attachmentsUrl(targets[0]))) return NO_GRAPH;
+    const files = Object.create(null);
+    for (let i = 0; i < targets.length; i += 6) {
+      await Promise.all(targets.slice(i, i + 6).map(async (id) => {
+        const list = await mailAttachmentList(id);
+        if (list) files[id] = list;
+      }));
+    }
+    return { ok: true, files };
+  };
+  const mailAnalysisFiles = async ({ messages = [] } = {}) => {
+    if (!Array.isArray(messages)) return { ok: false, reason: "error", error: "liste de mails illisible" };
+    const targets = messages.slice(0, 12).filter((m) => MAIL_ID.test(m?.id || "") && MAIL_CONVERSATION.test(m?.conversationId || ""));
+    const files = Object.create(null);
+    for (let i = 0; i < targets.length; i += 4) {
+      await Promise.all(targets.slice(i, i + 4).map(async ({ id, conversationId }) => {
+        const seen = await mailGet(mailAnalysisTarget(id));
+        if (!seen?.ok || !mailAnalysisAllowed(seen.json, conversationId)) return;
+        const list = await mailAttachmentList(id, true);
+        if (list) files[id] = list;
+      }));
+    }
+    return { ok: true, files };
+  };
+  const mailAttachment = async ({ id = "", conversationId = "", attachmentId = "", analysis = false } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     const aid = String(attachmentId || "");
     if (!MAIL_ID.test(mid) || !MAIL_CONVERSATION.test(conv) || !MAIL_ATTACHMENT_ID.test(aid)) return { ok: false, reason: "error", error: "pièce jointe illisible" };
     const target = `${GRAPH_ME}/messages/${encodeURIComponent(mid)}`;
     if (!apiCapture.signable(target)) return NO_GRAPH;
-    const seen = await mailGet(`${target}?$select=id,conversationId`);
+    const seen = await mailGet(analysis ? mailAnalysisTarget(mid) : `${target}?$select=id,conversationId`);
     if (!seen || !seen.ok || !seen.json) return mailFailure(seen, "mail introuvable");
     if (String(seen.json.conversationId || "") !== conv) return { ok: false, reason: "error", error: "ce mail n'est plus dans cette conversation" };
+    if (analysis && !mailAnalysisAllowed(seen.json, conv)) return { ok: false, reason: "forbidden", error: "mail exclu de l’analyse" };
     const url = `${attachmentsUrl(mid)}/${encodeURIComponent(aid)}`;
     const meta = await mailGet(`${url}?$select=id,name,contentType,size,isInline`);
     if (!meta || !meta.ok || !meta.json) return mailFailure(meta, "pièce jointe introuvable");
@@ -4646,15 +4755,76 @@
     }
     return { ok: false, reason: "uncertain", error: "envoyé, mais pas encore vu dans Éléments envoyés : vérifie avant de renvoyer", ...recipients };
   };
+  // Recherche dans TOUTE la boîte (reçus, envoyés, archivés) par $search, pour répondre sur Teams
+  // avec ce que disent les mails. Au plus 15 résultats, brouillons écartés. Le texte propre
+  // (uniqueBody, sans la citation) n'est lu que pour les `bodies` premiers mails ouverts : ni
+  // confidentiel, ni privé, ni de sensibilité inconnue. Lecture seule : rien n'est marqué lu.
+  const mailSearchTerms = (q) => oneLine(String(q == null ? "" : q).replace(/["\\]/g, " "), 200);
+  const mailSearch = async ({ query = "", top = 10, bodies = 4 } = {}) => {
+    const q = mailSearchTerms(query);
+    if (!q) return { ok: false, reason: "error", error: "recherche vide" };
+    const n = Math.max(1, Math.min(15, Math.floor(Number(top)) || 10));
+    const urlFor = (expand) =>
+      `${GRAPH_ME}/messages?$search=${encodeURIComponent(`"${q}"`)}&$select=${MAIL_FIELDS}${expand ? `&${MAIL_EXPAND}` : ""}&$top=${n}`;
+    if (!apiCapture.signable(urlFor(true))) return NO_GRAPH;
+    let r = await mailGet(urlFor(true));
+    // $search avec $expand refusé (400) : relu sans la sensibilité, qui devient « unknown » (secret).
+    let blind = false;
+    if (r && r.status === 400) {
+      blind = true;
+      r = await mailGet(urlFor(false));
+    }
+    if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return mailFailure(r, "recherche dans les mails impossible");
+    const messages = r.json.value
+      .filter((m) => m && typeof m === "object" && m.isDraft !== true)
+      .map((m) => ({ ...mailItem(m), ...(blind ? { sensitivity: "unknown" } : {}) }));
+    const k = Math.max(0, Math.min(6, Math.floor(Number(bodies)) || 0));
+    const open = messages.filter((m) => (m.sensitivity === "normal" || m.sensitivity === "personal") && MAIL_ID.test(m.id)).slice(0, k);
+    await Promise.all(
+      open.map(async (m) => {
+        const b = await mailGet(`${GRAPH_ME}/messages/${encodeURIComponent(m.id)}?$select=uniqueBody`, { Prefer: 'outlook.body-content-type="text"' });
+        const c = b && b.ok && b.json && b.json.uniqueBody;
+        if (c && String(c.contentType || "").toLowerCase() !== "html") m.body = mailText(c.content).slice(0, 6000);
+      })
+    );
+    return { ok: true, messages, me: await mailWhoAmI() };
+  };
   // Les derniers mails reçus (au plus 100), du plus récent au plus ancien ; Prioritaire/Autres
   // dans `focused`. Graph refuse souvent un filtre combiné au tri : le tri seul, le reste ici.
-  const mailList = async ({ top = 50 } = {}) => {
+  // `folder` : un dossier bien connu (inbox, drafts, sentitems, junkemail, archive, deleteditems),
+  // « starred » (indicateur posé, tous dossiers) ou « all » (toute la boîte).
+  const MAIL_FOLDERS = ["inbox", "drafts", "sentitems", "junkemail", "archive", "deleteditems"];
+  const mailList = async ({ top = 50, folder = "inbox" } = {}) => {
     const n = Math.max(1, Math.min(100, Math.floor(Number(top)) || 50));
-    const url = `${GRAPH_ME}/mailFolders/inbox/messages?$select=${MAIL_FIELDS}&${MAIL_EXPAND}&$orderby=${encodeURIComponent("receivedDateTime desc")}&$top=${n}`;
+    const f = String(folder || "inbox");
+    const order = `&$orderby=${encodeURIComponent("receivedDateTime desc")}`;
+    let url;
+    if (MAIL_FOLDERS.includes(f)) url = `${GRAPH_ME}/mailFolders/${f}/messages?$select=${MAIL_FIELDS}&${MAIL_EXPAND}${order}&$top=${n}`;
+    else if (f === "all") url = `${GRAPH_ME}/messages?$select=${MAIL_FIELDS}&${MAIL_EXPAND}${order}&$top=${n}`;
+    // Graph refuse souvent un filtre combiné au tri : filtré seulement, trié ici.
+    else if (f === "starred") url = `${GRAPH_ME}/messages?$filter=${encodeURIComponent("flag/flagStatus eq 'flagged'")}&$select=${MAIL_FIELDS}&${MAIL_EXPAND}&$top=${n}`;
+    else return { ok: false, reason: "error", error: "dossier de mails inconnu" };
     if (!apiCapture.signable(url)) return NO_GRAPH;
     const r = await mailGet(url);
-    if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return mailFailure(r, "boîte de réception illisible");
-    return { ok: true, messages: r.json.value.filter((m) => m && typeof m === "object").map(mailItem), me: await mailWhoAmI(), can_send: mailCanSend() };
+    if (!r || !r.ok || !r.json || !Array.isArray(r.json.value)) return mailFailure(r, f === "inbox" ? "boîte de réception illisible" : "dossier de mails illisible");
+    const messages = r.json.value.filter((m) => m && typeof m === "object").map(mailItem);
+    if (f === "starred") {
+      for (const m of messages) m.flagged = true;
+      messages.sort((a, b) => String(b.received || "").localeCompare(String(a.received || "")));
+    }
+    return { ok: true, messages, me: await mailWhoAmI(), can_send: mailCanSend() };
+  };
+  // Non lus et total de chaque dossier bien connu ; un dossier illisible est simplement absent.
+  const mailFolders = async () => {
+    const probe = `${GRAPH_ME}/mailFolders/inbox?$select=unreadItemCount,totalItemCount`;
+    if (!apiCapture.signable(probe)) return NO_GRAPH;
+    const folders = {};
+    await Promise.all(MAIL_FOLDERS.map(async (f) => {
+      const r = await mailGet(`${GRAPH_ME}/mailFolders/${f}?$select=unreadItemCount,totalItemCount`);
+      const j = r && r.ok && r.json;
+      if (j && Number.isInteger(j.unreadItemCount) && Number.isInteger(j.totalItemCount)) folders[f] = { unread: j.unreadItemCount, total: j.totalItemCount };
+    }));
+    return { ok: true, folders };
   };
   // Un fil : tous les mails d'une conversation (reçus, envoyés), du plus ancien au plus récent,
   // avec la partie propre à chacun (`uniqueBody`, sans la citation des précédents).
@@ -4933,6 +5103,31 @@
       return writeForce(body, (r) => r.forced.availability === a && sameExpiry(r.forced.expiry));
     };
     const reset = async () => writeForce(undefined, (r) => !r.forced.availability);
+    const automatic = async ({ availability, expiry, previous } = {}) => {
+      const until = Date.parse(expiry);
+      if (availability !== "" && (!["Busy", "Away"].includes(availability) ||
+          !(until > Date.now() && until <= Date.now() + 120000))) {
+        return { ok: false, attempted: false, error: "statut automatique invalide" };
+      }
+      const current = await me();
+      if (!current.ok) return current;
+      const { forced, activity, ooo } = current;
+      const owns = previous && forced.availability === previous.availability && forced.expiry === previous.expiry;
+      // Un choix fait dans Teams entre deux passages appartient toujours à l'utilisateur.
+      if (forced.availability && !owns) return { ok: true, owned: null };
+      const currentActivity = activity.toLowerCase();
+      if (ooo || ["presenting", "inacall", "inaconferencecall", "focusing", "urgentinterruptionsonly"].includes(currentActivity) ||
+          (availability === "Away" && currentActivity === "inameeting") ||
+          ["", "presenceunknown", "donotdisturb", "offline"].includes(current.availability.toLowerCase())) {
+        return { ok: true, owned: owns ? forced : null };
+      }
+      if (!availability && !owns) return { ok: true, owned: null };
+      const result = availability
+        ? await writeForce({ availability, desiredExpirationTime: expiry },
+            (r) => r.forced.availability === availability && Date.parse(r.forced.expiry) === until)
+        : await reset();
+      return result.ok ? { ok: true, owned: availability ? result.forced : null } : result;
+    };
     // Personnes que Teams propose pour une saisie (comme « Nouvelle conversation »).
     const search = async ({ query, limit = 8 } = {}) => {
       const q = String(query || "").replace(/\s+/g, " ").trim().slice(0, 100);
@@ -4983,8 +5178,8 @@
       if (mine && out[mine]) out.me = out[mine];
       return { ok: true, photos: out };
     };
-    const run = { me, of, note, search, force, reset, photos };
-    const WRITES = ["note", "force", "reset"];
+    const run = { me, of, note, search, force, reset, automatic, photos };
+    const WRITES = ["note", "force", "reset", "automatic"];
     return async (args) => {
       const kind = String((args && args.kind) || "");
       if (!run[kind]) return { ok: false, attempted: false, error: "opération inconnue" };
@@ -5094,34 +5289,19 @@
     closePopup();
     return `mention de « ${who} » non créée par Teams`;
   };
-  const typeWithMentions = async ({ name, text, send, quote, mentions }) => {
-    if (!isOpen(name)) return { ok: false, error: "autre conversation ouverte" };
-    let box = editor();
-    if (!box) return { ok: false, error: "zone de saisie introuvable" };
-    if (occupied(box)) return notEmpty(box);
-    const fail = (error) => {
-      clear(box);
-      return { ok: false, error };
-    };
-    if (quote) {
-      const why = await quoteMessage(quote, box);
-      if (why) return fail(why);
-      if (!isOpen(name)) return fail("conversation changée pendant la citation");
-      box = editor() || box;
-    }
-    const parts = splitMentions(text, mentions);
+  const insertWithMentions = async (box, name, parts) => {
     const wanted = parts.filter((p) => p.mention).length;
-    if (!wanted) return fail("mention absente du texte");
+    if (!wanted) return { error: "mention absente du texte" };
     // Le message cité peut lui-même contenir des mentions : on compte à partir d'ici.
     const base = mentionsIn(box);
     // Un morceau avec du code tapé brut (mise en forme refusée) garde ses marques à l'écran.
     let rawCode = false;
     for (const part of parts) {
-      if (late()) return fail("délai dépassé pendant la saisie");
-      if (!isOpen(name)) return fail("conversation changée pendant la saisie");
+      if (late()) return { error: "délai dépassé pendant la saisie" };
+      if (!isOpen(name)) return { error: "conversation changée pendant la saisie" };
       if (part.mention) {
         const why = await addMention(box, part.mention);
-        if (why) return fail(why);
+        if (why) return { error: why };
         continue;
       }
       // Teams laisse une espace après la mention : pas de double espace.
@@ -5129,25 +5309,12 @@
       if (!chunk) continue;
       caretAtEnd(box);
       const how = await insert(box, chunk);
-      if (!how) return fail("texte non inséré après une mention");
+      if (!how) return { error: "texte non inséré après une mention" };
       if (hasCode(chunk) && how !== "code") rawCode = true;
     }
-    // Un essai de saisie raté vide la zone : toutes les mentions doivent y être encore.
-    if (mentionsIn(box) !== base + wanted) return fail("mentions perdues pendant la saisie");
-    if (!send) return { ok: true };
-    if (!isOpen(name)) return fail("conversation changée avant l'envoi");
-    if (late()) return fail("délai dépassé avant l'envoi");
     // Une fois envoyée, la mention s'affiche sans « @ » : on cherche le texte sans.
-    const shownText = mentions.reduce((t, m) => t.split("@" + m).join(m), rawCode ? text : shownOf(text));
-    const key = flat(shownText).slice(0, 40);
-    const before = lastMessages(3).filter((t) => t.includes(key)).length;
-    await waitFor(sendReady, 1500);
-    if (!sendReady()) return fail("Envoyer reste inactif");
-    sendButton().click();
-    const shown = await waitFor(() => lastMessages(3).filter((t) => t.includes(key)).length > before, 6000);
-    if (shown) return { ok: true };
-    if (box.innerText.trim() || modelText(box)) return fail("envoi refusé par Teams (mentions)");
-    return { ok: false, uncertain: true, error: "message non visible dans la conversation, vérifie dans Teams (mentions)" };
+    const displayed = parts.map((p) => p.mention || p.text).join("");
+    return { displayed: rawCode ? displayed : shownOf(displayed), count: base + wanted };
   };
 
   // --- Un message précis du fil : réagir, répondre ---
@@ -5632,14 +5799,22 @@
     chatmeetings: (args) => chatMeetings(args || {}),
     // L'agenda de l'utilisateur sur une période (Graph, jeton que Teams a posé), en lecture seule.
     calendarevents: (args) => calendarEvents(args || {}),
+    calendarreminderprobe: (args) => calendarReminderProbe(args || {}),
     // La transcription d'une réunion (de canal) lue sur Graph, sans rien ouvrir dans la page.
     graphtranscript: (args) => graphTranscript(args || {}),
     // La boîte de réception et un fil de mails, lus sur Graph (jeton que Teams a posé), en lecture seule.
     maillist: (args) => mailList(args || {}),
+    // Non lus et total des dossiers (Réception, Brouillons, Envoyés, …).
+    mailfolders: () => mailFolders(),
+    // Les noms des pièces jointes des mails de la liste (pastilles).
+    mailfiles: (args) => mailFiles(args || {}),
     mailthread: (args) => mailThread(args || {}),
+    // Recherche dans toute la boîte (reçus, envoyés), pour répondre sur Teams avec les mails.
+    mailsearch: (args) => mailSearch(args || {}),
     // Un geste sur un mail (lu, archive, brouillon de réponse, envoi), vérifié puis prouvé.
     mailgesture: (args) => mailGesture(args || {}),
     mailattachment: (args) => mailAttachment(args || {}),
+    mailanalysisfiles: (args) => mailAnalysisFiles(args || {}),
     // La boîte est-elle lisible maintenant (jeton Graph valide posé par Teams) ? Aucun appel
     // réseau : un booléen lu dans la page, pour attendre le jeton sans rien journaliser.
     mailready: () => ({ ok: true, ready: apiCapture.signable(MAIL_PROBE), can_send: mailCanSend() }),
@@ -6081,20 +6256,21 @@
       return { messages: shown.map(({ key, ...m }) => m), top, meeting: meetingInfo() };
     },
     type: async ({ name, text, send, quote, mentions, files }) => {
-      if (mentions && mentions.length) {
-        if (Array.isArray(files) && files.length) return { ok: false, error: "pièce jointe et mention dans le même message non prises en charge" };
-        return typeWithMentions({ name, text, send, quote, mentions });
-      }
       if (!isOpen(name)) return { ok: false, error: "autre conversation ouverte" };
       let box = editor();
       if (!box) return { ok: false, error: "zone de saisie introuvable" };
       if (occupied(box)) return notEmpty(box);
       const withFiles = Array.isArray(files) && files.length > 0;
+      const withMentions = Boolean(mentions?.length);
+      const parts = withMentions ? splitMentions(text, mentions) : [];
       if (withFiles && !send) return { ok: false, error: "pièce jointe sans envoi refusée" };
+      let attaching = false;
       const fail = async (error) => {
-        if (quote) unquote(box);
-        clear(box);
-        if (withFiles) await dropLateAttachments(box);
+        if (isOpen(name)) {
+          if (quote) unquote(box);
+          clear(box);
+          if (attaching) await dropLateAttachments(box);
+        }
         return { ok: false, error };
       };
       if (quote) {
@@ -6105,31 +6281,51 @@
       }
       let joined = "";
       if (withFiles) {
-        const got = await attach(box, files);
+        attaching = true;
+        const got = await attach(box, files, mentions?.length);
+        if (isOpen(name)) box = editor() || box;
         if (!got) return fail("Teams n'a pas pris la pièce jointe (menu Joindre, champ fichier, dépôt et collage essayés)");
         if (got.error) return fail(`pièce jointe : ${got.error}`);
         joined = `, pièce jointe : ${got.how}`;
         if (!isOpen(name)) return fail("conversation changée pendant l'ajout de la pièce jointe");
-        box = editor() || box;
       }
-      const how = text ? await insert(box, text) : "aucun texte";
-      if (!how) return fail(`texte non inséré (focus : ${document.hasFocus() ? "oui" : "non"})`);
+      let displayed = text;
+      let mentionCount;
+      let how;
+      if (withMentions) {
+        const inserted = await insertWithMentions(box, name, parts);
+        if (inserted.error) return fail(inserted.error);
+        ({ displayed, count: mentionCount } = inserted);
+        // Un essai de saisie raté peut vider la zone et effacer les mentions précédentes.
+        if (mentionsIn(box) !== mentionCount) return fail("mentions perdues pendant la saisie");
+        how = "mentions";
+      } else {
+        how = text ? await insert(box, text) : "aucun texte";
+        if (!how) return fail(`texte non inséré (focus : ${document.hasFocus() ? "oui" : "non"})`);
+        if (how === "code") displayed = shownOf(text);
+      }
       if (!send) return { ok: true };
+      // Teams active Envoyer une fois le texte pris en compte : lui laisser le temps.
+      await waitFor(sendReady, 1500);
       if (!isOpen(name)) return fail("conversation changée avant l'envoi");
       if (late()) return fail("délai dépassé avant l'envoi");
-      const key = text ? flat(how === "code" ? shownOf(text) : text).slice(0, 40) : "";
-      const before = lastMessages(3).filter((t) => t.includes(key)).length;
-      // Avec des fichiers : preuve = messages apparus après le clic (ils n'étaient pas dans le
-      // fil avant) qui montrent le texte et chaque fichier, lus comme la lecture les lit.
+      if (withMentions) {
+        if (editor() !== box || mentionsIn(box) !== mentionCount) return fail("mentions perdues avant l'envoi");
+        if (!sendReady()) return fail("Envoyer reste inactif");
+      }
+      const fold = withMentions ? (s) => norm(flat(s)) : flat;
+      const key = fold(displayed).slice(0, 40);
+      const matchesText = (t) => fold(t).includes(key);
+      const before = withFiles ? 0 : lastMessages(3).filter(matchesText).length;
+      // Avec une mention, le texte et les fichiers doivent se relire sur le même message.
       const fresh = withFiles ? newMessages() : null;
       const names = withFiles ? files.map((f) => f.name) : [];
       const proof = () => {
-        const els = fresh();
-        const textShown = !key || els.some((el) => flat(el.innerText).includes(key));
-        return { textShown: textShown && els.length > 0, missing: messageFiles.missing(names, els) };
+        const messages = fresh();
+        const candidates = messages.filter((el) => !key || matchesText(withMentions ? bodyOf(el) : el.innerText));
+        if (!withMentions) return candidates.length ? [messageFiles.missing(names, messages)] : [];
+        return candidates.map((el) => messageFiles.missing(names, [el]));
       };
-      // Teams active Envoyer une fois le texte pris en compte : lui laisser le temps.
-      await waitFor(sendReady, 1500);
       const btn = sendButton();
       const via = sendReady() ? "bouton" : "Entrée";
       if (via === "bouton") btn.click();
@@ -6138,20 +6334,18 @@
       // Envoyé seulement si le message apparaît dans la conversation : une zone de saisie
       // vidée ne prouve rien (page gelée, éditeur réinitialisé).
       const shown = withFiles
-        ? await waitFor(() => {
-            const p = proof();
-            return p.textShown && !p.missing.length;
-          }, 15000)
-        : await waitFor(() => lastMessages(3).filter((t) => t.includes(key)).length > before, 6000);
+        ? await waitFor(() => isOpen(name) && proof().some((missing) => !missing.length), 15000)
+        : await waitFor(() => lastMessages(3).filter(matchesText).length > before, 6000);
       if (shown) return { ok: true };
-      if (withFiles) {
+      if (withFiles && isOpen(name)) {
         // Le message est là : ses fichiers doivent l'être aussi, sinon pas de « envoyé ».
-        const p = proof();
-        if (p.textShown) {
-          return { ok: false, uncertain: true, error: `message visible, pièce jointe non visible (${p.missing.join(", ")}) : vérifie dans Teams (${trace})` };
+        const [missing] = proof().sort((a, b) => a.length - b.length);
+        if (missing?.length) {
+          return { ok: false, uncertain: true, error: `message visible, pièce jointe non visible (${missing.join(", ")}) : vérifie dans Teams (${trace})` };
         }
       }
-      if (box.innerText.trim() || modelText(box)) return fail(`envoi refusé par Teams (${trace})`);
+      if (isOpen(name) && !(withFiles && withMentions) && (box.innerText.trim() || modelText(box)))
+        return fail(`envoi refusé par Teams (${trace})`);
       return { ok: false, uncertain: true, error: `message non visible dans la conversation, vérifie dans Teams (${trace})` };
     },
     react: async ({ name, message, reaction, remove }) => {
@@ -6297,9 +6491,8 @@
       toBottom();
       return shown ? { ok: true } : { ok: false, uncertain: true, error: "message non affiché comme supprimé, vérifie dans Teams" };
     },
-    // Modifie un de TES messages en texte simple : retrouvé comme pour supprimer, « Modifier »
-    // dans sa barre (message à toi), puis le texte remplacé dans l'éditeur que Teams ouvre et
-    // validé. Fait seulement quand Teams montre le nouveau texte à la place de l'ancien.
+    // Modifie le texte d'un de TES messages, en gardant la citation si Teams la place
+    // hors de l'éditeur. Vérifie le résultat dans la conversation après l'enregistrement.
     edit: async ({ name, message, text }) => {
       const want = String(text || "").trim();
       if (!want) return { ok: false, error: "message vide : rien n'a été modifié" };
@@ -6319,8 +6512,14 @@
         toBottom();
         return { ok: false, error };
       };
-      if (found.el.querySelector(QUOTE_SEL) || found.el.querySelector('[itemtype*="Mention" i], [data-tid*="mention" i]'))
-        return fail("message avec citation ou mention : modifie-le dans Teams");
+      const parts = partsOf(found.el);
+      const quoteSel = `${QUOTE_SEL}, [itemtype*="schema.skype.com/Reply" i]`;
+      if (parts.forward || parts.mentions.length || parts.cards.length || filesOf(found.el).length || imagesOf(found.el).length ||
+          found.el.querySelector('[itemtype*="Mention" i], [data-tid*="mention" i]'))
+        return fail("message transféré, avec mention, pièce jointe ou aperçu : modifie-le dans Teams");
+      const quoteError = "citation intégrée à l'éditeur de Teams : modifie le message dans Teams";
+      if (!parts.quote && found.el.querySelector(quoteSel)) return fail(quoteError);
+      const sameQuote = (el) => JSON.stringify(partsOf(el).quote) === JSON.stringify(parts.quote);
       const btn = await barAction(found.el, "message-actions-edit", isEdit);
       if (!btn) return fail("ce message n'est pas à toi (pas de « Modifier » dans Teams) : rien n'a été modifié");
       if (!isOpen(name)) return fail("conversation changée avant la modification");
@@ -6334,21 +6533,22 @@
       };
       let ed = null;
       if (!(await waitFor(() => (ed = box()), 3000))) return fail("éditeur de modification introuvable : rien n'a été modifié");
+      if (ed.querySelector(quoteSel)) return fail(quoteError);
       clear(ed);
       const how = await insert(ed, want);
       const same = (a) => norm(flat(a)).replace(/\s*(modifie|edited)$/, "") === norm(flat(want));
-      if (!how || !same(ed.innerText)) {
-        escape(); // annule la modification dans Teams : l'ancien texte reste
-        return fail("texte non saisi dans l'éditeur de Teams : rien n'a été modifié");
-      }
-      const done = Array.from(byId(mid)?.querySelectorAll(ACTIONABLE) || []).find(
+      if (!how || !same(ed.innerText)) return fail("texte non saisi dans l'éditeur de Teams : rien n'a été modifié");
+      const active = byId(mid);
+      if (!isOpen(name) || late() || !active?.contains(ed)) return fail("éditeur changé avant l'enregistrement");
+      if (parts.quote && !sameQuote(active)) return fail(quoteError);
+      const done = Array.from(active.querySelectorAll(ACTIONABLE)).find(
         (b) => visible(b) && /^(done|termine|enregistrer|save)\b/.test(norm(label(b) || b.getAttribute("title") || ""))
       );
       if (done) press(done);
       else ed.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
       const shown = await waitFor(() => {
         const el = byId(mid);
-        return Boolean(el && !box() && same(bodyOf(el)));
+        return Boolean(el && !box() && same(bodyOf(el)) && sameQuote(el));
       }, 6000);
       unhover();
       toBottom();
@@ -6806,7 +7006,7 @@
         const own = op !== probe && op !== ops.mailready;
         // Les opérations mail ne passent que par Graph et ne lisent jamais `late()` : elles
         // n'écrasent pas le délai d'une saisie ou d'un envoi Teams en cours.
-        const graphOnly = op === ops.maillist || op === ops.mailthread || op === ops.mailgesture || op === ops.mailattachment;
+        const graphOnly = op === ops.maillist || op === ops.mailfolders || op === ops.mailfiles || op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.mailattachment || op === ops.mailanalysisfiles;
         if (own && !graphOnly) {
           while (stale()) {
             if (cmd.deadline_ms && Date.now() + 200 > cmd.deadline_ms) throw new Error("geste précédent encore en cours dans Teams");

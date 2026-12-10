@@ -21,7 +21,7 @@ class OutlookMailBridge(MailOps):
     can_read_mail = True
     RPC_TIMEOUT = 30.0
     # Toutes les ops mail sont « quiet » : un échec ne dit rien de repères à recontrôler.
-    _QUIET_OPS = frozenset({"maillist", "mailthread", "mailready", "mailme", "mailgesture", "mailattachment", "mailphotos"})
+    _QUIET_OPS = frozenset({"maillist", "mailfolders", "mailfiles", "mailthread", "mailsearch", "mailready", "mailme", "mailgesture", "mailattachment", "mailanalysisfiles", "mailphotos"})
     # Gestes faits en voie B, ouvrir une pièce jointe reçue, transférer et répondre à une invitation compris.
     GESTURES = ("read", "archive", "delete", "flag", "draft", "send", "forward", "attachment", "respond")
     # L'API REST d'Outlook prend un fichier joint en un seul POST : 3 Mo au plus par fichier.
@@ -89,11 +89,20 @@ class OutlookMailBridge(MailOps):
                 self._pending.pop(cid, None)
 
     # --- noms « pilote » attendus par le watcher (délèguent aux ops de MailOps) ---
-    def mail_list(self, top: int = 50) -> list[dict]:
-        return self.mail_list_api(top)
+    def mail_list(self, top: int = 50, folder: str = "inbox") -> list[dict]:
+        return self.mail_list_api(top, folder)
+
+    def mail_folders(self) -> dict:
+        return self.mail_folders_api()
+
+    def mail_list_files(self, ids: list) -> dict:
+        return self.mail_list_files_api(ids)
 
     def mail_thread(self, conversation_id: str, *, rich: bool = False) -> list[dict]:
         return self.mail_thread_api(conversation_id, rich=rich)
+
+    def mail_search(self, query: str, top: int = 10, bodies: int = 4) -> list[dict]:
+        return self.mail_search_api(query, top, bodies)
 
     def mail_thread_truncated(self) -> bool:
         return self.mail_thread_truncated_api()
@@ -103,6 +112,12 @@ class OutlookMailBridge(MailOps):
 
     def mail_me(self) -> dict:
         return self.mail_me_api()
+
+    def calendar_prepare(self, target: Optional[dict]) -> dict:
+        return self._rpc("calendarprepare", target=target)
+
+    def calendar_apply(self, command: dict) -> dict:
+        return self._rpc("calendarapply", **command)
 
     def mail_gesture(self, action: str, message_id: str, conversation_id: str, text: str = "",
                      reply_all: bool = False, read: bool = True, **more: Any) -> dict:
@@ -116,8 +131,12 @@ class OutlookMailBridge(MailOps):
     def mail_photos(self, addresses: list) -> dict:
         return self.mail_photos_api(addresses)
 
-    def mail_attachment(self, message_id: str, conversation_id: str, attachment_id: str) -> dict:
-        return self.mail_attachment_api(message_id, conversation_id, attachment_id)
+    def mail_analysis_files(self, messages: list[tuple[str, str]]) -> dict[str, list[dict]]:
+        return self.mail_analysis_files_api(messages)
+
+    def mail_attachment(self, message_id: str, conversation_id: str, attachment_id: str, *,
+                        analysis: bool = False) -> dict:
+        return self.mail_attachment_api(message_id, conversation_id, attachment_id, analysis=analysis)
 
     def mail_can_send(self) -> bool:
         # Le jeton qu'Outlook web a posé porte-t-il Mail.Send (vu par la page, en booléen) ?

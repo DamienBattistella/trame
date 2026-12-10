@@ -16,10 +16,12 @@ export interface WatchEntity {
   watch: boolean;
   mode: Mode;
   namedPeople: string[];
-  /** Position dans la liste de Teams (0 = activité la plus récente). */
+  /** Position dans la liste de Teams. */
   rank?: number | null;
   /** Heure du dernier message telle que Teams l'affiche (« 04:49 », « 25/11 »). */
   lastActivity?: string | null;
+  /** Date du dernier message, en millisecondes Unix. */
+  lastActivityAt?: number | null;
   unread?: boolean;
   /** Statut lu dans Teams (conversation privée seulement) ; absent quand Teams ne le dit pas. */
   presence?: Presence | null;
@@ -135,19 +137,46 @@ export interface Settings {
   mcp: { enabled: boolean; token: string; allowSend: boolean; lan: boolean };
   teamsWeb: { enabled: boolean };
   /** Préférences d'interface, gardées dans config.json : une mise à jour ne les perd pas. */
-  ui: { conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme; notificationSound: NotificationSound; calendarView: CalendarView; calendarPersonal: boolean; emojiTone: SkinTone; entourageView: EntourageView; orgDepth: number; mailFocus: MailFocus; mailSource: MailSource; activityUnreadOnly: boolean; mailWatch: boolean; notifications: boolean; notifyScope: "all" | "direct" | "mentions"; notifyQuiet: boolean; notifyQuietFrom: string; notifyQuietTo: string };
+  ui: {
+    conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme;
+    conversationListWidth: number | null;
+    mailListWidth: number | null;
+    notificationSound: NotificationSound;
+    conversationNotificationSound: NotificationSound;
+    mailNotificationSound: NotificationSound;
+    updateNotificationSound: NotificationSound;
+    calendarView: CalendarView; calendarSource: CalendarSource; calendarPersonal: boolean; emojiTone: SkinTone; entourageView: EntourageView;
+    presenceCalendar: boolean; presenceIdleMinutes: PresenceIdleMinutes;
+    orgDepth: number; mailFocus: MailFocus; mailFolder: MailFolder; mailSource: MailSource; activityUnreadOnly: boolean;
+    mailWatch: boolean; mailKnowledge: boolean; notifications: boolean; notifyScope: "all" | "direct" | "mentions";
+    notifyQuiet: boolean; notifyQuietFrom: string; notifyQuietTo: string;
+  };
 }
 
 export type ConversationSort = "recent" | "alpha";
 export type Theme = "dark" | "light";
+export const PRESENCE_IDLE_MINUTES = [0, 1, 3, 5, 10, 15, 30, 60] as const;
+export type PresenceIdleMinutes = (typeof PRESENCE_IDLE_MINUTES)[number];
 /** Vue du calendrier : la semaine en colonnes, ou un seul jour. */
 /** « week » : 7 jours ; « work_week » : lundi au vendredi, comme Teams ; « day » : un jour. */
 export type CalendarView = "week" | "work_week" | "day";
+export type CalendarSource = "outlook" | "google" | "both";
+export type GoogleCalendarStatus =
+  | { state: "connecting"; url: string }
+  | { state: "unconfigured" | "disconnected" | "connected"; error?: string | null };
 /** Mails : l'onglet de la boîte, comme dans Outlook (Prioritaire, Autres), ou tout. */
 export type MailFocus = "focused" | "other" | "all";
+/**
+ * Mails : le dossier ouvert. Les noms bien connus d'Outlook, plus « starred » (les mails avec un
+ * indicateur, tous dossiers) et « all » (toute la boîte).
+ */
+export type MailFolder = "inbox" | "starred" | "drafts" | "sentitems" | "all" | "junkemail" | "archive" | "deleteditems";
+export const MAIL_FOLDERS: readonly MailFolder[] = ["inbox", "starred", "drafts", "sentitems", "all", "junkemail", "archive", "deleteditems"];
+/** Non lus et total d'un dossier, quand Outlook les a donnés. */
+export type MailFolderCounts = Partial<Record<MailFolder, { unread: number; total: number }>>;
 /** D'où Trame lit les mails : « teams » = voie A (jeton de Teams), « outlook » = voie B (Outlook web). */
 export type MailSource = "teams" | "outlook";
-/** Réglages › Entourage : la liste alphabétique ou l'organigramme. */
+/** Vue d’Organigram : la liste alphabétique ou l’organigramme. */
 export type EntourageView = "list" | "org";
 /** Son des notifications Windows : « off » (muet) ou un son du système. */
 export type NotificationSound = "off" | "Default" | "IM" | "Mail" | "Reminder" | "SMS";
@@ -320,6 +349,18 @@ export interface BriefGithubItem {
   draft?: boolean;
   /** Issue fermée : "completed", "not_planned" ou "duplicate" ; "" sinon. */
   stateReason?: string;
+}
+
+export interface JiraLinkItem {
+  key: string;
+  project: string;
+  title: string;
+  summary: string;
+  status: string;
+  statusCategory: string;
+  author: string;
+  labels: string[];
+  updatedAt: string | null;
 }
 
 export interface Brief {
@@ -621,11 +662,12 @@ export interface ReflectionStep {
   text: string;
 }
 
-export type ReflectionAction = "correct" | "check" | "suggest" | "report";
+export type ReflectionAction = "correct" | "check" | "suggest" | "report" | "mail";
 
 /** Ce que fait le modèle pendant une action de la zone de réponse. Reste local : jamais envoyé dans Teams. */
 export interface ReflectionRun {
   id: string;
+  requestId?: string;
   action: ReflectionAction | string;
   title: string;
   threadId: string | null;
@@ -730,6 +772,8 @@ export interface MailMessage {
   body: string;
   /** Corps HTML brut du même mail, réservé au volet de lecture. */
   bodyHtml?: string;
+  /** Les images que ce corps HTML insère par `cid:` (clé en minuscules, sans « cid: »), en data URL. */
+  inlineImages?: Record<string, string>;
   /**
    * Ses pièces jointes (noms et tailles, jamais le contenu) : seulement dans un fil, et seulement
    * quand Graph les a données. Absent avec `attachments` vrai : à ouvrir dans Outlook.
@@ -789,8 +833,9 @@ export interface MailAttachment {
   kind: "file" | "item" | "reference" | "other";
 }
 
-/** Un événement de l'agenda Teams sur un jour (découpé par jour, heure locale). */
+/** Un événement d'agenda sur un jour (découpé par jour, heure locale). */
 export interface CalendarEvent {
+  source: "outlook" | "google";
   /** Unique par jour : un événement qui passe minuit a un morceau par jour. */
   id: string;
   eventId: string;
@@ -871,3 +916,19 @@ export interface ReportSession {
   rev: number;
   references: string[];
 }
+export type MailCalendarEvent = {
+  subject: string;
+  start: string;
+  end: string;
+  location: string;
+  all_day: boolean;
+};
+
+export type MailCalendarAction = {
+  id: string;
+  action: "create" | "update" | "delete";
+  previous: MailCalendarEvent | null;
+  proposed: MailCalendarEvent | null;
+  default_duration: boolean;
+  meeting: boolean;
+};
