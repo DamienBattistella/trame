@@ -207,6 +207,21 @@ export function addSent(threadId: string, s: SentLocally, now: number = Date.now
 
 export const sentById = (threadId: string, id: string): SentLocally | null => sentIn(threadId).find((s) => s.id === id) ?? null;
 
+export function latestFailedSend(threadId: string): SentLocally | null {
+  const list = sentIn(threadId);
+  for (let i = list.length - 1; i >= 0; i--) {
+    const send = list[i];
+    if (send.state === "failed" && send.id && send.job) return send;
+  }
+  return null;
+}
+
+export function beginSendRetry(threadId: string, id: string, force: boolean): boolean {
+  const send = sentById(threadId, id);
+  if (!send?.job || send.state !== (force ? "uncertain" : "failed")) return false;
+  return Boolean(updateSent(threadId, id, { state: "sending", error: undefined, at: Date.now() }));
+}
+
 // Les envois d'une même conversation partent dans l'ordre, un par un : le suivant attend
 // l'issue du précédent (réussi ou non). Deux conversations ne s'attendent pas : le moteur,
 // qui pilote une seule page Teams, les fait passer l'une après l'autre.

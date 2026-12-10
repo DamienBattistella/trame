@@ -1,5 +1,5 @@
 import { useAgentScreen } from "@/lib/agentContext";
-import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AnimatePresence, motion, useAnimationControls } from "motion/react";
 import { Ban, BookOpenText, Brain, Check, Copy, ExternalLink, Forward, ListChecks, Loader2, Paperclip, Pencil, PenLine, Reply, RotateCcw, SearchX, Send, Smile, SmilePlus, SpellCheck, Star, Trash2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
@@ -44,7 +44,7 @@ import { threadOrder } from "@/lib/channelThreads";
 import { CANCELLED, DELETED_TEXT, Trame } from "@/api";
 import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageForward, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionPeople, teamsEmoticonUrl } from "@/types";
 import { acceptOf, filledData, isImageFile, knownLimits, limitsShort, limitsText, pastedFiles, rememberLimits, rememberSentPreviews, sentMessage, sentPreview, stageFiles } from "@/lib/attachments";
-import { addSent, keepSent, lastRead, onSentChange, queueSend, retouchable, retouchSent, sentById, sentIn, trailingRun, updateSent, waitHold, withSent, type SendJob } from "@/lib/sentMessages";
+import { addSent, beginSendRetry, keepSent, lastRead, latestFailedSend, onSentChange, queueSend, retouchable, retouchSent, sentById, sentIn, trailingRun, updateSent, waitHold, withSent, type SendJob } from "@/lib/sentMessages";
 import { refusePastedFiles } from "@/lib/pasteRefusal";
 import { composeOf, keepCompose, quoteKey, quoteToAdopt, sameQuote } from "@/lib/composeDrafts";
 import { ensureReaction, reactOn, sameMessage } from "@/lib/reactions";
@@ -702,6 +702,8 @@ export function DiscussionView({
   const [messages, setMessages] = useState<ThreadMessage[] | null>(() =>
     cached ? withSent(cached.messages, sentIn(c.threadId), Date.now()).messages : null
   );
+  const failedSend = useSyncExternalStore(onSentChange, () => latestFailedSend(c.threadId));
+  const failedSendId = failedSend?.id;
   // Conversation de réunion : son lien, pour « Rejoindre dans Teams » (null sinon).
   const [meeting, setMeeting] = useState<MeetingLink | null>(cached?.meeting ?? null);
   const [error, setError] = useState<string | null>(null);
@@ -1367,8 +1369,7 @@ export function DiscussionView({
     });
 
   const retrySend = (threadId: string, name: string, id: string, force = false) => {
-    if (sentById(threadId, id)?.state === "sending") return;
-    if (!updateSent(threadId, id, { state: "sending", error: undefined, at: Date.now() })) return;
+    if (!beginSendRetry(threadId, id, force)) return;
     deliver(threadId, name, id, force);
   };
 
@@ -2027,6 +2028,22 @@ export function DiscussionView({
         }}
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
+          {failedSend && failedSendId && (
+            <div className="flex items-center justify-between gap-2 text-xs text-destructive">
+              <p className="min-w-0 truncate" title={failedSend.error}>
+                Non envoyé · {failedSend.job?.text || failedSend.names.join(", ")}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 shrink-0 rounded-full"
+                onClick={() => retrySend(c.threadId, c.displayName, failedSendId)}
+              >
+                <RotateCcw className="size-3.5" aria-hidden /> Réessayer
+              </Button>
+            </div>
+          )}
           {/* Absents du bureau, comme le bandeau de Teams au-dessus de sa zone de saisie. */}
           <AwayBanner away={threadPeople.away} />
           {/* Le texte fantôme et sa touche Tab disent déjà qu'une réponse est proposée :
