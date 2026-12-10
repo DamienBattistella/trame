@@ -10,7 +10,8 @@ import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { SkinTone } from "@/lib/emoji";
 import type { EmojiPick } from "@/components/EmojiPicker";
-import { Textarea } from "@/components/ui/textarea";
+import { ComposerTextarea } from "@/components/ComposerTextarea";
+import { emojiQuery, expandFinalEmoticon } from "@/lib/emoticons";
 import { isReplyProposalShortcut, ProposeReplyButton, ReplyProposal, replyComposerSurface, replyProposalTextarea } from "@/components/ReplyProposal";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AutoToggle, Dotted, GroupAvatar, InitialsAvatar, PRESENCE, PresenceLabel, shake } from "@/components/kit";
@@ -191,6 +192,7 @@ async function copyText(text: string): Promise<boolean> {
  *  passe à la ligne), Échap annule. Le texte n'est changé dans le fil qu'une fois Teams l'a pris. */
 function MessageEditor({
   value,
+  emojiTone,
   saving,
   onChange,
   onCancel,
@@ -199,6 +201,7 @@ function MessageEditor({
   cards,
 }: {
   value: string;
+  emojiTone: SkinTone;
   saving: boolean;
   onChange: (text: string) => void;
   onCancel: () => void;
@@ -217,13 +220,14 @@ function MessageEditor({
   return (
     <div className="flex flex-col gap-2 whitespace-normal" data-testid="message-editor">
       {quote && <Quote target={quote} />}
-      <Textarea
+      <ComposerTextarea
         ref={box}
         aria-label="Nouveau texte du message"
         value={value}
+        emojiTone={emojiTone}
         disabled={saving}
         rows={Math.min(8, Math.max(2, value.split("\n").length))}
-        onChange={(e) => onChange(e.target.value)}
+        onValueChange={onChange}
         onPaste={(e) => refusePastedFiles(e, "Rien ne se joint à un message déjà envoyé : envoie-le dans un nouveau message.")}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
@@ -1137,7 +1141,7 @@ export function DiscussionView({
 
   const followMention = (value: string, caret: number) => {
     if (!caps.mentions) return;
-    const q = mentionQuery(value, caret);
+    const q = emojiQuery(value, caret) ? null : mentionQuery(value, caret);
     setMentioning(q ? { ...q, index: 0 } : null);
   };
   const chooseMention = (name: string) => {
@@ -1281,7 +1285,7 @@ export function DiscussionView({
   // remplace l'état : parti (Teams le rend ensuite), refusé (Réessayer / Remettre dans la
   // zone de saisie), ou incertain (jamais renvoyé sans le demander).
   const send = (force = false) => {
-    const body = text.trim();
+    const body = expandFinalEmoticon(text.trim());
     if ((!body && !files.length) || busy !== "idle" || review) return;
     const job: SendJob = { text: body, files, replyTo, mentions: caps.mentions ? mentionsUsed(body, chosen) : [], draftId: draft?.id ?? null };
     // Le dernier message relu avant l'envoi : ce qui arrive après lui est ce message-ci.
@@ -1482,9 +1486,10 @@ export function DiscussionView({
   const saveEdit = async () => {
     const e = editing;
     if (!e || saving) return;
-    const text = e.text.trim();
-    if (!text) return void toast.error("Message non modifié", { description: "Le nouveau texte est vide : pour retirer le message, supprime-le." });
-    if (text === e.ref.text.trim()) return setEditing(null);
+    const trimmed = e.text.trim();
+    if (!trimmed) return void toast.error("Message non modifié", { description: "Le nouveau texte est vide : pour retirer le message, supprime-le." });
+    if (trimmed === e.ref.text.trim()) return setEditing(null);
+    const text = expandFinalEmoticon(trimmed);
     if (e.sendId) {
       setEditing(null);
       if (retouchSent(c.threadId, e.sendId, text)) return;
@@ -1838,6 +1843,7 @@ export function DiscussionView({
                 const body = isEditing && editing ? (
                   <MessageEditor
                     value={editing.text}
+                    emojiTone={trame.emojiTone}
                     saving={saving}
                     onChange={(text) => setEditing((e) => (e ? { ...e, text } : e))}
                     onCancel={() => !saving && setEditing(null)}
@@ -2214,18 +2220,19 @@ export function DiscussionView({
             {/* Zone de saisie et texte fantôme dans la même case de grille : la zone
                 grandit à la hauteur de la proposition, sur plusieurs lignes si besoin. */}
             <div className="grid [&>*]:col-start-1 [&>*]:row-start-1">
-            <Textarea
+            <ComposerTextarea
               ref={composer}
               aria-label={replyTo ? `Réponse au message de ${replyTo.sender}` : `Message à ${c.displayName}`}
               placeholder={showGhost ? undefined : autoProposing && !text ? "Trame prépare une réponse…" : replyTo ? `Répondre à ${replyTo.sender || "ce message"}…` : `Écrire à ${c.displayName}…`}
               aria-describedby={showGhost ? ghostId : undefined}
               value={text}
-              onChange={(e) => {
-                setText(e.target.value);
+              emojiTone={trame.emojiTone}
+              onValueChange={(value, caret) => {
+                setText(value);
                 setGhostHidden(false);
                 // Le texte a changé : la correction affichée ne lui correspond plus.
                 setReview(null);
-                followMention(e.target.value, e.target.selectionStart);
+                followMention(value, caret);
               }}
               onClick={(e) => followMention(text, e.currentTarget.selectionStart)}
               onFocus={() => setFocused(true)}

@@ -6,7 +6,8 @@ import { StickToBottom } from "use-stick-to-bottom";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { Textarea } from "@/components/ui/textarea";
+import { ComposerTextarea } from "@/components/ComposerTextarea";
+import { expandFinalEmoticon } from "@/lib/emoticons";
 import { AutoToggle, Dotted, InitialsAvatar, PRESENCE, PresenceLabel, shake } from "@/components/kit";
 import { cn } from "@/lib/utils";
 import { refusePastedFiles } from "@/lib/pasteRefusal";
@@ -47,7 +48,7 @@ export function ConversationSheet({ trame, conversation, onClose }: { trame: Tra
   if (!live) return <Sheet open={false} />;
 
   const send = async (force = false) => {
-    const body = text.trim();
+    const body = expandFinalEmoticon(text.trim());
     if (!body || busy !== "idle") return;
     setBusy("send");
     const res = await trame.sendInThread(live.threadId, body, null, [], [], force);
@@ -156,11 +157,12 @@ export function ConversationSheet({ trame, conversation, onClose }: { trame: Tra
         </StickToBottom>
 
         <motion.div animate={controls} className="flex flex-col gap-2 border-t p-3">
-          <Textarea
+          <ComposerTextarea
             aria-label={`Message à ${live.displayName}`}
             placeholder={`Écrire à ${live.displayName}…`}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            emojiTone={trame.emojiTone}
+            onValueChange={setText}
             onPaste={(e) => refusePastedFiles(e, "Ce volet n'envoie que du texte : pour joindre une image ou un fichier, ouvre la conversation dans Discussions.")}
             onKeyDown={(e) => {
               // Entrée envoie, Maj+Entrée va à la ligne (pas pendant une saisie IME).
