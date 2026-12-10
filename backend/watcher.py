@@ -106,7 +106,7 @@ class ActionError(Exception):
         super().__init__(message)
         self.status = status
         self.message = message
-        # Pour l'interface : « maybe_sent », un envoi identique est peut-être déjà parti.
+        # Code facultatif pour traiter le refus sans interpréter le message.
         self.code = code
 
 
@@ -2627,7 +2627,7 @@ class Watcher:
     def _draft(self, draft_id: str) -> Draft:
         d = next((x for x in self.state.drafts if x.id == draft_id), None)
         if d is None:
-            raise ActionError(404, "Brouillon introuvable.")
+            raise ActionError(404, "Brouillon introuvable.", code="draft_not_found")
         return d
 
     def _screen_share_guarded(self) -> bool:
@@ -2642,9 +2642,9 @@ class Watcher:
     def _claim(self, draft_id: str) -> Iterator[Draft]:
         """One action at a time per draft: a double click cannot send it twice."""
         with self._lock:
-            d = self._draft(draft_id)
             if draft_id in self._in_flight:
                 raise ActionError(409, "Ce brouillon est déjà en cours d'envoi.")
+            d = self._draft(draft_id)
             self._in_flight.add(draft_id)
         try:
             yield d
@@ -2891,11 +2891,13 @@ class Watcher:
 
     def send_draft(self, draft_id: str, text: Optional[str] = None, reply_to: Optional[MessageRef] = None,
                    mentions: Optional[Sequence[str]] = None, files: Sequence[Attachment] = (),
-                   force: bool = False, learn: bool = False) -> Optional[QueuedSend]:
+                   force: bool = False, learn: bool = False, *, thread_id: Optional[str] = None) -> Optional[QueuedSend]:
         if reply_to is not None:
             self._require("reply")
         self._attach_allowed(files)
         with self._claim(draft_id) as d:
+            if thread_id is not None and d.thread_id != thread_id:
+                raise ActionError(409, "Ce brouillon appartient à une autre conversation.")
             # Un fichier seul (capture collée, sans texte) part seul : la proposition, que
             # l'utilisateur n'a ni acceptée ni tapée, ne s'y ajoute pas.
             typed = text.strip() if text and text.strip() else ""
@@ -3228,9 +3230,18 @@ class Watcher:
 
     def send_manual(self, thread_id: str, text: str, reply_to: Optional[MessageRef] = None,
                     mentions: Optional[Sequence[str]] = None, files: Sequence[Attachment] = (),
-                    force: bool = False, learn: bool = False) -> Optional[QueuedSend]:
-        entity = self._conversation(thread_id)
+                    force: bool = False, learn: bool = False, *, draft_id: Optional[str] = None) -> Optional[QueuedSend]:
         body = text.strip()
+        if draft_id and (body or files):
+            try:
+                return self.send_draft(draft_id, body, reply_to, mentions, files, force=force, learn=learn,
+                                       thread_id=thread_id)
+            except ActionError as exc:
+                if exc.code != "draft_not_found":
+                    raise
+                # La proposition a disparu pendant l'attente. Le texte validé et sa
+                # destination sont déjà connus, et aucun envoi n'a encore été tenté.
+        entity = self._conversation(thread_id)
         if not body and not files:
             raise ActionError(422, "Le message est vide.")
         queued = self._send_manual(entity, thread_id, body, reply_to, mentions, files, force)

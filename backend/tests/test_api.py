@@ -64,6 +64,53 @@ def test_send_unknown_draft(make_client):
     assert r.status_code == 404 and r.json()["ok"] is False and r.json()["error"]
 
 
+def test_thread_send_uses_saved_text_after_its_draft_disappears(make_client):
+    client, watcher, driver = make_client()
+    draft = _queue(watcher)
+    watcher.dismiss_draft(draft.id)
+    replacement = _queue(watcher, text="Un nouveau message")
+
+    r = client.post(f"/api/threads/{DM_DRAFT}/send", json={"text": "Mon texte", "draft_id": draft.id})
+
+    assert r.json() == {"ok": True}
+    assert driver.typed == [(DM_DRAFT, "Mon texte", True)]
+    assert watcher.state.drafts == [replacement]
+
+
+def test_thread_send_consumes_its_draft_when_present(make_client):
+    client, watcher, driver = make_client()
+    draft = _queue(watcher)
+
+    r = client.post(f"/api/threads/{DM_DRAFT}/send", json={"text": "Mon texte", "draft_id": draft.id})
+
+    assert r.json() == {"ok": True}
+    assert driver.typed == [(DM_DRAFT, "Mon texte", True)]
+    assert watcher.state.drafts == []
+
+
+def test_thread_send_rejects_a_draft_from_another_thread(make_client):
+    client, watcher, driver = make_client()
+    draft = _queue(watcher)
+
+    r = client.post(f"/api/threads/{DM_AUTO}/send", json={"text": "Mon texte", "draft_id": draft.id})
+
+    assert r.status_code == 409
+    assert driver.typed == []
+    assert watcher.state.drafts == [draft]
+
+
+def test_thread_send_does_not_fall_back_while_the_missing_draft_is_in_flight(make_client):
+    client, watcher, driver = make_client()
+    draft = _queue(watcher)
+
+    with watcher._claim(draft.id):
+        watcher.dismiss_draft(draft.id)
+        r = client.post(f"/api/threads/{DM_DRAFT}/send", json={"text": "Mon texte", "draft_id": draft.id})
+
+    assert r.status_code == 409
+    assert driver.typed == []
+
+
 def test_send_refused_when_thread_not_confirmed(make_client):
     client, watcher, driver = make_client(driver=RefusingDriver(interval=9999))
     d = _queue(watcher)

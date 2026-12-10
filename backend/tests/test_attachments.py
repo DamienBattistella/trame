@@ -323,18 +323,26 @@ def unsure_then_sure(shown: list):
     return Driver(interval=9999)
 
 
-def test_retry_of_an_unconfirmed_file_finds_it_already_sent(make_client):
+@pytest.mark.parametrize("with_draft", [False, True])
+def test_retry_of_an_unconfirmed_file_finds_it_already_sent(make_client, with_draft):
     # Le cas réel : image seule « non confirmée », mais bien partie (renommée « 1 » au renvoi).
     driver = unsure_then_sure([{"text": "", "files": ["capture 1.png"], "at": "18:22"}])
     client, watcher, _ = make_client(driver=driver)
-    first = client.post(f"/api/threads/{DM}/send", json={"attachments": [png()]})
+    body = {"attachments": [png()]}
+    if with_draft:
+        watcher._process(IncomingMessage(thread_id=DM, sender="Lucas Bernard", text="Tu as la capture ?",
+                                         received_at="10:00", surface=Surface.dm))
+        body["draft_id"] = watcher.state.drafts[0].id
+    first = client.post(f"/api/threads/{DM}/send", json=body)
     assert first.status_code == 409 and "peut-être partis" in first.json()["error"]
-    again = client.post(f"/api/threads/{DM}/send", json={"attachments": [png()]})
+    if with_draft:
+        watcher.dismiss_draft(body["draft_id"])
+    again = client.post(f"/api/threads/{DM}/send", json=body)
     assert again.status_code == 409
     assert again.json() == {"ok": False, "code": "maybe_sent", "error": "Ce fichier semble déjà parti à 18:22 : renvoyer quand même ?"}
     assert driver.sent_files == [] and driver.reads == 1
     # L'utilisateur a vu l'avertissement et renvoie quand même.
-    forced = client.post(f"/api/threads/{DM}/send", json={"attachments": [png()], "force": True})
+    forced = client.post(f"/api/threads/{DM}/send", json={**body, "force": True})
     assert forced.json() == {"ok": True}
     assert driver.sent_files == [(DM, "", [("capture.png", 64)])]
     # Confirmé : plus d'avertissement ensuite.

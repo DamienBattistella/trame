@@ -1939,20 +1939,6 @@ export function useTrame() {
     return request<{ text: string; source: "brain" | "fallback" }>("POST", "/api/me/status-message/suggest", { text: previous });
   };
 
-  /** Le retrait de la carte est fait par l'UI après l'animation « Envoyé » (removeDraft). */
-  /** `mentions` : noms écrits « @Nom » dans le texte, à transformer en vraies mentions Teams.
-   *  `files` : fichiers choisis par l'utilisateur, envoyés avec le message. */
-  const sendDraft = async (id: string, text: string, replyTo?: MessageRef | null, mentions: string[] = [], files: PendingFile[] = [], force = false): Promise<Result<{ queued: QueuedSend | null; messageId?: string }>> => {
-    if (!connectedRef.current) return demo(files.length ? 1500 : 700, { queued: null });
-    const res = await request<{ queued?: any; message_id?: string }>("POST", `/api/drafts/${encodeURIComponent(id)}/send`, {
-      text,
-      reply_to: replyTo ? messageRef(replyTo) : null,
-      mentions,
-      attachments: wireFiles(files),
-      ...(force ? { force: true } : {}),
-    });
-    return res.ok ? { ok: true, queued: res.queued ? mapQueued(res.queued) : null, messageId: res.message_id } : res;
-  };
   /** Ouvre la conversation dans Teams et tape le texte, sans envoyer. */
   const composeDraft = (id: string, text: string): Promise<Result> =>
     connectedRef.current ? request("POST", `/api/drafts/${encodeURIComponent(id)}/compose`, { text }) : demo(900, {});
@@ -3363,14 +3349,16 @@ export function useTrame() {
   /** Envoi à la main, avec les fichiers choisis par l'utilisateur (jamais en mode Auto). */
   /** `queued` : Teams n'était pas prêt, le message attend dans la file d'envoi et partira seul. */
   /** `force` : renvoyer quand même ce qui semble déjà parti (réponse « maybe_sent »). */
-  const sendInThread = async (threadId: string, text: string, replyTo?: MessageRef | null, mentions: string[] = [], files: PendingFile[] = [], force = false): Promise<Result<{ queued: QueuedSend | null; messageId?: string }>> => {
-    if (!connectedRef.current) return demo(files.length ? 1500 : 800, { queued: null });
+  /** `draftId` : proposition à retirer après l'envoi si elle existe encore. */
+  const sendInThread = async (threadId: string, text: string, replyTo?: MessageRef | null, mentions: string[] = [], files: PendingFile[] = [], force = false, draftId?: string | null): Promise<Result<{ queued: QueuedSend | null; messageId?: string }>> => {
+    if (!connectedRef.current) return demo(files.length ? 1500 : draftId ? 700 : 800, { queued: null });
     const res = await request<{ queued?: any; message_id?: string }>("POST", `/api/threads/${encodeURIComponent(threadId)}/send`, {
       text,
       reply_to: replyTo ? messageRef(replyTo) : null,
       mentions,
       attachments: wireFiles(files),
       ...(force ? { force: true } : {}),
+      ...(draftId ? { draft_id: draftId } : {}),
     });
     return res.ok ? { ok: true, queued: res.queued ? mapQueued(res.queued) : null, messageId: res.message_id } : res;
   };
@@ -3981,7 +3969,6 @@ export function useTrame() {
     setMyStatus,
     setStatusMessage,
     suggestStatusMessage,
-    sendDraft,
     composeDraft,
     removeDraft,
     dismissDraft,
