@@ -478,6 +478,12 @@ class MailGestureBody(BaseModel):
     send_response: bool = True
 
 
+class MailEmptyBody(BaseModel):
+    folder: Literal["junkemail", "deleteditems"]
+    # Le nombre de mails que l'utilisateur a vu dans la confirmation : jamais plus.
+    count: int = Field(ge=1, le=100_000)
+
+
 class CalendarRespondBody(BaseModel):
     event_id: str = Field(max_length=600)
     response: Literal["accept", "tentative", "decline"]
@@ -1064,6 +1070,11 @@ def create_app(
                                     body.reply_all, body.read, body.subject or "", expect=body.expect,
                                     files=files or None, forward_to=body.forward_to, flagged=body.flagged,
                                     response=body.response or "", send_response=body.send_response)
+
+    @app.post("/api/mail/empty")
+    def mail_empty(body: MailEmptyBody):
+        """Vider Indésirables (vers Éléments supprimés) ou Éléments supprimés (effacé comme dans Outlook), après confirmation."""
+        return {"ok": True, **watcher.mail_empty(body.folder, body.count)}
 
     @app.post("/api/mail/photos")
     def mail_photos(body: MailPhotosBody):

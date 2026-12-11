@@ -698,3 +698,65 @@ def test_engine_downloads_whole_mail_as_eml_through_outlook(make_client):
     client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
     r = client.get("/api/mail/mime", params={"message_id": MID, "conversation_id": CONV})
     assert r.status_code == 501 and r.json()["code"] == "voie_b_only" and driver.gestures == []
+
+
+def _empty_via_outlook(client, b, body, replies):
+    """Un faux relais qui sert une réponse par commande « mailempty », dans l'ordre."""
+    cmds = []
+
+    def serve():
+        for reply in replies:
+            cmds.append(_serve(b, lambda c, reply=reply: reply, wait=5.0))
+
+    t = threading.Thread(target=serve)
+    t.start()
+    r = client.post("/api/mail/empty", json=body)
+    t.join()
+    return r, cmds
+
+
+def test_empty_refused_with_teams_source_or_another_folder(make_client):
+    """Vider n'existe que par Outlook web, et seulement pour Indésirables et la Corbeille."""
+    from tests.test_mail import full_driver, raw
+    driver = full_driver([raw()])
+    client, _w, _d = make_client(driver=driver)
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
+    r = client.post("/api/mail/empty", json={"folder": "deleteditems", "count": 3})
+    assert r.status_code == 501 and r.json()["code"] == "voie_b_only"
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    for body in ({"folder": "inbox", "count": 3}, {"folder": "archive", "count": 3}, {"folder": "junkemail", "count": 0}):
+        assert client.post("/api/mail/empty", json=body).status_code == 422
+    assert driver.gestures == []
+
+
+def test_engine_empties_through_outlook_within_the_confirmed_count(make_client):
+    """La page vide par tranches ; le moteur relance tant que ça avance, sans dépasser le nombre
+    confirmé, et rend ce qui est fait et ce qui reste."""
+    from tests.test_mail import full_driver, raw
+    client, w, _d = make_client(driver=full_driver([raw()]))
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    r, cmds = _empty_via_outlook(client, b, {"folder": "deleteditems", "count": 120},
+                                 [{"ok": True, "done": 70, "failed": 0, "remaining": 52},
+                                  {"ok": True, "done": 50, "failed": 0, "remaining": 2}])
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "done": 120, "failed": 0, "remaining": 2}
+    assert [c["op"] for c in cmds] == ["mailempty", "mailempty"]
+    assert cmds[0]["args"]["folder"] == "deleteditems" and cmds[0]["args"]["limit"] == 120
+    # La seconde tranche ne vise que ce qui reste du nombre confirmé.
+    assert cmds[1]["args"]["limit"] == 50
+
+
+def test_empty_failure_after_progress_says_what_was_done(make_client):
+    """Un refus après une première tranche : le message dit ce qui est déjà parti."""
+    from tests.test_mail import full_driver, raw
+    client, w, _d = make_client(driver=full_driver([raw()]))
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    r, _cmds = _empty_via_outlook(client, b, {"folder": "junkemail", "count": 30},
+                                  [{"ok": True, "done": 12, "failed": 0, "remaining": 18},
+                                   {"ok": False, "reason": "forbidden", "error": "Indésirables non vidé : Outlook refuse (403)"}])
+    assert r.status_code == 403, r.text
+    assert "12 mails ont déjà été traités" in r.json()["error"]

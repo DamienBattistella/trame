@@ -1785,7 +1785,68 @@
     return { ok: true, messages, me: await owaMe() };
   };
   // Les ops de la voie B, pour le moteur : lecture, pièces jointes reçues, photos des personnes, et les gestes (lu / non lu, indicateur, archiver, supprimer, brouillon, envoi, transfert).
-  window.__trameOutlookOps = { maillist: owaList, mailfolders: owaFolders, mailfiles: owaFiles, mailcount: owaMailCount, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, calendarprepare: owaCalendarPrepare, calendarapply: owaCalendarApply, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarcategories: owaCalendarCategories, calendarmetadata: owaCalendarMetadata, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailanalysisfiles: owaAnalysisFiles, mailmime: owaMime, mailphotos: owaPhotos };
+  // --- Vider un dossier (voie B) ----------------------------------------------------------------
+  // Demandé par l'utilisateur, après une confirmation qui lui a montré le nombre de mails :
+  //   junkemail    : chaque mail part dans Éléments supprimés (move, comme « supprimer ») ;
+  //   deleteditems : chaque mail est effacé (DELETE), comme « Vider » dans Outlook : il passe dans
+  //                  les éléments récupérables d'Outlook le temps de la rétention. SEULE exception
+  //                  à « jamais de DELETE », et seulement sur Éléments supprimés.
+  // `limit` : au plus le nombre confirmé (un mail arrivé depuis la confirmation reste). `budgetMs` :
+  // la page rend la main à temps ; le moteur relance tant qu'il reste et que ça avance.
+  // Rend ce qui est fait et ce qui reste, relu sur le dossier après coup.
+  const OWA_EMPTY = { junkemail: "move", deleteditems: "delete" };
+  const owaEmpty = async ({ folder = "", limit = 0, budgetMs = 100000 } = {}) => {
+    const f = String(folder || "");
+    const how = OWA_EMPTY[f];
+    if (!how) return { ok: false, reason: "error", error: "seuls Indésirables et Éléments supprimés se vident" };
+    const max = Math.floor(Number(limit));
+    if (!Number.isInteger(max) || max < 1 || max > 100000) return { ok: false, reason: "error", error: "nombre de mails à vider illisible : rien n'a été fait" };
+    const end = Date.now() + Math.max(1000, Math.min(120000, Number(budgetMs) || 100000));
+    const list = `${OWA_REST}/mailFolders/${f}/messages?$select=Id&$top=50`;
+    if (!credsFor(location.origin + list)) return OWA_NO_TOKEN;
+    let dest = "";
+    if (how === "move") {
+      const trash = await signedGet(`${OWA_REST}/mailFolders/deleteditems?$select=Id`, { readBody: true });
+      dest = String((trash && trash.status === 200 && trash.json && trash.json.Id) || "");
+      if (!dest) return owaFailure(trash, "dossier Éléments supprimés introuvable");
+    }
+    let done = 0;
+    let failed = 0;
+    let lastError = null;
+    while (done < max && Date.now() < end) {
+      const page = await signedGet(list, { readBody: true });
+      const rows = page && page.status === 200 && page.json && Array.isArray(page.json.value) ? page.json.value : null;
+      if (!rows) {
+        if (!done) return owaFailure(page, "dossier illisible : rien n'a été vidé");
+        break;
+      }
+      const ids = rows.map((m) => String((m && m.Id) || "")).filter((id) => owaMid.test(id)).slice(0, max - done);
+      if (!ids.length) break;
+      let moved = 0;
+      // Quatre à la fois : assez pour avancer, sans faire refuser la boîte (429).
+      for (let i = 0; i < ids.length && Date.now() < end; i += 4) {
+        const results = await Promise.all(ids.slice(i, i + 4).map((id) => {
+          const target = `${OWA_REST}/messages/${encodeURIComponent(id)}`;
+          return how === "move" ? signedWrite(`${target}/move`, "POST", { DestinationId: dest }) : signedWrite(target, "DELETE", null);
+        }));
+        for (const r of results) {
+          if (owaOk(r)) moved += 1;
+          else {
+            failed += 1;
+            lastError = r;
+          }
+        }
+      }
+      done += moved;
+      // Rien n'a bougé sur cette page : on s'arrête plutôt que de relire les mêmes refus.
+      if (!moved) break;
+    }
+    const after = await signedGet(`${OWA_REST}/mailFolders/${f}?$select=TotalItemCount`, { readBody: true });
+    const remaining = after && after.status === 200 && after.json && Number.isInteger(after.json.TotalItemCount) ? after.json.TotalItemCount : null;
+    if (!done && failed) return owaFailure(lastError, how === "move" ? "Indésirables non vidé" : "Éléments supprimés non vidé");
+    return { ok: true, done, failed, remaining };
+  };
+  window.__trameOutlookOps = { maillist: owaList, mailfolders: owaFolders, mailfiles: owaFiles, mailcount: owaMailCount, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, mailempty: owaEmpty, calendarprepare: owaCalendarPrepare, calendarapply: owaCalendarApply, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarcategories: owaCalendarCategories, calendarmetadata: owaCalendarMetadata, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailanalysisfiles: owaAnalysisFiles, mailmime: owaMime, mailphotos: owaPhotos };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {

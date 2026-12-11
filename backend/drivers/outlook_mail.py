@@ -21,9 +21,9 @@ class OutlookMailBridge(MailOps):
     can_read_mail = True
     RPC_TIMEOUT = 30.0
     # Toutes les ops mail sont « quiet » : un échec ne dit rien de repères à recontrôler.
-    _QUIET_OPS = frozenset({"maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailready", "mailme", "mailgesture", "mailattachment", "mailanalysisfiles", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel", "calendarcategories", "calendarmetadata"})
+    _QUIET_OPS = frozenset({"maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailready", "mailme", "mailgesture", "mailempty", "mailattachment", "mailanalysisfiles", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel", "calendarcategories", "calendarmetadata"})
     # Gestes faits en voie B, ouvrir une pièce jointe reçue, transférer et répondre à une invitation compris.
-    GESTURES = ("read", "archive", "delete", "flag", "draft", "send", "forward", "attachment", "mime", "respond")
+    GESTURES = ("read", "archive", "delete", "flag", "draft", "send", "forward", "attachment", "mime", "respond", "empty")
     # L'API REST d'Outlook prend un fichier joint en un seul POST : 3 Mo au plus par fichier.
     MAIL_FILE_MAX = 3 * 1024 * 1024
 
@@ -130,6 +130,9 @@ class OutlookMailBridge(MailOps):
                                      expect=more.get("expect"), files=more.get("files"),
                                      forward_to=more.get("forward_to"), flagged=more.get("flagged", True),
                                      response=more.get("response", ""), send_response=more.get("send_response", True))
+
+    def mail_empty(self, folder: str, limit: int) -> dict:
+        return self.mail_empty_api(folder, limit)
 
     def calendar_respond(self, event_id: str, response: str, send_response: bool = True, text: str = "") -> dict:
         return self.calendar_respond_api(event_id, response, send_response, text)

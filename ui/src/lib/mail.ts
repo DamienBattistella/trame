@@ -354,3 +354,43 @@ export function outlookFolderUrl(folder: MailFolder, webLinks: readonly string[]
   }
   return `${origin}/mail/${path}`;
 }
+
+/** Les dossiers qu'on peut vider : Indésirables (vers la Corbeille) et la Corbeille elle-même. */
+export type EmptyableFolder = "junkemail" | "deleteditems";
+export const isEmptyable = (f: MailFolder): f is EmptyableFolder => f === "junkemail" || f === "deleteditems";
+
+const mails = (n: number) => `${n} mail${n > 1 ? "s" : ""}`;
+
+/**
+ * La confirmation avant de vider, avec le nombre de mails : Indésirables part dans la Corbeille
+ * (récupérable), la Corbeille est effacée comme dans Outlook (seuls les éléments récupérables
+ * d'Outlook la gardent un temps).
+ */
+export function emptyConfirm(folder: EmptyableFolder, count: number): { title: string; description: string; action: string } {
+  if (folder === "junkemail") {
+    return {
+      title: "Vider Indésirables ?",
+      description: `${count > 1 ? `Les ${count} mails` : "Le mail"} d'Indésirables ${count > 1 ? "iront" : "ira"} dans la Corbeille, d'où tu pourras encore ${count > 1 ? "les" : "le"} récupérer.`,
+      action: "Tout mettre à la corbeille",
+    };
+  }
+  return {
+    title: "Vider la Corbeille ?",
+    description: `${count > 1 ? `Les ${count} mails` : "Le mail"} de la Corbeille ${count > 1 ? "seront supprimés" : "sera supprimé"}. Outlook ${count > 1 ? "les" : "le"} garde encore un temps dans « Récupérer les éléments supprimés », puis ${count > 1 ? "ils disparaissent" : "il disparaît"} pour de bon.`,
+    action: `Supprimer ${mails(count)}`,
+  };
+}
+
+/** Ce que dit Trame une fois le dossier vidé (prouvé par la relecture du dossier), ou vidé en partie. */
+export function emptyOutcome(
+  folder: EmptyableFolder,
+  res: { done: number; failed: number; remaining: number | null },
+): { complete: boolean; title: string; description: string } {
+  const name = folder === "junkemail" ? "Indésirables" : "Corbeille";
+  const what = folder === "junkemail" ? `${mails(res.done)} mis à la corbeille` : `${mails(res.done)} supprimé${res.done > 1 ? "s" : ""}`;
+  const left = res.remaining ?? 0;
+  if (!res.failed && left === 0 && res.remaining !== null) return { complete: true, title: `${name} vidé${folder === "deleteditems" ? "e" : "s"}`, description: `${what}.` };
+  const rest = res.remaining === null ? "Le dossier n'a pas pu être relu." : left ? `Il en reste ${left} (arrivés depuis la confirmation ou refusés).` : "";
+  const refused = res.failed ? ` Outlook en a refusé ${res.failed}.` : "";
+  return { complete: false, title: res.done ? `${name} vidé${folder === "deleteditems" ? "e" : "s"} en partie` : `${name} non vidé${folder === "deleteditems" ? "e" : "s"}`, description: `${what}.${refused} ${rest}`.trim() };
+}

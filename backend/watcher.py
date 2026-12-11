@@ -1597,6 +1597,43 @@ class Watcher:
             self.log("info", f"Invitation {said}{quiet} : {label}")
         return out
 
+    MAIL_EMPTY_NAMES = {"junkemail": "Indésirables", "deleteditems": "Éléments supprimés"}
+
+    def mail_empty(self, folder: str, count: int) -> dict:
+        """Vide Indésirables (tout part dans Éléments supprimés) ou Éléments supprimés (effacé comme
+        « Vider » dans Outlook : récupérable depuis Outlook le temps de la rétention). Voie B
+        seulement, et au plus `count` mails : le nombre que l'utilisateur a confirmé à l'écran."""
+        name = self.MAIL_EMPTY_NAMES.get(folder)
+        if not name:
+            raise ActionError(422, "Seuls Indésirables et la Corbeille se vident.")
+        if not isinstance(count, int) or isinstance(count, bool) or not 0 < count <= 100_000:
+            raise ActionError(422, "Nombre de mails confirmé illisible : rien n'est fait.")
+        if self._mail_source() != "outlook":
+            raise ActionError(501, "Vider un dossier se fait seulement avec la source Outlook web : change la source des mails, "
+                                   "ou vide-le depuis Outlook.", "voie_b_only")
+        d = self._mail_driver()
+        if "empty" not in getattr(d, "GESTURES", ()) or not callable(getattr(d, "mail_empty", None)):
+            raise ActionError(501, "Vider un dossier est indisponible par Outlook web : fais-le depuis Outlook.", "voie_b_read_only")
+        try:
+            with telemetry.span("outlook.empty", source=self._mail_source()):
+                out = d.mail_empty(folder, count)
+        except ActionError:
+            raise
+        except Exception as e:
+            partial = getattr(e, "partial", None)
+            err = self._mail_failed(e, f"{name} non vidé")
+            if isinstance(partial, dict) and partial.get("done"):
+                n = partial["done"]
+                self.log("warn", f"{name} vidé en partie : {n} mail{'s' if n > 1 else ''} traité{'s' if n > 1 else ''} avant l'échec")
+                err.message += f" {n} mail{'s' if n > 1 else ''} {'ont' if n > 1 else 'a'} déjà été traité{'s' if n > 1 else ''}."
+            raise err
+        n = out["done"]
+        what = "mis dans Éléments supprimés" if folder == "junkemail" else "effacé"
+        if n:
+            self.log("info", f"{name} vidé : {n} mail{'s' if n > 1 else ''} {what}{'s' if n > 1 else ''}"
+                     + (f", {out['remaining']} restant{'s' if out['remaining'] > 1 else ''}" if out.get("remaining") else ""))
+        return out
+
     CALENDAR_EVENT_ID = re.compile(r"[A-Za-z0-9+/=_-]{8,600}")
 
     def calendar_respond(self, event_id: str, response: str, send_response: bool = True, text: str = "",

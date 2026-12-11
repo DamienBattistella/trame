@@ -343,6 +343,39 @@ class MailOps:
             out["files"] = [_one_line(n, 255) for n in (res.get("files") if isinstance(res.get("files"), list) else [])[:3]]
         return out
 
+    # Vider : Indésirables (vers Éléments supprimés) ou Éléments supprimés (effacé, comme dans Outlook).
+    MAIL_EMPTYABLE = ("junkemail", "deleteditems")
+    MAIL_EMPTY_ROUNDS = 40
+
+    def mail_empty_api(self, folder: str, limit: int) -> dict:
+        """Vide un dossier dans la page, au plus `limit` mails (le nombre que l'utilisateur a
+        confirmé). La page rend la main régulièrement ; on la relance tant qu'il reste des mails et
+        que ça avance. Rend {done, failed, remaining} (remaining relu sur le dossier, None si illisible)."""
+        if folder not in self.MAIL_EMPTYABLE:
+            raise ValueError(f"dossier qui ne se vide pas : {folder}")
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 0 < limit <= 100_000:
+            raise ValueError("nombre de mails à vider illisible : rien n'est fait")
+        done = failed = 0
+        remaining: Optional[int] = None
+        for _ in range(self.MAIL_EMPTY_ROUNDS):
+            try:
+                res = self._mail_call("mailempty", timeout=130, folder=folder, limit=limit - done, budgetMs=100_000)
+            except Exception as e:
+                # Une partie est déjà faite : on le dit plutôt que de faire croire que rien n'a bougé.
+                if done:
+                    e.partial = {"done": done, "failed": failed, "remaining": remaining}
+                raise
+            step = res.get("done")
+            step = step if isinstance(step, int) and not isinstance(step, bool) and step >= 0 else 0
+            fail = res.get("failed")
+            failed += fail if isinstance(fail, int) and not isinstance(fail, bool) and fail >= 0 else 0
+            left = res.get("remaining")
+            remaining = left if isinstance(left, int) and not isinstance(left, bool) and left >= 0 else None
+            done += step
+            if not step or done >= limit or remaining == 0:
+                break
+        return {"done": done, "failed": failed, "remaining": remaining}
+
     MAIL_ATTACHMENT_KINDS = ("file", "item", "reference")
     MAIL_ATTACHMENT_MAX = 10 * 1024 * 1024
 

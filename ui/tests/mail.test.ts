@@ -2,8 +2,8 @@
 // annoncée, mail secret, cible d'une proposition, issue d'un brouillon ou d'un envoi.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailConversationAfterMove, mailMatches, mailPreview, mailRows, unwrapSafeLink, mailHint, mailNeedsOutlookSignIn, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl } from "../src/lib/mail.ts";
-import type { MailMessage } from "../src/types.ts";
+import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailConversationAfterMove, mailMatches, mailPreview, mailRows, unwrapSafeLink, mailHint, mailNeedsOutlookSignIn, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome } from "../src/lib/mail.ts";
+import type { MailFolder, MailMessage } from "../src/types.ts";
 
 const me = { name: "Damien", address: "damien@dedalus.fr" };
 const mail = (over: Partial<MailMessage>): MailMessage => ({
@@ -280,4 +280,24 @@ test("le dossier s'ouvre dans Outlook web sur l'hôte des mails lus", () => {
   assert.equal(outlookFolderUrl("archive", ["https://evil.example/owa/?ItemID=x"]), "https://outlook.office.com/mail/archive");
   assert.equal(outlookFolderUrl("starred"), null);
   assert.equal(outlookFolderUrl("all"), null);
+});
+
+test("vider : seuls Indésirables et la Corbeille, avec le nombre de mails dans la confirmation", () => {
+  assert.deepEqual(["inbox", "junkemail", "archive", "deleteditems", "drafts"].filter((f) => isEmptyable(f as MailFolder)), ["junkemail", "deleteditems"]);
+  const junk = emptyConfirm("junkemail", 3);
+  assert.match(junk.description, /Les 3 mails d'Indésirables iront dans la Corbeille/);
+  const trash = emptyConfirm("deleteditems", 1);
+  assert.equal(trash.action, "Supprimer 1 mail");
+  assert.match(trash.description, /Le mail de la Corbeille sera supprimé/);
+  assert.match(emptyConfirm("deleteditems", 12).action, /Supprimer 12 mails/);
+});
+
+test("vider : le résultat ne dit « vidé » que si le dossier relu est vide", () => {
+  assert.deepEqual(emptyOutcome("deleteditems", { done: 4, failed: 0, remaining: 0 }), { complete: true, title: "Corbeille vidée", description: "4 mails supprimés." });
+  assert.equal(emptyOutcome("junkemail", { done: 2, failed: 0, remaining: 0 }).title, "Indésirables vidés");
+  const partial = emptyOutcome("deleteditems", { done: 3, failed: 1, remaining: 2 });
+  assert.equal(partial.complete, false);
+  assert.match(partial.description, /3 mails supprimés\. Outlook en a refusé 1\. Il en reste 2/);
+  // Dossier non relu : jamais « vidé ».
+  assert.equal(emptyOutcome("deleteditems", { done: 3, failed: 0, remaining: null }).complete, false);
 });
