@@ -60,14 +60,14 @@ export const isHelpKey = (e: KeyboardEvent) =>
   (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey && !isTyping(e));
 
 /** Sections du rail : Ctrl+1 à 6 (rangée du haut ou pavé, par le code de la touche : en AZERTY, Ctrl+1 donne « & »). */
-const SECTION_KEYS = ["inbox", "mail", "meetings", "calendar", "organigram", "calls"] as const;
+const SECTION_KEYS = ["inbox", "mail", "meetings", "calendar", "organigram", "calls", "morning"] as const;
 export type SectionKey = (typeof SECTION_KEYS)[number] | "settings";
 
-/** Ctrl+1 à 6 : Discussions, Mails, Réunions, Calendrier, Organigram, Appels ; Ctrl+, : Réglages. Null pour toute autre frappe. */
+/** Ctrl+1 à 7 : Discussions, Mails, Réunions, Calendrier, Organigram, Appels, Matin ; Ctrl+, : Réglages. Null pour toute autre frappe. */
 export function sectionFromKey(e: KeyboardEvent): SectionKey | null {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return null;
   if (e.key === "," || e.code === "Comma") return "settings";
-  const m = /^(?:Digit|Numpad)([1-6])$/.exec(e.code);
+  const m = /^(?:Digit|Numpad)([1-7])$/.exec(e.code);
   return m ? SECTION_KEYS[Number(m[1]) - 1] : null;
 }
 
@@ -95,6 +95,18 @@ export function clearConversationRequest() {
   conversationPending = null;
 }
 
+// Un fil de mail demandé depuis un autre onglet (Matin) : Mails s'ouvre dessus.
+let mailPending: string | null = null;
+export function requestMail(conversationId: string) {
+  mailPending = conversationId;
+}
+export function pendingMail(): string | null {
+  return mailPending;
+}
+export function clearMailRequest() {
+  mailPending = null;
+}
+
 export type ShortcutGroup = { title: string; items: { keys: string[][]; label: string }[] };
 
 /** Tout ce que l'aide affiche : une touche par case, plusieurs combinaisons séparées par « ou ». */
@@ -102,7 +114,7 @@ export const SHORTCUTS: ShortcutGroup[] = [
   {
     title: "Navigation",
     items: [
-      { keys: [["Ctrl", "1"], ["Ctrl", "2"], ["Ctrl", "3"], ["Ctrl", "4"], ["Ctrl", "5"], ["Ctrl", "6"]], label: "Discussions, Mails, Réunions, Calendrier, Organigram, Appels" },
+      { keys: [["Ctrl", "1"], ["Ctrl", "2"], ["Ctrl", "3"], ["Ctrl", "4"], ["Ctrl", "5"], ["Ctrl", "6"], ["Ctrl", "7"]], label: "Discussions, Mails, Réunions, Calendrier, Organigram, Appels, Matin" },
       { keys: [["Ctrl", ","]], label: "Réglages" },
       { keys: [["Ctrl", "K"]], label: "Palette : aller à une conversation, ou « > » pour les commandes" },
       { keys: [["Ctrl", "F"]], label: "Rechercher une discussion ou un message" },

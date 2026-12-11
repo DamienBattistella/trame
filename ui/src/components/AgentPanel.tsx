@@ -23,6 +23,7 @@ type Turn = {
 };
 
 const LABELS: Record<AgentScreen["section"], string> = {
+  morning: "Matin",
   inbox: "Discussions",
   mail: "Mails",
   meetings: "Réunions",
@@ -32,6 +33,7 @@ const LABELS: Record<AgentScreen["section"], string> = {
   settings: "Réglages",
 };
 const EXAMPLES: Record<AgentScreen["section"], string> = {
+  morning: "Par quoi devrais-je commencer ma matinée ?",
   inbox: "Quels sont les points à retenir de cette discussion ?",
   mail: "Que me demande-t-on dans ce mail ?",
   meetings: "Quelles décisions ont été prises pendant cette réunion ?",

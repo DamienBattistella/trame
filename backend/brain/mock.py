@@ -74,6 +74,10 @@ class MockBrain(Brain):
             # Démo : un message différent selon l'angle demandé.
             angle = next((l.split(":", 1)[1].strip() for l in prompt.splitlines() if l.startswith("Angle à prendre")), "")
             return f"🎧 {angle[:1].upper()}{angle[1:60]}" if angle else "🎧 Concentré, je réponds dès que possible"
+        import morning_brief as morningmod
+        if prompt.startswith(morningmod.MARKER):
+            _think("Je passe en revue l'agenda du jour, les messages Teams en attente et les mails Outlook pour distinguer ceux qui attendent vraiment une réponse, puis j'en tire les tâches prioritaires.")
+            return morningmod.demo_answer(prompt)
         from follow_ups import MARKER as FOLLOW_UP
         if FOLLOW_UP in prompt:
             # Démo : relance courte, sans recopier la question.

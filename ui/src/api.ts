@@ -97,6 +97,16 @@ import type { JiraTicketRef } from "@/lib/apps";
 import { DEFAULT_LIMITS } from "@/lib/attachments";
 import { filterLogs, isFiltered, logParams } from "@/lib/logFilters";
 import { DEMO_MY_DAY, DEMO_REACH, mapMyDay, mapReachPerson, type MyDaySummary, type ReachPerson } from "@/lib/labs";
+import {
+  demoMorningBrief,
+  mapMorningBrief,
+  mapMorningTask,
+  todayIso,
+  type MorningBrief,
+  type MorningPriority,
+  type MorningTask,
+  type MorningTaskSource,
+} from "@/lib/morningBrief";
 import { demoCorrect } from "@/lib/demoCorrect";
 import { playDemoReflection, type DemoPlan } from "@/lib/demoReflection";
 import { demoSkills } from "@/lib/demoSkills";
@@ -895,6 +905,7 @@ let localSettings: Settings = {
   },
 };
 const localBriefs = new Map<string, Brief>();
+const localMorningBriefs = new Map<string, MorningBrief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).
 const demoArchive = new DemoArchive();
 for (const d of mockDrafts) demoArchive.add(d.threadId, [{ sender: d.from, text: d.incoming, at: d.receivedAt, mine: false }]);
@@ -3783,6 +3794,131 @@ export function useTrame() {
     return res.ok ? { ok: true, brief: mapBrief(res.brief) } : res;
   };
 
+  const getMorningBrief = async (day?: string): Promise<Result<{ brief: MorningBrief | null }>> => {
+    const target = day || todayIso();
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      if (!localMorningBriefs.has(target)) localMorningBriefs.set(target, demoMorningBrief(target));
+      return { ok: true, brief: localMorningBriefs.get(target) ?? null };
+    }
+    const q = day ? `?day=${encodeURIComponent(day)}` : "";
+    const res = await request<{ brief: unknown }>("GET", `/api/morning-brief${q}`);
+    if (!res.ok) return res;
+    return { ok: true, brief: res.brief ? mapMorningBrief(res.brief) : null };
+  };
+
+  const generateMorningBrief = async (day?: string): Promise<Result<{ brief: MorningBrief }>> => {
+    const target = day || todayIso();
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(900);
+      const prev = localMorningBriefs.get(target);
+      const fresh = demoMorningBrief(target);
+      if (prev) {
+        const manual = prev.tasks.filter((t) => t.origin === "user");
+        const doneById = new Map(prev.tasks.map((t) => [t.id, t.done]));
+        fresh.tasks = [
+          ...fresh.tasks.map((t) => ({ ...t, done: doneById.get(t.id) ?? t.done })),
+          ...manual.filter((m) => !fresh.tasks.some((t) => t.id === m.id)),
+        ];
+      }
+      fresh.generatedAt = new Date().toISOString().slice(0, 19);
+      localMorningBriefs.set(target, fresh);
+      return { ok: true, brief: fresh };
+    }
+    const res = await request<{ brief: unknown }>("POST", "/api/morning-brief/generate", {
+      ...(day ? { day } : {}),
+    });
+    return res.ok ? { ok: true, brief: mapMorningBrief(res.brief) } : res;
+  };
+
+  const addMorningTask = async (input: {
+    day?: string;
+    title: string;
+    priority?: MorningPriority;
+    note?: string;
+    source?: MorningTaskSource;
+    sourceRef?: string;
+  }): Promise<Result<{ task: MorningTask }>> => {
+    const target = input.day || todayIso();
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(180);
+      const brief = localMorningBriefs.get(target) ?? demoMorningBrief(target);
+      const task: MorningTask = {
+        id: `demo-task-${Date.now()}`,
+        title: input.title.trim(),
+        done: false,
+        source: input.source ?? "manual",
+        sourceRef: input.sourceRef ?? "",
+        priority: input.priority ?? "normal",
+        note: input.note ?? "",
+        origin: "user",
+        createdAt: new Date().toISOString().slice(0, 19),
+      };
+      brief.tasks = [...brief.tasks, task];
+      localMorningBriefs.set(target, brief);
+      return { ok: true, task };
+    }
+    const res = await request<{ task: unknown }>("POST", "/api/morning-brief/tasks", {
+      day: target,
+      title: input.title,
+      priority: input.priority ?? "normal",
+      note: input.note ?? "",
+      source: input.source ?? "manual",
+      source_ref: input.sourceRef ?? "",
+    });
+    return res.ok ? { ok: true, task: mapMorningTask(res.task) } : res;
+  };
+
+  const updateMorningTask = async (
+    taskId: string,
+    patch: { day?: string; done?: boolean; title?: string; priority?: MorningPriority }
+  ): Promise<Result<{ task: MorningTask }>> => {
+    const target = patch.day || todayIso();
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(120);
+      const brief = localMorningBriefs.get(target) ?? demoMorningBrief(target);
+      let updated: MorningTask | null = null;
+      brief.tasks = brief.tasks.map((t) => {
+        if (t.id !== taskId) return t;
+        updated = {
+          ...t,
+          ...(patch.done !== undefined && { done: patch.done }),
+          ...(patch.title !== undefined && { title: patch.title }),
+          ...(patch.priority !== undefined && { priority: patch.priority }),
+        };
+        return updated;
+      });
+      if (!updated) return { ok: false, error: "Tâche introuvable." };
+      localMorningBriefs.set(target, brief);
+      return { ok: true, task: updated };
+    }
+    const res = await request<{ task: unknown }>("PATCH", `/api/morning-brief/tasks/${encodeURIComponent(taskId)}`, {
+      day: target,
+      ...(patch.done !== undefined && { done: patch.done }),
+      ...(patch.title !== undefined && { title: patch.title }),
+      ...(patch.priority !== undefined && { priority: patch.priority }),
+    });
+    return res.ok ? { ok: true, task: mapMorningTask(res.task) } : res;
+  };
+
+  const deleteMorningTask = async (taskId: string, day?: string): Promise<Result> => {
+    const target = day || todayIso();
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(120);
+      const brief = localMorningBriefs.get(target);
+      if (brief) {
+        brief.tasks = brief.tasks.filter((t) => t.id !== taskId);
+        localMorningBriefs.set(target, brief);
+      }
+      return { ok: true };
+    }
+    return request("DELETE", `/api/morning-brief/tasks/${encodeURIComponent(taskId)}?day=${encodeURIComponent(target)}`);
+  };
+
   const getClaudeStatus = async (): Promise<Result<{ claude: ClaudeStatus }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
@@ -4237,6 +4373,11 @@ export function useTrame() {
     archiveStatus,
     labsMyDay,
     labsReachTimes,
+    getMorningBrief,
+    generateMorningBrief,
+    addMorningTask,
+    updateMorningTask,
+    deleteMorningTask,
   };
 }
 

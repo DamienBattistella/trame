@@ -67,6 +67,7 @@ import { doneFlashes } from "@/lib/doneFlash";
 import { DoneIcon } from "@/components/ui/done-check";
 import { addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
 import { useMedia } from "@/lib/useMedia";
+import { clearMailRequest, pendingMail } from "@/lib/shortcuts";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailWatch, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
 import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailFocusCounts, mailPreview, mailRows, mailWaiting, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
@@ -191,7 +192,7 @@ export function MailBox({ trame }: { trame: Trame }) {
   const outgoing = OUTGOING.has(folder);
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
-  const [open, setOpenState] = useState<string | null>(null);
+  const [open, setOpenState] = useState<string | null>(pendingMail);
   const [discussion, setDiscussion] = useState<{ source: Trame["mailSource"]; messageId: string } | null>(null);
   const [reflectionOpen, setReflectionOpen] = useState(false);
   useEffect(() => setReflectionOpen(false), [trame.mailSource]);
@@ -546,6 +547,16 @@ export function MailBox({ trame }: { trame: Trame }) {
       () => !opened || selection.current === opened.selection
     );
   };
+  useEffect(() => {
+    const asked = pendingMail();
+    clearMailRequest();
+    if (asked) {
+      setOpen(asked);
+      void readThread(asked);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const openThread = (conversationId: string) => {
     if (conversationId !== wanted.current) setMode("reply");
     setOpen(conversationId);

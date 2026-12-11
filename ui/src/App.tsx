@@ -14,7 +14,7 @@ import { AppRail } from "@/components/AppRail";
 import { ShortcutsHelp } from "@/components/ShortcutsHelp";
 import { FeedbackDialog } from "@/components/FeedbackDialog";
 import { installErrorCapture, openFeedback } from "@/lib/feedback";
-import { altLetter, isSwitcherKey, openShortcutsHelp, overlayOpen, requestConversation, requestSwitcher, sectionFromKey } from "@/lib/shortcuts";
+import { altLetter, isSwitcherKey, openShortcutsHelp, overlayOpen, requestConversation, requestMail, requestSwitcher, sectionFromKey } from "@/lib/shortcuts";
 import type { PaletteCommand } from "@/lib/commandPalette";
 import type { PanelTab, SettingsPane } from "@/panel/Panel";
 import { toast } from "sonner";
@@ -55,6 +55,7 @@ installErrorCapture();
 
 /** Nom de l'écran ouvert, joint au signalement. */
 const SCREEN_LABEL: Record<PanelTab, string> = {
+  morning: "Matin",
   inbox: "Discussions",
   mail: "Mails",
   meetings: "Réunions",
@@ -264,6 +265,7 @@ export default function App() {
 
   // Ce que la palette Ctrl+K sait faire hors des discussions : sections, agent, affichage.
   const appCommands: PaletteCommand[] = [
+    { id: "go:morning", group: "Aller à", label: "Matin (résumé du jour)", keys: ["Ctrl", "7"], keywords: ["matin", "résumé", "briefing", "journée", "tâches"], run: () => setPanelTab("morning") },
     { id: "go:mail", group: "Aller à", label: "Mails", keys: ["Ctrl", "2"], keywords: ["outlook", "courriel", "boîte"], run: () => setPanelTab("mail") },
     { id: "go:meetings", group: "Aller à", label: "Réunions", keys: ["Ctrl", "3"], keywords: ["comptes-rendus", "transcriptions"], run: () => setPanelTab("meetings") },
     { id: "go:calendar", group: "Aller à", label: "Calendrier", keys: ["Ctrl", "4"], keywords: ["agenda"], run: () => setPanelTab("calendar") },
@@ -354,6 +356,11 @@ export default function App() {
                         requestConversation(threadId);
                         setPanelTab("inbox");
                       }}
+                      onOpenMail={(conversationId) => {
+                        requestMail(conversationId);
+                        setPanelTab("mail");
+                      }}
+                      onOpenCalendar={() => setPanelTab("calendar")}
                       onRestartSetup={() => {
                         firstRun.current = false;
                         setPanelTab("inbox");

@@ -582,6 +582,27 @@ class SoulBackupBody(BaseModel):
     dir: Optional[str] = None
 
 
+class MorningBriefGenerateBody(BaseModel):
+    day: Optional[str] = None
+    request_id: Optional[str] = None
+
+
+class MorningTaskAddBody(BaseModel):
+    day: Optional[str] = None
+    title: str = Field(min_length=1, max_length=240)
+    priority: Literal["urgent", "normal", "low"] = "normal"
+    note: str = Field(default="", max_length=240)
+    source: Literal["mail", "teams", "calendar", "manual"] = "manual"
+    source_ref: str = Field(default="", max_length=240)
+
+
+class MorningTaskPatchBody(BaseModel):
+    day: Optional[str] = None
+    done: Optional[bool] = None
+    title: Optional[str] = Field(default=None, min_length=1, max_length=240)
+    priority: Optional[Literal["urgent", "normal", "low"]] = None
+
+
 class SoulBody(BaseModel):
     filename: str
     content: str
@@ -1313,6 +1334,50 @@ def create_app(
     @app.post("/api/threads/{thread_id:path}/show")
     def show_thread(thread_id: str):
         watcher.show_in_teams(thread_id)
+        return {"ok": True}
+
+    @app.get("/api/morning-brief")
+    def get_morning_brief(day: Optional[str] = None):
+        return {"ok": True, "brief": watcher.get_morning_brief(day)}
+
+    @app.post("/api/morning-brief/generate")
+    def generate_morning_brief(body: MorningBriefGenerateBody = MorningBriefGenerateBody()):
+        res = watcher.generate_morning_brief(body.day, request_id=body.request_id)
+        run = res.pop("run", None)
+        return {"ok": True, "brief": res, **({"run": run} if run is not None else {})}
+
+    @app.post("/api/morning-brief/tasks")
+    def add_morning_task(body: MorningTaskAddBody):
+        target = body.day or date.today().isoformat()
+        try:
+            task = watcher.morning_briefs.add_task(
+                target, body.title, priority=body.priority, note=body.note,
+                source=body.source, source_ref=body.source_ref,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        return {"ok": True, "task": task}
+
+    @app.patch("/api/morning-brief/tasks/{task_id}")
+    def patch_morning_task(task_id: str, body: MorningTaskPatchBody):
+        target = body.day or date.today().isoformat()
+        try:
+            task = watcher.morning_briefs.update_task(
+                target, task_id, done=body.done, title=body.title, priority=body.priority,
+            )
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        return {"ok": True, "task": task}
+
+    @app.delete("/api/morning-brief/tasks/{task_id}")
+    def delete_morning_task(task_id: str, day: Optional[str] = None):
+        target = day or date.today().isoformat()
+        try:
+            watcher.morning_briefs.delete_task(target, task_id)
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=str(e))
         return {"ok": True}
 
     @app.get("/api/threads/{thread_id:path}/brief")
