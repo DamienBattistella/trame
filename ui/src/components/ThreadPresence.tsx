@@ -54,17 +54,18 @@ export function useThreadPeople(trame: Trame, c: WatchEntity): ThreadPeople {
 const REACH_TTL = 5 * 60_000;
 let reachCache: { at: number; people: ReachPerson[] } | null = null;
 
+/** Désactiver l'essai efface les données côté moteur : on oublie aussi la copie en mémoire. */
+export function forgetReachTimes() {
+  reachCache = null;
+}
+
 /** Labs › Quand joindre, dans l'en-tête d'une conversation 1:1 : « Souvent disponible 9 h – 11 h »,
  *  seulement quand l'essai est activé et que la tendance est sûre. */
 export function useReachHint(trame: Trame, c: WatchEntity): string | null {
   const on = trame.labs.reachTimes && c.surface === "dm";
   const [people, setPeople] = useState<ReachPerson[] | null>(on && reachCache ? reachCache.people : null);
   useEffect(() => {
-    if (!on) {
-      // Désactiver l'essai efface les données côté moteur : ne rien garder ici non plus.
-      reachCache = null;
-      return;
-    }
+    if (!on) return;
     if (reachCache && Date.now() - reachCache.at < REACH_TTL) {
       setPeople(reachCache.people);
       return;

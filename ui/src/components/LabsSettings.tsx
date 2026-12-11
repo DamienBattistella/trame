@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { GroupList, InitialsAvatar, PRESENCE, Segment } from "@/components/kit";
+import { forgetReachTimes } from "@/components/ThreadPresence";
 import { cn } from "@/lib/utils";
 import {
   categoryOf,
@@ -57,7 +58,10 @@ export function LabsSettings({ trame, value, onChange }: { trame: Trame; value: 
             label="Quand joindre"
             hint="Pour les personnes de tes conversations 1:1 : les heures où elles sont souvent disponibles, en semaine. Une tendance par heure, sans relevé ni date."
             checked={value.reachTimes}
-            onChange={(reachTimes) => onChange({ reachTimes })}
+            onChange={(reachTimes) => {
+              if (!reachTimes) forgetReachTimes();
+              onChange({ reachTimes });
+            }}
           />
         </GroupList>
         {value.reachTimes && <ReachTimes trame={trame} />}
