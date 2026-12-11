@@ -471,21 +471,49 @@ class MailOps:
                 out[a] = v
         return out
 
-    # Les dossiers lisibles : noms bien connus de Graph, plus « starred » (mails avec indicateur,
-    # tous dossiers) et « all » (toute la boîte). Les compteurs ne portent que sur les vrais dossiers.
+    # Les dossiers lisibles : noms bien connus de Graph, sous-dossiers de la réception (`id:<Id>`),
+    # plus « starred » (mails avec indicateur, tous dossiers) et « all » (toute la boîte).
     MAIL_FOLDERS = ("inbox", "starred", "drafts", "sentitems", "all", "junkemail", "archive", "deleteditems")
     MAIL_COUNTED = ("inbox", "drafts", "sentitems", "junkemail", "archive", "deleteditems")
+    MAIL_FOLDER_ID_RE = re.compile(r"^id:[A-Za-z0-9+/=_.-]{8,400}$")
 
-    def mail_folders_api(self) -> dict[str, dict]:
-        """Non lus et total de chaque dossier, lus dans la page. Un dossier illisible est absent."""
+    @classmethod
+    def valid_mail_folder(cls, folder: str) -> bool:
+        return isinstance(folder, str) and (folder in cls.MAIL_FOLDERS or bool(cls.MAIL_FOLDER_ID_RE.match(folder)))
+
+    def mail_folders_api(self) -> dict[str, Any]:
+        """Non lus et total de chaque dossier, plus les sous-dossiers de la boîte de réception."""
         res = self._mail_call("mailfolders", timeout=20)
         raw = res.get("folders")
-        out: dict[str, dict] = {}
+        out: dict[str, Any] = {}
         count = lambda v: v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 10_000_000 else None  # noqa: E731
         for name in self.MAIL_COUNTED:
             v = raw.get(name) if isinstance(raw, dict) else None
             if isinstance(v, dict) and (unread := count(v.get("unread"))) is not None and (total := count(v.get("total"))) is not None:
                 out[name] = {"unread": unread, "total": total}
+        raw_children = res.get("children")
+        if isinstance(raw_children, list):
+            children = []
+            seen: set[str] = set()
+            for c in raw_children[:50]:
+                if not isinstance(c, dict):
+                    continue
+                cid = c.get("id")
+                name = _one_line(c.get("name"), 120)
+                unread = count(c.get("unread"))
+                total = count(c.get("total"))
+                if (
+                    isinstance(cid, str)
+                    and self.MAIL_FOLDER_ID_RE.match(cid)
+                    and cid not in seen
+                    and name
+                    and unread is not None
+                    and total is not None
+                ):
+                    seen.add(cid)
+                    children.append({"id": cid, "name": name, "unread": unread, "total": total})
+            if children:
+                out["children"] = children
         return out
 
     MAIL_FILES_MAX = 30
@@ -505,7 +533,7 @@ class MailOps:
     def mail_list_api(self, top: int = 50, folder: str = "inbox") -> list[dict]:
         """Les derniers mails d'un dossier (la boîte de réception par défaut), lus DANS la page sur
         Graph. Lève ApiError (avec `reason`) si Graph n'est pas joignable ou refuse."""
-        if folder not in self.MAIL_FOLDERS:
+        if not self.valid_mail_folder(folder):
             raise ValueError(f"dossier de mails inconnu : {folder}")
         if folder == "inbox":
             return [self._mail_item(m) for m in self._mail_rpc("maillist", top=int(top))]

@@ -4889,14 +4889,22 @@
   // Les derniers mails reçus (au plus 100), du plus récent au plus ancien ; Prioritaire/Autres
   // dans `focused`. Graph refuse souvent un filtre combiné au tri : le tri seul, le reste ici.
   // `folder` : un dossier bien connu (inbox, drafts, sentitems, junkemail, archive, deleteditems),
-  // « starred » (indicateur posé, tous dossiers) ou « all » (toute la boîte).
+  // un identifiant de sous-dossier (`id:<id>`), « starred » (indicateur posé, tous dossiers) ou « all » (toute la boîte).
   const MAIL_FOLDERS = ["inbox", "drafts", "sentitems", "junkemail", "archive", "deleteditems"];
+  const MAIL_FOLDER_ID = /^[A-Za-z0-9+/=_.-]{8,400}$/;
+  const mailFolderId = (f) => {
+    if (typeof f !== "string" || !f.startsWith("id:")) return "";
+    const id = f.slice(3);
+    return MAIL_FOLDER_ID.test(id) ? id : "";
+  };
   const mailList = async ({ top = 50, folder = "inbox" } = {}) => {
     const n = Math.max(1, Math.min(100, Math.floor(Number(top)) || 50));
     const f = String(folder || "inbox");
+    const customId = mailFolderId(f);
     const order = `&$orderby=${encodeURIComponent("receivedDateTime desc")}`;
     let url;
     if (MAIL_FOLDERS.includes(f)) url = `${GRAPH_ME}/mailFolders/${f}/messages?$select=${MAIL_FIELDS}&${MAIL_EXPAND}${order}&$top=${n}`;
+    else if (customId) url = `${GRAPH_ME}/mailFolders/${encodeURIComponent(customId)}/messages?$select=${MAIL_FIELDS}&${MAIL_EXPAND}${order}&$top=${n}`;
     else if (f === "all") url = `${GRAPH_ME}/messages?$select=${MAIL_FIELDS}&${MAIL_EXPAND}${order}&$top=${n}`;
     // Graph refuse souvent un filtre combiné au tri : filtré seulement, trié ici.
     else if (f === "starred") url = `${GRAPH_ME}/messages?$filter=${encodeURIComponent("flag/flagStatus eq 'flagged'")}&$select=${MAIL_FIELDS}&${MAIL_EXPAND}&$top=${n}`;
@@ -4911,17 +4919,32 @@
     }
     return { ok: true, messages, me: await mailWhoAmI(), can_send: mailCanSend() };
   };
-  // Non lus et total de chaque dossier bien connu ; un dossier illisible est simplement absent.
+  // Non lus et total de chaque dossier bien connu, plus les sous-dossiers de la boîte de réception.
   const mailFolders = async () => {
     const probe = `${GRAPH_ME}/mailFolders/inbox?$select=unreadItemCount,totalItemCount`;
     if (!apiCapture.signable(probe)) return NO_GRAPH;
     const folders = {};
-    await Promise.all(MAIL_FOLDERS.map(async (f) => {
-      const r = await mailGet(`${GRAPH_ME}/mailFolders/${f}?$select=unreadItemCount,totalItemCount`);
-      const j = r && r.ok && r.json;
-      if (j && Number.isInteger(j.unreadItemCount) && Number.isInteger(j.totalItemCount)) folders[f] = { unread: j.unreadItemCount, total: j.totalItemCount };
-    }));
-    return { ok: true, folders };
+    let children = [];
+    await Promise.all([
+      ...MAIL_FOLDERS.map(async (f) => {
+        const r = await mailGet(`${GRAPH_ME}/mailFolders/${f}?$select=unreadItemCount,totalItemCount`);
+        const j = r && r.ok && r.json;
+        if (j && Number.isInteger(j.unreadItemCount) && Number.isInteger(j.totalItemCount)) folders[f] = { unread: j.unreadItemCount, total: j.totalItemCount };
+      }),
+      (async () => {
+        const r = await mailGet(`${GRAPH_ME}/mailFolders/inbox/childFolders?$select=id,displayName,unreadItemCount,totalItemCount&$top=50`);
+        const rows = r && r.ok && r.json && Array.isArray(r.json.value) ? r.json.value : [];
+        children = rows
+          .filter((c) => c && typeof c === "object" && MAIL_FOLDER_ID.test(String(c.id || "")) && oneLine(c.displayName, 120))
+          .map((c) => ({
+            id: `id:${String(c.id)}`,
+            name: oneLine(c.displayName, 120),
+            unread: Number.isInteger(c.unreadItemCount) ? c.unreadItemCount : 0,
+            total: Number.isInteger(c.totalItemCount) ? c.totalItemCount : 0,
+          }));
+      })(),
+    ]);
+    return { ok: true, folders, children };
   };
   const mailCount = async ({ start = "", end = "" } = {}) => {
     const utc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;

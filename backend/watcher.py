@@ -199,7 +199,7 @@ class Watcher:
         # thread id -> (read at, messages, how many were asked, start of the conversation reached)
         self._thread_cache: dict[str, tuple[float, list[dict], int, bool]] = {}
         self._thread_inflight: dict[tuple[str, int], tuple[threading.Event, list]] = {}
-        self._mail_folders_cache: Optional[tuple[str, float, dict]] = None
+        self._mail_folders_cache: Optional[tuple[str, float, dict, list]] = None
         # Organisateur des réunions dont la transcription a été relue (par meeting_id).
         self._meeting_owners: dict[str, str] = {}
         self.archive = searchmod.MessageArchive()
@@ -920,30 +920,38 @@ class Watcher:
                 "source": self._mail_source()}
 
     MAIL_FOLDERS = ("inbox", "starred", "drafts", "sentitems", "all", "junkemail", "archive", "deleteditems")
+    MAIL_FOLDER_ID_RE = re.compile(r"^id:[A-Za-z0-9+/=_.-]{8,400}$")
+
+    @classmethod
+    def _valid_mail_folder(cls, folder: str) -> bool:
+        return isinstance(folder, str) and (folder in cls.MAIL_FOLDERS or bool(cls.MAIL_FOLDER_ID_RE.match(folder)))
 
     MAIL_FOLDERS_TTL = 15.0
 
     def mail_folders(self) -> dict:
-        """Non lus et total de chaque dossier de la boîte : lecture seule, à la demande."""
+        """Non lus et total de chaque dossier de la boîte, plus les sous-dossiers de la réception."""
         d = self._mail_driver()
         if not getattr(d, "can_read_mail", False):
             raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
         if not callable(getattr(d, "mail_folders", None)):
-            return {"folders": {}}
+            return {"folders": {}, "children": []}
         source = self._mail_source()
         cached = self._mail_folders_cache
         if cached and cached[0] == source and time.monotonic() - cached[1] < self.MAIL_FOLDERS_TTL:
-            return {"folders": dict(cached[2])}
+            return {"folders": dict(cached[2]), "children": list(cached[3])}
         try:
             with telemetry.span("outlook.folders", source=source):
-                folders = d.mail_folders()
+                raw = d.mail_folders()
         except Exception as e:
             raise self._mail_failed(e, "Dossiers de mails non lus", once=True)
         self._mail_failures.pop("Dossiers de mails non lus", None)
-        clean = folders if isinstance(folders, dict) else {}
-        if clean:
-            self._mail_folders_cache = (source, time.monotonic(), dict(clean))
-        return {"folders": clean}
+        if not isinstance(raw, dict):
+            return {"folders": {}, "children": []}
+        children = raw.get("children") if isinstance(raw.get("children"), list) else []
+        folders = {k: v for k, v in raw.items() if k != "children"}
+        if folders or children:
+            self._mail_folders_cache = (source, time.monotonic(), dict(folders), list(children))
+        return {"folders": folders, "children": children}
 
     def mail_list_files(self, ids: list) -> dict:
         """Les pièces jointes (noms, types, tailles) de quelques mails de la liste : lecture seule.
@@ -962,7 +970,7 @@ class Watcher:
     def mail_inbox(self, folder: str = "inbox") -> dict:
         """Les derniers mails d'un dossier (au plus 50 ; la boîte de réception par défaut). Rien
         n'est écrit dans la boîte, rien n'est envoyé au cerveau : lecture à la demande de l'interface."""
-        if folder not in self.MAIL_FOLDERS:
+        if not self._valid_mail_folder(folder):
             raise ActionError(422, "Dossier de mails inconnu.")
         d = self._mail_driver()
         if not getattr(d, "can_read_mail", False):

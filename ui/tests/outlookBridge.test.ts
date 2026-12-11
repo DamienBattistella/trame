@@ -915,3 +915,47 @@ test("voie B : vider la Corbeille efface (DELETE) au plus le nombre confirmé ; 
   }
   assert.ok(!calls.some((c) => c.method !== "GET"));
 });
+
+test("voie B : mailfolders renvoie les sous-dossiers de la réception et maillist lit un sous-dossier par id", async () => {
+  const p = outlookPage("outlook.cloud.microsoft");
+  await p.ctx.window.fetch("https://outlook.cloud.microsoft/api/beta/me/mailFolders/inbox", {
+    method: "GET", headers: { authorization: "Bearer OWA-T", "x-anchormailbox": "SMTP:test@example.com" },
+  });
+  const requested: string[] = [];
+  p.ctx.fetch = async (url: string) => {
+    requested.push(url);
+    if (url.includes("/mailFolders/inbox/childFolders")) {
+      return {
+        status: 200, ok: true, headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({
+          value: [
+            { Id: "AAMkSUBFOLDER01", DisplayName: "Hexagone - ERP", UnreadItemCount: 5, TotalItemCount: 12 },
+            { Id: "bad id", DisplayName: "Ignore", UnreadItemCount: 1, TotalItemCount: 1 },
+          ],
+        }),
+      };
+    }
+    if (url.includes("/mailFolders/AAMkSUBFOLDER01/messages")) {
+      return {
+        status: 200, ok: true, headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({
+          value: [{ Id: "M1", ConversationId: "AAQkCONV0001", Subject: "Build OK", ReceivedDateTime: "2026-12-10T07:48:00Z", IsRead: false, From: { EmailAddress: { Name: "CI", Address: "ci@dedalus.eu" } } }],
+        }),
+      };
+    }
+    return {
+      status: 200, ok: true, headers: { get: () => "application/json" },
+      text: async () => JSON.stringify({ UnreadItemCount: 5, TotalItemCount: 40 }),
+    };
+  };
+  const foldersRes = await p.ctx.window.__trameOutlookOps.mailfolders();
+  assert.equal(foldersRes.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(foldersRes.children)), [{ id: "id:AAMkSUBFOLDER01", name: "Hexagone - ERP", unread: 5, total: 12 }]);
+  const listRes = await p.ctx.window.__trameOutlookOps.maillist({ folder: "id:AAMkSUBFOLDER01", top: 20 });
+  assert.equal(listRes.ok, true);
+  assert.equal(listRes.messages.length, 1);
+  assert.equal(listRes.messages[0].subject, "Build OK");
+  assert.ok(requested.some((u) => u.includes("/mailFolders/AAMkSUBFOLDER01/messages")));
+  const badRes = await p.ctx.window.__trameOutlookOps.maillist({ folder: "id:bad id" });
+  assert.equal(badRes.ok, false);
+});

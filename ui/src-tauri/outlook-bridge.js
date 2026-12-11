@@ -486,17 +486,24 @@
   };
   // La boîte de réception (au plus 100), du plus récent au plus ancien, signée avec le jeton d'Outlook.
   // `folder` : un dossier bien connu (inbox, drafts, sentitems, junkemail, archive, deleteditems),
-  // « starred » (indicateur posé, tous dossiers) ou « all » (toute la boîte).
+  // un identifiant de sous-dossier (`id:<Id>`), « starred » (indicateur posé, tous dossiers) ou « all » (toute la boîte).
   const OWA_FOLDERS = ["inbox", "drafts", "sentitems", "junkemail", "archive", "deleteditems"];
+  const owaFolderId = (f) => {
+    if (typeof f !== "string" || !f.startsWith("id:")) return "";
+    const id = f.slice(3);
+    return owaConv.test(id) ? id : "";
+  };
   const owaList = async ({ top = 50, folder = "inbox" } = {}) => {
     const n = Math.max(1, Math.min(100, Math.floor(Number(top)) || 50));
     const f = String(folder || "inbox");
-    if (!OWA_FOLDERS.includes(f) && f !== "all" && f !== "starred") return { ok: false, reason: "error", error: "dossier de mails inconnu" };
+    const customId = owaFolderId(f);
+    if (!OWA_FOLDERS.includes(f) && !customId && f !== "all" && f !== "starred") return { ok: false, reason: "error", error: "dossier de mails inconnu" };
     const order = `&$orderby=${encodeURIComponent("ReceivedDateTime desc")}`;
     // Un filtre combiné au tri est souvent refusé : « starred » est filtré seulement, trié ici.
+    const folderSeg = customId ? `mailFolders/${encodeURIComponent(customId)}/` : `mailFolders/${f}/`;
     const pathFor = (fields) => f === "starred"
       ? `${OWA_REST}/messages?$filter=${encodeURIComponent("Flag/FlagStatus eq 'Flagged'")}&$select=${fields}${OWA_EXPAND}&$top=${n}`
-      : `${OWA_REST}/${f === "all" ? "" : `mailFolders/${f}/`}messages?$select=${fields}${OWA_EXPAND}${order}&$top=${n}`;
+      : `${OWA_REST}/${f === "all" ? "" : folderSeg}messages?$select=${fields}${OWA_EXPAND}${order}&$top=${n}`;
     if (!credsFor(location.origin + pathFor(OWA_FIELDS))) return OWA_NO_TOKEN;
     let r = await signedGet(pathFor(owaListFields()), { readBody: true });
     // Le champ propre aux invitations refusé (400) : relu sans lui, et plus jamais demandé.
@@ -510,16 +517,31 @@
     const [, me] = await Promise.all([owaMeetings(messages, { agenda: false }), owaMe()]);
     return { ok: true, messages, me, can_send: owaCanSend() };
   };
-  // Non lus et total de chaque dossier bien connu ; un dossier illisible est simplement absent.
+  // Non lus et total de chaque dossier bien connu, plus les sous-dossiers de la boîte de réception.
   const owaFolders = async () => {
     if (!credsFor(location.origin + `${OWA_REST}/mailFolders/inbox?$select=UnreadItemCount,TotalItemCount`)) return OWA_NO_TOKEN;
     const folders = {};
-    await Promise.all(OWA_FOLDERS.map(async (f) => {
-      const r = await signedGet(`${OWA_REST}/mailFolders/${f}?$select=UnreadItemCount,TotalItemCount`, { readBody: true });
-      const j = r && r.status === 200 && r.json;
-      if (j && Number.isInteger(j.UnreadItemCount) && Number.isInteger(j.TotalItemCount)) folders[f] = { unread: j.UnreadItemCount, total: j.TotalItemCount };
-    }));
-    return { ok: true, folders };
+    let children = [];
+    await Promise.all([
+      ...OWA_FOLDERS.map(async (f) => {
+        const r = await signedGet(`${OWA_REST}/mailFolders/${f}?$select=UnreadItemCount,TotalItemCount`, { readBody: true });
+        const j = r && r.status === 200 && r.json;
+        if (j && Number.isInteger(j.UnreadItemCount) && Number.isInteger(j.TotalItemCount)) folders[f] = { unread: j.UnreadItemCount, total: j.TotalItemCount };
+      }),
+      (async () => {
+        const r = await signedGet(`${OWA_REST}/mailFolders/inbox/childFolders?$select=Id,DisplayName,UnreadItemCount,TotalItemCount&$top=50`, { readBody: true });
+        const rows = r && r.status === 200 && r.json && Array.isArray(r.json.value) ? r.json.value : [];
+        children = rows
+          .filter((c) => c && typeof c === "object" && owaConv.test(String(c.Id || "")) && owaCut(c.DisplayName, 120))
+          .map((c) => ({
+            id: `id:${String(c.Id)}`,
+            name: owaCut(c.DisplayName, 120),
+            unread: Number.isInteger(c.UnreadItemCount) ? c.UnreadItemCount : 0,
+            total: Number.isInteger(c.TotalItemCount) ? c.TotalItemCount : 0,
+          }));
+      })(),
+    ]);
+    return { ok: true, folders, children };
   };
   // Décompte par date : seuls les identifiants de la boîte de réception sont lus.
   const owaMailCount = async ({ start = "", end = "" } = {}) => {

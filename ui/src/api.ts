@@ -67,6 +67,8 @@ import {
   type MailFocus,
   type MailFolder,
   type MailFolderCounts,
+  type MailSubFolder,
+  isMailSubFolder,
   MAIL_FOLDERS,
   CALLS_FILTERS,
   type CallsFilter,
@@ -491,7 +493,7 @@ const toCalendarView = (v: unknown): CalendarView => (v === "day" || v === "work
 const toMailFocus = (v: unknown): MailFocus => (v === "other" || v === "all" ? v : "focused");
 // Instant enregistré de la dernière visite de la section Appels (même forme que le moteur).
 const SEEN_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?$/;
-const toMailFolder = (v: unknown): MailFolder => ((MAIL_FOLDERS as readonly unknown[]).includes(v) ? (v as MailFolder) : "inbox");
+const toMailFolder = (v: unknown): MailFolder => ((MAIL_FOLDERS as readonly unknown[]).includes(v) || isMailSubFolder(v) ? (v as MailFolder) : "inbox");
 /** Niveaux de l'organigramme, 1 à 6 ; 3 par défaut. */
 export const ORG_DEPTH_MAX = 6;
 export const orgDepthOf = (v: unknown): number =>
@@ -1518,14 +1520,26 @@ function demoMailFolder(folder: MailFolder): MailMessage[] {
       { ...mine("trash-1", DEMO_ME_PERSON, "Newsletter de novembre", "Les nouveautés du mois.", 60), from: { name: "Lettre d'info", address: "news@exemple.fr" } },
       { ...mine("trash-2", DEMO_ME_PERSON, "Invitation webinaire", "Inscrivez-vous dès maintenant.", 90), from: { name: "Événements", address: "events@exemple.fr" } },
     ];
+    case "id:demo-subfolder-hexagone":
+      return [
+        { ...mine("sub-hex-1", DEMO_ME_PERSON, "[HEXAGONE-BUILD] Compilation réussie", "Build nocturne OK sur main.", 3), from: { name: "Build Hexagone", address: "build@exemple.fr" }, read: false },
+        { ...mine("sub-hex-2", DEMO_ME_PERSON, "Point mise en recette", "Tout est prêt pour jeudi.", 19), from: { name: "Claire Martin", address: "claire@exemple.fr" }, read: true },
+      ];
+    default: return [];
   }
+}
+function demoMailChildren(): MailSubFolder[] {
+  return [
+    { id: "id:demo-subfolder-hexagone", name: "Hexagone - ERP", unread: 1, total: 2 },
+  ];
 }
 function demoMailCounts(): MailFolderCounts {
   const inbox = demoMail();
   return { inbox: { unread: inbox.filter((m) => !m.read).length, total: inbox.length }, drafts: { unread: 0, total: 2 }, sentitems: { unread: 0, total: 2 },
     archive: { unread: 0, total: 2 },
     junkemail: demoEmptied.has("junkemail") ? { unread: 0, total: 0 } : { unread: 1, total: 1 },
-    deleteditems: { unread: 0, total: demoEmptied.has("deleteditems") ? 0 : 2 + (demoEmptied.has("junkemail") ? 1 : 0) } };
+    deleteditems: { unread: 0, total: demoEmptied.has("deleteditems") ? 0 : 2 + (demoEmptied.has("junkemail") ? 1 : 0) },
+    "id:demo-subfolder-hexagone": { unread: 1, total: 2 } };
 }
 function demoMailThread(conversationId: string): MailMessage[] {
   const inFolders = demoMail().some((m) => m.conversationId === conversationId)
@@ -2932,20 +2946,31 @@ export function useTrame() {
     }
     return { ok: true, files };
   };
-  /** Non lus et total de chaque dossier (Réception, Brouillons, Envoyés, …), lus dans Outlook. */
-  const mailFolders = async (): Promise<Result<{ folders: MailFolderCounts }>> => {
+  /** Non lus et total de chaque dossier (Réception, sous-dossiers, Brouillons, Envoyés, …), lus dans Outlook. */
+  const mailFolders = async (): Promise<Result<{ folders: MailFolderCounts; children: MailSubFolder[] }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
-      return demo(200, { folders: demoMailCounts() });
+      return demo(200, { folders: demoMailCounts(), children: demoMailChildren() });
     }
-    const res = await request<{ folders?: Record<string, unknown> }>("GET", "/api/mail/folders");
+    const res = await request<{ folders?: Record<string, unknown>; children?: unknown[] }>("GET", "/api/mail/folders");
     if (!res.ok) return res;
     const folders: MailFolderCounts = {};
     for (const f of MAIL_FOLDERS) {
       const v = res.folders?.[f] as { unread?: unknown; total?: unknown } | undefined;
       if (v && Number.isInteger(v.unread) && Number.isInteger(v.total)) folders[f] = { unread: v.unread as number, total: v.total as number };
     }
-    return { ok: true, folders };
+    const children: MailSubFolder[] = [];
+    if (Array.isArray(res.children)) {
+      for (const raw of res.children) {
+        const c = raw as { id?: unknown; name?: unknown; unread?: unknown; total?: unknown } | null;
+        if (c && isMailSubFolder(c.id) && typeof c.name === "string" && c.name.trim() && Number.isInteger(c.unread) && Number.isInteger(c.total)) {
+          const item: MailSubFolder = { id: c.id, name: c.name.trim(), unread: c.unread as number, total: c.total as number };
+          children.push(item);
+          folders[item.id] = { unread: item.unread, total: item.total };
+        }
+      }
+    }
+    return { ok: true, folders, children };
   };
   /** La boîte est-elle lisible maintenant (jeton Graph posé par Teams) ? Sans appel à Graph, sans journal. */
   const mailReady = async (): Promise<Result<{ ready: boolean; canSend: boolean; available: boolean }>> => {

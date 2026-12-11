@@ -179,11 +179,18 @@ export type GoogleCalendarStatus =
 /** Mails : l'onglet de la boîte, comme dans Outlook (Prioritaire, Autres), ou tout. */
 export type MailFocus = "focused" | "other" | "all";
 /**
- * Mails : le dossier ouvert. Les noms bien connus d'Outlook, plus « starred » (les mails avec un
- * indicateur, tous dossiers) et « all » (toute la boîte).
+ * Mails : le dossier ouvert. Les noms bien connus d'Outlook, les sous-dossiers de la boîte de
+ * réception (`id:<Id>`), plus « starred » (les mails avec un indicateur, tous dossiers) et « all ».
  */
-export type MailFolder = "inbox" | "starred" | "drafts" | "sentitems" | "all" | "junkemail" | "archive" | "deleteditems";
-export const MAIL_FOLDERS: readonly MailFolder[] = ["inbox", "starred", "drafts", "sentitems", "all", "junkemail", "archive", "deleteditems"];
+export type MailKnownFolder = "inbox" | "starred" | "drafts" | "sentitems" | "all" | "junkemail" | "archive" | "deleteditems";
+export type MailSubFolderId = `id:${string}`;
+export type MailFolder = MailKnownFolder | MailSubFolderId;
+export const MAIL_FOLDERS: readonly MailKnownFolder[] = ["inbox", "starred", "drafts", "sentitems", "all", "junkemail", "archive", "deleteditems"];
+export const MAIL_SUBFOLDER_RE = /^id:[A-Za-z0-9+/=_.-]{8,400}$/;
+export const isMailSubFolder = (value: unknown): value is MailSubFolderId =>
+  typeof value === "string" && MAIL_SUBFOLDER_RE.test(value);
+/** Un sous-dossier de la boîte de réception Outlook. */
+export type MailSubFolder = { id: MailSubFolderId; name: string; unread: number; total: number };
 /** Non lus et total d'un dossier, quand Outlook les a donnés. */
 export type MailFolderCounts = Partial<Record<MailFolder, { unread: number; total: number }>>;
 /** D'où Trame lit les mails : « teams » = voie A (jeton de Teams), « outlook » = voie B (Outlook web). */

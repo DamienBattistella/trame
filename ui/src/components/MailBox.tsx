@@ -13,6 +13,7 @@ import {
   FilePen,
   Flag,
   FlagOff,
+  Folder,
   Mails,
   ShieldAlert,
   Star,
@@ -39,7 +40,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { CANCELLED, type Result, type Trame } from "@/api";
-import type { MailAttachment, MailFocus, MailFolder, MailFolderCounts, MailMessage, MailPerson, MeetingAnswer, PendingFile } from "@/types";
+import type { MailAttachment, MailFocus, MailFolder, MailFolderCounts, MailMessage, MailPerson, MailSubFolder, MeetingAnswer, PendingFile } from "@/types";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { MeetingCard, MeetingStrip, type Answer } from "@/components/MailMeeting";
 import { AGENT_PANEL_ID } from "@/components/AgentPanel";
@@ -65,7 +66,7 @@ import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS,
 import { useMedia } from "@/lib/useMedia";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailWatch, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
-import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailPreview, mailRows, mailWaiting, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
+import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailFocusCounts, mailPreview, mailRows, mailWaiting, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
 import { MAIL_TEXT, MailLegal, MailRichBody, TeamsDetails } from "@/components/MailRichBody";
@@ -87,7 +88,7 @@ const FOLDERS: readonly { value: MailFolder; label: string; icon: typeof Inbox; 
   { value: "archive", label: "Archive", icon: Archive, more: true },
   { value: "deleteditems", label: "Corbeille", icon: Trash2, more: true },
 ];
-const folderLabel = (f: MailFolder) => FOLDERS.find((x) => x.value === f)?.label ?? "Réception";
+const folderLabel = (f: MailFolder, children: readonly MailSubFolder[] = []) => FOLDERS.find((x) => x.value === f)?.label ?? children.find((c) => c.id === f)?.name ?? "Réception";
 /** Dossiers où mes propres mails dominent : la ligne montre le destinataire, pas l'expéditeur. */
 const OUTGOING: ReadonlySet<MailFolder> = new Set(["sentitems", "drafts"]);
 
@@ -116,11 +117,14 @@ const memory: {
   folders: Map<MailFolder, { messages: MailMessage[]; readAt: number }>;
   /** Non lus et total par dossier, de la dernière lecture. */
   counts: MailFolderCounts;
+  /** Sous-dossiers de la boîte de réception, de la dernière lecture. */
+  children: MailSubFolder[];
   /** Les pièces jointes des lignes (pastilles), par mail ; null : lecture en cours. */
   rowFiles: Map<string, MailAttachment[] | null>;
 } = {
   folders: new Map(),
   counts: {},
+  children: [],
   rowFiles: new Map(),
   unproven: new Map(),
   forwardTo: new Map(),
@@ -174,6 +178,12 @@ export function MailBox({ trame }: { trame: Trame }) {
     memory.counts = next;
     setCountsState(next);
   };
+  const [children, setChildrenState] = useState<MailSubFolder[]>(memory.children);
+  const setChildren = (next: MailSubFolder[]) => {
+    memory.children = next;
+    setChildrenState(next);
+  };
+  const labelOf = (f: MailFolder) => folderLabel(f, children);
   const list = folder === "inbox" ? inbox : folderMail;
   const outgoing = OUTGOING.has(folder);
   const [loading, setLoading] = useState(false);
@@ -244,7 +254,10 @@ export function MailBox({ trame }: { trame: Trame }) {
   // Les compteurs des dossiers : relus avec chaque lecture, sans bloquer la liste ; un échec garde les anciens.
   const loadCounts = async () => {
     const res = await trame.mailFolders();
-    if (res.ok) setCounts(res.folders);
+    if (res.ok) {
+      setCounts(res.folders);
+      setChildren(res.children);
+    }
   };
   const load = async (again = true): Promise<void> => {
     const target = folderRef.current;
@@ -398,6 +411,11 @@ export function MailBox({ trame }: { trame: Trame }) {
   // Prioritaire / Autres ne vaut que pour la réception, comme dans Outlook.
   const listFocus: MailFocus = folder === "inbox" ? focus : "all";
   const rows = useMemo(() => mailRows(list ?? [], listFocus, query), [list, listFocus, query]);
+  const focusCounts = useMemo(() => (folder === "inbox" && list ? mailFocusCounts(list, query) : null), [folder, list, query]);
+  const focusOptions = useMemo(
+    () => FOCUS.map((o) => (focusCounts ? { ...o, count: focusCounts[o.value] } : o)),
+    [focusCounts]
+  );
   const listHold = useListHold();
   const shownRows = useHeldList(rows, mailConversation, listHold.frozen, `${folder}\n${listFocus}\n${query}`);
   // Les filtres peuvent changer pendant qu'Outlook déplace le fil.
@@ -575,7 +593,7 @@ export function MailBox({ trame }: { trame: Trame }) {
         description: `${res.error} ${mailHint(res, trame.mailSource)}${done ? ` ${done} sur ${n} ${done > 1 ? "sont" : "est"} lu${done > 1 ? "s" : ""} dans Outlook.` : ""} Les autres sont revenus en non lus.`,
       })
     );
-    if (ok) doneFlashes.flash(folderDone(f), `${folderLabel(f)} : ${n} mail${n > 1 ? "s" : ""} marqué${n > 1 ? "s" : ""} comme lu${n > 1 ? "s" : ""}`);
+    if (ok) doneFlashes.flash(folderDone(f), `${labelOf(f)} : ${n} mail${n > 1 ? "s" : ""} marqué${n > 1 ? "s" : ""} comme lu${n > 1 ? "s" : ""}`);
   };
   // Actualiser depuis le clic droit : le dossier ouvert est relu, un autre s'ouvre et se relit.
   const refreshFolder = (f: MailFolder) => {
@@ -731,8 +749,8 @@ export function MailBox({ trame }: { trame: Trame }) {
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
         <h1 className="sr-only">Mails</h1>
-        <h2 className="text-base font-semibold">{folderLabel(folder)}</h2>
-        {folder === "inbox" && <Segment value={focus} onChange={trame.setMailFocus} label="Boîte" options={FOCUS} />}
+        <h2 className="text-base font-semibold">{labelOf(folder)}</h2>
+        {folder === "inbox" && <Segment value={focus} onChange={trame.setMailFocus} label="Boîte" options={focusOptions} />}
         {unread > 0 && <span className="text-xs text-muted-foreground">{unread} non lu{unread > 1 ? "s" : ""}</span>}
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {canReconnect && (
@@ -741,7 +759,7 @@ export function MailBox({ trame }: { trame: Trame }) {
               Se reconnecter à Outlook
             </Button>
           )}
-          <Button variant="ghost" size="sm" onClick={() => void load()} disabled={loading} aria-label={`Relire ${folder === "inbox" ? "la boîte de réception" : `le dossier ${folderLabel(folder)}`}`}>
+          <Button variant="ghost" size="sm" onClick={() => void load()} disabled={loading} aria-label={`Relire ${folder === "inbox" ? "la boîte de réception" : `le dossier ${labelOf(folder)}`}`}>
             {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
             Relire
           </Button>
@@ -765,7 +783,7 @@ export function MailBox({ trame }: { trame: Trame }) {
 
       <div className={cn("flex min-h-0 flex-1", !wide && "flex-col")}>
         {showList && (
-          <MailFolders folder={folder} counts={counts} loading={loading} wide={wide} onChoose={chooseFolder}
+          <MailFolders folder={folder} counts={counts} childrenFolders={children} loading={loading} wide={wide} onChoose={chooseFolder}
             menuFor={folderMenu} onRefresh={refreshFolder} onMarkRead={(f) => void markFolderRead(f)}
             busy={emptying} onEmpty={(f, count) => isEmptyable(f) && setEmptyAsk({ folder: f, count })} />
         )}
@@ -795,7 +813,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                       setQuery("");
                     }
                   }}
-                  placeholder={folder === "inbox" ? "Rechercher dans la boîte" : `Rechercher dans ${folderLabel(folder)}`}
+                  placeholder={folder === "inbox" ? "Rechercher dans la boîte" : `Rechercher dans ${labelOf(folder)}`}
                   aria-label="Rechercher dans la boîte : objet, expéditeur, aperçu"
                   className="h-9 rounded-full pr-9 pl-9 [&::-webkit-search-cancel-button]:hidden"
                 />
@@ -812,10 +830,10 @@ export function MailBox({ trame }: { trame: Trame }) {
               </div>
             </div>
           )}
-          <ul aria-label={folderLabel(folder)} {...listHold.handlers} className="min-h-0 flex-1 overflow-auto">
+          <ul aria-label={labelOf(folder)} {...listHold.handlers} className="min-h-0 flex-1 overflow-auto">
             {!list && loading && (
               <li className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" /> Lecture {folder === "inbox" ? "de la boîte" : `du dossier ${folderLabel(folder)}`}…
+                <Loader2 className="size-4 animate-spin" /> Lecture {folder === "inbox" ? "de la boîte" : `du dossier ${labelOf(folder)}`}…
               </li>
             )}
             {list && rows.length === 0 && (
@@ -826,7 +844,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                   </>
                 ) : (
                   <>
-                    <Inbox className="size-6" aria-hidden /> {list.length ? `Rien ici dans les ${list.length} derniers mails.` : `${folderLabel(folder)} : aucun mail.`}
+                    <Inbox className="size-6" aria-hidden /> {list.length ? `Rien ici dans les ${list.length} derniers mails.` : `${labelOf(folder)} : aucun mail.`}
                   </>
                 )}
               </li>
@@ -1908,8 +1926,8 @@ function MailBodyText({ text, meeting = false }: { text: string; meeting?: boole
  * Brouillons, Envoyés, puis Tous les mails, Indésirables, Archive et Corbeille avec leur total.
  * Sur un écran étroit, une bande qui défile au-dessus de la liste.
  */
-function MailFolders({ folder, counts, loading, wide, onChoose, menuFor, onRefresh, onMarkRead, busy, onEmpty }: {
-  folder: MailFolder; counts: MailFolderCounts; loading: boolean; wide: boolean; onChoose: (f: MailFolder) => void;
+function MailFolders({ folder, counts, childrenFolders, loading, wide, onChoose, menuFor, onRefresh, onMarkRead, busy, onEmpty }: {
+  folder: MailFolder; counts: MailFolderCounts; childrenFolders: readonly MailSubFolder[]; loading: boolean; wide: boolean; onChoose: (f: MailFolder) => void;
   menuFor: (f: MailFolder) => FolderMenu;
   onRefresh: (f: MailFolder) => void; onMarkRead: (f: MailFolder) => void;
   /** Le dossier en train d'être vidé : il tourne jusqu'à la preuve. */
@@ -1971,6 +1989,56 @@ function MailFolders({ folder, counts, loading, wide, onChoose, menuFor, onRefre
                 onEmpty={() => menu.empty && onEmpty(f.value, menu.empty)} />}
             </ContextMenuContent>
             </ContextMenu>
+            {f.value === "inbox" && childrenFolders.map((sub) => {
+              const subActive = sub.id === folder;
+              const subCount = counts[sub.id];
+              const subUnread = subCount ? subCount.unread : sub.unread;
+              const subBadge = subUnread > 0 ? String(subUnread) : "";
+              return (
+                <ContextMenu key={sub.id} onOpenChange={(o) => o && setMenu(menuFor(sub.id))}>
+                  <ContextMenuTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => onChoose(sub.id)}
+                      aria-current={subActive ? "page" : undefined}
+                      title={subActive ? `Relire ${sub.name}` : sub.name}
+                      className={cn(
+                        "group/folder flex shrink-0 items-center gap-2 rounded-lg pr-2.5 text-sm transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+                        wide ? "h-8 w-full pl-6" : "h-8 pl-2.5",
+                        subActive ? "bg-accent font-semibold text-foreground ring-1 ring-primary/40" : "text-muted-foreground",
+                      )}
+                    >
+                      <DoneIcon flashKey={folderDone(sub.id)}>
+                        <Folder className="size-3.5" aria-hidden />
+                      </DoneIcon>
+                      <span className="truncate">{sub.name}</span>
+                      {subActive && loading ? (
+                        <Loader2 className="ml-auto size-3.5 shrink-0 animate-spin" aria-label="Lecture en cours" />
+                      ) : (
+                        <>
+                          {subBadge && (
+                            <span
+                              className={cn(
+                                "ml-auto shrink-0 rounded-md bg-primary/15 px-1.5 py-px text-xs font-semibold text-primary tabular-nums",
+                                subActive && wide && "group-hover/folder:hidden",
+                              )}
+                              aria-label={`${subBadge} non lus`}
+                            >
+                              {subBadge}
+                            </span>
+                          )}
+                          {subActive && wide && <RefreshCw className="ml-auto hidden size-3.5 shrink-0 group-hover/folder:block" aria-hidden />}
+                        </>
+                      )}
+                    </button>
+                  </ContextMenuTrigger>
+                  <ContextMenuContent className="min-w-60" aria-label={`Actions sur le dossier ${sub.name}`}>
+                    {menu && <FolderMenuItems label={sub.name} menu={menu} emptying={busy === sub.id} onRefresh={() => onRefresh(sub.id)} onMarkRead={() => onMarkRead(sub.id)}
+                      onEmpty={() => menu.empty && onEmpty(sub.id, menu.empty)} />}
+                  </ContextMenuContent>
+                </ContextMenu>
+              );
+            })}
           </div>
         );
       })}

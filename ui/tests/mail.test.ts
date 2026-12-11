@@ -2,7 +2,7 @@
 // annoncée, mail secret, cible d'une proposition, issue d'un brouillon ou d'un envoi.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailConversationAfterMove, mailMatches, mailPreview, mailRows, unwrapSafeLink, mailHint, mailNeedsOutlookSignIn, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome } from "../src/lib/mail.ts";
+import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailConversationAfterMove, mailMatches, mailFocusCounts, mailPreview, mailRows, unwrapSafeLink, mailHint, mailNeedsOutlookSignIn, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome } from "../src/lib/mail.ts";
 import type { MailFolder, MailMessage } from "../src/types.ts";
 
 const me = { name: "Damien", address: "damien@dedalus.fr" };
@@ -300,4 +300,15 @@ test("vider : le résultat ne dit « vidé » que si le dossier relu est vide", 
   assert.match(partial.description, /3 mails supprimés\. Outlook en a refusé 1\. Il en reste 2/);
   // Dossier non relu : jamais « vidé ».
   assert.equal(emptyOutcome("deleteditems", { done: 3, failed: 0, remaining: null }).complete, false);
+});
+
+test("mailFocusCounts compte les fils par catégorie (Prioritaire, Autres, Tous) en respectant la recherche", () => {
+  const list = [
+    mail({ id: "1", conversationId: "c1", focused: true, subject: "Projet Alpha" }),
+    mail({ id: "2", conversationId: "c1", focused: true, subject: "Re: Projet Alpha" }),
+    mail({ id: "3", conversationId: "c2", focused: false, subject: "Build Alpha" }),
+    mail({ id: "4", conversationId: "c3", focused: false, subject: "Newsletter" }),
+  ];
+  assert.deepEqual(mailFocusCounts(list), { focused: 1, other: 2, all: 3 });
+  assert.deepEqual(mailFocusCounts(list, "alpha"), { focused: 1, other: 1, all: 2 });
 });

@@ -76,31 +76,51 @@ def test_web_api_driver_reads_mail_through_the_page():
 
 
 def test_bridge_reads_a_folder_and_its_counts():
-    """Un dossier autre que la réception est demandé par son nom ; les compteurs sont bornés."""
+    """Un dossier autre que la réception (ou un sous-dossier) est demandé ; les compteurs et sous-dossiers sont bornés."""
+    sub_id = "id:AAMkSUBFOLDER01"
     page = Page({"maillist": {"ok": True, "messages": [raw(id="s1")]},
-                 "mailfolders": {"ok": True, "folders": {"inbox": {"unread": 15, "total": 300}, "sentitems": {"unread": 0, "total": 42},
-                                                         "archive": {"unread": "beaucoup", "total": 1}, "outbox": {"unread": 1, "total": 1}}}})
+                 "mailfolders": {"ok": True,
+                                 "folders": {"inbox": {"unread": 15, "total": 300}, "sentitems": {"unread": 0, "total": 42},
+                                             "archive": {"unread": "beaucoup", "total": 1}, "outbox": {"unread": 1, "total": 1}},
+                                 "children": [{"id": sub_id, "name": "Hexagone - ERP", "unread": 5, "total": 20},
+                                              {"id": "id:bad id!", "name": "Ignore", "unread": 1, "total": 1}]}})
     d = WebApiDriver(page)
     assert [m["id"] for m in d.mail_list(50, "sentitems")] == ["s1"]
     assert page.calls[-1] == ("maillist", {"top": 50, "folder": "sentitems"})
+    assert [m["id"] for m in d.mail_list(50, sub_id)] == ["s1"]
+    assert page.calls[-1] == ("maillist", {"top": 50, "folder": sub_id})
     d.mail_list(50)
     assert page.calls[-1] == ("maillist", {"top": 50})
-    assert d.mail_folders() == {"inbox": {"unread": 15, "total": 300}, "sentitems": {"unread": 0, "total": 42}}
+    assert d.mail_folders() == {
+        "inbox": {"unread": 15, "total": 300},
+        "sentitems": {"unread": 0, "total": 42},
+        "children": [{"id": sub_id, "name": "Hexagone - ERP", "unread": 5, "total": 20}],
+    }
     with pytest.raises(ValueError):
         page.mail_list_api(50, "outbox")
+    with pytest.raises(ValueError):
+        page.mail_list_api(50, "id:bad id!")
 
 
 def test_api_reads_a_folder_and_refuses_an_unknown_one(make_client):
     d = mail_driver()
     asked = []
+    sub_id = "id:AAMkSUBFOLDER01"
     d.mail_list = lambda top=50, folder="inbox": asked.append(folder) or [raw(id=folder)]
-    d.mail_folders = lambda: {"drafts": {"unread": 0, "total": 3}}
+    d.mail_folders = lambda: {"drafts": {"unread": 0, "total": 3}, "children": [{"id": sub_id, "name": "Hexagone - ERP", "unread": 5, "total": 20}]}
     client, _w, _ = make_client(driver=d)
     r = client.get("/api/mail?folder=drafts")
     assert r.status_code == 200 and r.json()["folder"] == "drafts" and r.json()["messages"][0]["id"] == "drafts"
-    assert client.get("/api/mail").json()["folder"] == "inbox" and asked == ["drafts", "inbox"]
+    r_sub = client.get(f"/api/mail?folder={sub_id}")
+    assert r_sub.status_code == 200 and r_sub.json()["folder"] == sub_id and r_sub.json()["messages"][0]["id"] == sub_id
+    assert client.get("/api/mail").json()["folder"] == "inbox" and asked == ["drafts", sub_id, "inbox"]
     assert client.get("/api/mail?folder=outbox").status_code == 422
-    assert client.get("/api/mail/folders").json() == {"ok": True, "folders": {"drafts": {"unread": 0, "total": 3}}}
+    assert client.get("/api/mail?folder=id:short").status_code == 422
+    assert client.get("/api/mail/folders").json() == {
+        "ok": True,
+        "folders": {"drafts": {"unread": 0, "total": 3}},
+        "children": [{"id": sub_id, "name": "Hexagone - ERP", "unread": 5, "total": 20}],
+    }
 
 
 def test_list_files_keep_names_only_and_are_bounded(make_client):

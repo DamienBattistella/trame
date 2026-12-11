@@ -300,6 +300,15 @@ export function mailRows(inbox: readonly MailMessage[], focus: MailFocus, query:
   });
 }
 
+/** Nombre de fils visibles dans chaque onglet de la boîte de réception (Prioritaire, Autres, Tous). */
+export function mailFocusCounts(inbox: readonly MailMessage[], query = ""): Record<MailFocus, number> {
+  return {
+    focused: mailRows(inbox, "focused", query).length,
+    other: mailRows(inbox, "other", query).length,
+    all: mailRows(inbox, "all", query).length,
+  };
+}
+
 /** Après le déplacement, préfère le fil suivant encore visible, puis remonte la liste. */
 export function mailConversationAfterMove(
   rows: readonly MailMessage[], remaining: readonly MailMessage[], moved: string,
