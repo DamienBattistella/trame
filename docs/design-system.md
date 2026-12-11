@@ -58,7 +58,8 @@ On n'en réécrit pas un en local dans un écran. S'il manque quelque chose, on 
 | Action secondaire avec texte (carte, popover) | `Chip` *(à créer)* : `outline`, `h-8`, `rounded-full` |
 | Choix exclusif (filtre, vue, mode) | `Segment` (kit), avec `count` si besoin |
 | Zone de saisie | `Composer` *(à créer)* : glisser-déposer, coller, `PendingFiles`, proposition, `Envoyer` |
-| Réponse à une invitation | `Rsvp` *(à créer)* (mêmes boutons, mêmes icônes dans Mails et Calendrier) |
+| Réponse à une invitation | `Rsvp` (`components/Rsvp.tsx`) : Accepter / Provisoire / Refuser, la réponse donnée enfoncée, prévenir l'organisateur, un mot ; `ANSWER_ICON` pour les menus ; toasts `rsvpDone` / `rsvpFailed` |
+| Rejoindre une réunion | `JoinMeeting` (bouton) ou `joinMeeting(url)` (menu) : toujours dans Trame, jamais `openExternal` |
 | Recherche dans une liste | `ListSearch` *(à créer)* : `rounded-full`, Échap efface, toujours visible |
 | Écran vide | `EmptyState` *(à créer)* : pastille d'icône `size-10`, titre, phrase, action éventuelle |
 | Chargement / erreur | `LoadState` *(à créer)* : texte « Lecture de … », erreur avec **Réessayer** (`RefreshCw`) toujours présent |
