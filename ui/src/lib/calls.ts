@@ -9,12 +9,14 @@ import type { CallsFilter } from "../types.ts";
 import { meetingUrl } from "./meeting.ts";
 import { dayLabel } from "./teamsActivity.ts";
 
-// Teams web propose d'ouvrir l'application avant un lien profond : ces paramètres l'en dispensent.
-const STAY_IN_WEB: ReadonlyArray<readonly [string, string]> = [
+// webjoin demande au lanceur Teams de rejoindre la réunion sur le Web.
+const MEETING_WEB_PARAMS = new Map([
+  ["webjoin", "true"],
   ["msLaunch", "false"],
   ["suppressPrompt", "true"],
-  ["directDl", "true"],
-];
+  ["suppressAutoDownload", "true"],
+  ["directDl", "false"],
+]);
 const HOSTS = new Set(["teams.microsoft.com", "teams.cloud.microsoft", "teams.live.com"]);
 const CALL_PATHS = ["/l/call/", "/l/meetup-join/", "/meet/"];
 
@@ -35,11 +37,13 @@ export function callWindowUrl(raw: unknown): string | null {
 export function inAppMeetingUrl(raw: unknown): string | null {
   const url = meetingUrl(raw);
   if (!url) return null;
-  const [head, hash = ""] = url.split("#", 2);
-  const present = new Set(new URL(head).searchParams.keys());
-  const extra = STAY_IN_WEB.filter(([k]) => !present.has(k)).map(([k, v]) => `${k}=${v}`);
-  if (!extra.length) return url;
-  return `${head}${head.includes("?") ? (/[?&]$/.test(head) ? "" : "&") : "?"}${extra.join("&")}${hash ? `#${hash}` : ""}`;
+  const parsed = new URL(url);
+  const query = parsed.search.slice(1).split("&").filter((parameter) => {
+    const name = new URLSearchParams(parameter).keys().next().value;
+    return name !== undefined && !MEETING_WEB_PARAMS.has(name);
+  });
+  for (const [name, value] of MEETING_WEB_PARAMS) query.push(`${name}=${value}`);
+  return `${parsed.origin}${parsed.pathname}?${query.join("&")}${parsed.hash}`;
 }
 
 // --- Historique (section Appels) -----------------------------------------------------------

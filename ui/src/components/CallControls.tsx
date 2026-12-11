@@ -68,17 +68,18 @@ export async function startCall(trame: Trame, target: CallTarget, label: string,
   if (opened === "focused") toast.info("Un appel est déjà ouvert", { description: "Sa fenêtre passe devant. Raccroche avant d'en passer un autre." });
 }
 
-/** Rejoint une réunion dans la fenêtre d'appel de Trame ; hors de l'application de bureau, ou si
- *  la fenêtre ne s'ouvre pas, dans Teams comme avant. */
+/** Rejoint une réunion dans la fenêtre d'appel de Trame, ou ouvre Teams depuis le navigateur. */
 export async function joinMeeting(rawUrl: string): Promise<void> {
   const url = inAppMeetingUrl(rawUrl);
   if (!url) return;
-  const external = () => openExternal(rawUrl).catch((e) => toast.error("Ouverture de la réunion impossible", { description: String(e) }));
-  if (!isDesktop()) return void external();
+  if (!isDesktop()) {
+    await openExternal(rawUrl).catch((e) => toast.error("Ouverture de la réunion impossible", { description: String(e) }));
+    return;
+  }
   const opened = await teamsCallOpen(url);
   if (typeof opened === "object") {
-    toast.error("La fenêtre de réunion ne s'ouvre pas : ouverture dans Teams", { description: opened.error });
-    return void external();
+    toast.error("Impossible de rejoindre la réunion dans Trame", { description: opened.error });
+    return;
   }
   dispatchCall({ type: "call-window-open" });
   if (opened === "focused") toast.info("Un appel est déjà ouvert", { description: "Sa fenêtre passe devant. Raccroche avant de rejoindre la réunion." });
