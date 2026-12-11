@@ -2,7 +2,7 @@
 // l'agenda du jour mis en page, et le pied Teams replié.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agendaLayout, answerable, conflictLine, inviteOf, meetingWhen, meetingWhenRelative, splitTeamsFooter, teamsJoinIn, isTeamsRule } from "../src/lib/mailMeeting.ts";
+import { agendaLayout, answerable, conflictLine, inviteOf, meetingWhen, meetingWhenRelative, splitTeamsFooter, teamsJoinIn, isTeamsRule, meetingLive, rsvpDone, rsvpFailed } from "../src/lib/mailMeeting.ts";
 import type { MailMeeting, MailMessage } from "../src/types.ts";
 
 const at = (d: number, h: number, m = 0) => new Date(2026, 11, d, h, m);
@@ -85,4 +85,25 @@ test("le pied Teams : coupé à la ligne de soulignés qui l'ouvre, le lien pour
   assert.ok(isTeamsRule("_".repeat(40), "\nMicrosoft Teams meeting\nJoin on your computer"));
   assert.ok(!isTeamsRule("_".repeat(10), "Réunion Microsoft Teams"));
   assert.equal(teamsJoinIn("pas de lien https://evil.example/teams.microsoft.com/meet/1"), "");
+});
+
+test("rsvpDone : le même toast dans Mails et Calendrier", () => {
+  assert.deepEqual(rsvpDone("accept", { notify: true, requested: true, organizer: "Sofia Marino", comment: "" }),
+    { title: "Invitation acceptée", description: "Sofia Marino est prévenu." });
+  assert.equal(rsvpDone("decline", { notify: true, requested: true, organizer: "", comment: " Désolé " }).description, "L’organisateur est prévenu, avec ton mot.");
+  assert.equal(rsvpDone("tentative", { notify: false, requested: true, organizer: "Sofia", comment: "mot" }).description, "Sans prévenir l’organisateur.");
+  assert.equal(rsvpDone("accept", { notify: true, requested: false, organizer: "Sofia", comment: "" }).description, "L’organisateur ne demande pas de réponse.");
+});
+
+test("rsvpFailed : une réponse incertaine n'est jamais présentée comme un refus net", () => {
+  assert.equal(rsvpFailed("uncertain"), "Réponse non confirmée");
+  assert.equal(rsvpFailed(undefined), "Réponse à l’invitation impossible");
+});
+
+test("meetingLive : en cours entre le début et la fin seulement", () => {
+  const start = new Date("2026-12-11T10:00:00"), end = new Date("2026-12-11T11:00:00");
+  assert.equal(meetingLive({ start, end }, new Date("2026-12-11T09:59:00")), false);
+  assert.equal(meetingLive({ start, end }, new Date("2026-12-11T10:30:00")), true);
+  assert.equal(meetingLive({ start, end }, new Date("2026-12-11T11:00:00")), false);
+  assert.equal(meetingLive({ start: null, end }, new Date("2026-12-11T10:30:00")), false);
 });

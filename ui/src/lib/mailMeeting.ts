@@ -156,3 +156,22 @@ export function teamsJoinIn(text: string): string {
 
 /** Un nœud de texte du HTML qui ouvre le pied Teams : la ligne de soulignés suivie de son titre. */
 export const isTeamsRule = (text: string, following: string) => RULE.test(text) && TEAMS_HEAD.test(following.slice(0, 400));
+
+/**
+ * Le toast d'une réponse à une invitation, le même dans Mails et dans le Calendrier
+ * (docs/design-system.md §3 et §5) : le titre dit la réponse, la description qui est prévenu.
+ */
+export function rsvpDone(answer: MeetingAnswer, o: { notify: boolean; requested: boolean | undefined; organizer: string; comment: string }): { title: string; description: string } {
+  const said = ANSWERS.find((x) => x.answer === answer)!;
+  const description = o.requested === false
+    ? "L’organisateur ne demande pas de réponse."
+    : o.notify ? `${o.organizer || "L’organisateur"} est prévenu${o.comment.trim() ? ", avec ton mot" : ""}.` : "Sans prévenir l’organisateur.";
+  return { title: said.done, description };
+}
+
+/** L'échec d'une réponse : « non confirmée » quand Outlook n'a pas pu dire si elle est partie. */
+export const rsvpFailed = (code: string | undefined) => (code === "uncertain" ? "Réponse non confirmée" : "Réponse à l’invitation impossible");
+
+/** Une réunion en cours : commencée et pas encore finie. */
+export const meetingLive = (m: { start: Date | null; end: Date | null }, now: Date) =>
+  Boolean(m.start && m.end && m.start.getTime() <= now.getTime() && now.getTime() < m.end.getTime());

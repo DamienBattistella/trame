@@ -25,7 +25,6 @@ import {
   Lock,
   Mail,
   MapPin,
-  MessageSquarePlus,
   MessagesSquare,
   NotebookPen,
   Pencil,
@@ -37,7 +36,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { Result, Trame } from "@/api";
-import type { CalendarCategory, CalendarEvent, MailMessage, Meeting, MeetingAnswer, ThreadMessage } from "@/types";
+import type { CalendarCategory, CalendarEvent, MailMessage, Meeting, MeetingAnswer, MeetingResponse, ThreadMessage } from "@/types";
 import { Button } from "@/components/ui/button";
 import { IconAction } from "@/components/IconAction";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -58,7 +57,8 @@ import { openExternal } from "@/desktop";
 import { mailWatchState, READ_MS, setMailInbox, subscribeMailWatch } from "@/lib/mailWatch";
 import { useMedia } from "@/lib/useMedia";
 import { useGoogleEvents } from "@/lib/useGoogleCalendar";
-import { ANSWERS } from "@/lib/mailMeeting";
+import { ANSWERS, rsvpDone, rsvpFailed } from "@/lib/mailMeeting";
+import { Rsvp } from "@/components/Rsvp";
 import { durationLabel, durationMinutes, fold, occurrences, shortPath, slotOf } from "@/lib/meetings";
 import {
   addDays,
@@ -518,15 +518,15 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
     const res = await trame.calendarRespond({ eventId: e.eventId, response: answer, sendResponse: send, text: text || undefined, subject: e.title });
     setAnswering(null);
     if (!res.ok) {
-      toast.error(res.code === "uncertain" ? "Réponse non confirmée" : "Pas de réponse à l'invitation", { description: res.error });
+      toast.error(rsvpFailed(res.code), { description: res.error });
       return;
     }
     const response = res.response || said.response;
     const showAs = answer === "accept" ? "busy" : answer === "tentative" ? "tentative" : "free";
     setEvents((all) => Object.fromEntries(Object.entries(all).map(([week, list]) =>
       [week, list.map((x) => (x.eventId === e.eventId ? { ...x, response, showAs } : x))])));
-    const quiet = !send || res.responseRequested === false;
-    toast.success(said.done, { description: quiet ? `${e.title} · sans prévenir l'organisateur` : e.title });
+    const done = rsvpDone(answer, { notify: send, requested: res.responseRequested, organizer: e.organizer, comment: text });
+    toast.success(done.title, { description: `${e.title} · ${done.description}` });
   };
 
   const detail = (it: Item) => {
@@ -561,7 +561,11 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
     const join = e?.online && e.joinUrl && !e.ended && !e.cancelled ? <JoinMeeting meeting={{ url: e.joinUrl, live: e.started }} /> : null;
     const people = e && e.attendees.length > 0 ? <Attendees key={e.id} event={e} /> : null;
     const rsvp = e && canAnswer(e) ? (
-      <Rsvp event={e} busy={answering?.eventId === e.eventId ? answering.answer : answering ? "other" : null} onAnswer={(a, send, note) => void respond(e, a, send, note)} />
+      <div className="rounded-xl border p-3">
+        <Rsvp current={e.response === "pending" ? "none" : (e.response as MeetingResponse)} requested organizer={e.organizer}
+          busy={answering?.eventId === e.eventId ? answering.answer : answering ? "other" : null}
+          onAnswer={(a) => void respond(e, a.answer, a.send, a.comment)} />
+      </div>
     ) : null;
     // Une réunion que j'organise : la modifier (titre, créneau, lieu, participants) ou l'annuler.
     const manage = e && canManage(e) ? (
@@ -1761,49 +1765,6 @@ function CancelMeeting({ trame, event: e, onClose, onDone }: { trame: Trame; eve
 /** Une invitation à laquelle répondre : pas annulée, pas finie, et dont je ne suis pas l'organisateur. */
 const canAnswer = (e: CalendarEvent) =>
   e.source !== "google" && !e.cancelled && !e.ended && ["pending", "tentative", "accepted", "declined"].includes(e.response);
-
-const ANSWER_ICON: Record<MeetingAnswer, React.ReactNode> = {
-  accept: <Check className="size-4" aria-hidden />,
-  tentative: <CircleHelp className="size-4 text-warning" aria-hidden />,
-  decline: <X className="size-4 text-destructive" aria-hidden />,
-};
-
-/** Accepter, provisoire ou refuser, comme dans Teams, prévenir ou non l'organisateur, avec un mot facultatif. */
-function Rsvp({ event: e, busy, onAnswer }: { event: CalendarEvent; busy: MeetingAnswer | "other" | null; onAnswer: (a: MeetingAnswer, send: boolean, note: string) => void }) {
-  const [send, setSend] = useState(true);
-  const [note, setNote] = useState<string | null>(null);
-  return (
-    <div className="flex flex-col gap-2 rounded-xl border p-3" role="group" aria-label="Répondre à l'invitation">
-      <div className="flex flex-wrap items-center gap-2">
-        {ANSWERS.map((a) => {
-          const current = e.response === a.response;
-          return (
-            <Button key={a.answer} size="sm" className="h-8 rounded-full" variant={current ? "secondary" : a.answer === "accept" && e.response === "pending" ? "default" : "outline"}
-              disabled={busy !== null || current} aria-pressed={current} onClick={() => onAnswer(a.answer, send, note ?? "")}>
-              {busy === a.answer ? <Loader2 className="size-4 animate-spin" /> : ANSWER_ICON[a.answer]}
-              {a.label}
-            </Button>
-          );
-        })}
-      </div>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-        <label className="flex items-center gap-2">
-          <Switch size="sm" checked={send} onCheckedChange={setSend} disabled={busy !== null} aria-label="Prévenir l'organisateur de ma réponse" />
-          Prévenir {e.organizer || "l'organisateur"}
-        </label>
-        {send && note === null && (
-          <button type="button" className="inline-flex items-center gap-1 hover:text-foreground" onClick={() => setNote("")} disabled={busy !== null}>
-            <MessageSquarePlus className="size-3.5" aria-hidden /> Ajouter un mot
-          </button>
-        )}
-      </div>
-      {send && note !== null && (
-        <Textarea value={note} onChange={(ev) => setNote(ev.target.value.slice(0, 2000))} rows={2} autoFocus disabled={busy !== null}
-          placeholder="Un mot pour l'organisateur (facultatif)" aria-label="Un mot pour l'organisateur" className="min-h-0 text-sm" />
-      )}
-    </div>
-  );
-}
 
 function EventCard({ item, event: e, now, tone, join, chat, people, categories, rsvp, prepare, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; people: React.ReactNode; categories: React.ReactNode; rsvp: React.ReactNode; prepare: React.ReactNode; onClose: () => void }) {
   const day = parseDay(item.date);

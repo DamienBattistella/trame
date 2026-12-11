@@ -5,7 +5,6 @@ import {
   Archive,
   Brain,
   Check,
-  CircleHelp,
   ArrowLeft,
   Download,
   EllipsisVertical,
@@ -45,7 +44,9 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator,
 import { MeetingCard, MeetingStrip, type Answer } from "@/components/MailMeeting";
 import { AGENT_PANEL_ID } from "@/components/AgentPanel";
 import { useAgentContext, useAgentScreen } from "@/lib/agentContext";
-import { ANSWERS, answerable, inviteOf, RECEIVED_LABEL, splitTeamsFooter, teamsJoinIn } from "@/lib/mailMeeting";
+import { ANSWERS, answerable, inviteOf, RECEIVED_LABEL, rsvpDone, rsvpFailed, splitTeamsFooter, teamsJoinIn } from "@/lib/mailMeeting";
+import { ANSWER_ICON } from "@/components/Rsvp";
+import { joinMeeting } from "@/components/CallControls";
 import { Button } from "@/components/ui/button";
 import { IconAction } from "@/components/IconAction";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -689,7 +690,7 @@ export function MailBox({ trame }: { trame: Trame }) {
         text: notify && a.comment ? a.comment : undefined, subject: m.subject });
       if (!res.ok) {
         reportMailFailure(res);
-        toast.error(res.code === "uncertain" ? "Réponse non confirmée" : "Pas de réponse à l'invitation", { description: `${res.error} ${mailHint(res, trame.mailSource)}` });
+        toast.error(rsvpFailed(res.code), { description: `${res.error} ${mailHint(res, trame.mailSource)}` });
         return;
       }
       const showAs = a.answer === "accept" ? "busy" : a.answer === "tentative" ? "tentative" : "free";
@@ -706,11 +707,8 @@ export function MailBox({ trame }: { trame: Trame }) {
       }
       const organizer = m.meeting?.organizer ?? m.from;
       const responseRequested = res.responseRequested ?? m.meeting?.responseRequested;
-      toast.success(said.done, {
-        description: responseRequested === false
-          ? "L’organisateur ne demande pas de réponse."
-          : notify ? `${who(organizer)} est prévenu${a.comment ? ", avec ton mot" : ""}.` : "Sans prévenir l'organisateur.",
-      });
+      const done = rsvpDone(a.answer, { notify, requested: responseRequested, organizer: who(organizer), comment: a.comment });
+      toast.success(done.title, { description: done.description });
     } finally {
       actingRef.current = false;
       setAnswering(null);
@@ -966,7 +964,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                   {invite?.meeting && (
                     // Un clic sur le bandeau ouvre le fil, comme la ligne ; le bouton RSVP garde le sien.
                     <div className="-mt-1 cursor-pointer pr-4 pb-3 pl-22" onClick={() => openThread(conv)}>
-                      <MeetingStrip meeting={invite.meeting} now={now} busy={busy}
+                      <MeetingStrip meeting={invite.meeting} now={now} busy={busy} answerHere={!(wide && open === conv)}
                         onAnswer={(a) => void respond(conv, invite, a)} />
                     </div>
                   )}
@@ -978,7 +976,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                       {ANSWERS.map((a) => (
                         <ContextMenuItem key={a.answer} disabled={busy || invite.meeting!.response === a.response}
                           onSelect={() => void respond(conv, invite, { answer: a.answer, send: invite.meeting!.responseRequested, comment: "" })}>
-                          {a.answer === "accept" ? <Check className="text-success" /> : a.answer === "tentative" ? <CircleHelp className="text-warning" /> : <X className="text-destructive" />}
+                          {ANSWER_ICON[a.answer]}
                           {a.label}
                         </ContextMenuItem>
                       ))}
@@ -987,8 +985,8 @@ export function MailBox({ trame }: { trame: Trame }) {
                   )}
                   {invite?.meeting?.joinUrl && !invite.meeting.cancelled && (
                     <>
-                      <ContextMenuItem onSelect={() => void openExternal(invite.meeting!.joinUrl)}>
-                        <Video /> Rejoindre la réunion Teams
+                      <ContextMenuItem onSelect={() => void joinMeeting(invite.meeting!.joinUrl)}>
+                        <Video /> Rejoindre
                       </ContextMenuItem>
                       <ContextMenuSeparator />
                     </>
