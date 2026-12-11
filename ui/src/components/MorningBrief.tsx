@@ -3,11 +3,11 @@ import {
   AlertTriangle,
   CalendarDays,
   Check,
+  ChevronDown,
   ChevronRight,
   Flag,
   Loader2,
   Mail,
-  MessageCircle,
   MessagesSquare,
   Plus,
   RefreshCw,
@@ -24,7 +24,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { IconAction } from "@/components/IconAction";
 import { JoinMeeting } from "@/components/JoinMeeting";
 import { GroupList, InitialsAvatar, SectionLabel, Segment } from "@/components/kit";
-import { useAgentContext, useAgentScreen } from "@/lib/agentContext";
+import { useAgentScreen } from "@/lib/agentContext";
 import {
   confirmTask,
   formatDayHeading,
@@ -65,6 +65,11 @@ const MSG_KIND: Record<MorningMessageItem["kind"], { label: string; className: s
   follow_up: { label: "Relance", className: "border-warning/35 bg-warning/10 text-warning" },
 };
 
+function showSection(section: HTMLElement | null) {
+  section?.focus({ preventScroll: true });
+  section?.scrollIntoView({ block: "start" });
+}
+
 export function MorningBrief({
   trame,
   onOpenConversation,
@@ -87,7 +92,9 @@ export function MorningBrief({
   const [addingTask, setAddingTask] = useState(false);
   const [doneFlashId, setDoneFlashId] = useState<string | null>(null);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const agent = useAgentContext();
+  const agendaSection = useRef<HTMLElement>(null);
+  const messagesSection = useRef<HTMLElement>(null);
+  const mailsSection = useRef<HTMLElement>(null);
 
   const flash = useCallback((id: string) => {
     if (flashTimer.current) clearTimeout(flashTimer.current);
@@ -211,7 +218,7 @@ export function MorningBrief({
     else if (task.source === "calendar") onOpenCalendar();
   };
 
-  // Contexte exposé à l'agent Trame pour « Discuter de cette journée »
+  // Contexte transmis depuis « Discuter avec l’agent ».
   const screenText = useMemo(() => {
     if (!brief) return "Aucun résumé du matin préparé pour aujourd'hui.";
     const lines = [
@@ -260,24 +267,14 @@ export function MorningBrief({
                 : "Préparé par l'agent à partir de ton agenda, de tes discussions Teams et de tes mails Outlook."}
             </p>
           </div>
-          <div className="flex items-center gap-1">
-            {agent && (
-              <IconAction
-                label="Discuter de cette journée"
-                onClick={agent.open}
-              >
-                <MessageCircle />
-              </IconAction>
-            )}
-            <IconAction
-              label="Relire"
-              hint={generating ? "Préparation en cours…" : "Mettre à jour le résumé du matin"}
-              disabled={generating || (!trame.connected && !trame.demoMode)}
-              onClick={() => void generate()}
-            >
-              <RefreshCw className={cn(generating && "animate-spin")} />
-            </IconAction>
-          </div>
+          <IconAction
+            label="Relire"
+            hint={generating ? "Préparation en cours…" : "Mettre à jour le résumé du matin"}
+            disabled={generating || (!trame.connected && !trame.demoMode)}
+            onClick={() => void generate()}
+          >
+            <RefreshCw className={cn(generating && "animate-spin")} />
+          </IconAction>
         </header>
 
         {/* Erreur ou avertissements de sources */}
@@ -358,12 +355,26 @@ export function MorningBrief({
               </section>
             )}
 
-            {/* 4 indicateurs rapides */}
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <StatTile icon={CalendarDays} value={String(brief.agenda.length)} label="Réunions aujourd'hui" />
-              <StatTile icon={MessagesSquare} value={String(brief.messages.length)} label="Messages Teams" />
-              <StatTile icon={Mail} value={String(brief.mails.length)} label="Mails à répondre" highlight={brief.mails.length > 0} />
-              <StatTile icon={Check} value={`${counts.done}/${counts.total}`} label="Tâches faites" />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <StatTile
+                icon={CalendarDays}
+                value={brief.agenda.length}
+                label="Réunions aujourd'hui"
+                onClick={() => showSection(agendaSection.current)}
+              />
+              <StatTile
+                icon={MessagesSquare}
+                value={brief.messages.length}
+                label="Messages Teams"
+                onClick={() => showSection(messagesSection.current)}
+              />
+              <StatTile
+                icon={Mail}
+                value={brief.mails.length}
+                label="Mails à répondre"
+                highlight={brief.mails.length > 0}
+                onClick={() => showSection(mailsSection.current)}
+              />
             </div>
 
             {/* 2 colonnes : Actions à gauche, Temps à droite */}
@@ -506,7 +517,7 @@ export function MorningBrief({
                 </section>
 
                 {/* Mails en attente de réponse */}
-                <section aria-label="Mails en attente de ma réponse" className="flex flex-col gap-2.5">
+                <section ref={mailsSection} tabIndex={-1} aria-label="Mails en attente de ma réponse" className="flex scroll-mt-2 flex-col gap-2.5">
                   <SectionLabel>
                     Mails en attente de ma réponse ({sortedMails.length})
                   </SectionLabel>
@@ -526,7 +537,7 @@ export function MorningBrief({
                 </section>
 
                 {/* Messages Teams en attente */}
-                <section aria-label="Messages Teams en attente" className="flex flex-col gap-2.5">
+                <section ref={messagesSection} tabIndex={-1} aria-label="Messages Teams en attente" className="flex scroll-mt-2 flex-col gap-2.5">
                   <SectionLabel>
                     Messages Teams en attente ({brief.messages.length})
                   </SectionLabel>
@@ -569,7 +580,7 @@ export function MorningBrief({
 
               {/* Colonne droite : Agenda du jour + Invitations */}
               <div className="flex flex-col gap-5">
-                <section aria-label="Agenda du jour" className="flex flex-col gap-2.5">
+                <section ref={agendaSection} tabIndex={-1} aria-label="Agenda du jour" className="flex scroll-mt-2 flex-col gap-2.5">
                   <div className="flex items-center justify-between">
                     <SectionLabel>
                       Agenda du jour ({brief.agenda.length})
@@ -660,27 +671,32 @@ function StatTile({
   value,
   label,
   highlight = false,
+  onClick,
 }: {
   icon: React.ElementType;
-  value: string;
+  value: number;
   label: string;
   highlight?: boolean;
+  onClick: () => void;
 }) {
   return (
-    <div
+    <button
+      type="button"
+      onClick={onClick}
       className={cn(
-        "flex items-center gap-3 rounded-2xl border bg-card px-4 py-3",
+        "flex cursor-pointer items-center gap-3 rounded-2xl border bg-card px-4 py-3 text-left transition-colors hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-ring",
         highlight && "border-primary/35"
       )}
     >
       <span className="grid size-8 shrink-0 place-items-center rounded-full bg-secondary text-muted-foreground">
         <Icon className="size-4" aria-hidden />
       </span>
-      <div className="min-w-0">
-        <div className="text-lg font-semibold leading-tight tabular-nums">{value}</div>
-        <div className="truncate text-xs text-muted-foreground">{label}</div>
-      </div>
-    </div>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="text-lg font-semibold leading-tight tabular-nums">{value}</span>
+        <span className="text-xs text-muted-foreground">{label}</span>
+      </span>
+      <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+    </button>
   );
 }
 
