@@ -128,6 +128,19 @@ def test_page_previews_are_not_doubled_for_linked_conversations():
     assert [m.text for m in got] == ["Nouveau"] and got[0].id == "9999999999999"  # …un seul message, celui du service
 
 
+def test_sidebar_publishes_the_preview_message_id_before_the_message_event():
+    page = FakePage([row(GROUP, "group", "Projet X", 1000)])
+    driver = WebApiDriver(page)
+    tick(driver)
+    observed = []
+    page.on_conversations = lambda entities: observed.extend(
+        (e.last_preview, e.last_preview_message_id) for e in entities if e.thread_id == "title-" + GROUP
+    )
+    page.rows = [row(GROUP, "group", "Projet X", 9_999_999_999_999, text="Nouveau")]
+    driver.watch_tick(lambda message: observed.append(message.id))
+    assert observed == [("Ana : Nouveau", "9999999999999"), "9999999999999"]
+
+
 def test_refusal_falls_back_to_the_page_exactly_and_restarts_with_a_full_list():
     page = FakePage([row(GROUP, "group", "Projet X", 1000)])
     d = WebApiDriver(page)

@@ -1,13 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Result } from "../src/api.ts";
-import { DiscussionHistoryCache, type DiscussionHistory } from "../src/lib/discussionHistory.ts";
+import { containsPreviewMessage, DiscussionHistoryCache, type DiscussionHistory } from "../src/lib/discussionHistory.ts";
 
 const history = (text: string): Result<DiscussionHistory> => ({
   ok: true,
   messages: [{ id: "1", text, sender: "Marie", at: "10:00", mine: false }],
   top: false,
   meeting: null,
+});
+
+test("the thread only catches up with the sidebar once it includes the preview message or a newer one", () => {
+  const first = history("Dernier message visible");
+  assert.ok(first.ok);
+  assert.equal(containsPreviewMessage(first, "2"), false);
+  assert.equal(containsPreviewMessage(first, "1"), true);
+  assert.equal(containsPreviewMessage(first, null), true);
+
+  const newer = { ...first, messages: [{ ...first.messages[0], id: "10" }] };
+  assert.equal(containsPreviewMessage(newer, "2"), true);
+  assert.equal(containsPreviewMessage(newer, "unknown"), false);
 });
 
 test("a recently opened discussion reuses its own history and loaded depth", async (t) => {

@@ -7,6 +7,15 @@ export interface DiscussionHistory {
   meeting: MeetingLink | null;
 }
 
+export function containsPreviewMessage(history: DiscussionHistory, previewId: string | null): boolean {
+  if (!previewId) return true;
+  // Les identifiants numériques du service Teams sont chronologiques. Le dernier
+  // aperçu peut déjà avoir été dépassé lorsque le fil est relu.
+  const expected = /^\d+$/.test(previewId) ? BigInt(previewId) : null;
+  return history.messages.some(({ id }) => id === previewId ||
+    (expected !== null && id != null && /^\d+$/.test(id) && BigInt(id) > expected));
+}
+
 interface Snapshot extends DiscussionHistory {
   last: number;
   limited: boolean;

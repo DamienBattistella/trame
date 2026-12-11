@@ -668,7 +668,10 @@ class WebApiDriver:
             if isinstance(e, WatchEntity):
                 row = self._row_of(e.thread_id)
                 e.muted = bool(row.get("muted"))
-                e.last_preview = self._preview_of(row, e.surface) or e.last_preview
+                preview = self._preview_of(row, e.surface)
+                if preview:
+                    e.last_preview = preview
+                    e.last_preview_message_id = str(row["last"]["id"])
         return entities
 
     PREVIEW_MAX = 140
