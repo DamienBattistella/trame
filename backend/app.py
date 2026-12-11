@@ -836,6 +836,24 @@ def create_app(
     def put_settings(body: SettingsPatch):
         return {"ok": True, "settings": watcher.update_settings(body).model_dump()}
 
+    @app.get("/api/labs/my-day")
+    def labs_my_day(day: Optional[str] = None):
+        """Réglages › Labs › Ma journée : synthèse d'un jour (aujourd'hui par défaut)."""
+        if not watcher.get_settings().labs.my_day:
+            raise ActionError(409, "L'essai « Ma journée » est désactivé (Réglages › Labs).")
+        try:
+            when = date.fromisoformat(day) if day else date.today()
+        except ValueError:
+            raise ActionError(422, "Jour invalide (attendu : AAAA-MM-JJ).") from None
+        return {"ok": True, "summary": watcher.labs_my_day(when)}
+
+    @app.get("/api/labs/reach-times")
+    def labs_reach_times():
+        """Réglages › Labs › Quand joindre : tendance horaire des personnes des conversations 1:1."""
+        if not watcher.get_settings().labs.reach_times:
+            raise ActionError(409, "L'essai « Quand joindre » est désactivé (Réglages › Labs).")
+        return {"ok": True, "people": watcher.labs_reach_times()}
+
     @app.get("/api/settings/copilot/models")
     def copilot_models():
         if os.environ.get("TRAME_BRAIN") == "mock":

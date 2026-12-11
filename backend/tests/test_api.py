@@ -218,6 +218,7 @@ def test_settings_get(make_client):
         "telemetry": {"enabled": False, "endpoint": "", "include_content": False},
         "mcp": {"enabled": False, "token": "", "allow_send": False, "lan": False},
         "teams_web": {"enabled": True},
+        "labs": {"my_day": False, "reach_times": False},
         "ui": {"conversation_sort": "recent", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off",
             "conversation_list_width": None, "mail_list_width": None,
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "off",
