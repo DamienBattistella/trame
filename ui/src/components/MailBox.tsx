@@ -210,9 +210,9 @@ export function MailBox({ trame }: { trame: Trame }) {
   const [loaded, setLoaded] = useState<Thread | null>(null);
   const [threadState, setThreadState] = useState<"idle" | "loading" | "error">("idle");
   const [threadError, setThreadError] = useState<Failure | null>(null);
-  // Répondre, répondre à tous ou transférer : choisi dans la barre du fil ou dans la zone de réponse.
+  // Répondre, répondre à tous ou transférer : choisi dans la zone de réponse (ou le menu de la liste).
   const [mode, setMode] = useState<ComposeMode>("reply");
-  // Un clic sur Répondre / Transférer amène la zone de réponse et y met le curseur.
+  // Choisir Répondre / Transférer amène la zone de réponse et y met le curseur.
   const [focusKey, setFocusKey] = useState(0);
   const compose = (next: ComposeMode) => {
     setMode(next);
@@ -736,8 +736,6 @@ export function MailBox({ trame }: { trame: Trame }) {
   // Ni archiver ce qui est dans Archive, ni mettre à la corbeille ce qui y est déjà.
   const canArchive = folder !== "archive";
   const canDelete = voieB && folder !== "deleteditems";
-  const replyable = thread ? gestureTarget(thread.messages, me, null) : null;
-  const several = replyable ? replyable.to.length + replyable.cc.length > 1 : false;
   const lastLink = thread ? [...thread.messages].reverse().find((m) => m.webLink)?.webLink ?? "" : "";
   const lastMessage = thread?.messages[thread.messages.length - 1];
   // L'invitation du fil ouvert : sa carte se montre sur ce mail-là seulement.
@@ -1055,15 +1053,6 @@ export function MailBox({ trame }: { trame: Trame }) {
                     <h2 className="text-xl leading-snug font-semibold tracking-tight wrap-anywhere @2xl/reader:text-2xl">{lastMessage.subject || "(sans objet)"}</h2>
                   )}
                   <div role="group" aria-label="Actions sur le fil" className="flex max-w-full flex-wrap items-center gap-1 empty:hidden">
-                    {thread && replyable && (
-                      <>
-                        <ToolButton label="Répondre" icon={<Reply className="size-4" />} onClick={() => compose("reply")} pressed={mode === "reply"} primary />
-                        {several && <ToolButton label="Répondre à tous" icon={<ReplyAll className="size-4" />} onClick={() => compose("all")} pressed={mode === "all"} primary />}
-                      </>
-                    )}
-                    {thread && voieB && forwardTarget(thread.messages) && (
-                      <ToolButton label="Transférer" icon={<Forward className="size-4" />} onClick={() => compose("forward")} pressed={mode === "forward"} primary />
-                    )}
                     {inboxOf(open).length > 0 && (
                       <>
                         {voieB && (
@@ -1203,7 +1192,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                         myPhoto={myPhoto}
                         canSend={canSend}
                         mode={mode}
-                        onMode={setMode}
+                        onMode={compose}
                         focusKey={focusKey}
                         forwardable={voieB}
                         onReread={() => readThread(open, true)}

@@ -24,6 +24,10 @@ Une action de l'utilisateur se voit **tout de suite** dans l'interface ; le mote
 - **Exceptions :** pas d'optimisme quand un retour en arrière serait trompeur ou destructeur : modifier ou supprimer un message dans Teams, envoyer un mail, répondre à une invitation. Ceux-là gardent un indicateur sur le bouton et attendent la preuve.
 - **Tests :** toute nouvelle action suit ce schéma (affichage immédiat, état « en cours », retour arrière au refus) et le teste dans la logique pure (`ui/src/lib/*.ts`, `npm test`).
 
+## Design system : une fonction, un endroit
+
+Discussions, Mails et Calendrier partagent les mêmes règles : `docs/design-system.md`. Une action n'est visible qu'à un seul endroit ; elle porte partout le même libellé et la même icône, apparaît dans le même ordre et passe par le même composant partagé. Toute modification d'interface passe la liste de vérification de son §7.
+
 ## Tester l'interface
 
 L'interface appelle `127.0.0.1:8731` par défaut (`ENGINE` dans `ui/src/api.ts`, surchargeable par `VITE_TRAME_PORT`) : quand le Trame installé tourne, un aperçu de dev parle au vrai moteur (vraies conversations Teams). Demander avant de le piloter, ou lancer un moteur de dev sur un autre port.
