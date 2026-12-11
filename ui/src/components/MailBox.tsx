@@ -65,7 +65,7 @@ import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS,
 import { useMedia } from "@/lib/useMedia";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailWatch, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
-import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailPreview, mailRows, mailWaiting, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName } from "@/lib/mail";
+import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailPreview, mailRows, mailWaiting, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
 import { MAIL_TEXT, MailLegal, MailRichBody, TeamsDetails } from "@/components/MailRichBody";
@@ -433,9 +433,8 @@ export function MailBox({ trame }: { trame: Trame }) {
     memory.folders.set(f, { ...kept, messages: change(kept.messages) });
     if (folderRef.current === f) setFolderMail(memory.folders.get(f)!.messages);
   };
-  const beginGesture = (ids: string[], patch: Partial<MailMessage> | null) => {
+  const beginGesture = (ids: string[], patch: Partial<MailMessage> | null, f: MailFolder = folderRef.current) => {
     const token = startMailGesture(ids, patch);
-    const f = folderRef.current;
     const wanted = new Set(ids);
     const before = new Map((memory.folders.get(f)?.messages ?? []).filter((m) => wanted.has(m.id)).map((m) => [m.id, m]));
     if (f !== "inbox") setFolderList(f, (l) => (patch === null ? l.filter((m) => !wanted.has(m.id)) : l.map((m) => (wanted.has(m.id) ? { ...m, ...patch } : m))));
@@ -531,6 +530,49 @@ export function MailBox({ trame }: { trame: Trame }) {
       (res) => void toast.error(flagged ? "Indicateur non posé" : "Indicateur non retiré", { description: `${res.error} ${mailHint(res, trame.mailSource)}` })
     );
   };
+  // Clic droit sur un dossier, « Marquer tout comme lu » : ses non lus déjà lus par Trame passent en
+  // lus au geste (lignes et pastille), puis Outlook les traite un à un ; un refus remet le reste.
+  // Un dossier pas encore ouvert est d'abord lu (sa pastille ne montre pas de non lus).
+  const folderList = (f: MailFolder) => (f === "inbox" ? mailWatchState().inbox : memory.folders.get(f)?.messages) ?? null;
+  const markFolderRead = async (f: MailFolder) => {
+    if (!folderList(f) && f !== "inbox") {
+      const res = await trame.mailInbox(f);
+      if (!res.ok) {
+        toast.error("Pas marqué comme lu", { description: `${res.error} ${mailHint(res, trame.mailSource)}` });
+        return;
+      }
+      memory.folders.set(f, { messages: res.messages, readAt: Date.now() });
+    }
+    const targets = folderUnread(folderList(f));
+    if (!targets.length) return;
+    setCounts(countsAfterRead(memory.counts, f, targets.length));
+    const n = targets.length;
+    const ok = await runGestures(
+      beginGesture(targets.map((m) => m.id), { read: true }, f),
+      targets,
+      (m) => trame.mailGesture({ action: "read", messageId: m.id, conversationId: mailConversation(m), read: true, subject: m.subject }),
+      (res, done) => void toast.error("Pas tout marqué comme lu", {
+        description: `${res.error} ${mailHint(res, trame.mailSource)}${done ? ` ${done} sur ${n} ${done > 1 ? "sont" : "est"} lu${done > 1 ? "s" : ""} dans Outlook.` : ""} Les autres sont revenus en non lus.`,
+      })
+    );
+    if (ok) doneFlashes.flash(folderDone(f), `${folderLabel(f)} : ${n} mail${n > 1 ? "s" : ""} marqué${n > 1 ? "s" : ""} comme lu${n > 1 ? "s" : ""}`);
+  };
+  // Actualiser depuis le clic droit : le dossier ouvert est relu, un autre s'ouvre et se relit.
+  const refreshFolder = (f: MailFolder) => {
+    if (f !== folderRef.current) memory.folders.delete(f);
+    chooseFolder(f);
+  };
+  const folderMenu = (f: MailFolder) => {
+    const known = folderList(f);
+    const links = [...(known ?? []), ...(mailWatchState().inbox ?? [])].map((m) => m.webLink);
+    return {
+      // Non lus que le geste peut viser ; null : dossier pas encore lu (il le sera au clic).
+      unread: known ? folderUnread(known).length : f === "inbox" || (counts[f] && !counts[f]!.unread) ? 0 : null,
+      total: counts[f]?.unread ?? 0,
+      url: outlookFolderUrl(f, links),
+    };
+  };
+
   // Archiver ou supprimer : le fil quitte la liste au clic ; chaque mail est ensuite déplacé
   // (Archive, ou Éléments supprimés, récupérable depuis Outlook), vérifié puis prouvé par la page.
   // Un mail qui n'a pas pu l'être revient dans la liste, à réessayer.
@@ -675,7 +717,8 @@ export function MailBox({ trame }: { trame: Trame }) {
 
       <div className={cn("flex min-h-0 flex-1", !wide && "flex-col")}>
         {showList && (
-          <MailFolders folder={folder} counts={counts} loading={loading} wide={wide} onChoose={chooseFolder} />
+          <MailFolders folder={folder} counts={counts} loading={loading} wide={wide} onChoose={chooseFolder}
+            menuFor={folderMenu} onRefresh={refreshFolder} onMarkRead={(f) => void markFolderRead(f)} />
         )}
         {showList && (
           <ResizableListPane
@@ -1812,9 +1855,13 @@ function MailBodyText({ text, meeting = false }: { text: string; meeting?: boole
  * Brouillons, Envoyés, puis Tous les mails, Indésirables, Archive et Corbeille avec leur total.
  * Sur un écran étroit, une bande qui défile au-dessus de la liste.
  */
-function MailFolders({ folder, counts, loading, wide, onChoose }: {
+function MailFolders({ folder, counts, loading, wide, onChoose, menuFor, onRefresh, onMarkRead }: {
   folder: MailFolder; counts: MailFolderCounts; loading: boolean; wide: boolean; onChoose: (f: MailFolder) => void;
+  menuFor: (f: MailFolder) => { unread: number | null; total: number; url: string | null };
+  onRefresh: (f: MailFolder) => void; onMarkRead: (f: MailFolder) => void;
 }) {
+  // Lu à l'ouverture du menu : les non lus et le lien du moment, pas ceux du dernier rendu.
+  const [menu, setMenu] = useState<ReturnType<typeof menuFor> | null>(null);
   return (
     <nav aria-label="Dossiers de mails" className={cn(wide ? "flex w-52 shrink-0 flex-col gap-0.5 overflow-y-auto border-r p-2" : "flex gap-1 overflow-x-auto border-b px-2 py-1.5")}>
       {FOLDERS.map((f, i) => {
@@ -1825,6 +1872,8 @@ function MailFolders({ folder, counts, loading, wide, onChoose }: {
         const Icon = f.icon;
         return (
           <div key={f.value} className={cn("contents", wide && f.more && !FOLDERS[i - 1]?.more && "[&>button]:mt-3")}>
+            <ContextMenu onOpenChange={(o) => o && setMenu(menuFor(f.value))}>
+            <ContextMenuTrigger asChild>
             <button
               type="button"
               onClick={() => onChoose(f.value)}
@@ -1861,10 +1910,46 @@ function MailFolders({ folder, counts, loading, wide, onChoose }: {
                 </>
               )}
             </button>
+            </ContextMenuTrigger>
+            <ContextMenuContent className="min-w-60" aria-label={`Actions sur le dossier ${f.label}`}>
+              {menu && <FolderMenuItems label={f.label} menu={menu} onRefresh={() => onRefresh(f.value)} onMarkRead={() => onMarkRead(f.value)} />}
+            </ContextMenuContent>
+            </ContextMenu>
           </div>
         );
       })}
     </nav>
+  );
+}
+
+/**
+ * Le clic droit d'un dossier, repris d'Outlook pour ce qui sert ici : actualiser, tout marquer
+ * comme lu, ouvrir le dossier dans Outlook web. Les gestes sur l'arborescence (créer, renommer,
+ * déplacer, couleur, partage) n'ont pas lieu d'être : Trame montre des dossiers fixes.
+ */
+function FolderMenuItems({ label, menu, onRefresh, onMarkRead }: {
+  label: string; menu: { unread: number | null; total: number; url: string | null }; onRefresh: () => void; onMarkRead: () => void;
+}) {
+  // Dossier déjà lu : seuls ses mails chargés sont marqués ; s'il en reste d'autres plus anciens, le libellé le dit.
+  const n = menu.unread;
+  const markLabel = n !== null && n > 0 && menu.total > n ? `Marquer les ${n} derniers non lus comme lus` : "Marquer tout comme lu";
+  return (
+    <>
+      <ContextMenuItem onSelect={onRefresh}>
+        <RefreshCw /> Actualiser
+      </ContextMenuItem>
+      <ContextMenuItem disabled={n === 0} onSelect={onMarkRead}>
+        <MailCheck /> {markLabel}
+      </ContextMenuItem>
+      {menu.url && (
+        <>
+          <ContextMenuSeparator />
+          <ContextMenuItem onSelect={() => void openExternal(menu.url!)} aria-label={`Ouvrir ${label} dans Outlook`}>
+            <ExternalLink /> Ouvrir dans Outlook
+          </ContextMenuItem>
+        </>
+      )}
+    </>
   );
 }
 
