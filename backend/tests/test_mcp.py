@@ -272,7 +272,7 @@ def test_settings_screen_lists_every_tool():
     screen = Path(__file__).resolve().parents[2] / "ui" / "src" / "components" / "McpSettings.tsx"
     if not screen.exists():
         pytest.skip("interface absente")
-    groups = screen.read_text(encoding="utf-8").split("const GROUPS", 1)[1].split("\n];", 1)[0]
+    groups = screen.read_text(encoding="utf-8").split("const TOOL_GROUPS", 1)[1].split("\n];", 1)[0]
     shown = {n for entry in re.findall(r'\["([a-z_ ·]+)",', groups) for n in entry.split(" · ")}
     assert shown == {t["name"] for t in mcp_server.TOOLS}
 
