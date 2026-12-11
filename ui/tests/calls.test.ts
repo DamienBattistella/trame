@@ -47,13 +47,25 @@ test("la fenêtre d'appel n'ouvre qu'un appel ou une réunion Teams, en https", 
 test("une réunion s'ouvre dans la page web, sans détour par l'application, lien gardé tel quel", () => {
   const url = inAppMeetingUrl(MEETUP)!;
   assert.ok(url.startsWith(MEETUP + "&"), url);
+  assert.match(url, /webjoin=true/);
   assert.match(url, /msLaunch=false/);
   assert.match(url, /suppressPrompt=true/);
   assert.ok(callWindowUrl(url));
   // Déjà là : pas en double.
   assert.equal(inAppMeetingUrl(url), url);
-  assert.equal(inAppMeetingUrl("https://teams.microsoft.com/meet/42"), "https://teams.microsoft.com/meet/42?msLaunch=false&suppressPrompt=true&directDl=true");
+  assert.equal(new URL(inAppMeetingUrl("https://teams.microsoft.com/meet/42")!).searchParams.get("webjoin"), "true");
   assert.equal(inAppMeetingUrl("https://exemple.com/l/meetup-join/x"), null);
+});
+
+test("les paramètres de lancement natif de l'invitation sont remplacés sans toucher à son contexte", () => {
+  const url = inAppMeetingUrl(`${MEETUP}&webjoin=false&%77ebjoin=false&msLaunch=true&directDl=true&p=a%2Bb#meeting`)!;
+  const { searchParams, hash } = new URL(url);
+  assert.ok(url.startsWith(`${MEETUP}&p=a%2Bb&`));
+  assert.deepEqual(searchParams.getAll("webjoin"), ["true"]);
+  assert.deepEqual(searchParams.getAll("msLaunch"), ["false"]);
+  assert.deepEqual(searchParams.getAll("directDl"), ["false"]);
+  assert.equal(searchParams.get("suppressAutoDownload"), "true");
+  assert.equal(hash, "#meeting");
 });
 
 test("filtre et recherche de l'historique", () => {
