@@ -94,6 +94,12 @@ export function reachSentence(p: ReachPerson): string {
   return `Souvent disponible ${bestText(p.best)}.`;
 }
 
+/** En-tête d'une conversation 1:1 : « souvent disponible 9 h – 11 h », ou rien tant que ce n'est pas sûr. */
+export function reachHint(p: ReachPerson | undefined): string | null {
+  if (!p || p.knownHours < 3 || !p.best.length) return null;
+  return `Souvent disponible ${p.best.map(([from, to]) => `${from}–${to} h`).join(", ")}`;
+}
+
 /** Les personnes avec une plage sûre d'abord, puis par nom. */
 export function sortReach(people: ReachPerson[]): ReachPerson[] {
   const rank = (p: ReachPerson) => (p.knownHours < 3 ? 2 : p.best.length ? 0 : 1);
@@ -162,7 +168,7 @@ export const DEMO_MY_DAY: MyDaySummary = {
 const demoHours = (ratios: (number | null)[]) => ratios.map((ratio, i) => ({ hour: 7 + i, ratio }));
 
 export const DEMO_REACH: ReachPerson[] = [
-  { threadId: "demo-1", name: "Lucas Bernard", hours: demoHours([null, 0.8, 0.9, 0.7, 0.3, 0.2, 0.4, 0.75, 0.8, 0.5, 0.2, null, null]), best: [[8, 11], [14, 16]], knownHours: 11 },
-  { threadId: "demo-2", name: "Sofia Marino", hours: demoHours([null, null, 0.2, 0.3, 0.1, 0.4, 0.5, 0.3, 0.2, 0.65, 0.7, 0.4, null]), best: [[16, 18]], knownHours: 10 },
+  { threadId: "19:bb22@thread.v2", name: "Lucas Bernard", hours: demoHours([null, 0.8, 0.9, 0.7, 0.3, 0.2, 0.4, 0.75, 0.8, 0.5, 0.2, null, null]), best: [[8, 11], [14, 16]], knownHours: 11 },
+  { threadId: "19:aa11@thread.v2", name: "Sofia Marino", hours: demoHours([null, null, 0.2, 0.3, 0.1, 0.4, 0.5, 0.3, 0.2, 0.65, 0.7, 0.4, null]), best: [[16, 18]], knownHours: 10 },
   { threadId: "demo-3", name: "Inès Robert", hours: demoHours([null, null, null, 0.5, null, null, null, null, null, null, null, null, null]), best: [], knownHours: 1 },
 ];

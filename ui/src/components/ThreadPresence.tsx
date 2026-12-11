@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { Plane } from "lucide-react";
+import { FlaskConical, Plane } from "lucide-react";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { GroupMember, Trame } from "@/api";
 import type { Presence, WatchEntity } from "@/types";
 import { type Away, awayMembers, awayText, nameKey as key } from "@/lib/threadPeople";
+import { reachHint, type ReachPerson } from "@/lib/labs";
 
 /** Ce que Teams sait des personnes d'une conversation : présence par nom (pour les avatars
  *  du fil) et absents du bureau (pour le bandeau au-dessus de la zone de saisie). */
@@ -46,6 +48,53 @@ export function useThreadPeople(trame: Trame, c: WatchEntity): ThreadPeople {
     const byName = new Map(members.filter((m) => !m.unknown).map((m) => [key(m.name), m.presence] as const));
     return { presenceOf: (name: string) => byName.get(key(name)) ?? null, away: awayMembers(members) };
   }, [group, members, c.displayName, c.presence]);
+}
+
+// Labs › Quand joindre : la liste change lentement (compteurs par heure), relue au plus toutes les 5 min.
+const REACH_TTL = 5 * 60_000;
+let reachCache: { at: number; people: ReachPerson[] } | null = null;
+
+/** Labs › Quand joindre, dans l'en-tête d'une conversation 1:1 : « Souvent disponible 9 h – 11 h »,
+ *  seulement quand l'essai est activé et que la tendance est sûre. */
+export function useReachHint(trame: Trame, c: WatchEntity): string | null {
+  const on = trame.labs.reachTimes && c.surface === "dm";
+  const [people, setPeople] = useState<ReachPerson[] | null>(on && reachCache ? reachCache.people : null);
+  useEffect(() => {
+    if (!on) {
+      // Désactiver l'essai efface les données côté moteur : ne rien garder ici non plus.
+      reachCache = null;
+      return;
+    }
+    if (reachCache && Date.now() - reachCache.at < REACH_TTL) {
+      setPeople(reachCache.people);
+      return;
+    }
+    let alive = true;
+    void trame.labsReachTimes().then((r) => {
+      if (!r.ok) return;
+      reachCache = { at: Date.now(), people: r.people };
+      if (alive) setPeople(r.people);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [on, c.threadId, trame.connected]); // eslint-disable-line react-hooks/exhaustive-deps
+  return on ? reachHint(people?.find((p) => p.threadId === c.threadId)) : null;
+}
+
+/** Le texte de la tendance, avec ce qu'il veut dire au survol. */
+export function ReachHint({ text }: { text: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span tabIndex={0}>
+          <FlaskConical className="mr-1 inline size-3 align-[-2px]" aria-hidden />
+          {text}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>Labs › Quand joindre : tendance des jours ouvrés observés par Trame, approximative.</TooltipContent>
+    </Tooltip>
+  );
 }
 
 export function AwayBanner({ away }: { away: Away[] }) {

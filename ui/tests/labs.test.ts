@@ -1,7 +1,7 @@
 // Réglages › Labs : mise en forme de « Ma journée » et « Quand joindre ».
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bestText, categoryOf, categoryShares, clock, duration, mapMyDay, mapReachPerson, reachSentence, sortReach, timelineBox } from "../src/lib/labs.ts";
+import { bestText, categoryOf, reachHint, categoryShares, clock, duration, mapMyDay, mapReachPerson, reachSentence, sortReach, timelineBox } from "../src/lib/labs.ts";
 
 test("durées et heures lisibles", () => {
   assert.equal(duration(0), "0 min");
@@ -53,4 +53,12 @@ test("frise et légende rangent les statuts comme le moteur", () => {
   assert.equal(categoryOf("presenting"), "meeting");
   assert.equal(categoryOf("brb"), "pause");
   assert.equal(categoryOf("ooo"), "offline");
+});
+
+test("en-tête : une tendance seulement quand elle est sûre", () => {
+  const sure = mapReachPerson({ thread_id: "a", name: "Lucas", best: [[9, 11]], known_hours: 8 });
+  assert.equal(reachHint(sure), "Souvent disponible 9–11 h");
+  assert.equal(reachHint({ ...sure, knownHours: 2 }), null);
+  assert.equal(reachHint({ ...sure, best: [] }), null);
+  assert.equal(reachHint(undefined), null);
 });

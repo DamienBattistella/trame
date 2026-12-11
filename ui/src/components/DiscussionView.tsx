@@ -33,7 +33,7 @@ import { JoinMeeting } from "@/components/JoinMeeting";
 import { CallButtons } from "@/components/CallControls";
 import { GroupMembers } from "@/components/GroupMembers";
 import { PinnedBar } from "@/components/PinnedMessages";
-import { AwayBanner, ImportanceTag, useThreadPeople } from "@/components/ThreadPresence";
+import { AwayBanner, ImportanceTag, ReachHint, useReachHint, useThreadPeople } from "@/components/ThreadPresence";
 import { PersonAvatar, usePeopleIndex } from "@/components/PersonCard";
 import { findFolded, fold } from "@/lib/textSearch";
 import { applyMention, matchPeople, mentionQuery, mentionsUsed } from "@/lib/mentions";
@@ -765,6 +765,7 @@ export function DiscussionView({
   const [mentioning, setMentioning] = useState<{ at: number; query: string; index: number } | null>(null);
   const { index: peopleIndex, list: entourageList } = usePeopleIndex(trame, c.threadId);
   const threadPeople = useThreadPeople(trame, c);
+  const reach = useReachHint(trame, c);
   // `base` : la proposition acceptée telle quelle dans la zone (vide sinon) ;
   // `seen` : la dernière proposition du moteur déjà prise en compte.
   const base = useRef("");
@@ -1703,7 +1704,14 @@ export function DiscussionView({
           )
         )}
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate font-semibold">{c.displayName}</span>
+          <span className="flex min-w-0 items-baseline gap-2">
+            <span className="truncate font-semibold">{c.displayName}</span>
+            {reach && (
+              <span className="min-w-0 truncate text-xs text-muted-foreground">
+                <ReachHint text={reach} />
+              </span>
+            )}
+          </span>
           <span className="truncate text-xs text-muted-foreground">
             <Dotted parts={[meeting ? (meeting.live ? "Réunion en cours" : "Conversation de réunion") : KIND[c.surface], c.presence && PRESENCE[c.presence] ? <PresenceLabel presence={c.presence} /> : null, draft?.senderLabel]} />
           </span>
