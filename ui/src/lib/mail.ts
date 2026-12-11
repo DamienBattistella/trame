@@ -1,4 +1,4 @@
-import type { MailFocus, MailMessage, MailPerson, MailSource } from "../types.ts";
+import type { MailFocus, MailFolder, MailFolderCounts, MailMessage, MailPerson, MailSource } from "../types.ts";
 import type { TextLink } from "./linkify.ts";
 
 export const mailNeedsOutlookSignIn = (code?: string) => code === "no_graph_token" || code === "expired";
@@ -310,4 +310,47 @@ export function mailConversationAfterMove(
   const visible = new Set(remaining.map(mailConversation));
   const neighbors = [...order.slice(index + 1), ...order.slice(0, index).reverse()];
   return neighbors.find((conv) => visible.has(conv)) ?? null;
+}
+
+/** « Marquer tout comme lu » sur un dossier : ses mails non lus déjà lus par Trame (jamais un brouillon). */
+export const folderUnread = (messages: readonly MailMessage[] | null | undefined): MailMessage[] =>
+  (messages ?? []).filter((m) => !m.read && !m.draft);
+
+/**
+ * Le compteur d'un dossier, au geste : ses non lus baissent tout de suite du nombre de mails
+ * marqués ; la prochaine lecture des compteurs (après la preuve ou le refus) le remet d'aplomb.
+ */
+export function countsAfterRead(counts: MailFolderCounts, folder: MailFolder, marked: number): MailFolderCounts {
+  const c = counts[folder];
+  if (!c || marked <= 0) return counts;
+  return { ...counts, [folder]: { ...c, unread: Math.max(0, c.unread - marked) } };
+}
+
+/** Les dossiers qu'Outlook web sait ouvrir par une adresse (Suivis et Tous les mails n'en ont pas). */
+const OUTLOOK_FOLDER_PATH: Partial<Record<MailFolder, string>> = {
+  inbox: "inbox", drafts: "drafts", sentitems: "sentitems", junkemail: "junkemail", archive: "archive", deleteditems: "deleteditems",
+};
+
+const OUTLOOK_HOSTS = new Set(["outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft"]);
+
+/**
+ * L'adresse d'un dossier dans Outlook web, sur le même hôte que les liens des mails déjà lus
+ * (Outlook de l'entreprise) ; à défaut, outlook.office.com. Null : dossier sans adresse.
+ */
+export function outlookFolderUrl(folder: MailFolder, webLinks: readonly string[] = []): string | null {
+  const path = OUTLOOK_FOLDER_PATH[folder];
+  if (!path) return null;
+  let origin = "https://outlook.office.com";
+  for (const link of webLinks) {
+    try {
+      const u = new URL(link);
+      if (u.protocol === "https:" && OUTLOOK_HOSTS.has(u.hostname)) {
+        origin = u.origin;
+        break;
+      }
+    } catch {
+      // Lien illisible : on garde l'hôte par défaut.
+    }
+  }
+  return `${origin}/mail/${path}`;
 }

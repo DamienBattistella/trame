@@ -2,7 +2,7 @@
 // annoncée, mail secret, cible d'une proposition, issue d'un brouillon ou d'un envoi.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailConversationAfterMove, mailMatches, mailPreview, mailRows, unwrapSafeLink, mailHint, mailNeedsOutlookSignIn, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget, emlFileName } from "../src/lib/mail.ts";
+import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailConversationAfterMove, mailMatches, mailPreview, mailRows, unwrapSafeLink, mailHint, mailNeedsOutlookSignIn, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl } from "../src/lib/mail.ts";
 import type { MailMessage } from "../src/types.ts";
 
 const me = { name: "Damien", address: "damien@dedalus.fr" };
@@ -258,4 +258,26 @@ test("emlFileName : date du mail, objet sans caractères interdits, borné, jama
   assert.equal(emlFileName("  ...  ", null), "mail.eml");
   assert.equal(emlFileName("Fin.", null), "Fin.eml");
   assert.ok(emlFileName("x".repeat(400), d).length <= 11 + 120 + 4);
+});
+
+test("tout marquer comme lu vise les non lus du dossier, jamais un brouillon", () => {
+  const list = [mail({ id: "a", read: false }), mail({ id: "b", read: true }), mail({ id: "c", read: false, draft: true })];
+  assert.deepEqual(folderUnread(list).map((m) => m.id), ["a"]);
+  assert.deepEqual(folderUnread(null), []);
+});
+
+test("le compteur des non lus baisse au geste, sans passer sous zéro ni toucher aux autres dossiers", () => {
+  const counts = { inbox: { unread: 5, total: 40 }, junkemail: { unread: 2, total: 9 } };
+  assert.deepEqual(countsAfterRead(counts, "junkemail", 3), { inbox: { unread: 5, total: 40 }, junkemail: { unread: 0, total: 9 } });
+  assert.deepEqual(countsAfterRead(counts, "inbox", 2).inbox, { unread: 3, total: 40 });
+  assert.equal(countsAfterRead(counts, "archive", 2), counts);
+  assert.equal(countsAfterRead(counts, "inbox", 0), counts);
+});
+
+test("le dossier s'ouvre dans Outlook web sur l'hôte des mails lus", () => {
+  assert.equal(outlookFolderUrl("junkemail"), "https://outlook.office.com/mail/junkemail");
+  assert.equal(outlookFolderUrl("inbox", ["", "pas un lien", "https://outlook.office365.com/owa/?ItemID=x"]), "https://outlook.office365.com/mail/inbox");
+  assert.equal(outlookFolderUrl("archive", ["https://evil.example/owa/?ItemID=x"]), "https://outlook.office.com/mail/archive");
+  assert.equal(outlookFolderUrl("starred"), null);
+  assert.equal(outlookFolderUrl("all"), null);
 });
