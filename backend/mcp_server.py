@@ -194,12 +194,18 @@ TOOLS: list[dict] = [
     _tool("list_activity", "Activité Teams et appels",
           "Flux « Activité » de Teams : mentions, réponses et réactions à tes messages, y compris dans les canaux "
           "et les conversations hors de la liste (kind, type Teams, date ISO, auteur, conversation, thread_id quand il se déduit, aperçu, unread : non lu dans Teams), "
-          "et derniers appels (entrant ou sortant, manqué, durée, avec qui). Lu sur le service de chat, sans ouvrir Teams. " + UNTRUSTED,
+          "et derniers appels (entrant ou sortant, manqué, durée, avec qui). Lu sur le service de chat, sans ouvrir Teams. "
+          "call_history=true lit uniquement le journal des appels, du plus récent au plus ancien. "
+          "Passe le next_cursor reçu comme cursor jusqu'à next_cursor=null, même si une page est vide. " + UNTRUSTED,
           {"kind": {"type": "string", "enum": ["mention", "reply", "reaction", "other"],
                     "description": "Ne garder que ce type d'activité"},
            "calls": {"type": "boolean", "default": True, "description": "Inclure les derniers appels"},
            "missed_only": {"type": "boolean", "default": False, "description": "Seulement les appels manqués"},
-           "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 30}}),
+           "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 30,
+                     "description": "Historique paginé : 100 au maximum, taille conservée pour la suite"},
+           "call_history": {"type": "boolean", "default": False, "description": "Paginer le journal des appels uniquement"},
+           "cursor": {"type": "string", "minLength": 36, "maxLength": 36,
+                      "description": "next_cursor de la page précédente"}}),
     _tool("open_outlook_web", "Ouvrir Outlook web",
           "Ouvre Outlook web dans la fenêtre de Trame (cachée hors écran par défaut ; visible=true pour se connecter), "
           "dans les 10 s. La page relève alors la forme des appels d'Outlook web, lisible avec diagnose_outlook une "
@@ -814,13 +820,24 @@ def make_router(watcher: Watcher, google: GoogleCalendar) -> APIRouter:
 
     def tool_activity(args: dict) -> Any:
         limit = max(1, min(200, int(args.get("limit") or 30)))
-        kind = args.get("kind") or None
-        if kind not in (None, "mention", "reply", "reaction", "other"):
-            raise ValueError("kind : mention, reply, reaction ou other")
-        found = watcher.teams_activity(limit, bool(args.get("calls", True)), kind)
+        cursor = args.get("cursor")
+        if cursor is not None and (not isinstance(cursor, str) or len(cursor) != 36):
+            raise ValueError("cursor doit être le next_cursor donné par list_activity.")
+        if args.get("call_history") or cursor is not None:
+            found = {"activity": [], **watcher.call_history(min(100, limit), cursor)}
+        else:
+            kind = args.get("kind") or None
+            if kind not in (None, "mention", "reply", "reaction", "other"):
+                raise ValueError("kind : mention, reply, reaction ou other")
+            found = watcher.teams_activity(limit, bool(args.get("calls", True)), kind)
         calls = [c for c in found["calls"] if c.get("missed") or not args.get("missed_only")]
-        return {"supported": found["supported"], "activity": found["activity"][:limit], "calls": calls[:limit],
-                "errors": found.get("errors") or {}, "note": UNTRUSTED}
+        out = {"supported": found["supported"], "activity": found["activity"][:limit], "calls": calls,
+               "errors": found.get("errors") or {}, "note": UNTRUSTED}
+        if "next_cursor" in found:
+            out["next_cursor"] = found["next_cursor"]
+        else:
+            out["calls"] = calls[:limit]
+        return out
 
     def tool_meetings(args: dict) -> Any:
         found = watcher.meetings(transcript_only=bool(args.get("transcript_only", True)))

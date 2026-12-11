@@ -146,6 +146,39 @@ def test_mcp_tool_lists_activity_and_missed_calls(make_client):
     assert [c["with"] for c in body["calls"]] == ["Marc Petit"]
 
 
+def test_mcp_call_history_returns_calls_and_forwards_the_cursor(make_client, monkeypatch):
+    client, watcher, _ = make_client()
+    cursor = "0f4bef5e-e2e2-40c3-8dab-7fdcd65a5349"
+    seen = []
+
+    def page(_driver, limit, offset):
+        entry = PAGE_RESULT["calls"][1 if offset else 0]
+        result = {"ok": True, "calls": [entry],
+                  "next_cursor": None if offset else cursor}
+        bridge, _ = _bridge(result)
+        seen.append((limit, offset))
+        return bridge.call_history_api(limit, offset)
+
+    monkeypatch.setattr(ActivityPage, "call_history_api", page, raising=False)
+    token = _enable(client)
+
+    def read(args):
+        response = _call(client, token, "tools/call", {"name": "list_activity", "arguments": args}).json()["result"]
+        assert not response.get("isError")
+        return json.loads(response["content"][0]["text"])
+
+    assert read({"call_history": True})["supported"] is False
+    watcher.driver = _driver()
+    first = read({"call_history": True, "limit": 1})
+    assert first["supported"] and first["next_cursor"] == cursor
+    assert first["calls"][0]["thread_id"] == "name:Marc Petit"
+    assert first["calls"][0]["type"] == "twoParty"
+    last = read({"cursor": first["next_cursor"]})
+    assert last["calls"][0]["duration_s"] == 600
+    assert last["next_cursor"] is None
+    assert seen == [(1, None), (30, cursor)]
+
+
 
 # --- Préférences Teams : épinglées et réactions récentes (lecture seule) ---------------
 def test_bridge_prefs_are_checked():

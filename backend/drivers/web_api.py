@@ -1321,6 +1321,16 @@ class WebApiDriver:
             self._route("activity", "page", f"service indisponible : {e}")
             raise
         self._route("activity", "api")
+        return self._link_activity(out)
+
+    @property
+    def can_read_call_history(self) -> bool:
+        return callable(getattr(self._inner, "call_history_api", None))
+
+    def call_history(self, limit: int, cursor: Optional[str]) -> dict:
+        return self._link_activity(self._inner.call_history_api(limit, cursor))
+
+    def _link_activity(self, out: dict) -> dict:
         rows = self._chat.rows
 
         def name_of(cid: Optional[str]) -> str:
@@ -1335,7 +1345,7 @@ class WebApiDriver:
             tid = self._tid_of(cid, name)
             return tid if tid in reachable else None
 
-        for a in out["activity"]:
+        for a in out.get("activity", []):
             cid = a.pop("teams_id", None)
             if not a.get("conversation"):
                 a["conversation"] = name_of(cid)

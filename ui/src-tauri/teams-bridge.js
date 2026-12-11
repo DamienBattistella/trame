@@ -3821,9 +3821,11 @@
     ];
     const kindOf = (t) => (KIND.find(([re]) => re.test(t)) || [null, "other"])[1];
     const keys = (o) => (o && typeof o === "object" ? Object.keys(o).filter((k) => /^[A-Za-z][A-Za-z0-9_-]{0,40}$/.test(k)).sort().slice(0, 40) : []);
-    const read = async (id, pageSize) => {
-      const r = await chatsvc.get({ path: `/v1/users/ME/conversations/${encodeURIComponent(id)}/messages`, query: { view: "msnp24Equivalent", pageSize } });
-      return r.ok ? { ok: true, messages: (r.json && r.json.messages) || [] } : { ok: false, error: r.error || `HTTP ${r.status || "?"}`, stage: r.stage };
+    const read = async (id, query) => {
+      const r = await chatsvc.get({ path: `/v1/users/ME/conversations/${encodeURIComponent(id)}/messages`, query });
+      return r.ok
+        ? { ok: true, messages: r.json?.messages || [], back: r.json?._metadata?.backwardLink }
+        : { ok: false, error: r.error || `HTTP ${r.status || "?"}`, stage: r.stage };
     };
     const activityOf = (raw) => {
       const p = raw.properties || {};
@@ -3903,14 +3905,9 @@
         thread: CONV_ID.test(thread) ? thread : "",
       };
     };
-    return async ({ limit = 50, calls = true } = {}) => {
-      const n = Math.max(1, Math.min(200, Number(limit) || 50));
+    const callRows = async (messages) => {
       const me = chatsvc.me();
-      const [feed, log] = await Promise.all([read("48:notifications", n), calls ? read("48:calllogs", Math.min(100, n)) : null]);
-      if (!feed.ok && !(log && log.ok)) return { ok: false, stage: feed.stage, error: feed.error };
-      const items = feed.ok ? feed.messages.map(activityOf).filter(Boolean) : [];
-      const callItems = log && log.ok ? log.messages.map((m) => callOf(m, me)).filter(Boolean) : [];
-      items.sort((a, b) => b.ts - a.ts);
+      const callItems = messages.map((m) => callOf(m, me)).filter(Boolean);
       callItems.sort((a, b) => b.ts - a.ts);
       // Teams ne met souvent pas le nom du correspondant dans la charge (vu en direct : 13 sur
       // 44) : il est demandé comme pour les tête-à-tête, par son identifiant.
@@ -3922,6 +3919,51 @@
         c.mri = c.other;
         delete c.other;
       }
+      return callItems;
+    };
+    const cursors = new Map();
+    const callHistory = async (limit, cursor) => {
+      const previous = cursor ? cursors.get(cursor) : null;
+      if (cursor && (!previous || previous.until <= Date.now() || previous.me !== chatsvc.me())) {
+        return { ok: false, error: "Curseur d’appels inconnu ou expiré. Repars de la première page." };
+      }
+      const query = previous?.query || { view: "msnp24Equivalent", pageSize: Math.min(100, limit) };
+      const log = await read("48:calllogs", query);
+      if (!log.ok) return log;
+      if (previous && previous.me !== chatsvc.me()) {
+        return { ok: false, error: "Le compte Teams a changé. Repars de la première page." };
+      }
+      let next = null;
+      if (log.back) {
+        // Le lien de Teams reste dans la page. Seuls ses paramètres de pagination sont repris.
+        const nextQuery = { view: "msnp24Equivalent", pageSize: query.pageSize };
+        try {
+          const params = new URL(log.back).searchParams;
+          for (const key of ["startTime", "syncState"]) {
+            if (params.get(key)) nextQuery[key] = params.get(key);
+          }
+        } catch {
+          return { ok: false, error: "Lien de pagination des appels Teams illisible." };
+        }
+        if ((!nextQuery.startTime && !nextQuery.syncState) ||
+            (nextQuery.startTime === query.startTime && nextQuery.syncState === query.syncState)) {
+          return { ok: false, error: "La pagination des appels Teams ne progresse pas." };
+        }
+        next = crypto.randomUUID();
+        if (cursors.size >= 256) cursors.delete(cursors.keys().next().value);
+        cursors.set(next, { query: nextQuery, until: Date.now() + 30 * 60 * 1000, me: chatsvc.me() });
+      }
+      return { ok: true, calls: await callRows(log.messages), next_cursor: next };
+    };
+    return async ({ limit = 50, calls = true, history = false, cursor = null } = {}) => {
+      const n = Math.max(1, Math.min(200, Number(limit) || 50));
+      if (history) return callHistory(n, cursor);
+      const query = (pageSize) => ({ view: "msnp24Equivalent", pageSize });
+      const [feed, log] = await Promise.all([read("48:notifications", query(n)), calls ? read("48:calllogs", query(Math.min(100, n))) : null]);
+      if (!feed.ok && !(log && log.ok)) return { ok: false, stage: feed.stage, error: feed.error };
+      const items = feed.ok ? feed.messages.map(activityOf).filter(Boolean) : [];
+      items.sort((a, b) => b.ts - a.ts);
+      const callItems = log && log.ok ? await callRows(log.messages) : [];
       // Forme des charges (noms de champs, jamais leurs valeurs) : de quoi ajuster la lecture.
       const firstA = feed.ok ? feed.messages.map((m) => obj((m.properties || {}).activity)).find(Boolean) : null;
       const firstC = log && log.ok ? log.messages.map((m) => obj((m.properties || {})["call-log"])).find(Boolean) : null;
