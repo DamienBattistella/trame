@@ -233,7 +233,7 @@ export function SectionLabel({ children }: { children: React.ReactNode }) {
   return <h2 className="mb-2 ml-1 text-sm font-medium text-muted-foreground">{children}</h2>;
 }
 
-type SegmentOption<T> = { value: T; label: string };
+type SegmentOption<T> = { value: T; label: string; count?: number };
 
 /** Choix segmenté : le curseur glisse sous l'option choisie. */
 export function Segment<T extends string>({
@@ -295,7 +295,19 @@ export function Segment<T extends string>({
               className="absolute inset-0 rounded-full bg-background shadow-sm"
             />
           )}
-          <span className="relative">{o.label}</span>
+          <span className="relative inline-flex items-center gap-1.5">
+            <span>{o.label}</span>
+            {o.count !== undefined && (
+              <span
+                className={cn(
+                  "rounded-full px-1.5 py-px text-[11px] leading-tight tabular-nums",
+                  value === o.value ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground"
+                )}
+              >
+                {o.count}
+              </span>
+            )}
+          </span>
         </button>
       ))}
     </div>

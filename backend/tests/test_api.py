@@ -415,9 +415,11 @@ def test_mail_folder_is_added_without_rewriting_saved_preferences(make_client, f
     saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
     assert saved["mail_folder"] == "sentitems" and saved["mail_focus"] == "other" and saved["future_option"] == 1
     assert client.put("/api/settings", json={"ui": {"mail_folder": "outbox"}}).status_code == 422
+    r_sub = client.put("/api/settings", json={"ui": {"mail_folder": "id:AAMkSUBFOLDER01"}})
+    assert r_sub.status_code == 200 and r_sub.json()["settings"]["ui"]["mail_folder"] == "id:AAMkSUBFOLDER01"
     r = client.put("/api/settings", json={"ui": {"mail_focus": "all"}})
     saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
-    assert saved["mail_folder"] == "sentitems" and saved["future_option"] == 1
+    assert saved["mail_folder"] == "id:AAMkSUBFOLDER01" and saved["future_option"] == 1
 
 
 def test_activity_unread_switch_is_added_without_rewriting_saved_preferences(make_client, fresh_home):

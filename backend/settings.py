@@ -4,7 +4,7 @@ import re
 import secrets
 from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 BrainName = Literal["claude", "copilot"]
 Effort = Literal["", "low", "medium", "high", "xhigh", "max"]
@@ -201,9 +201,22 @@ CALENDAR_SOURCES = ("outlook", "google", "both")
 # Mails : l'onglet de la boîte de réception, comme dans Outlook (Prioritaire, Autres) ou tout.
 MailFocus = Literal["focused", "other", "all"]
 MAIL_FOCUS = ("focused", "other", "all")
-# Les dossiers de la colonne Mails (noms bien connus de Graph, plus « suivis » et « tous »).
-MailFolder = Literal["inbox", "starred", "drafts", "sentitems", "all", "junkemail", "archive", "deleteditems"]
+# Les dossiers de la colonne Mails (noms bien connus de Graph, sous-dossiers `id:<Id>`, plus « suivis » et « tous »).
 MAIL_FOLDERS = ("inbox", "starred", "drafts", "sentitems", "all", "junkemail", "archive", "deleteditems")
+MAIL_FOLDER_ID_RE = re.compile(r"^id:[A-Za-z0-9+/=_.-]{8,400}$")
+
+
+def valid_mail_folder(value: object) -> bool:
+    return isinstance(value, str) and (value in MAIL_FOLDERS or bool(MAIL_FOLDER_ID_RE.match(value)))
+
+
+def _check_mail_folder(value: str) -> str:
+    if not valid_mail_folder(value):
+        raise ValueError(f"dossier de mails inconnu : {value}")
+    return value
+
+
+MailFolder = Annotated[str, AfterValidator(_check_mail_folder)]
 # D'où Trame lit les mails : « teams » = voie A (jeton Graph posé par Teams), « outlook » = voie B
 # (fenêtre Outlook web de Trame, jeton posé par Outlook).
 MailSource = Literal["teams", "outlook"]
@@ -565,7 +578,7 @@ def _ui(u: dict) -> UiSettings:
         entourage_view="org" if u.get("entourage_view") == "org" else "list",
         org_depth=depth if type(depth := u.get("org_depth")) is int and 1 <= depth <= 6 else 3,
         mail_focus=focus if (focus := u.get("mail_focus")) in MAIL_FOCUS else "focused",
-        mail_folder=folder if (folder := u.get("mail_folder")) in MAIL_FOLDERS else "inbox",
+        mail_folder=folder if valid_mail_folder(folder := u.get("mail_folder")) else "inbox",
         mail_source=src if (src := u.get("mail_source_override")) in MAIL_SOURCES else "outlook",
         mail_watch=u.get("mail_watch") is True,
         mail_knowledge=u.get("mail_knowledge") is not False,
