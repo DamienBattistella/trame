@@ -47,6 +47,7 @@ import { AGENT_PANEL_ID } from "@/components/AgentPanel";
 import { useAgentContext, useAgentScreen } from "@/lib/agentContext";
 import { ANSWERS, answerable, inviteOf, RECEIVED_LABEL, splitTeamsFooter, teamsJoinIn } from "@/lib/mailMeeting";
 import { Button } from "@/components/ui/button";
+import { IconAction } from "@/components/IconAction";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -951,13 +952,12 @@ export function MailBox({ trame }: { trame: Trame }) {
                       )}
                     >
                       {canArchive && inboxOf(conv).length > 0 && (
-                        <RowAction label="Archiver" disabled={busy} onClick={() => void move(conv, "archive")}
-                          icon={<Archive />} />
+                        <IconAction label="Archiver" size="sm" className="hover:bg-background" disabled={busy} onClick={() => void move(conv, "archive")}><Archive /></IconAction>
                       )}
-                      <RowAction label="Plus d'actions" menu onClick={(e) => {
+                      <IconAction label="Plus d'actions" size="sm" className="hover:bg-background" aria-haspopup="menu" onClick={(e) => {
                         const r = e.currentTarget.getBoundingClientRect();
                         e.currentTarget.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: r.left, clientY: r.bottom + 2 }));
-                      }} icon={<EllipsisVertical />} />
+                      }}><EllipsisVertical /></IconAction>
                     </div>
                   )}
                   {m.attachments && rowFiles.get(m.id) && (
@@ -1063,42 +1063,24 @@ export function MailBox({ trame }: { trame: Trame }) {
                     {inboxOf(open).length > 0 && (
                       <>
                         {voieB && (
-                          <ToolButton
-                            label={flaggedOf(open) ? "Retirer le suivi" : "Assurer un suivi"}
-                            icon={flaggedOf(open) ? <FlagOff className="size-4" /> : <Flag className="size-4" />}
-                            onClick={() => void setFlag(open, !flaggedOf(open))}
-                          />
+                          <IconAction label={flaggedOf(open) ? "Retirer le suivi" : "Assurer un suivi"} onClick={() => void setFlag(open, !flaggedOf(open))}>
+                            {flaggedOf(open) ? <FlagOff /> : <Flag />}
+                          </IconAction>
                         )}
                         {unreadOf(open) ? (
-                          <ToolButton
-                            label="Marquer comme lu"
-                            icon={<MailCheck className="size-4" />}
-                            onClick={() => void setRead(open, true)}
-                          />
+                          <IconAction label="Marquer comme lu" onClick={() => void setRead(open, true)}><MailCheck /></IconAction>
                         ) : (
-                          <ToolButton
-                            label="Marquer comme non lu"
-                            icon={<MailOpen className="size-4" />}
-                            onClick={() => void setRead(open, false)}
-                          />
+                          <IconAction label="Marquer comme non lu" onClick={() => void setRead(open, false)}><MailOpen /></IconAction>
                         )}
-                        <ToolButton
-                          label="Archiver"
-                          icon={<Archive className="size-4" />}
-                          onClick={() => void move(open, "archive")}
-                        />
+                        <IconAction label="Archiver" onClick={() => void move(open, "archive")}><Archive /></IconAction>
                         {voieB && (
-                          <ToolButton
-                            label="Supprimer"
-                            icon={<Trash2 className="size-4" />}
-                            onClick={() => void move(open, "delete")}
-                          />
+                          <IconAction label="Supprimer" danger onClick={() => void move(open, "delete")}><Trash2 /></IconAction>
                         )}
                       </>
                     )}
-                    {thread && <ToolButton label="Réflexion du modèle" icon={<Brain className="size-4" />} pressed={reflectionOpen}
-                      onClick={() => setReflectionOpen((visible) => !visible)} />}
-                    {lastLink && <ToolButton label="Ouvrir dans Outlook" icon={<ExternalLink className="size-4" />} onClick={() => void openExternal(lastLink)} />}
+                    {thread && <IconAction label="Réflexion du modèle" pressed={reflectionOpen}
+                      onClick={() => setReflectionOpen((visible) => !visible)}><Brain /></IconAction>}
+                    {lastLink && <IconAction label="Ouvrir dans Outlook" onClick={() => void openExternal(lastLink)}><ExternalLink /></IconAction>}
                   </div>
                 </header>
                 {/* Comme une conversation Teams : le fil défile, du plus ancien au plus récent,
@@ -1237,42 +1219,6 @@ export function MailBox({ trame }: { trame: Trame }) {
   );
 }
 
-// Un bouton d'action rapide d'une ligne de la boîte : icône seule, nom en infobulle et pour les lecteurs d'écran.
-function RowAction({ label, icon, onClick, disabled, danger, menu }: { label: string; icon: React.ReactNode; onClick: (e: React.MouseEvent<HTMLButtonElement>) => void; disabled?: boolean; danger?: boolean; menu?: boolean }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onClick(e);
-          }}
-          disabled={disabled}
-          aria-label={label}
-          aria-haspopup={menu ? "menu" : undefined}
-          className={cn(
-            "flex size-6 items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50 [&_svg]:size-4",
-            danger && "hover:text-destructive",
-          )}
-        >
-          {icon}
-        </button>
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
-  );
-}
-
-function ToolButton({ label, icon, onClick, disabled, pressed, primary }: { label: string; icon: React.ReactNode; onClick: () => void; disabled?: boolean; pressed?: boolean; primary?: boolean }) {
-  return (
-    <Button variant={primary ? "outline" : "ghost"} size="sm" className={cn("aria-pressed:bg-accent", !primary && "size-8 px-0 text-muted-foreground")} disabled={disabled} onClick={onClick} aria-label={label} title={label} aria-pressed={pressed}>
-      {icon}
-      {primary && <span className="hidden @lg/reader:inline">{label}</span>}
-    </Button>
-  );
-}
-
 /** Exporte le mail tel qu'Outlook le garde (.eml : en-têtes, corps, pièces jointes). */
 function MailEmlButton({ trame, message, conversationId }: { trame: Trame; message: MailMessage; conversationId: string }) {
   const [busy, setBusy] = useState(false);
@@ -1301,12 +1247,9 @@ function MailEmlButton({ trame, message, conversationId }: { trame: Trame; messa
     }
   };
   return (
-    <RowAction
-      label={busy ? "Préparation du fichier .eml…" : action}
-      icon={busy ? <Loader2 className="animate-spin" /> : <Download />}
-      onClick={() => void save()}
-      disabled={busy}
-    />
+    <IconAction label={busy ? "Préparation du fichier .eml…" : action} size="sm" onClick={() => void save()} disabled={busy}>
+      {busy ? <Loader2 className="animate-spin" /> : <Download />}
+    </IconAction>
   );
 }
 
@@ -1788,17 +1731,14 @@ function Composer({
               void attach(picked);
             }}
           />
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-8 rounded-full text-muted-foreground hover:text-foreground"
+          <IconAction
+            label="Joindre un fichier"
+            hint={`Joindre un fichier, ou Ctrl+V d'une capture. ${limitsText(limits)}`}
             disabled={busy !== "idle"}
             onClick={() => picker.current?.click()}
-            title={`Joindre un fichier, ou Ctrl+V d'une capture. ${limitsText(limits)}`}
-            aria-label="Joindre un fichier"
           >
-            <Paperclip className="size-4" />
-          </Button>
+            <Paperclip />
+          </IconAction>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
             {proposal && (
               <Button variant="ghost" size="sm" className="rounded-full text-muted-foreground" disabled={busy !== "idle" || proposing} onClick={dismissProposal}>

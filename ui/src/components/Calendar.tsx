@@ -39,6 +39,7 @@ import { toast } from "sonner";
 import type { Result, Trame } from "@/api";
 import type { CalendarCategory, CalendarEvent, MailMessage, Meeting, MeetingAnswer, ThreadMessage } from "@/types";
 import { Button } from "@/components/ui/button";
+import { IconAction } from "@/components/IconAction";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { CategoryDot, NewEvent, guestsOf, type NewEventSlot } from "@/components/NewEvent";
@@ -48,7 +49,6 @@ import { JoinMeeting } from "@/components/JoinMeeting";
 import { joinMeeting } from "@/components/CallControls";
 import { meetingUrl } from "@/lib/meeting";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { InitialsAvatar, Segment } from "@/components/kit";
 import { MeetingReportAction, useMeetingReportTargets } from "@/components/MeetingReportAction";
 import { ReportDialog } from "@/components/ReportDialog";
@@ -686,14 +686,9 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
             { value: "week", label: "Semaine" },
           ]}
         />
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label={refreshLabel} onClick={refresh} disabled={refreshing}>
-              <RefreshCw className={cn("size-4", refreshing && "animate-spin")} />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{refreshLabel}</TooltipContent>
-        </Tooltip>
+        <IconAction label={refreshLabel} onClick={refresh} disabled={refreshing}>
+          <RefreshCw className={cn("size-4", refreshing && "animate-spin")} />
+        </IconAction>
       </div>
 
       {outlookOn && error && (
@@ -1495,9 +1490,9 @@ function MeetingCard({
             </span>
           ) : null}
           <div className="flex-1" />
-          <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Fermer" onClick={onClose}>
+          <IconAction label="Fermer" onClick={onClose}>
             <X className="size-4" />
-          </Button>
+          </IconAction>
         </div>
         <h2 className="text-xl leading-snug font-semibold text-balance">{m.title}</h2>
         {categories}
@@ -1838,9 +1833,9 @@ function EventCard({ item, event: e, now, tone, join, chat, people, categories, 
         {mark && <MarkChip mark={mark} />}
         {relative && !e.cancelled && <span className="rounded-md bg-secondary px-2 py-0.5 text-xs text-muted-foreground">{relative}</span>}
         <div className="flex-1" />
-        <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Fermer" onClick={onClose}>
+        <IconAction label="Fermer" onClick={onClose}>
           <X className="size-4" />
-        </Button>
+        </IconAction>
       </div>
       <h2 className={cn("flex items-center gap-2 text-xl leading-snug font-semibold text-balance", MARK_TITLE[mark ?? "none"])}>
         {e.private && <Lock className="size-4 shrink-0 text-muted-foreground" aria-label="Privé" />}
@@ -2150,12 +2145,12 @@ function MiniMonth({
       <div className="mb-2 flex items-center justify-between pl-1">
         <span className="text-sm font-medium first-letter:uppercase">{monthLabel(month)}</span>
         <div className="flex">
-          <Button variant="ghost" size="icon-sm" className="size-7 rounded-full" aria-label="Mois précédent" onClick={() => setMonth((m) => new Date(m.getFullYear(), m.getMonth() - 1, 1))}>
+          <IconAction label="Mois précédent" className="size-7" onClick={() => setMonth((m) => new Date(m.getFullYear(), m.getMonth() - 1, 1))}>
             <ChevronLeft className="size-4" />
-          </Button>
-          <Button variant="ghost" size="icon-sm" className="size-7 rounded-full" aria-label="Mois suivant" onClick={() => setMonth((m) => new Date(m.getFullYear(), m.getMonth() + 1, 1))}>
+          </IconAction>
+          <IconAction label="Mois suivant" className="size-7" onClick={() => setMonth((m) => new Date(m.getFullYear(), m.getMonth() + 1, 1))}>
             <ChevronRight className="size-4" />
-          </Button>
+          </IconAction>
         </div>
       </div>
       <div role="grid" aria-label={monthLabel(month)} className="grid grid-cols-7 gap-y-0.5 text-center text-xs">

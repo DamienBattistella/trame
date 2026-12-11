@@ -50,11 +50,11 @@ Un verbe, une icône, sur tous les écrans. Le libellé est aussi l'infobulle et
 
 ## 4. Composants partagés (un seul par usage)
 
-On n'en réécrit pas un en local dans un écran. S'il manque quelque chose, on étend le composant partagé. Les noms marqués *(à créer)* remplacent des versions locales qui existent déjà : `IconAction` (Discussions), `ToolButton` / `RowAction` (Mails), `Chip` (Calendrier).
+On n'en réécrit pas un en local dans un écran. S'il manque quelque chose, on étend le composant partagé. Les noms marqués *(à créer)* remplaceront des versions locales qui existent encore, comme `Chip` (Calendrier).
 
 | Usage | Composant |
 |---|---|
-| Bouton icône (en-tête, survol) | `IconAction` *(à créer)* : `ghost`, `size-8`, `rounded-full`, `Tooltip` (jamais l'attribut `title`) |
+| Bouton icône (en-tête, survol) | `IconAction` (`components/IconAction.tsx`) : `ghost`, `rounded-full`, `Tooltip` (jamais l'attribut `title`) ; `size="md"` (size-8) en en-tête, `size="sm"` (size-6) au survol ; `pressed` pour une bascule |
 | Action secondaire avec texte (carte, popover) | `Chip` *(à créer)* : `outline`, `h-8`, `rounded-full` |
 | Choix exclusif (filtre, vue, mode) | `Segment` (kit), avec `count` si besoin |
 | Zone de saisie | `Composer` *(à créer)* : glisser-déposer, coller, `PendingFiles`, proposition, `Envoyer` |
