@@ -61,6 +61,7 @@ const teamsPage = () => {
     document: doc,
     URL,
     URLSearchParams,
+    crypto,
     btoa, // API du navigateur (filelink encode le lien de partage pour Graph)
     atob,
     // Comme la vraie page Teams (Trusted Types) : DOMParser refuse une chaîne HTML brute.
@@ -705,6 +706,41 @@ test("chatroster : tous les membres d'un groupe (pas les bots), « moi » et pro
     assert.equal((await p.run("chatroster", { thread })).result.ok, false, thread);
   }
   assert.equal(threadCalls, 2);
+});
+
+test("chatactivity : le journal paginé avance même sur une page vide et permet un réessai", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  const call = (id: string) => ({ id, properties: { "call-log": { callType: "twoParty" } } });
+  const back = (time: number) => `https://other.invalid/ignored?startTime=${time}&syncState=fixture&unexpected=x`;
+  let blocked = true;
+  p.setResponse((url: string) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_BODY);
+    const u = new URL(url);
+    assert.equal(u.hostname, "emea.ng.msg.teams.microsoft.com");
+    assert.equal(decodeURIComponent(u.pathname), "/v1/users/ME/conversations/48:calllogs/messages");
+    assert.equal(u.searchParams.get("pageSize"), "2");
+    assert.equal(u.searchParams.has("unexpected"), false);
+    const start = u.searchParams.get("startTime");
+    if (start) assert.equal(u.searchParams.get("syncState"), "fixture");
+    if (start === "20" && blocked) return fakeResponse("{}", { status: 403 });
+    const body = start === "10" ? { messages: [call("3")] }
+      : start === "20" ? { messages: [], _metadata: { backwardLink: back(10) } }
+      : { messages: [call("5"), call("4")], _metadata: { backwardLink: back(20) } };
+    return fakeResponse(JSON.stringify(body));
+  });
+  const read = async (args: object) => (await p.run("chatactivity", { history: true, ...args })).result;
+  const first = await read({ limit: 2 });
+  assert.equal(first.calls.length, 2);
+  assert.match(first.next_cursor, /^[a-f0-9-]{36}$/);
+  assert.equal((await read({ cursor: first.next_cursor })).ok, false);
+  blocked = false;
+  const second = await read({ cursor: first.next_cursor, limit: 100 });
+  assert.equal(second.calls.length, 0);
+  const last = await read({ cursor: second.next_cursor });
+  assert.equal(last.calls[0].id, "3");
+  assert.equal(last.next_cursor, null);
+  assert.match((await read({ cursor: crypto.randomUUID() })).error, /inconnu ou expiré/);
 });
 
 test("chatactivity : mentions, réactions et appels lus dans 48:notifications et 48:calllogs", async () => {

@@ -3760,6 +3760,14 @@ class Watcher:
         return {"supported": True, "activity": items, "calls": out["calls"], "errors": out.get("errors") or {},
                 "shape": out.get("shape") or {}}
 
+    def call_history(self, limit: int, cursor: Optional[str]) -> dict:
+        if not getattr(self.driver, "can_read_call_history", False):
+            return {"supported": False, "calls": [], "next_cursor": None}
+        try:
+            return {"supported": True, **self.driver.call_history(limit, cursor)}
+        except Exception as e:
+            raise ActionError(503, f"Historique des appels Teams indisponible : {e}") from e
+
     def call_link(self, thread_id: Optional[str], mri: Optional[str], video: bool, name: Optional[str] = None) -> dict:
         """Le lien Teams qui appelle cette conversation (l'autre d'un tête-à-tête, les membres d'un
         groupe) ou cette personne (son id Teams, depuis l'historique des appels). Rien ne sonne ici :

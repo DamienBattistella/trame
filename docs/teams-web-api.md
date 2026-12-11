@@ -421,6 +421,15 @@ Le moteur revérifie chaque champ, déduit le thread_id de Trame (même règle q
 expose `GET /api/teams/activity?kind=&calls=&limit=` et l'outil MCP `list_activity`
 (`missed_only` pour les appels manqués). Voie « Activité et appels » de la carte API.
 
+L'outil MCP `list_activity` remonte le journal disponible dans Teams avec `call_history: true`.
+Commencer avec `{"call_history": true, "limit": 100}`, puis passer `next_cursor` dans l'argument `cursor`
+jusqu'à ce que `next_cursor` vaille `null`. Pour les appels manqués, passer `missed_only: true`
+à chaque page. Une page vide peut encore avoir un curseur. La taille
+de page initiale est conservée (30 par défaut, 100 au maximum). Les pages reprennent le
+`backwardLink` de Teams sur le chemin fixe du journal. Les curseurs sont propres à la fenêtre
+Teams intégrée et expirent au bout de 30 minutes. Après une erreur de lecture, le client peut
+réessayer avec le même curseur tant qu'il est valide.
+
 ### 13. Groupes sans sujet — op `chatmembers`
 
 Teams nomme un groupe sans sujet par ses membres ; la liste du service ne les donne pas. La page

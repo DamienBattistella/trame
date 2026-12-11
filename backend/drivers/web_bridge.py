@@ -735,6 +735,19 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         la page sur le service de chat (48:notifications, 48:calllogs). Lève ApiError si les deux
         lectures échouent. Les ids de conversation sont vérifiés (sinon vides)."""
         res = self._rpc("chatactivity", limit=max(1, min(200, int(limit))), calls=bool(calls), timeout=30)
+        return self._activity_result(res)
+
+    def call_history_api(self, limit: int, cursor: Optional[str]) -> dict:
+        res = self._rpc("chatactivity", limit=limit, history=True, cursor=cursor, timeout=30)
+        calls = self._activity_result(res)["calls"]
+        if "next_cursor" not in res:
+            raise self.ApiError("Pagination indisponible : recharge la fenêtre Teams de Trame.")
+        next_cursor = res["next_cursor"]
+        if next_cursor is not None and (not isinstance(next_cursor, str) or not re.fullmatch(r"[a-f0-9-]{36}", next_cursor)):
+            raise self.ApiError("Curseur d’appels illisible.")
+        return {"calls": calls, "next_cursor": next_cursor}
+
+    def _activity_result(self, res: Any) -> dict:
         if not isinstance(res, dict) or not res.get("ok"):
             raise self.ApiError((res or {}).get("error") if isinstance(res, dict) else "réponse illisible de la page")
 
