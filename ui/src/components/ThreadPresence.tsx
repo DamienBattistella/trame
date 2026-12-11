@@ -60,7 +60,11 @@ export function useReachHint(trame: Trame, c: WatchEntity): string | null {
   const on = trame.labs.reachTimes && c.surface === "dm";
   const [people, setPeople] = useState<ReachPerson[] | null>(on && reachCache ? reachCache.people : null);
   useEffect(() => {
-    if (!on) return;
+    if (!on) {
+      // Désactiver l'essai efface les données côté moteur : ne rien garder ici non plus.
+      reachCache = null;
+      return;
+    }
     if (reachCache && Date.now() - reachCache.at < REACH_TTL) {
       setPeople(reachCache.people);
       return;
