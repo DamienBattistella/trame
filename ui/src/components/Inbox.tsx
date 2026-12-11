@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { DndContext, DragOverlay, PointerSensor, useDraggable, useDroppable, useSensor, useSensors, type CollisionDetection, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from "@dnd-kit/core";
 import { Archive, ArchiveRestore, ArrowDown, ArrowUp, AtSign, Bell, BellOff, BellRing, Bot, CheckCheck, ChevronRight, Clock, EllipsisVertical, History, Inbox as InboxIcon, Loader2, PenLine, Search, SquarePen, Star, StarOff, X } from "lucide-react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
+import { IconAction } from "@/components/IconAction";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -654,30 +654,15 @@ export function Inbox({
               </button>
             )}
           </div>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" className="size-9 rounded-full" aria-label="Rattraper les non-lus" disabled={catching} onClick={catchUp}>
-                {catching ? <Loader2 className="size-4 animate-spin" /> : <History className="size-4" />}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Rattraper les non-lus</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" className="size-9 rounded-full" aria-label="Nouvelle conversation" onClick={() => setStarting(true)}>
-                <SquarePen className="size-4" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Nouvelle conversation</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" className="size-9 rounded-full" aria-label="Anciennes conversations" onClick={() => setBrowsingOlder(true)}>
-                <Clock className="size-4" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Anciennes conversations</TooltipContent>
-          </Tooltip>
+          <IconAction label="Rattraper les non-lus" className="size-9" disabled={catching} onClick={catchUp}>
+            {catching ? <Loader2 className="size-4 animate-spin" /> : <History className="size-4" />}
+          </IconAction>
+          <IconAction label="Nouvelle conversation" className="size-9" onClick={() => setStarting(true)}>
+            <SquarePen className="size-4" />
+          </IconAction>
+          <IconAction label="Anciennes conversations" className="size-9" onClick={() => setBrowsingOlder(true)}>
+            <Clock className="size-4" />
+          </IconAction>
           <OlderConversations
             trame={trame}
             open={browsingOlder}
@@ -689,14 +674,9 @@ export function Inbox({
               setSelected(threadId);
             }}
           />
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" className="size-9 rounded-full" aria-label="Activité Teams" onClick={() => setBrowsingActivity(true)}>
-                <AtSign className="size-4" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Activité Teams : mentions, réactions, appels</TooltipContent>
-          </Tooltip>
+          <IconAction label="Activité Teams" hint="Activité Teams : mentions, réactions, appels" className="size-9" onClick={() => setBrowsingActivity(true)}>
+            <AtSign className="size-4" />
+          </IconAction>
           <TeamsActivity
             trame={trame}
             open={browsingActivity}

@@ -1,10 +1,11 @@
 import { useAgentScreen } from "@/lib/agentContext";
 import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AnimatePresence, motion, useAnimationControls } from "motion/react";
-import { Ban, BookOpenText, Brain, Check, Copy, ExternalLink, Forward, ListChecks, Loader2, Paperclip, Pencil, PenLine, Reply, RotateCcw, SearchX, Send, Smile, SmilePlus, SpellCheck, Star, Trash2, Undo2, X } from "lucide-react";
+import { Ban, BookOpenText, Brain, Check, Copy, ExternalLink, Forward, ListChecks, Loader2, Paperclip, Pencil, PenLine, RefreshCw, Reply, RotateCcw, SearchX, Send, Smile, SmilePlus, SpellCheck, Star, Trash2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { StickToBottom, type StickToBottomContext } from "use-stick-to-bottom";
 import { Button } from "@/components/ui/button";
+import { IconAction } from "@/components/IconAction";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -80,22 +81,6 @@ function keysOf(messages: ThreadMessage[]): string[] {
       return `${k}#${n}`;
     })
     .reverse();
-}
-
-/** Bouton-icône : `label` est son nom accessible, `hint` (s'il diffère) l'explication en infobulle. */
-function IconAction({ label, hint, onClick, disabled, pressed, children }: { label: string; hint?: string; onClick: () => void; disabled?: boolean; pressed?: boolean; children: React.ReactNode }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span className="inline-flex">
-          <Button variant="ghost" size="icon" className="size-8 rounded-full text-muted-foreground hover:text-foreground" aria-label={label} aria-pressed={pressed} disabled={disabled} onClick={onClick}>
-            {children}
-          </Button>
-        </span>
-      </TooltipTrigger>
-      <TooltipContent className="max-w-72">{hint ?? label}</TooltipContent>
-    </Tooltip>
-  );
 }
 
 /** Position du message trouvé dans le fil affiché (le plus récent s'il revient), -1 sinon. */
@@ -1742,15 +1727,15 @@ export function DiscussionView({
               </IconAction>
             )}
             {onReflection && (
-              <IconAction label={reflectionOpen ? "Masquer la réflexion du modèle" : "Réflexion du modèle"} onClick={() => onReflection(!reflectionOpen)}>
+              <IconAction label="Réflexion du modèle" pressed={reflectionOpen} onClick={() => onReflection(!reflectionOpen)}>
                 <Brain className="size-4" />
               </IconAction>
             )}
             <IconAction label="Résumé de la conversation" disabled={!trame.briefPrefs.enabled} onClick={() => onBrief({ threadId: c.threadId, displayName: c.displayName })}>
               <BookOpenText className="size-4" />
             </IconAction>
-            <IconAction label="Relire depuis Teams" onClick={() => load(true)}>
-              <RotateCcw className="size-4" />
+            <IconAction label="Relire" hint="Relire depuis Teams" onClick={() => load(true)}>
+              <RefreshCw className="size-4" />
             </IconAction>
             <IconAction label="Ouvrir dans Teams" onClick={openInTeams}>
               <ExternalLink className="size-4" />
@@ -2302,7 +2287,7 @@ export function DiscussionView({
                   e.target.value = "";
                 }}
               />
-              <IconAction label={attachHint} disabled={limits !== null && !canAttach} onClick={() => picker.current?.click()}>
+              <IconAction label="Joindre un fichier" hint={attachHint} disabled={limits !== null && !canAttach} onClick={() => picker.current?.click()}>
                 <Paperclip className="size-4" />
               </IconAction>
               <EmojiPopover
