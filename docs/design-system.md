@@ -1,0 +1,88 @@
+# Design system de Trame
+
+Discussions, Mails et Calendrier sont trois écrans d'une même application. Une même fonction s'y trouve **au même endroit**, porte **le même nom**, a **la même icône** et se comporte **de la même façon**. Ces règles s'appliquent à tout nouvel écran et à toute modification d'un écran existant.
+
+## 1. Une action, un seul endroit visible
+
+Une action ne s'affiche qu'à un endroit à la fois. Un deuxième bouton visible pour le même geste, c'est un doublon : on le retire.
+
+| Zone | Ce qu'elle contient | Ce qu'elle ne contient pas |
+|---|---|---|
+| **En-tête de l'élément ouvert** (fil, conversation, événement) | Titre, puis les actions sur l'élément entier : suivi/favori, lu/non lu, archiver, supprimer, réflexion, résumé, relire, ouvrir dans Teams/Outlook | Rien qui sert à écrire |
+| **Zone de saisie** (en bas, façon conversation) | Tout ce qui sert à écrire : répondre / répondre à tous / transférer, destinataires, joindre, emoji, proposer, envoyer | Les actions sur l'élément |
+| **Message** (au survol) | Les actions sur ce message seul : réagir, citer, modifier, supprimer, télécharger | Les actions sur le fil entier |
+| **Ligne de liste** | Au survol : deux actions rapides au plus (archiver, suivi/favori) et le bouton ⋮. Clic droit et ⋮ ouvrent le **même menu** | Les actions déjà visibles dans l'en-tête quand cette ligne est ouverte |
+| **État d'un envoi** | Sous le message concerné (« Envoi… », « Non envoyé · Réessayer · Remettre dans la zone de saisie ») | Une deuxième bannière au-dessus de la zone de saisie |
+
+Le menu contextuel reste l'endroit complet (il est caché tant qu'on ne l'ouvre pas, donc ce n'est pas un doublon). Il suit le même ordre que l'en-tête.
+
+## 2. Ordre des actions
+
+Partout (en-tête, menu, survol), dans cet ordre, en omettant ce qui ne s'applique pas :
+
+1. Action contextuelle principale : **Rejoindre** (réunion en cours ou proche), **Répondre à l'invitation**
+2. **Suivi / Favori**
+3. **Marquer comme lu / non lu**
+4. **Archiver**, puis **Supprimer** (séparés du reste dans un menu)
+5. Outils Trame : **Réflexion du modèle**, **Résumé**, **Discuter de…**
+6. **Relire**, puis **Ouvrir dans Teams / Outlook** (toujours en dernier)
+
+## 3. Vocabulaire et icônes
+
+Un verbe, une icône, sur tous les écrans. Le libellé est aussi l'infobulle et l'`aria-label`.
+
+| Action | Libellé | Icône (lucide) |
+|---|---|---|
+| Favori (conversation Teams) | Ajouter aux favoris / Retirer des favoris | `Star` / `StarOff` |
+| Suivi (mail Outlook) | Assurer un suivi / Retirer le suivi | `Flag` / `FlagOff` (jamais l'étoile pour un mail) |
+| Lu | Marquer comme lu / Marquer comme non lu | `MailCheck` / `MailOpen` |
+| Archiver | Archiver | `Archive` |
+| Supprimer | Supprimer | `Trash2` |
+| Relire depuis la source | Relire | `RefreshCw` |
+| Ouvrir ailleurs | Ouvrir dans Teams / Ouvrir dans Outlook | `ExternalLink` |
+| Rejoindre une réunion | Rejoindre | composant `JoinMeeting` (rejoint dans Trame) |
+| Parler à l'agent | Discuter de ce mail / de cette conversation / de cet événement | `MessageCircle` |
+| Proposer une réponse | Proposer / Autre proposition | `PenLine` (`ProposeReplyButton`) |
+| Joindre | Joindre un fichier | `Paperclip` |
+| Réflexion | Réflexion du modèle | `Brain`, bouton bascule (`aria-pressed`) |
+
+Échecs : `toast.error("<Action> impossible", { description: <pourquoi et quoi faire> })`. Pas de « Pas archivé » d'un côté et « Archivage impossible » de l'autre.
+
+## 4. Composants partagés (un seul par usage)
+
+On n'en réécrit pas un en local dans un écran. S'il manque quelque chose, on étend le composant partagé. Les noms marqués *(à créer)* remplacent des versions locales qui existent déjà : `IconAction` (Discussions), `ToolButton` / `RowAction` (Mails), `Chip` (Calendrier).
+
+| Usage | Composant |
+|---|---|
+| Bouton icône (en-tête, survol) | `IconAction` *(à créer)* : `ghost`, `size-8`, `rounded-full`, `Tooltip` (jamais l'attribut `title`) |
+| Action secondaire avec texte (carte, popover) | `Chip` *(à créer)* : `outline`, `h-8`, `rounded-full` |
+| Choix exclusif (filtre, vue, mode) | `Segment` (kit), avec `count` si besoin |
+| Zone de saisie | `Composer` *(à créer)* : glisser-déposer, coller, `PendingFiles`, proposition, `Envoyer` |
+| Réponse à une invitation | `Rsvp` *(à créer)* (mêmes boutons, mêmes icônes dans Mails et Calendrier) |
+| Recherche dans une liste | `ListSearch` *(à créer)* : `rounded-full`, Échap efface, toujours visible |
+| Écran vide | `EmptyState` *(à créer)* : pastille d'icône `size-10`, titre, phrase, action éventuelle |
+| Chargement / erreur | `LoadState` *(à créer)* : texte « Lecture de … », erreur avec **Réessayer** (`RefreshCw`) toujours présent |
+| Avatar d'une personne | rond partout (`InitialsAvatar` / `PersonAvatar`) ; `size-8` en liste, `size-9` en en-tête de message |
+| Dates | un seul module `lib/dates.ts` *(à créer)* (liste : relatif court ; message : date complète) |
+
+## 5. Retours à l'utilisateur
+
+- **Succès** : coche sur l'élément touché (`DoneBadge` / `DoneIcon`), pas de toast de succès.
+- **Geste réversible** (archiver, déplacer, marquer lu) : toast avec **Annuler**, sur tous les écrans.
+- **Confirmation** (supprimer, envoyer un mail, annuler une réunion) : `Dialog`, bouton d'abandon `outline` libellé **Annuler**, bouton d'action à droite (`destructive` s'il détruit).
+- **Optimisme** : voir « Interface optimiste » dans `CLAUDE.md`.
+
+## 6. Mise en page
+
+- Liste à gauche (`ResizableListPane`), élément ouvert à droite, zone de saisie collée en bas.
+- Écran étroit : la liste et l'élément s'échangent ; le bouton retour porte le nom de la liste (« Boîte de réception », « Archivés », « Discussions »).
+- Chaque écran a un titre `h1` (visible ou non) puis le titre de l'élément ouvert en `h2`.
+
+## 7. Vérifier un écran
+
+Avant de livrer une modification d'interface :
+
+1. Aucune action visible deux fois à l'écran (liste + en-tête + zone de saisie comprises).
+2. Libellés et icônes conformes au tableau du §3.
+3. Aucun bouton icône sans `Tooltip`.
+4. Pas de composant local qui double un composant du §4.
