@@ -142,6 +142,8 @@ export interface Settings {
   telemetry: { enabled: boolean; endpoint: string; includeContent: boolean };
   mcp: { enabled: boolean; token: string; allowSend: boolean; lan: boolean };
   teamsWeb: { enabled: boolean };
+  /** Réglages › Labs : essais désactivés par défaut. Désactiver un essai efface ses données. */
+  labs: { myDay: boolean; reachTimes: boolean };
   /** Préférences d'interface, gardées dans config.json : une mise à jour ne les perd pas. */
   ui: {
     conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme;
@@ -342,6 +344,7 @@ export interface SettingsPatch {
   archive?: Partial<Settings["archive"]>;
   telemetry?: Partial<Settings["telemetry"]>;
   mcp?: { enabled?: boolean; regenerateToken?: boolean; allowSend?: boolean; lan?: boolean };
+  labs?: Partial<Settings["labs"]>;
   ui?: Partial<Settings["ui"]>;
 }
 

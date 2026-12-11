@@ -96,6 +96,7 @@ import type { GithubRef } from "@/lib/linkify";
 import type { JiraTicketRef } from "@/lib/apps";
 import { DEFAULT_LIMITS } from "@/lib/attachments";
 import { filterLogs, isFiltered, logParams } from "@/lib/logFilters";
+import { DEMO_MY_DAY, DEMO_REACH, mapMyDay, mapReachPerson, type MyDaySummary, type ReachPerson } from "@/lib/labs";
 import { demoCorrect } from "@/lib/demoCorrect";
 import { playDemoReflection, type DemoPlan } from "@/lib/demoReflection";
 import { demoSkills } from "@/lib/demoSkills";
@@ -453,6 +454,7 @@ function mapSettings(s: any): Settings {
       lan: Boolean(s?.mcp?.lan),
     },
     teamsWeb: { enabled: Boolean(s?.teams_web?.enabled) },
+    labs: { myDay: s?.labs?.my_day === true, reachTimes: s?.labs?.reach_times === true },
     ui: {
       conversationSort: toSort(s?.ui?.conversation_sort),
       conversationListWidth: toListWidth(s?.ui?.conversation_list_width),
@@ -747,6 +749,12 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.mcp.lan !== undefined) m.lan = p.mcp.lan;
     out.mcp = m;
   }
+  if (p.labs) {
+    const l: Record<string, unknown> = {};
+    if (p.labs.myDay !== undefined) l.my_day = p.labs.myDay;
+    if (p.labs.reachTimes !== undefined) l.reach_times = p.labs.reachTimes;
+    out.labs = l;
+  }
   if (p.ui) {
     const u: Record<string, unknown> = {};
     if (p.ui.conversationSort !== undefined) u.conversation_sort = p.ui.conversationSort;
@@ -796,6 +804,7 @@ export function mergeSettings(s: Settings, p: SettingsPatch): Settings {
     archive: { ...s.archive, ...p.archive },
     telemetry: { ...s.telemetry, ...p.telemetry },
     teamsWeb: s.teamsWeb,
+    labs: { ...s.labs, ...p.labs },
     ui: { ...s.ui, ...p.ui },
     mcp: {
       enabled: p.mcp?.enabled ?? s.mcp.enabled,
@@ -873,6 +882,7 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false, lan: false },
   teamsWeb: { enabled: false },
+  labs: { myDay: false, reachTimes: false },
   ui: {
     conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off",
     conversationListWidth: null, mailListWidth: null,
@@ -4002,6 +4012,18 @@ export function useTrame() {
     const res = await request<{ can_hide_in_teams: boolean }>("GET", "/api/archive");
     return res.ok ? { ok: true, canHideInTeams: Boolean(res.can_hide_in_teams) } : res;
   };
+  /** Réglages › Labs › Ma journée : synthèse d'un jour (AAAA-MM-JJ, aujourd'hui par défaut). */
+  const labsMyDay = async (day?: string): Promise<Result<{ summary: MyDaySummary }>> => {
+    if (!connectedRef.current) return { ok: true, summary: DEMO_MY_DAY };
+    const res = await request<{ summary: unknown }>("GET", `/api/labs/my-day${day ? `?day=${encodeURIComponent(day)}` : ""}`);
+    return res.ok ? { ok: true, summary: mapMyDay(res.summary) } : res;
+  };
+  /** Réglages › Labs › Quand joindre : tendance horaire des personnes des conversations 1:1. */
+  const labsReachTimes = async (): Promise<Result<{ people: ReachPerson[] }>> => {
+    if (!connectedRef.current) return { ok: true, people: DEMO_REACH };
+    const res = await request<{ people: unknown[] }>("GET", "/api/labs/reach-times");
+    return res.ok ? { ok: true, people: (res.people ?? []).map(mapReachPerson) } : res;
+  };
   /** Nouvel ordre des favoris (glisser-déposer, Ctrl+Maj+↑/↓). */
   const reorderFavorites = (order: string[]) =>
     applyFavorites(order, () => request("PUT", "/api/favorites", { order }));
@@ -4211,6 +4233,8 @@ export function useTrame() {
     reorderFavorites,
     setArchived,
     archiveStatus,
+    labsMyDay,
+    labsReachTimes,
   };
 }
 

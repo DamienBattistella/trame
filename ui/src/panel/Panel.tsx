@@ -3,7 +3,7 @@ import type { PaletteCommand } from "@/lib/commandPalette";
 import { startTour } from "@/lib/tour";
 import type { SectionKey } from "@/lib/shortcuts";
 import { AnimatePresence, motion, useAnimationControls } from "motion/react";
-import { Brain, Compass, HeartPulse, AlertTriangle, BellRing, BookOpenText, CalendarDays, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, Plug, Puzzle, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { Brain, Compass, HeartPulse, AlertTriangle, BellRing, BookOpenText, CalendarDays, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, FlaskConical, Plug, Puzzle, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { GithubLogo } from "@/brands";
@@ -33,6 +33,7 @@ import { LogExportButtons } from "@/components/LogExportButtons";
 import { ActivityLog } from "@/components/ActivityLog";
 import { McpSettings } from "@/components/McpSettings";
 import { SkillsSettings } from "@/components/SkillsSettings";
+import { LabsSettings } from "@/components/LabsSettings";
 import { TeamsWebSettings } from "@/components/TeamsWebSettings";
 import { ApiTeamsWebSettings } from "@/components/ApiTeamsWebSettings";
 import { TeamsCheckBanner } from "@/components/TeamsCheck";
@@ -272,7 +273,7 @@ function Watchlist({ trame, onBrief }: { trame: Trame; onBrief: OpenBrief }) {
   );
 }
 
-type Section = "brain" | "github" | "safety" | "brief" | "followUps" | "archive" | "telemetry" | "mcp";
+type Section = "brain" | "github" | "safety" | "brief" | "followUps" | "archive" | "telemetry" | "mcp" | "labs";
 type SaveState = "idle" | "saving" | "saved";
 
 const COUNTDOWNS = [0, 3, 5, 10];
@@ -308,7 +309,7 @@ function SaveIndicator({ state }: { state: SaveState }) {
   );
 }
 
-export type SettingsPane = "general" | "health" | "googleCalendar" | "brain" | "persona" | "conversations" | "github" | "brief" | "followUps" | "safety" | "telemetry" | "skills" | "mcp" | "advanced";
+export type SettingsPane = "general" | "health" | "googleCalendar" | "brain" | "persona" | "conversations" | "github" | "brief" | "followUps" | "safety" | "telemetry" | "skills" | "mcp" | "labs" | "advanced";
 
 type SettingsPaneContent = {
   id: SettingsPane;
@@ -329,8 +330,8 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
 }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [save, setSave] = useState<Record<Section, SaveState>>({ brain: "idle", github: "idle", safety: "idle", brief: "idle", followUps: "idle", archive: "idle", telemetry: "idle", mcp: "idle" });
-  const seq = useRef<Record<Section, number>>({ brain: 0, github: 0, safety: 0, brief: 0, followUps: 0, archive: 0, telemetry: 0, mcp: 0 });
+  const [save, setSave] = useState<Record<Section, SaveState>>({ brain: "idle", github: "idle", safety: "idle", brief: "idle", followUps: "idle", archive: "idle", telemetry: "idle", mcp: "idle", labs: "idle" });
+  const seq = useRef<Record<Section, number>>({ brain: 0, github: 0, safety: 0, brief: 0, followUps: 0, archive: 0, telemetry: 0, mcp: 0, labs: 0 });
   const timers = useRef<Partial<Record<Section, ReturnType<typeof setTimeout>>>>({});
   const brainCtl = useAnimationControls();
   const githubCtl = useAnimationControls();
@@ -340,7 +341,8 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
   const archiveCtl = useAnimationControls();
   const telemetryCtl = useAnimationControls();
   const mcpCtl = useAnimationControls();
-  const ctl = { brain: brainCtl, github: githubCtl, safety: safetyCtl, brief: briefCtl, followUps: followUpsCtl, archive: archiveCtl, telemetry: telemetryCtl, mcp: mcpCtl };
+  const labsCtl = useAnimationControls();
+  const ctl = { brain: brainCtl, github: githubCtl, safety: safetyCtl, brief: briefCtl, followUps: followUpsCtl, archive: archiveCtl, telemetry: telemetryCtl, mcp: mcpCtl, labs: labsCtl };
 
   const load = async () => {
     setLoadError(null);
@@ -862,6 +864,18 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
       body: (
         <motion.div animate={mcpCtl}>
           <McpSettings value={settings.mcp} onChange={(mcp) => update("mcp", { mcp })} />
+        </motion.div>
+      ),
+    },
+    {
+      id: "labs",
+      label: "Labs",
+      icon: FlaskConical,
+      desc: "Des fonctionnalités en test, désactivées par défaut.",
+      state: save.labs,
+      body: (
+        <motion.div animate={labsCtl}>
+          <LabsSettings trame={trame} value={settings.labs} onChange={(labs) => update("labs", { labs })} />
         </motion.div>
       ),
     },

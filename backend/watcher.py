@@ -26,6 +26,7 @@ import persona as personamod
 import presence as presencemod
 import search as searchmod
 import journal as journalmod
+import labs as labsmod
 import meeting as meetingmod
 import outbox_store as outboxstore
 import reflection
@@ -204,6 +205,8 @@ class Watcher:
         self._meeting_owners: dict[str, str] = {}
         self.archive = searchmod.MessageArchive()
         self.journal = journalmod.Journal(cfgmod.HOME / "journal.jsonl")
+        # Réglages › Labs : données des essais, effacées quand l'essai est désactivé.
+        self.labs = labsmod.LabsStore(cfgmod.HOME / "labs.json")
         self._in_flight: set[str] = set()
         # What the model does during the reply-box actions, for the reflection panel.
         self.reflections = reflection.Reflections()
@@ -345,6 +348,7 @@ class Watcher:
 
     def stop(self) -> None:
         self._stop.set()
+        self.labs.save(force=True)
         self._skill_repos_wake.set()
 
     def _run(self) -> None:
@@ -465,6 +469,32 @@ class Watcher:
                 if w.presence != value:
                     w.presence = value
         self.apply_own_status()
+        self.record_labs()
+
+    def record_labs(self, now: Optional[datetime] = None) -> None:
+        """Réglages › Labs : note la présence que la boucle vient de lire, seulement pour les
+        essais activés. Ne demande rien de plus à Teams."""
+        flags = self.get_settings().labs
+        if not (flags.my_day or flags.reach_times):
+            return
+        with self._lock:
+            others = {w.thread_id: w.presence for w in self.state.watchlist
+                      if w.surface == Surface.dm and not w.is_self}
+            mine = self.state.my_presence
+        self.labs.record(now or datetime.now(), mine, others, flags.my_day, flags.reach_times)
+        self.labs.save(now=now)
+
+    def labs_my_day(self, day: date) -> dict:
+        return labsmod.my_day_summary(self.labs.segments(), day)
+
+    def labs_reach_times(self) -> list[dict]:
+        """Tendance horaire des personnes des conversations 1:1 encore dans la liste."""
+        reach = self.labs.reach()
+        with self._lock:
+            people = [(w.thread_id, w.display_name) for w in self.state.watchlist
+                      if w.surface == Surface.dm and not w.is_self and w.thread_id in reach]
+        out = [{"thread_id": tid, "name": name, **labsmod.reach_profile(reach[tid])} for tid, name in people]
+        return sorted(out, key=lambda p: p["name"].casefold())
 
     def _automatic_status_loop(self) -> None:
         while not self._stop.is_set():
@@ -4922,7 +4952,12 @@ class Watcher:
                 self.log("info", f"Cerveau : {'Claude' if merged.brain == 'claude' else 'Copilot'}")
             self.state.brain = merged.brain
             self.state.onboarded = merged.onboarded
-            return merged
+        # Désactiver un essai Labs efface ses données.
+        if before.labs.my_day and not merged.labs.my_day:
+            self.labs.clear_my_day()
+        if before.labs.reach_times and not merged.labs.reach_times:
+            self.labs.clear_reach()
+        return merged
 
     # --- agent skills ---
     def skills_summary(self) -> dict:
@@ -5732,6 +5767,7 @@ class Watcher:
             self.state.report_notices = []
             self.state.logs = []
             self.journal.clear()
+            self.labs.clear()
             self.state.paused = False
             self.state.onboarded = False
             self.state.brain = cfg.get("brain", {}).get("provider", "claude")

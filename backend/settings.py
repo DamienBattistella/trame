@@ -185,6 +185,15 @@ class TeamsWebSettings(BaseModel):
     enabled: bool = True
 
 
+class LabsSettings(BaseModel):
+    """Réglages › Labs : fonctionnalités expérimentales, toutes désactivées par défaut.
+    Désactiver un essai efface ses données (`labs.json`), jamais ce réglage."""
+    # Synthèse de ta propre journée à partir de ta présence Teams.
+    my_day: bool = False
+    # Tendance horaire « souvent joignable » des personnes des conversations 1:1.
+    reach_times: bool = False
+
+
 ConversationSort = Literal["recent", "alpha"]
 # Minutes between two looks for a new release while the app runs (0: at launch only).
 UpdateCheckMinutes = Literal[0, 5, 15, 60, 360]
@@ -304,6 +313,7 @@ class Settings(BaseModel):
     telemetry: TelemetrySettings = TelemetrySettings()
     mcp: McpSettings = McpSettings()
     teams_web: TeamsWebSettings = TeamsWebSettings()
+    labs: LabsSettings = LabsSettings()
     ui: UiSettings = UiSettings()
 
 
@@ -383,6 +393,11 @@ class McpPatch(_Patch):
     regenerate_token: Optional[bool] = None
 
 
+class LabsPatch(_Patch):
+    my_day: Optional[bool] = None
+    reach_times: Optional[bool] = None
+
+
 class UiPatch(_Patch):
     conversation_sort: Optional[ConversationSort] = None
     conversation_list_width: Optional[ListWidth] = None
@@ -428,6 +443,7 @@ class SettingsPatch(_Patch):
     archive: Optional[ArchivePatch] = None
     telemetry: Optional[TelemetryPatch] = None
     mcp: Optional[McpPatch] = None
+    labs: Optional[LabsPatch] = None
     ui: Optional[UiPatch] = None
 
 
@@ -497,6 +513,7 @@ def from_config(cfg: dict) -> Settings:
         mcp=McpSettings(enabled=bool(cfg.get("mcp", {}).get("enabled", False)), token=str(cfg.get("mcp", {}).get("token", "") or ""),
                         allow_send=bool(cfg.get("mcp", {}).get("allow_send", False)),
                         lan=bool(cfg.get("mcp", {}).get("lan", False))),
+        labs=_labs(cfg.get("labs")),
         ui=_ui(cfg.get("ui", {})),
     )
 
@@ -593,6 +610,11 @@ def _ui(u: dict) -> UiSettings:
     )
 
 
+def _labs(value: object) -> LabsSettings:
+    labs = value if isinstance(value, dict) else {}
+    return LabsSettings(my_day=labs.get("my_day") is True, reach_times=labs.get("reach_times") is True)
+
+
 def _telemetry(t: dict) -> TelemetrySettings:
     try:
         return TelemetrySettings(enabled=bool(t.get("enabled", False)), endpoint=str(t.get("endpoint", "") or ""),
@@ -648,7 +670,7 @@ def apply(cfg: dict, patch: SettingsPatch) -> tuple[dict, Settings]:
         safety[key] = getattr(merged.safety, key)
     # Merge, never replace: keys this version does not know (hand-edited, or written by
     # another version) must survive a settings save, so an update never drops an option.
-    for name in ("brief", "follow_ups", "archive", "telemetry", "mcp", "teams_web", "ui"):
+    for name in ("brief", "follow_ups", "archive", "telemetry", "mcp", "teams_web", "labs", "ui"):
         section = out.get(name)
         values = getattr(merged, name).model_dump(exclude={"mail_source"} if name == "ui" else None)
         out[name] = {**(section if isinstance(section, dict) else {}), **values}
