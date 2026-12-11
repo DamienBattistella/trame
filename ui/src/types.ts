@@ -29,6 +29,8 @@ export interface WatchEntity {
   muted?: boolean;
   /** Aperçu du dernier message, comme la liste de Teams (« Toi : … », « Marion : … »). */
   lastPreview?: string | null;
+  /** Identifiant du message de l’aperçu quand le service de chat le fournit. */
+  lastPreviewMessageId?: string | null;
   /** Groupe : quelques membres, pour l'avatar en mosaïque (vide : les initiales). */
   faces?: string[];
 }

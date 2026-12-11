@@ -52,7 +52,7 @@ import { addSent, beginSendRetry, keepSent, lastRead, latestFailedSend, onSentCh
 import { refusePastedFiles } from "@/lib/pasteRefusal";
 import { composeOf, keepCompose, quoteKey, quoteToAdopt, sameQuote } from "@/lib/composeDrafts";
 import { ensureReaction, reactOn, sameMessage } from "@/lib/reactions";
-import type { DiscussionHistory } from "@/lib/discussionHistory";
+import { containsPreviewMessage, type DiscussionHistory } from "@/lib/discussionHistory";
 import { PendingFiles } from "@/components/PendingFiles";
 import type { BriefTarget } from "@/components/BriefSheet";
 
@@ -60,6 +60,7 @@ const KIND = { dm: "Conversation privée", group: "Groupe", channel: "Canal" } a
 // Messages chargés à l'ouverture, puis à chaque remontée ; plafond du moteur.
 const PAGE = 30;
 const MAX = 500;
+const INCOMING_RETRY_DELAYS = [2000, 4000, 8000, 12000];
 
 /** Clés stables : charger l'historique ajoute des messages en tête sans redessiner les autres. */
 /** Clés de la coche d'un message à moi : l'envoi d'ici (`sendId`) puis le message rendu par Teams (`id`),
@@ -962,14 +963,6 @@ export function DiscussionView({
     // Une réponse préparée pour un message précis arrive avec sa citation (retirable).
     setReplyTo(caps.reply ? kept?.replyTo ?? draft?.replyTo ?? null : null);
     setCheck(null);
-    const unread = c.unread;
-    const reused = discussionHistory.reuse(c.threadId, version);
-    if (reused && !unread) {
-      want.current = reused.last;
-      showHistory(reused, reused.limited || want.current >= MAX);
-    } else if (!cached || trame.connected || trame.demoMode) {
-      load().then((ok) => ok && unread && markRead());
-    }
   }, [c.threadId]);
 
   // La saisie en cours (texte, pièces jointes, citation) est gardée par conversation, en
@@ -986,24 +979,56 @@ export function DiscussionView({
     keepCompose(c.threadId, { text, files, replyTo: own, chosen, base: base.current });
   }, [text, files, replyTo, chosen]);
 
-  // Fil vivant : la conversation se relit dès qu'elle change, sans perdre l'historique
-  // déjà remonté : message reçu (suivie ou non), mais aussi réponse envoyée par Trame
-  // lui-même (mode Auto, file d'envoi, brouillon), qui sinon n'apparaissait qu'au
-  // message reçu suivant.
-  const seenVersion = useRef(version);
-  const seenConnected = useRef(trame.connected);
+  const previewId = c.lastPreviewMessageId ?? null;
+  const opened = useRef(false);
   const lastNotice = trame.state.notices.find((n) => n.threadId === c.threadId)?.id ?? "";
   const seenNotice = useRef(lastNotice);
   useEffect(() => {
-    const reconnected = trame.connected && !seenConnected.current;
-    seenConnected.current = trame.connected;
-    if (!reconnected && version === seenVersion.current) return;
-    seenVersion.current = version;
-    const received = lastNotice !== seenNotice.current;
+    const opening = !opened.current;
+    opened.current = true;
+    const received = Boolean(lastNotice && lastNotice !== seenNotice.current);
     seenNotice.current = lastNotice;
-    // Lu dans Teams seulement pour un message reçu, pas pour sa propre réponse.
-    load().then((ok) => ok && ((received && lastNotice) || (reconnected && c.unread)) && markRead());
-  }, [version, lastNotice, trame.connected]);
+    const reused = opening && !c.unread ? discussionHistory.reuse(c.threadId, version) : undefined;
+    if (reused && containsPreviewMessage(reused, previewId)) {
+      want.current = reused.last;
+      showHistory(reused, reused.limited || want.current >= MAX);
+      return;
+    }
+    if (!trame.connected && !trame.demoMode) {
+      if (opening && !cached) void load();
+      return;
+    }
+
+    setError(null);
+    let active = true;
+    let hasHistory = messages !== null;
+    let retry: number | undefined;
+    const refresh = async (attempt: number) => {
+      const history = await readHistory(attempt > 0);
+      if (!active) return;
+      if (history?.ok) {
+        const caughtUp = containsPreviewMessage(history, previewId);
+        if (caughtUp || !hasHistory) {
+          showHistory(history);
+          hasHistory = true;
+        }
+        if (caughtUp) {
+          if (c.unread || received) markRead();
+          return;
+        }
+      }
+      // Teams peut publier l'aperçu avant que son historique soit à jour. La prochaine
+      // tentative contourne le cache, même si aucun autre message n'arrive.
+      const delay = previewId ? INCOMING_RETRY_DELAYS[attempt] : undefined;
+      if (delay !== undefined) retry = window.setTimeout(() => void refresh(attempt + 1), delay);
+      else if (history && !history.ok) setError(history.error);
+    };
+    void refresh(0);
+    return () => {
+      active = false;
+      if (retry !== undefined) window.clearTimeout(retry);
+    };
+  }, [version, previewId, trame.connected, trame.demoMode]);
 
   // Remonter en haut du fil charge les messages plus anciens.
   const sentinel = useRef<HTMLDivElement>(null);

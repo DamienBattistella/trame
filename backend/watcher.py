@@ -3996,7 +3996,9 @@ class Watcher:
                 if activity_at is not None:
                     w.last_activity_at = activity_at
                 w.is_self, w.own_preview = e.is_self, e.own_preview
-                w.last_preview = e.last_preview or w.last_preview
+                if e.last_preview:
+                    w.last_preview = e.last_preview
+                    w.last_preview_message_id = e.last_preview_message_id
                 w.faces = self.group_faces.get(w.thread_id, w.faces)
             rest = sorted((w for w in self.state.watchlist if w.thread_id not in seen and w.rank is not None),
                           key=lambda w: w.rank or 0)
@@ -4346,7 +4348,10 @@ class Watcher:
     def _persist_watchlist(self) -> None:
         with self._lock:
             cfg = dict(self.cfg)
-            cfg["watchlist"] = [json.loads(w.model_dump_json(exclude={"rank", "last_activity", "last_activity_at", "unread", "is_self", "own_preview", "presence", "muted", "last_preview", "faces"}))
+            cfg["watchlist"] = [json.loads(w.model_dump_json(exclude={
+                "rank", "last_activity", "last_activity_at", "unread", "is_self", "own_preview",
+                "presence", "muted", "last_preview", "last_preview_message_id", "faces",
+            }))
                                 for w in self.state.watchlist]
             listed = {w.thread_id for w in self.state.watchlist}
             cfg["opened"] = sorted(t for t in self._started if t in listed)[:500]

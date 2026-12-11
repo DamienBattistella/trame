@@ -41,13 +41,15 @@ def test_engine_follows_the_live_list(make_client):
                     last_activity="20/11", last_activity_at=1_795_132_800_000, unread=True),
     ]
     watcher._apply_live_list([
-        WatchEntity(thread_id=H10, display_name="Hexagone 10 - Developers", surface=Surface.group, rank=0, last_activity="10:54", unread=True),
+        WatchEntity(thread_id=H10, display_name="Hexagone 10 - Developers", surface=Surface.group, rank=0,
+                    last_activity="10:54", unread=True, last_preview="Marie : Bonjour", last_preview_message_id="123"),
         WatchEntity(thread_id=VICTOR, display_name="Victor Dumont", surface=Surface.dm, rank=1, last_activity="10:53", unread=True),
         WatchEntity(thread_id=ISA, display_name="Isabelle Ravet", surface=Surface.dm, rank=2, last_activity="10:45"),
     ])
     by = {w.thread_id: w for w in watcher.state.watchlist}
     # Non-lu et heure de Teams ; les choix de l'utilisateur restent.
     assert (by[H10].unread, by[H10].last_activity, by[H10].watch, by[H10].mode) == (True, "10:54", True, "auto")
+    assert (by[H10].last_preview, by[H10].last_preview_message_id) == ("Marie : Bonjour", "123")
     # Nouvelle conversation dans la liste : ajoutée, suivie comme toutes.
     assert by[VICTOR].unread and by[VICTOR].watch
     # Hors de l'écran : état gardé, rangée après celles qu'on voit.
