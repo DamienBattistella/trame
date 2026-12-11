@@ -71,15 +71,15 @@ test("recoller le même fichier le dit, au lieu de ne rien faire", async () => {
   assert.deepEqual(again.refused, ["« a.png » est déjà joint"]);
 });
 
-test("refus : type, vide, trop gros, trop nombreux", async () => {
+test("refus : vide, trop gros, trop nombreux", async () => {
   const small = { ...DEFAULT_LIMITS, maxFiles: 1, maxFileBytes: 10 };
-  const res = await addFiles([], [png("x.tiff"), png("vide.png", 0), png("gros.png", 11), png("a.png"), png("b.png")], small);
-  assert.deepEqual(res.files.map((f) => f.name), ["a.png"]);
-  assert.equal(res.refused.length, 4);
-  assert.match(res.refused[0], /type de fichier non autorisé/);
-  assert.match(res.refused[1], /est vide/);
-  assert.match(res.refused[2], /dépasse/);
-  assert.match(res.refused[3], /1 fichiers au plus/);
+  const transcript = new File(["WEBVTT\n"], "transcription.vtt", { type: "text/vtt" });
+  const res = await addFiles([], [png("vide.png", 0), png("gros.png", 11), transcript, png("b.png")], small);
+  assert.deepEqual(res.files.map((f) => f.name), ["transcription.vtt"]);
+  assert.equal(res.refused.length, 3);
+  assert.match(res.refused[0], /est vide/);
+  assert.match(res.refused[1], /dépasse/);
+  assert.match(res.refused[2], /1 fichiers au plus/);
 });
 
 test("le message envoyé montre l'image, pas son nom", async () => {

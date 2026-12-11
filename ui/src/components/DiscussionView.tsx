@@ -48,7 +48,7 @@ import { DoneBadge, useDone } from "@/components/ui/done-check";
 import { threadOrder } from "@/lib/channelThreads";
 import { CANCELLED, DELETED_TEXT, Trame } from "@/api";
 import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageForward, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionPeople, teamsEmoticonUrl } from "@/types";
-import { acceptOf, filledData, isImageFile, knownLimits, limitsShort, limitsText, pastedFiles, rememberLimits, rememberSentPreviews, sentMessage, sentPreview, stageFiles } from "@/lib/attachments";
+import { filledData, isImageFile, knownLimits, limitsShort, limitsText, pastedFiles, rememberLimits, rememberSentPreviews, sentMessage, sentPreview, stageFiles } from "@/lib/attachments";
 import { addSent, beginSendRetry, keepSent, lastRead, latestFailedSend, onSentChange, queueSend, retouchable, retouchSent, sentById, sentIn, trailingRun, updateSent, withSent, type SendJob } from "@/lib/sentMessages";
 import { refusePastedFiles } from "@/lib/pasteRefusal";
 import { composeOf, keepCompose, quoteKey, quoteToAdopt, sameQuote } from "@/lib/composeDrafts";
@@ -1241,7 +1241,7 @@ export function DiscussionView({
   const pickGif = async (gif: CatalogGif, signal: AbortSignal) => {
     const l = await freshLimits();
     if (signal.aborted) return false;
-    if (!l?.canAttach || !l.extensions.includes("gif")) throw new Error(l?.unsupported ?? "Les pièces jointes GIF sont indisponibles dans cette discussion.");
+    if (!l?.canAttach) throw new Error(l?.unsupported ?? "Les pièces jointes GIF sont indisponibles dans cette discussion.");
     if (filesRef.current.length >= l.maxFiles) throw new Error(`Ce message contient déjà ${l.maxFiles} pièces jointes.`);
     const used = filesRef.current.reduce((bytes, file) => bytes + file.size, 0);
     const file = await downloadGif(gif, Math.min(l.maxFileBytes, l.maxTotalBytes - used), signal);
@@ -2289,7 +2289,6 @@ export function DiscussionView({
                 type="file"
                 multiple
                 hidden
-                accept={limits ? acceptOf(limits) : undefined}
                 onChange={(e) => {
                   pick(Array.from(e.target.files ?? []));
                   e.target.value = "";
@@ -2312,7 +2311,7 @@ export function DiscussionView({
                 }
               />
               <GifPicker
-                disabled={limits !== null && (!canAttach || !limits.extensions.includes("gif"))}
+                disabled={limits !== null && !canAttach}
                 onPick={pickGif}
                 onAdded={() => composer.current?.focus()}
               />

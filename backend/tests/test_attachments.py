@@ -25,15 +25,19 @@ def pdf(name: str = "rapport.pdf", size: int = 2048) -> dict:
 
 # --- validation ---
 
-def test_parse_accepts_allowed_files():
+def test_parse_keeps_mime_when_present():
     files = attachmod.parse([attachmod.AttachmentIn(**pdf()), attachmod.AttachmentIn(name="capture.PNG", data=b64(b"\x89PNG"))])
     assert [(f.name, f.size, f.mime) for f in files] == [("rapport.pdf", 2048, "application/pdf"), ("capture.PNG", 4, "application/octet-stream")]
 
 
+@pytest.mark.parametrize("name", ["transcription.vtt", "archive.tar.gz", "sans-extension", ".gitignore", "outil.exe"])
+def test_parse_accepts_any_extension(name):
+    [file] = attachmod.parse([attachmod.AttachmentIn(name=name, data=b64(b"x"))])
+    assert file.name == name and file.data == b"x"
+
+
 @pytest.mark.parametrize("item,needle", [
-    ({"name": "outil.exe", "data": b64(b"MZ")}, "non autorisé"),
-    ({"name": "script.ps1", "data": b64(b"x")}, "non autorisé"),
-    ({"name": "sans-extension", "data": b64(b"x")}, "non autorisé"),
+    ({"name": "..", "data": b64(b"x")}, "sans nom"),
     ({"name": "vide.txt", "data": ""}, "vide"),
     ({"name": "abime.txt", "data": "pas du base64 !"}, "illisible"),
 ])
@@ -48,6 +52,12 @@ def test_parse_keeps_only_the_file_name():
     assert f.name == "note.txt"
     [f] = attachmod.parse([attachmod.AttachmentIn(name="../../etc/plan.md", data=b64(b"a"))])
     assert f.name == "plan.md"
+
+
+def test_parse_caps_the_name_even_with_a_long_extension():
+    name = "notes." + "x" * (attachmod.MAX_NAME + 20)
+    [file] = attachmod.parse([attachmod.AttachmentIn(name=name, data=b64(b"x"))])
+    assert file.name == name[:attachmod.MAX_NAME]
 
 
 def test_parse_limits(monkeypatch):
@@ -67,7 +77,8 @@ def test_attachments_info(make_client):
     client, _, _ = make_client()
     info = client.get("/api/attachments").json()
     assert info["can_attach"] is True and info["unsupported"] is None
-    assert info["max_files"] == 3 and info["max_file_bytes"] == 10 * 1024 * 1024 and "pdf" in info["extensions"]
+    assert info["max_files"] == 3 and info["max_file_bytes"] == 10 * 1024 * 1024
+    assert info["max_total_bytes"] == 15 * 1024 * 1024
 
 
 def test_send_with_files(make_client):
@@ -93,7 +104,7 @@ def test_send_nothing_is_refused(make_client):
 
 def test_send_refuses_bad_file_and_sends_nothing(make_client):
     client, _, driver = make_client()
-    r = client.post(f"/api/threads/{DM}/send", json={"text": "Tiens", "attachments": [pdf(), {"name": "x.exe", "data": b64(b"MZ")}]})
+    r = client.post(f"/api/threads/{DM}/send", json={"text": "Tiens", "attachments": [pdf(), {"name": "abime.vtt", "data": "pas du base64 !"}]})
     assert r.status_code == 422 and "Rien n'a été envoyé" in r.json()["error"]
     assert driver.sent_files == [] and driver.typed == [] and driver.opened == []
 
@@ -239,14 +250,16 @@ def bridge(make_client, monkeypatch):
 
 def test_bridge_sends_file_bytes_only(bridge):
     client, _, page = bridge(lambda a: {"ok": True})
-    r = client.post("/api/threads/name%3ARomain%20CUREAU/send", json={"text": "Voici", "attachments": [pdf(size=16)]})
+    transcript = b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nBonjour\n"
+    r = client.post("/api/threads/name%3ARomain%20CUREAU/send", json={"text": "Voici", "attachments": [
+        {"name": "transcription.vtt", "type": "text/vtt", "data": b64(transcript)},
+    ]})
     assert r.json() == {"ok": True}
     [typed] = [c for c in page.cmds if c["op"] == "type"]
     assert typed["args"]["send"] is True and typed["args"]["text"] == "Voici"
     [f] = typed["args"]["files"]
     # Name, type and content travel; never a path to read.
-    assert set(f) == {"name", "type", "data"} and f["name"] == "rapport.pdf"
-    assert base64.b64decode(f["data"]) == b"%PDF" + b"x" * 12
+    assert f == {"name": "transcription.vtt", "type": "text/vtt", "data": b64(transcript)}
     assert typed["deadline"] - time.time() > 30
 
 

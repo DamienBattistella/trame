@@ -20,14 +20,6 @@ from pydantic import BaseModel, Field
 MAX_FILES = 3
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_TOTAL_BYTES = 15 * 1024 * 1024
-# Documents, images et archives courants. Pas d'exécutable ni de script : Teams les
-# bloque souvent, et Trame n'a aucune raison d'en transmettre.
-EXTENSIONS = (
-    "pdf", "txt", "md", "csv", "log", "json", "xml",
-    "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp",
-    "png", "jpg", "jpeg", "gif", "webp",
-    "zip",
-)
 MAX_NAME = 180
 
 
@@ -58,8 +50,7 @@ class AttachmentError(ValueError):
 
 
 def limits() -> dict:
-    return {"max_files": MAX_FILES, "max_file_bytes": MAX_FILE_BYTES, "max_total_bytes": MAX_TOTAL_BYTES,
-            "extensions": list(EXTENSIONS)}
+    return {"max_files": MAX_FILES, "max_file_bytes": MAX_FILE_BYTES, "max_total_bytes": MAX_TOTAL_BYTES}
 
 
 def human_size(n: int) -> str:
@@ -73,17 +64,20 @@ def human_size(n: int) -> str:
 def _clean_name(raw: str) -> str:
     # Seul le nom compte : un chemin éventuel (C:\..\x.pdf, ../x.pdf) est réduit à sa fin.
     name = PurePath(raw.replace("\\", "/")).name
-    name = "".join(ch for ch in name if ch >= " " and ch not in '<>:"/\\|?*').strip().strip(".")
+    name = "".join(ch for ch in name if ch >= " " and ch not in '<>:"/\\|?*').lstrip().rstrip(" .")
     if not name:
         raise AttachmentError("Fichier sans nom.")
     if len(name) > MAX_NAME:
         stem, dot, ext = name.rpartition(".")
-        name = (stem[: MAX_NAME - len(ext) - 1] + dot + ext) if dot else name[:MAX_NAME]
+        if stem and len(ext) < MAX_NAME - 1:
+            name = stem[: MAX_NAME - len(ext) - 1] + dot + ext
+        else:
+            name = name[:MAX_NAME].rstrip(" .") or name[-MAX_NAME:]
     return name
 
 
 def parse(items: Iterable[AttachmentIn]) -> list[Attachment]:
-    """Valide les fichiers choisis : nombre, extension, taille, contenu lisible.
+    """Valide les fichiers choisis : nombre, nom, taille, contenu lisible.
     Lève AttachmentError avec un message prêt à afficher."""
     items = list(items)
     if len(items) > MAX_FILES:
@@ -92,9 +86,6 @@ def parse(items: Iterable[AttachmentIn]) -> list[Attachment]:
     total = 0
     for it in items:
         name = _clean_name(it.name)
-        ext = name.rpartition(".")[2].lower() if "." in name else ""
-        if ext not in EXTENSIONS:
-            raise AttachmentError(f"« {name} » : type de fichier non autorisé (.{ext or '?'}).")
         try:
             data = base64.b64decode(it.data, validate=True)
         except (binascii.Error, ValueError):

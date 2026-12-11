@@ -672,8 +672,6 @@ export interface AttachmentLimits {
   maxFiles: number;
   maxFileBytes: number;
   maxTotalBytes: number;
-  /** Extensions autorisées, sans le point, en minuscules. */
-  extensions: string[];
 }
 
 /** Un fichier choisi par l'utilisateur, prêt à partir avec le message (contenu en base64). */

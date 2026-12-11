@@ -3492,7 +3492,6 @@ export function useTrame() {
       max_files: number;
       max_file_bytes: number;
       max_total_bytes: number;
-      extensions: string[];
     }>("GET", "/api/attachments");
     if (!res.ok) return res;
     return {
@@ -3503,7 +3502,6 @@ export function useTrame() {
         maxFiles: res.max_files,
         maxFileBytes: res.max_file_bytes,
         maxTotalBytes: res.max_total_bytes,
-        extensions: res.extensions,
       },
     };
   };
