@@ -28,7 +28,7 @@ export function OutlookWebRelay() {
       while (!stopped) {
         let res: Response;
         try {
-          res = await fetch(`${API}/api/outlook-web/op-poll`);
+          res = await fetch(`${API}/api/outlook-web/op-poll?batch=8`);
         } catch {
           await sleep(5000);
           continue;
@@ -37,11 +37,26 @@ export function OutlookWebRelay() {
           await sleep(2000);
           continue;
         }
-        const cmd = (await res.json().catch(() => null))?.command;
-        if (!cmd) continue;
+        const data = await res.json().catch(() => null);
+        const cmds: Array<{ id: number | string }> = Array.isArray(data?.commands)
+          ? data.commands
+          : data?.command
+            ? [data.command]
+            : [];
+        if (!cmds.length) continue;
         // La fenêtre de reconnexion a pu être fermée par l’utilisateur depuis la dernière opération.
-        if (await outlookWebOpen(false)) continue;
-        await outlookWebRun(JSON.stringify(cmd));
+        const openErr = await outlookWebOpen(false);
+        if (openErr) {
+          for (const cmd of cmds) {
+            fetch(`${API}/api/outlook-web/op-reply`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ id: cmd.id, ok: false, error: openErr }),
+            }).catch(() => undefined);
+          }
+          continue;
+        }
+        await Promise.all(cmds.map((cmd) => outlookWebRun(JSON.stringify(cmd))));
       }
     };
     void runOps();

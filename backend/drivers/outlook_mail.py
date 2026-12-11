@@ -35,6 +35,11 @@ class OutlookMailBridge(MailOps):
         self._last_poll = 0.0
 
     # --- canal (points d'entrée HTTP, appelés par l'interface) ---
+    def _is_live(self, cmd: dict) -> bool:
+        with self._lock:
+            live = cmd["id"] in self._pending
+        return live and time.time() < cmd["deadline"]
+
     def next_command(self, wait: float = 20.0) -> Optional[dict]:
         self._last_poll = time.monotonic()
         end = time.monotonic() + wait
@@ -43,11 +48,24 @@ class OutlookMailBridge(MailOps):
                 cmd = self._commands.get(timeout=max(0.0, end - time.monotonic()))
             except queue.Empty:
                 return None
-            with self._lock:
-                live = cmd["id"] in self._pending
-            if live and time.time() < cmd["deadline"]:
+            if self._is_live(cmd):
                 return cmd
             self._last_poll = time.monotonic()
+
+    def next_commands(self, wait: float = 20.0, limit: int = 8) -> list[dict]:
+        first = self.next_command(wait)
+        if first is None:
+            return []
+        batch = [first]
+        cap = max(1, min(16, int(limit)))
+        while len(batch) < cap:
+            try:
+                cmd = self._commands.get_nowait()
+            except queue.Empty:
+                break
+            if self._is_live(cmd):
+                batch.append(cmd)
+        return batch
 
     def deliver(self, cid: int, ok: bool, result: Any = None, error: Optional[str] = None) -> None:
         with self._lock:

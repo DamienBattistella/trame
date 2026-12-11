@@ -1477,8 +1477,11 @@ def create_app(
         return d
 
     @app.get("/api/outlook-web/op-poll")
-    def outlook_web_op_poll():
-        """L'interface réclame la prochaine op mail pour la fenêtre Outlook web (voie B)."""
+    def outlook_web_op_poll(batch: int = 1):
+        """L'interface réclame la prochaine op mail (ou un lot) pour la fenêtre Outlook web (voie B)."""
+        if batch > 1:
+            cmds = watcher.outlook_mail.next_commands(20.0, limit=batch)
+            return {"ok": True, "command": cmds[0] if cmds else None, "commands": cmds}
         cmd = watcher.outlook_mail.next_command(20.0)
         return {"ok": True, "command": cmd}
 
@@ -1489,8 +1492,11 @@ def create_app(
         return {"ok": True}
 
     @app.get("/api/teams-web/poll")
-    def teams_web_poll():
+    def teams_web_poll(batch: int = 1):
         bridge = _bridge()
+        if batch > 1:
+            cmds = bridge.next_commands(bridge.POLL_WAIT, limit=batch)
+            return {"ok": True, "command": cmds[0] if cmds else None, "commands": cmds}
         cmd = bridge.next_command(bridge.POLL_WAIT)
         return {"ok": True, "command": cmd}
 

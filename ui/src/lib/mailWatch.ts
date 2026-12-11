@@ -1,7 +1,7 @@
 import type { MailMessage, MailPerson } from "../types.ts";
 
 /** Une lecture de la boîte au plus toutes les 3 min, veille et section Mails confondues. */
-export const READ_MS = 3 * 60_000;
+export const READ_MS = 60_000;
 
 /** Ce que Trame sait de la boîte, partagé entre la veille, le rail et la section Mails : une seule boîte. */
 export type MailWatchState = {

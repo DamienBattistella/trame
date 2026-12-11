@@ -2,6 +2,7 @@ from __future__ import annotations
 import base64
 import binascii
 import re
+import threading
 from typing import Any, Optional
 
 
@@ -33,6 +34,7 @@ class MailOps:
     _mail_me: Optional[dict] = None
     _mail_can_send: bool = False
     _mail_truncated: bool = False
+    _mail_truncated_local: Optional[threading.local] = None
 
     @staticmethod
     def _mail_who(v: Any) -> dict:
@@ -247,10 +249,18 @@ class MailOps:
             raise err
         return res
 
+    def _set_mail_truncated(self, value: bool) -> None:
+        self._mail_truncated = value
+        loc = self._mail_truncated_local
+        if loc is None:
+            loc = threading.local()
+            self._mail_truncated_local = loc
+        loc.value = value
+
     def _mail_rpc(self, op: str, **args: Any) -> list[dict]:
         if op == "mailthread":
             # Jusqu'à preuve du contraire : un fil dont la lecture échoue n'est pas « complet ».
-            self._mail_truncated = True
+            self._set_mail_truncated(True)
         res = self._mail_call(op, **args)
         # Un /me en échec ne doit pas effacer une adresse déjà connue.
         if isinstance(res.get("me"), dict) and (me := self._mail_who(res["me"]))["address"]:
@@ -258,7 +268,7 @@ class MailOps:
         if "can_send" in res:
             self._mail_can_send = res.get("can_send") is True
         if op == "mailthread":
-            self._mail_truncated = res.get("truncated") is True
+            self._set_mail_truncated(res.get("truncated") is True)
         return [m for m in res.get("messages") or [] if isinstance(m, dict)]
 
     def mail_ready_api(self) -> dict:
@@ -278,7 +288,10 @@ class MailOps:
         return dict(self._mail_me or {"name": "", "address": ""})
 
     def mail_thread_truncated_api(self) -> bool:
-        """Le DERNIER fil lu était-il incomplet (plus de mails que la page n'en lit) ?"""
+        """Le DERNIER fil lu par ce thread était-il incomplet (plus de mails que la page n'en lit) ?"""
+        loc = self._mail_truncated_local
+        if loc is not None and hasattr(loc, "value"):
+            return bool(loc.value)
         return self._mail_truncated
 
     def mail_gesture_api(self, action: str, message_id: str, conversation_id: str, text: str = "",

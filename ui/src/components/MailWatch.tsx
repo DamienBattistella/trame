@@ -6,7 +6,7 @@ import { arrivalNotice, mailWatchState, newArrivals, newestReceived, READ_MS, se
 import { inQuietHours } from "@/lib/notifyPrefs";
 
 /** Une question à la page par minute (sans appel à Graph) ; une lecture de la boîte au plus toutes les 3 min. */
-const ASK_MS = 60_000;
+const ASK_MS = 20_000;
 
 /**
  * Veille des mails (Réglages : « Me prévenir des nouveaux mails », désactivée par défaut). Tant

@@ -2761,38 +2761,47 @@
     const PAGE = 50;
     const MAX_PAGES = 12;
     const convert = (raw, me) => chatMessage.convert(raw, me, chatMessage.parseHtml, messageParts);
-    // Miniatures des images, les plus récentes d'abord, dans les mêmes limites que la page.
+    // Miniatures des images, les plus récentes d'abord (téléchargées en parallèle par lots de 4),
+    // dans les mêmes limites de nombre et de poids que la page.
     const pictures = async (messages) => {
+      const jobs = [];
+      for (const m of [...messages].reverse()) {
+        const slots = m.images.map(() => ({ data: null, width: 0, height: 0 }));
+        m.images.forEach((src, idx) => jobs.push({ slots, idx, src }));
+        m.images = slots;
+      }
+      const wanted = jobs.slice(0, THUMBS.max);
+      const render = async (src) => {
+        try {
+          const blob = await chatsvc.image(src);
+          if (!blob) return null;
+          const bitmap = await createImageBitmap(blob);
+          const anim = await animated(blob, bitmap);
+          if (anim) return anim;
+          const scale = Math.min(1, THUMBS.width / bitmap.width);
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.round(bitmap.width * scale);
+          canvas.height = Math.round(bitmap.height * scale);
+          canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+          return { data: canvas.toDataURL("image/jpeg", 0.8), width: canvas.width, height: canvas.height };
+        } catch {
+          return null;
+        }
+      };
+      const results = new Array(wanted.length).fill(null);
+      for (let i = 0; i < wanted.length; i += 4) {
+        const chunk = wanted.slice(i, i + 4);
+        const done = await Promise.all(chunk.map((j) => render(j.src)));
+        for (let k = 0; k < done.length; k++) results[i + k] = done[k];
+      }
       let count = 0;
       let weight = 0;
-      for (const m of [...messages].reverse()) {
-        const out = [];
-        for (const src of m.images) {
-          let shot = null;
-          if (count < THUMBS.max && weight < THUMBS.budget) {
-            try {
-              const blob = await chatsvc.image(src);
-              if (blob) {
-                const bitmap = await createImageBitmap(blob);
-                shot = await animated(blob, bitmap);
-                if (!shot) {
-                  const scale = Math.min(1, THUMBS.width / bitmap.width);
-                  const canvas = document.createElement("canvas");
-                  canvas.width = Math.round(bitmap.width * scale);
-                  canvas.height = Math.round(bitmap.height * scale);
-                  canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-                  shot = { data: canvas.toDataURL("image/jpeg", 0.8), width: canvas.width, height: canvas.height };
-                }
-              }
-            } catch {}
-          }
-          if (shot) {
-            count++;
-            weight += shot.data.length;
-          }
-          out.push(shot || { data: null, width: 0, height: 0 });
-        }
-        m.images = out;
+      for (let i = 0; i < wanted.length; i++) {
+        const shot = results[i];
+        if (!shot || count >= THUMBS.max || weight >= THUMBS.budget) continue;
+        wanted[i].slots[wanted[i].idx] = shot;
+        count++;
+        weight += shot.data.length;
       }
     };
     // Qui a réagi : les mri des réactions deviennent des noms (auteurs du fil, sinon le
@@ -2854,8 +2863,7 @@
         .filter((m) => since == null || m.ts == null || m.ts >= since)
         .sort((a, b) => (a.ts || 0) - (b.ts || 0) || Number(a.id) - Number(b.id));
       const shownMsgs = ordered.slice(-last);
-      await pictures(shownMsgs);
-      await reactors(shownMsgs, authors);
+      await Promise.all([pictures(shownMsgs), reactors(shownMsgs, authors)]);
       return { ok: true, messages: shownMsgs.map(({ ts, ...m }) => m), top: top && shownMsgs.length === ordered.length };
     };
   })();
@@ -7353,9 +7361,14 @@
         const callOp = op === ops.callstate || op === ops.callanswer || op === ops.calldecline || op === ops.callhangup || op === ops.calltargets;
         if (callWatch.busy() && callBlocks(cmd.op, cmd.args)) throw new Error("appel en cours dans Teams intégré : geste remis après l'appel");
         const own = op !== probe && op !== ops.mailready && !callOp;
-        // Les opérations mail ne passent que par Graph et ne lisent jamais `late()` : elles
-        // n'écrasent pas le délai d'une saisie ou d'un envoi Teams en cours.
-        const graphOnly = op === ops.maillist || op === ops.mailfolders || op === ops.mailfiles || op === ops.mailcount || op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.mailattachment || op === ops.mailanalysisfiles;
+        // Les opérations API pures (mail Graph, lectures du service de chat / présence / agenda)
+        // ne touchent jamais au DOM et ne lisent jamais `late()` : elles tournent en parallèle sans
+        // attendre ni écraser le délai d'un geste de page en cours.
+        const graphOnly =
+          op === ops.maillist || op === ops.mailfolders || op === ops.mailfiles || op === ops.mailcount ||
+          op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.mailattachment ||
+          op === ops.mailanalysisfiles || op === ops.chatread || op === ops.chatlist || op === ops.teamspeople ||
+          op === ops.chatmeetings || op === ops.graphpins || op === ops.calendarevents || op === ops.chatsvc;
         if (own && !graphOnly) {
           while (stale()) {
             if (cmd.deadline_ms && Date.now() + 200 > cmd.deadline_ms) throw new Error("geste précédent encore en cours dans Teams");
