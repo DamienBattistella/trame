@@ -20,6 +20,7 @@ import attachments as attachmod
 import calendar_actions
 import config as cfgmod
 import follow_ups as followmod
+import morning_brief as morningmod
 import safety
 import people as peoplemod
 import persona as personamod
@@ -270,6 +271,7 @@ class Watcher:
         driver.on_conversations = self._apply_live_list
         # Relances : tes questions restées sans réponse (suivi gardé sur disque).
         self.follow_ups = followmod.Tracker(cfgmod.HOME / "follow_ups.json")
+        self.morning_briefs = morningmod.MorningBriefStore(cfgmod.HOME / "morning_brief.json")
         self._follow_up_failed: dict[str, float] = {}
         self.follow_up_auto = True  # passage périodique ; coupé par les tests
         self._sync_follow_ups()
@@ -4514,6 +4516,259 @@ class Watcher:
             return now.replace(hour=0, minute=0, second=0, microsecond=0)
         days = {"24h": 1, "7d": 7, "30d": 30}.get(range_)
         return now - timedelta(days=days) if days else None
+
+    # --- Résumé du matin préparé par l'agent ---
+    def get_morning_brief(self, day: Optional[str] = None) -> Optional[dict]:
+        """Retourne le résumé du matin déjà préparé pour `day` (aujourd'hui par défaut), ou None."""
+        target = day or date.today().isoformat()
+        return self.morning_briefs.get(target)
+
+    def _morning_collect(self, target_day: date) -> tuple[list[dict], list[dict], list[dict], list[dict], dict, list[str], str]:
+        """Collecte en lecture seule l'agenda du jour, les invitations en attente, les messages
+        Teams en attente et les mails candidats. Chaque source échoue indépendamment."""
+        sources: dict[str, str] = {}
+        errors: list[str] = []
+        agenda: list[dict] = []
+        invitations: list[dict] = []
+        messages: list[dict] = []
+        candidate_mails: list[dict] = []
+        my_address = ""
+
+        # 1. Agenda du jour + invitations en attente sur 7 jours
+        day_iso = target_day.isoformat()
+        week_end = (target_day + timedelta(days=7)).isoformat()
+        try:
+            cal = self.calendar(day_iso, week_end)
+            for ev in cal.get("events", []):
+                ev_day = str(ev.get("date") or "")
+                resp = str(ev.get("response") or "")
+                item = {
+                    "event_id": str(ev.get("id") or ""),
+                    "title": str(ev.get("subject") or "Sans titre"),
+                    "date": ev_day,
+                    "start": str(ev.get("start") or ""),
+                    "end": str(ev.get("end") or ""),
+                    "all_day": bool(ev.get("all_day")),
+                    "organizer": str(ev.get("organizer") or ""),
+                    "response": resp,
+                    "join_url": str(ev.get("join_url") or ""),
+                    "thread_id": str(ev.get("thread_id") or ""),
+                    "location": str(ev.get("location") or ""),
+                    "cancelled": bool(ev.get("cancelled")),
+                    "prep": "",
+                }
+                if item["cancelled"]:
+                    continue
+                if ev_day == day_iso:
+                    agenda.append(item)
+                if resp in ("none", "notResponded") and not ev.get("is_organizer"):
+                    invitations.append(item)
+            agenda.sort(key=lambda e: (not e["all_day"], e["start"] or "99:99"))
+            sources["calendar"] = "ok"
+        except Exception as e:
+            sources["calendar"] = "unavailable"
+            errors.append(f"Agenda indisponible : {e}")
+
+        # 2. Messages Teams en attente (brouillons, non lus hors sourdine/archivés, relances prêtes)
+        try:
+            with self._lock:
+                drafts = list(self.state.drafts)
+                watchlist = list(self.state.watchlist)
+                follow_ups = list(self.state.follow_ups)
+                archived = set(self.state.archived.keys())
+            seen_threads: set[str] = set()
+            for d in drafts:
+                tid = str(d.thread_id)
+                if tid in seen_threads:
+                    continue
+                seen_threads.add(tid)
+                messages.append({
+                    "thread_id": tid,
+                    "name": d.display_name,
+                    "kind": "draft",
+                    "at": d.created_at or "",
+                    "preview": (d.incoming_text or "")[:180],
+                    "draft_text": (d.proposed_reply or "")[:180],
+                    "reason": "Réponse préparée à relire.",
+                })
+            for c in watchlist:
+                tid = str(c.thread_id)
+                if not c.unread or c.muted or c.is_self or tid in archived or tid in seen_threads:
+                    continue
+                seen_threads.add(tid)
+                messages.append({
+                    "thread_id": tid,
+                    "name": c.display_name,
+                    "kind": "unread",
+                    "at": c.last_activity or "",
+                    "preview": (c.last_preview or "")[:180],
+                    "reason": "Conversation non lue.",
+                })
+            for f in follow_ups:
+                tid = str(f.thread_id)
+                if tid in seen_threads:
+                    continue
+                seen_threads.add(tid)
+                messages.append({
+                    "thread_id": tid,
+                    "name": f.display_name,
+                    "kind": "follow_up",
+                    "at": f.asked_at or "",
+                    "preview": (f.question or "")[:180],
+                    "draft_text": (f.proposed or "")[:180],
+                    "reason": "Question posée sans réponse, relance prête.",
+                })
+            messages = messages[:morningmod.MAX_MESSAGES]
+            sources["teams"] = "ok"
+        except Exception as e:
+            sources["teams"] = "unavailable"
+            errors.append(f"Discussions Teams indisponibles : {e}")
+
+        # 3. Mails Outlook candidats (boîte de réception Prioritaire, non confidentiels)
+        try:
+            box = self.mail_inbox("inbox")
+            me = box.get("me") or {}
+            my_address = str(me.get("address") or "").strip().lower()
+            raw_mails = box.get("messages") or []
+            seen_conv: set[str] = set()
+            for m in raw_mails:
+                if len(candidate_mails) >= morningmod.MAX_CANDIDATE_MAILS:
+                    break
+                if m.get("draft"):
+                    continue
+                if not m.get("focused", True) and not m.get("flagged"):
+                    continue
+                cid = str(m.get("conversation_id") or m.get("id") or "")
+                if not cid or cid in seen_conv:
+                    continue
+                seen_conv.add(cid)
+                secret = self.mail_secret(m)
+                candidate_mails.append({
+                    "id": str(m.get("id") or ""),
+                    "conversation_id": cid,
+                    "subject": str(m.get("subject") or "(Sans objet)"),
+                    "from": m.get("from") or {},
+                    "received": str(m.get("received") or ""),
+                    "read": bool(m.get("read")),
+                    "flagged": bool(m.get("flagged")),
+                    "importance": str(m.get("importance") or "normal"),
+                    "preview": "" if secret else str(m.get("preview") or "")[:240],
+                    "secret": secret,
+                })
+            sources["mail"] = "ok"
+        except Exception as e:
+            sources["mail"] = "unavailable"
+            errors.append(f"Mails Outlook indisponibles : {e}")
+
+        return agenda, invitations, messages, candidate_mails, sources, errors, my_address
+
+    def generate_morning_brief(self, day: Optional[str] = None, *, request_id: Optional[str] = None) -> dict:
+        """Prépare (ou met à jour) le résumé du matin avec l'agent. Ne publie rien."""
+        try:
+            target_day = date.fromisoformat(day) if day else date.today()
+        except ValueError:
+            raise ActionError(422, "Date invalide (attendu : AAAA-MM-JJ).")
+        day_iso = target_day.isoformat()
+        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+
+        with self._reflect("morning_brief", request_id=request_id) as run:
+            reflection.step("Lecture de l'agenda, des discussions Teams et des mails Outlook")
+            agenda, invitations, messages, candidate_mails, sources, errors, my_address = self._morning_collect(target_day)
+            snapshot = {
+                "day": day_iso,
+                "my_address": my_address,
+                "agenda": [{k: e[k] for k in ("event_id", "title", "start", "end", "organizer", "response", "all_day")}
+                           for e in agenda],
+                "invitations": [{k: e[k] for k in ("event_id", "title", "date", "start", "organizer")}
+                                for e in invitations[:8]],
+                "messages": [{k: m[k] for k in ("thread_id", "name", "kind", "at", "preview")}
+                             for m in messages],
+                "candidate_mails": [
+                    {
+                        "conversation_id": m["conversation_id"],
+                        "subject": m["subject"],
+                        "from": m["from"],
+                        "received": m["received"],
+                        "read": m["read"],
+                        "flagged": m["flagged"],
+                        "importance": m["importance"],
+                        "preview": m["preview"],
+                    }
+                    for m in candidate_mails
+                ],
+                "sources": sources,
+            }
+            reflection.step("Synthèse et tri des mails en attente de réponse")
+            digest: Optional[morningmod.MorningBriefDigest] = None
+            brain_used = False
+            try:
+                raw = self.brain.complete(
+                    morningmod.build_prompt(snapshot),
+                    timeout=max(self.BRIEF_TIMEOUT, 2 * float(getattr(self.brain, "timeout", 0) or 0)),
+                )
+                digest = morningmod.parse_response(raw)
+                brain_used = True
+            except Exception as e:
+                self.log("warn", f"Résumé du matin (repli local) : {str(e)[:140]}")
+                digest = morningmod.fallback_digest(agenda, messages, candidate_mails, my_address)
+                errors.append("Synthèse locale utilisée : le modèle n'a pas pu répondre.")
+
+            # Enrichir l'agenda et les messages avec les notes du cerveau
+            for ev in agenda:
+                if ev["event_id"] in digest.agenda_prep:
+                    ev["prep"] = digest.agenda_prep[ev["event_id"]]
+            for msg in messages:
+                if msg["thread_id"] in digest.message_reasons:
+                    msg["reason"] = digest.message_reasons[msg["thread_id"]]
+
+            # Résoudre les mails retenus par l'agent sur les vrais mails lus (jamais d'hallucination)
+            mail_by_conv = {m["conversation_id"]: m for m in candidate_mails}
+            mails_out: list[dict] = []
+            seen_pick: set[str] = set()
+            for pick in digest.mails_needing_reply:
+                src_mail = mail_by_conv.get(pick.conversation_id)
+                if not src_mail or pick.conversation_id in seen_pick:
+                    continue
+                seen_pick.add(pick.conversation_id)
+                sender = src_mail.get("from") or {}
+                mails_out.append({
+                    "id": src_mail["id"],
+                    "conversation_id": src_mail["conversation_id"],
+                    "subject": src_mail["subject"],
+                    "sender_name": str(sender.get("name") or sender.get("address") or "Expéditeur inconnu"),
+                    "sender_address": str(sender.get("address") or ""),
+                    "received": src_mail["received"],
+                    "read": src_mail["read"],
+                    "flagged": src_mail["flagged"],
+                    "why": pick.why or "Attend une réponse de ta part.",
+                    "priority": pick.priority,
+                    "preview": src_mail["preview"],
+                })
+
+            existing = self.morning_briefs.get(day_iso) or {}
+            merged_tasks = morningmod.merge_tasks(
+                existing.get("tasks") or [],
+                [t.model_dump() for t in digest.tasks],
+                now_iso,
+            )
+
+            brief = {
+                "day": day_iso,
+                "generated_at": now_iso,
+                "brain": self.state.brain if brain_used else "local",
+                "summary": digest.summary,
+                "focus_advice": digest.focus_advice,
+                "agenda": agenda,
+                "invitations": invitations[:8],
+                "messages": messages,
+                "mails": mails_out,
+                "tasks": merged_tasks,
+                "sources": sources,
+                "errors": errors,
+            }
+            saved = self.morning_briefs.put(day_iso, brief)
+            self.log("info", f"Résumé du matin prêt ({len(agenda)} réunions, {len(mails_out)} mails, {len(messages)} messages, {len(merged_tasks)} tâches)")
+        return {**saved, **({"run": run.as_dict()} if request_id else {})}
 
     def generate_brief(self, thread_id: str, last_messages: Optional[int] = None,
                        range_: Optional[str] = None) -> Brief:

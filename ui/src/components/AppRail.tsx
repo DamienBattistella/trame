@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react";
-import { CalendarDays, Captions, Mail, MessageSquareWarning, MessagesSquare, Network, Phone, Settings } from "lucide-react";
+import { CalendarDays, Captions, Mail, MessageSquareWarning, MessagesSquare, Network, Phone, Settings, Sun } from "lucide-react";
 import { openFeedback } from "@/lib/feedback";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Kbd } from "@/components/ui/kbd";
@@ -15,6 +15,7 @@ import { callState, subscribeCalls } from "@/lib/callStore";
 import { missedNoticesSince } from "@/lib/calls";
 
 const SECTIONS: { id: Exclude<PanelTab, "settings">; label: string; icon: React.ElementType; key: string }[] = [
+  { id: "morning", label: "Matin", icon: Sun, key: "7" },
   { id: "inbox", label: "Discussions", icon: MessagesSquare, key: "1" },
   { id: "mail", label: "Mails", icon: Mail, key: "2" },
   { id: "calendar", label: "Calendrier", icon: CalendarDays, key: "4" },

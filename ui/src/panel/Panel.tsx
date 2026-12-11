@@ -44,6 +44,7 @@ import { Meetings } from "@/components/Meetings";
 import { Calls } from "@/components/Calls";
 import { Calendar } from "@/components/Calendar";
 import { MailBox } from "@/components/MailBox";
+import { MorningBrief } from "@/components/MorningBrief";
 import { AutoToggle, CountBadge, GroupList, InitialsAvatar, SectionLabel, Segment, pop, shake, spring } from "@/components/kit";
 import { BranchIcon } from "@/icons";
 import { cn } from "@/lib/utils";
@@ -93,6 +94,8 @@ export function Panel({
   appCommands,
   onRestartSetup,
   onOpenConversation,
+  onOpenMail,
+  onOpenCalendar,
   onGoogleCalendarSettings,
 }: {
   trame: Trame;
@@ -104,6 +107,8 @@ export function Panel({
   onRestartSetup: () => void;
   /** Ouvre une conversation de la liste dans Discussions, depuis une autre section. */
   onOpenConversation: (threadId: string) => void;
+  onOpenMail: (conversationId: string) => void;
+  onOpenCalendar: () => void;
   onGoogleCalendarSettings: () => void;
 }) {
   const { state } = trame;
@@ -169,6 +174,16 @@ export function Panel({
       <div className="flex min-h-0 flex-1 flex-col">
 
         {/* Une section à la fois, choisie dans le rail (App) ; les autres ne sont pas montées. */}
+        {tab === "morning" && (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <MorningBrief
+              trame={trame}
+              onOpenConversation={onOpenConversation}
+              onOpenMail={onOpenMail}
+              onOpenCalendar={onOpenCalendar}
+            />
+          </div>
+        )}
         {tab === "inbox" && (
           <div className="min-h-0 flex-1 overflow-hidden">
             <Inbox trame={trame} onBrief={setBriefFor} appCommands={appCommands} />

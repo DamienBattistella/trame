@@ -3,7 +3,7 @@ import { useMedia } from "@/lib/useMedia";
 import type { MailMessage } from "@/types";
 
 export type AgentScreen = {
-  section: "inbox" | "mail" | "meetings" | "calendar" | "organigram" | "calls" | "settings";
+  section: "morning" | "inbox" | "mail" | "meetings" | "calendar" | "organigram" | "calls" | "settings";
   label: string;
   text?: string;
   meetingId?: string;
