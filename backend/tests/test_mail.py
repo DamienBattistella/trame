@@ -832,10 +832,14 @@ def attach_driver(thread):
 def test_api_mail_reply_carries_attachments_and_logs_them(make_client):
     driver = attach_driver([raw()])
     client, w, _d = make_client(driver=driver)
+    transcript = base64.b64encode(b"WEBVTT\n").decode()
     r = client.post("/api/mail/gesture", json={"action": "draft", "message_id": MID, "conversation_id": CONV, "text": "Ci-joint",
-                                               "subject": "Devis", "attachments": [{"name": "C:\\temp\\Devis.pdf", "type": "application/pdf", "data": PDF}]})
-    assert r.status_code == 200 and r.json()["files"] == ["Devis.pdf"]
-    assert [f.name for f in driver.files[-1]] == ["Devis.pdf"] and driver.files[-1][0].data == b"%PDF-1.4 devis"
+                                               "subject": "Devis", "attachments": [
+                                                   {"name": "C:\\temp\\Devis.pdf", "type": "application/pdf", "data": PDF},
+                                                   {"name": "transcription.vtt", "type": "text/vtt", "data": transcript},
+                                               ]})
+    assert r.status_code == 200 and r.json()["files"] == ["Devis.pdf", "transcription.vtt"]
+    assert [(f.name, f.data) for f in driver.files[-1]] == [("Devis.pdf", b"%PDF-1.4 devis"), ("transcription.vtt", b"WEBVTT\n")]
     assert any(l.level == "draft" and "Devis.pdf" in l.text for l in w.state.logs)
     # Sans fichier, rien ne change pour le pilote.
     client.post("/api/mail/gesture", json={"action": "draft", "message_id": MID, "conversation_id": CONV, "text": "Ok"})
@@ -845,9 +849,8 @@ def test_api_mail_reply_carries_attachments_and_logs_them(make_client):
 def test_api_mail_reply_refuses_bad_attachments_before_the_page(make_client):
     driver = attach_driver([raw()])
     client, _w, _d = make_client(driver=driver)
-    exe = base64.b64encode(b"MZ").decode()
     for body in (
-        {"action": "draft", "attachments": [{"name": "outil.exe", "data": exe}]},
+        {"action": "draft", "attachments": [{"name": "vide.vtt", "data": ""}]},
         {"action": "draft", "attachments": [{"name": "a.pdf", "data": PDF}] * 4},
         {"action": "archive", "attachments": [{"name": "a.pdf", "data": PDF}]},
     ):

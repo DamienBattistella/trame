@@ -43,9 +43,10 @@ test("un fichier joint a sa vignette sans attendre la lecture de ses octets", as
 
 test("les refus sont décidés sur-le-champ, avec les mêmes règles", () => {
   const first = stageFiles([], [png("a.png")], DEFAULT_LIMITS);
-  const again = stageFiles(first.staged, [png("a.png"), png("x.tiff"), png("vide.png", 0)], DEFAULT_LIMITS);
-  assert.equal(again.staged.length, 0);
-  assert.deepEqual(again.refused, ["« a.png » est déjà joint", "« x.tiff » : type de fichier non autorisé", "« vide.png » est vide"]);
+  const extensionless = new File(["Notes"], "README");
+  const again = stageFiles(first.staged, [png("a.png"), extensionless, png("vide.png", 0)], DEFAULT_LIMITS);
+  assert.deepEqual(again.staged.map((f) => f.name), ["README"]);
+  assert.deepEqual(again.refused, ["« a.png » est déjà joint", "« vide.png » est vide"]);
 });
 
 test("un fichier dont les octets sont introuvables est dit illisible", async () => {

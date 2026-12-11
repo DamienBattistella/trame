@@ -7,7 +7,6 @@ export const DEFAULT_LIMITS: AttachmentLimits = {
   maxFiles: 3,
   maxFileBytes: 10 * 1024 * 1024,
   maxTotalBytes: 15 * 1024 * 1024,
-  extensions: ["pdf", "txt", "md", "csv", "log", "json", "xml", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "png", "jpg", "jpeg", "gif", "webp", "zip"],
 };
 
 /** Mails par Outlook web (voie B) : l'API d'Outlook prend un fichier joint en un seul envoi,
@@ -26,10 +25,10 @@ const extOf = (name: string) => (name.includes(".") ? name.split(".").pop()!.toL
  *  le fil, comme dans Teams, au lieu d'une puce à son nom. */
 export const isImageFile = (name: string) => ["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(extOf(name.trim()));
 
-/** Limites complètes, types compris : l'infobulle de « Joindre » et le message d'un refus.
+/** Limites complètes : l'infobulle de « Joindre » et le message d'un refus.
  *  Jamais en permanence sous la zone de saisie. */
 export function limitsText(l: AttachmentLimits): string {
-  return `${limitsShort(l)} (${humanSize(l.maxTotalBytes)} au total) · ${l.extensions.join(", ")}`;
+  return `${limitsShort(l)} (${humanSize(l.maxTotalBytes)} au total)`;
 }
 
 /** Limites en quelques mots, pendant un glisser-déposer. */
@@ -54,9 +53,6 @@ export function downloadBase64(name: string, type: string, data: string, doc: Do
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
-
-/** Valeur de l'attribut accept du sélecteur de fichiers. */
-export const acceptOf = (l: AttachmentLimits) => l.extensions.map((e) => `.${e}`).join(",");
 
 function readBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -156,7 +152,6 @@ export function checkFiles(current: Pick<PendingFile, "name" | "size">[], picked
   let total = kept.reduce((n, f) => n + f.size, 0);
   for (const f of picked) {
     if (kept.some((x) => x.name === f.name && x.size === f.size)) refused.push(`« ${f.name} » est déjà joint`);
-    else if (!l.extensions.includes(extOf(f.name))) refused.push(`« ${f.name} » : type de fichier non autorisé`);
     else if (f.size === 0) refused.push(`« ${f.name} » est vide`);
     else if (f.size > l.maxFileBytes) refused.push(`« ${f.name} » dépasse ${humanSize(l.maxFileBytes)}`);
     else if (kept.length >= l.maxFiles) refused.push(`« ${f.name} » : ${l.maxFiles} fichiers au plus`);

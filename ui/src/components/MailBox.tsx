@@ -65,7 +65,7 @@ import { isDesktop, openExternal, outlookWebOpen, saveMailEml } from "@/desktop"
 import { cn } from "@/lib/utils";
 import { doneFlashes } from "@/lib/doneFlash";
 import { DoneIcon } from "@/components/ui/done-check";
-import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
+import { addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
 import { useMedia } from "@/lib/useMedia";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailWatch, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
@@ -1722,7 +1722,6 @@ function Composer({
             type="file"
             multiple
             hidden
-            accept={acceptOf(limits)}
             onChange={(e) => {
               const picked = Array.from(e.target.files ?? []);
               e.target.value = "";
