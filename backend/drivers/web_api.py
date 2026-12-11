@@ -32,7 +32,7 @@ from drivers.web_bridge import _mentions
 from models import IncomingMessage, MessageRef, Surface, WatchEntity
 
 # Attributs propres au wrapper (les autres sont lus/écrits sur le pilote de la page).
-_OWN = {"_inner", "_routes", "_routes_lock", "_chat", "_health_cache"}
+_OWN = {"_inner", "_routes", "_routes_lock", "_chat", "_health_cache", "_watch_wake", "_page_items_at", "_page_items_cache", "_page_entities_cache", "_more_loader"}
 
 
 def _live_note(note: object, now: Optional[datetime] = None) -> str:
@@ -219,11 +219,20 @@ class WebApiDriver:
     CATCH_UP = 20
     PAGE_REASON = "via la page Teams (pas encore câblé sur l'API Teams web)"
 
+    PAGE_LIST_EVERY = 6.0
+
     def __init__(self, inner: TeamsDriver) -> None:
         object.__setattr__(self, "_inner", inner)
         object.__setattr__(self, "_routes", {})
         object.__setattr__(self, "_routes_lock", threading.Lock())
         object.__setattr__(self, "_chat", _ChatState())
+        object.__setattr__(self, "_watch_wake", threading.Event())
+        object.__setattr__(self, "_page_items_at", 0.0)
+        object.__setattr__(self, "_page_items_cache", None)
+        object.__setattr__(self, "_page_entities_cache", None)
+
+    def wake_watch(self) -> None:
+        self._watch_wake.set()
 
     @property
     def inner(self) -> TeamsDriver:
@@ -706,12 +715,31 @@ class WebApiDriver:
             self._route("list", "api", f"{len(extra)} conversation(s) ajoutée(s) depuis le service de chat")
         return self._with_muted(page + extra)
 
+    def _page_snapshot(self) -> tuple[list[dict], list[WatchEntity]]:
+        inner = self._inner
+        st = self._chat
+        now = time.monotonic()
+        cached_items = self._page_items_cache
+        cached_entities = self._page_entities_cache
+        poll = float(getattr(inner, "POLL_SECONDS", 2.0))
+        # Quand le service de chat est déjà connecté et synchronisé, inutile de relire tout le
+        # DOM de Teams à chaque tour (toutes les 2 s) : on garde le dernier relevé de la page
+        # quelques secondes et on s'appuie sur le syncState incrémental du service de chat.
+        if (poll > 0 and st.ok and st.primed_at is not None and cached_items is not None
+                and cached_entities is not None and now - self._page_items_at < self.PAGE_LIST_EVERY):
+            return cached_items, [e.model_copy() for e in cached_entities]
+        items = inner._items()
+        entities = inner._entities(items)
+        self._page_items_at = now
+        self._page_items_cache = items
+        self._page_entities_cache = [e.model_copy() for e in entities]
+        return items, entities
+
     def watch_tick(self, on_message: Callable[[IncomingMessage], None]) -> None:
         """Un coup d'œil : la liste de la page (noms, ordre, présence), complétée par le service de
         chat (non-lus, nouveaux messages). Sans le service, exactement comme la page seule."""
         inner = self._inner
-        items = inner._items()
-        entities = inner._entities(items)
+        items, entities = self._page_snapshot()
         api = self._refresh_chat()
         previews = {it["thread_id"]: (getattr(it.get("parsed"), "preview", None), getattr(it.get("parsed"), "last_time", None))
                     for it in items}
@@ -846,7 +874,10 @@ class WebApiDriver:
                 self.watch_tick(on_message)
             except Exception:
                 pass
-            time.sleep(getattr(self._inner, "POLL_SECONDS", 5.0))
+            delay = float(getattr(self._inner, "POLL_SECONDS", 2.0))
+            if delay > 0:
+                self._watch_wake.wait(delay)
+                self._watch_wake.clear()
 
     def list_unread(self, thread_ids: Optional[Iterable[str]] = None) -> list[IncomingMessage]:
         """Non-lus : le service de chat pour les conversations qu'il relie, la page pour les autres."""
@@ -972,6 +1003,16 @@ class WebApiDriver:
         if not res.get("ok"):
             raise RuntimeError(res.get("error") or "non confirmé par Teams")
         return True
+
+    def can_direct_gesture(self, thread_id: str) -> bool:
+        st = self._chat
+        if not st.ok:
+            return False
+        cid = st.mapped.get(thread_id)
+        if not cid:
+            chat_id = getattr(self._inner, "chat_id", None)
+            cid = chat_id(thread_id) if callable(chat_id) else None
+        return bool(cid and (cid == st.mapped.get(thread_id) or thread_id in st.strong))
 
     def mark_read(self, thread_id: str) -> bool:
         res = self._gesture("mark_read", "markread", thread_id)

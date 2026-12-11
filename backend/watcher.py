@@ -198,6 +198,8 @@ class Watcher:
         self.images_shown: dict[str, int] = {}
         # thread id -> (read at, messages, how many were asked, start of the conversation reached)
         self._thread_cache: dict[str, tuple[float, list[dict], int, bool]] = {}
+        self._thread_inflight: dict[tuple[str, int], tuple[threading.Event, list]] = {}
+        self._mail_folders_cache: Optional[tuple[str, float, dict]] = None
         # Organisateur des réunions dont la transcription a été relue (par meeting_id).
         self._meeting_owners: dict[str, str] = {}
         self.archive = searchmod.MessageArchive()
@@ -919,6 +921,8 @@ class Watcher:
 
     MAIL_FOLDERS = ("inbox", "starred", "drafts", "sentitems", "all", "junkemail", "archive", "deleteditems")
 
+    MAIL_FOLDERS_TTL = 15.0
+
     def mail_folders(self) -> dict:
         """Non lus et total de chaque dossier de la boîte : lecture seule, à la demande."""
         d = self._mail_driver()
@@ -926,13 +930,20 @@ class Watcher:
             raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
         if not callable(getattr(d, "mail_folders", None)):
             return {"folders": {}}
+        source = self._mail_source()
+        cached = self._mail_folders_cache
+        if cached and cached[0] == source and time.monotonic() - cached[1] < self.MAIL_FOLDERS_TTL:
+            return {"folders": dict(cached[2])}
         try:
-            with telemetry.span("outlook.folders", source=self._mail_source()):
+            with telemetry.span("outlook.folders", source=source):
                 folders = d.mail_folders()
         except Exception as e:
             raise self._mail_failed(e, "Dossiers de mails non lus", once=True)
         self._mail_failures.pop("Dossiers de mails non lus", None)
-        return {"folders": folders if isinstance(folders, dict) else {}}
+        clean = folders if isinstance(folders, dict) else {}
+        if clean:
+            self._mail_folders_cache = (source, time.monotonic(), dict(clean))
+        return {"folders": clean}
 
     def mail_list_files(self, ids: list) -> dict:
         """Les pièces jointes (noms, types, tailles) de quelques mails de la liste : lecture seule.
@@ -998,15 +1009,14 @@ class Watcher:
         d = self._mail_driver()
         if not getattr(d, "can_read_mail", False):
             raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
-        with self._mail_thread_lock:
-            try:
-                with telemetry.span("outlook.thread", source=self._mail_source()) as sp:
-                    messages = d.mail_thread(conversation_id, rich=True) if rich else d.mail_thread(conversation_id)
-                    telemetry.set_attrs(sp, messages=len(messages))
-            except Exception as e:
-                raise self._mail_failed(e, "Fil de mails non lu", once=True)
-            cut = getattr(d, "mail_thread_truncated", None)
-            truncated = bool(cut()) if callable(cut) else False
+        try:
+            with telemetry.span("outlook.thread", source=self._mail_source()) as sp:
+                messages = d.mail_thread(conversation_id, rich=True) if rich else d.mail_thread(conversation_id)
+                telemetry.set_attrs(sp, messages=len(messages))
+        except Exception as e:
+            raise self._mail_failed(e, "Fil de mails non lu", once=True)
+        cut = getattr(d, "mail_thread_truncated", None)
+        truncated = bool(cut()) if callable(cut) else False
         self._mail_failures.pop("Fil de mails non lu", None)
         return {"messages": messages, "truncated": truncated}
 
@@ -1595,6 +1605,7 @@ class Watcher:
             notify = send_response and out.get("response_requested") is not False
             quiet = "" if notify else " (sans prévenir l'organisateur)"
             self.log("info", f"Invitation {said}{quiet} : {label}")
+        self._mail_folders_cache = None
         return out
 
     MAIL_EMPTY_NAMES = {"junkemail": "Indésirables", "deleteditems": "Éléments supprimés"}
@@ -3109,21 +3120,52 @@ class Watcher:
             _, out, read_n, top = cached
             if read_n >= last_n or top:
                 return out[-last_n:], top and len(out) <= last_n
-        entity = self._conversation(thread_id)
-        msgs, top = self._read_history_focused(thread_id, entity.display_name, last_n, purpose="Lecture")
-        self._learn_self_from(msgs)
-        out = [{"id": m.id, "sender": m.sender, "text": m.text, "at": m.received_at, "mine": self._is_mine(m.sender, m.from_me),
-                "reactions": list(m.reactions), "reaction_counts": [r.model_dump() for r in m.reaction_counts],
-                "files": [f.model_dump() for f in m.files],
-                "images": [i.model_dump() for i in m.images], "seen": m.seen, "deleted": m.deleted,
-                "links": [link.model_dump() for link in m.links], "cards": [c.model_dump() for c in m.cards],
-                "quote": m.quote.model_dump() if m.quote else None,
-                "forward": m.forward.model_dump() if m.forward else None, "mentions": list(m.mentions), "edited": m.edited,
-                "importance": m.importance, "thread_root": m.thread_root}
-               for m in msgs]
-        if self._shows_last_send(thread_id, out):
-            self._thread_cache[thread_id] = (time.monotonic(), out, last_n, top)
-        return out, top
+        key = (thread_id, last_n)
+        leader = False
+        flight = None
+        if not fresh:
+            with self._lock:
+                flight = self._thread_inflight.get(key)
+                if flight is None:
+                    flight = (threading.Event(), [])
+                    self._thread_inflight[key] = flight
+                    leader = True
+        if flight is not None and not leader:
+            flight[0].wait(45.0)
+            if flight[1]:
+                ok, payload = flight[1][0]
+                if ok:
+                    return payload
+                raise payload
+        try:
+            entity = self._conversation(thread_id)
+            msgs, top = self._read_history_focused(thread_id, entity.display_name, last_n, purpose="Lecture")
+            self._learn_self_from(msgs)
+            out = [{"id": m.id, "sender": m.sender, "text": m.text, "at": m.received_at, "mine": self._is_mine(m.sender, m.from_me),
+                    "reactions": list(m.reactions), "reaction_counts": [r.model_dump() for r in m.reaction_counts],
+                    "files": [f.model_dump() for f in m.files],
+                    "images": [i.model_dump() for i in m.images], "seen": m.seen, "deleted": m.deleted,
+                    "links": [link.model_dump() for link in m.links], "cards": [c.model_dump() for c in m.cards],
+                    "quote": m.quote.model_dump() if m.quote else None,
+                    "forward": m.forward.model_dump() if m.forward else None, "mentions": list(m.mentions), "edited": m.edited,
+                    "importance": m.importance, "thread_root": m.thread_root}
+                   for m in msgs]
+            if self._shows_last_send(thread_id, out):
+                self._thread_cache[thread_id] = (time.monotonic(), out, last_n, top)
+            result = (out, top)
+            if leader and flight is not None:
+                flight[1].append((True, result))
+            return result
+        except Exception as err:
+            if leader and flight is not None:
+                flight[1].append((False, err))
+            raise
+        finally:
+            if leader and flight is not None:
+                with self._lock:
+                    if self._thread_inflight.get(key) is flight:
+                        self._thread_inflight.pop(key, None)
+                flight[0].set()
 
     def _shows_last_send(self, thread_id: str, out: list[dict]) -> bool:
         """A reread made right after a send can come back without the message just sent
@@ -3675,11 +3717,15 @@ class Watcher:
         """The user read the conversation in Trame: Teams shows it read too, for them and
         for their colleagues' read receipts. The conversation is not opened."""
         entity = self._conversation(thread_id)
-        with self._ui_lock:
-            try:
+        direct = callable(getattr(self.driver, "can_direct_gesture", None)) and self.driver.can_direct_gesture(thread_id)
+        try:
+            if direct:
                 ok = self.driver.mark_read(thread_id)
-            except Exception as e:
-                ok, self.driver.last_error = False, str(e)
+            else:
+                with self._ui_lock:
+                    ok = self.driver.mark_read(thread_id)
+        except Exception as e:
+            ok, self.driver.last_error = False, str(e)
         if not ok:
             self.log("warn", f"Marquer comme lu impossible pour {entity.display_name} : {self.driver.last_error or 'refusé par Teams'}")
             raise ActionError(409, f"« {entity.display_name} » n'a pas pu être marquée comme lue dans Teams.")

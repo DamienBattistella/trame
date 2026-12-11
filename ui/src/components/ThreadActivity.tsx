@@ -5,7 +5,7 @@ import { Trame } from "@/api";
 import { ThreadActivity as Activity, ThreadMessage, WatchEntity } from "@/types";
 
 // Le moteur relit la liste de Teams toutes les 5 s : interroger plus souvent n'apporte rien.
-const POLL_MS = 3000;
+const POLL_MS = 2000;
 
 /** Sous le fil : « Ana est en train d'écrire… » et « Vu » sous ton dernier message.
  *  Rien n'est lu dans Teams pour l'afficher : le moteur répond avec ce que montre la liste

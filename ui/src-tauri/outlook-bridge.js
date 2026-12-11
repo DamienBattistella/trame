@@ -463,11 +463,15 @@
   };
   // Mon adresse (celle de la boîte) : tirée de l'ancre que Teams/Outlook pose (« SMTP:moi@… »),
   // ou d'un appel /me quand il répond. C'est mon identité, pas un contenu.
-  const owaMe = async () => {
-    let address = "", name = "";
+  let owaMeCache = null; // { at, anchor, value }
+  const owaMe = async ({ fresh = false } = {}) => {
     const c = credsFor(location.origin + OWA_REST);
-    const anchor = (c && c.anchor) || "";
-    const m = /^smtp:([^@\s]+@[^@\s]+)$/i.exec(String(anchor).trim());
+    const anchor = String((c && c.anchor) || "").trim();
+    if (!fresh && owaMeCache && owaMeCache.anchor === anchor && Date.now() - owaMeCache.at < 5 * 60_000) {
+      return { ...owaMeCache.value };
+    }
+    let address = "", name = "";
+    const m = /^smtp:([^@\s]+@[^@\s]+)$/i.exec(anchor);
     if (m) address = owaCut(m[1], 200);
     try {
       const r = await signedGet(`${OWA_REST}?$select=DisplayName,EmailAddress`, { readBody: true });
@@ -476,7 +480,9 @@
         address = address || owaCut(r.json.EmailAddress, 200);
       }
     } catch {}
-    return { name, address };
+    const value = { name, address };
+    if (address || name) owaMeCache = { at: Date.now(), anchor, value };
+    return value;
   };
   // La boîte de réception (au plus 100), du plus récent au plus ancien, signée avec le jeton d'Outlook.
   // `folder` : un dossier bien connu (inbox, drafts, sentitems, junkemail, archive, deleteditems),
@@ -501,8 +507,8 @@
     if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, f === "inbox" ? "boîte de réception illisible" : "dossier de mails illisible");
     const messages = r.json.value.filter((m) => m && typeof m === "object").map(owaItem);
     if (f === "starred") messages.sort((a, b) => String(b.received || "").localeCompare(String(a.received || "")));
-    await owaMeetings(messages, { agenda: false });
-    return { ok: true, messages, me: await owaMe(), can_send: owaCanSend() };
+    const [, me] = await Promise.all([owaMeetings(messages, { agenda: false }), owaMe()]);
+    return { ok: true, messages, me, can_send: owaCanSend() };
   };
   // Non lus et total de chaque dossier bien connu ; un dossier illisible est simplement absent.
   const owaFolders = async () => {
@@ -609,28 +615,30 @@
       if (cids.size) cidsOf.set(m, cids);
     }
     const withFiles = all.filter((m) => (m.attachments || cidsOf.has(m)) && owaMid.test(m.id)).slice(-20);
-    const raws = new Map();
-    for (let i = 0; i < withFiles.length; i += 4)
-      await Promise.all(
-        withFiles.slice(i, i + 4).map(async (m) => {
-          const raw = await owaRawAttachments(m.id);
-          if (!raw) return;
-          raws.set(m, raw);
-          if (m.attachments) m.files = owaFileList(raw, cidsOf.get(m));
-        })
-      );
-    // Les images insérées, du mail le plus récent au plus ancien, tant que le budget du fil le permet.
-    const budget = { left: OWA_INLINE_PER_THREAD };
-    for (const m of withFiles.slice().reverse()) {
-      const raw = raws.get(m);
-      const cids = cidsOf.get(m);
-      if (!raw || !cids || budget.left <= 0) continue;
-      const images = await owaInlineImages(m.id, raw, cids, budget);
-      if (Object.keys(images).length) m.images = images;
-    }
-    // Les invitations du fil : l'événement lié, les conflits et l'agenda du jour autour.
-    await owaMeetings(all, { agenda: true });
-    return { ok: true, messages: all, me: await owaMe(), truncated };
+    const readFilesAndInline = async () => {
+      const raws = new Map();
+      for (let i = 0; i < withFiles.length; i += 6)
+        await Promise.all(
+          withFiles.slice(i, i + 6).map(async (m) => {
+            const raw = await owaRawAttachments(m.id);
+            if (!raw) return;
+            raws.set(m, raw);
+            if (m.attachments) m.files = owaFileList(raw, cidsOf.get(m));
+          })
+        );
+      // Les images insérées, du mail le plus récent au plus ancien, tant que le budget du fil le permet.
+      const budget = { left: OWA_INLINE_PER_THREAD };
+      for (const m of withFiles.slice().reverse()) {
+        const raw = raws.get(m);
+        const cids = cidsOf.get(m);
+        if (!raw || !cids || budget.left <= 0) continue;
+        const images = await owaInlineImages(m.id, raw, cids, budget);
+        if (Object.keys(images).length) m.images = images;
+      }
+    };
+    // Pièces jointes/images, invitations/agenda et identité en parallèle.
+    const [, , me] = await Promise.all([readFilesAndInline(), owaMeetings(all, { agenda: true }), owaMe()]);
+    return { ok: true, messages: all, me, truncated };
   };
   // --- Gestes sur un mail (voie B) --------------------------------------------------------------
   // Vérifier la cible (le mail existe, même conversation), agir une fois, puis prouver le
@@ -720,6 +728,7 @@
     });
   };
   const OWA_ADDRESS = /^[^@\s<>"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$/;
+  const owaDestFolders = new Map();
   const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, forward = false, to = null, flagged = true, response = "", sendResponse = true } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
@@ -765,13 +774,21 @@
       return { ok: true, flagged: want };
     }
     if (action === "archive" || action === "delete") {
-      // L'identifiant du dossier (nom bien connu : Archive, Éléments supprimés), puis le déplacement.
+      // L'identifiant du dossier (nom bien connu : Archive, Éléments supprimés), gardé en cache court, puis le déplacement.
       const wellKnown = action === "archive" ? "archive" : "deleteditems";
-      const folder = await signedGet(`${OWA_REST}/mailFolders/${wellKnown}?$select=Id`, { readBody: true });
-      const dest = String((folder && folder.status === 200 && folder.json && folder.json.Id) || "");
-      if (!dest) return owaFailure(folder, action === "archive" ? "dossier Archive introuvable" : "dossier Éléments supprimés introuvable");
+      const cachedDest = owaDestFolders.get(wellKnown);
+      let dest = cachedDest && Date.now() - cachedDest.at < 10 * 60_000 ? cachedDest.id : "";
+      if (!dest) {
+        const folder = await signedGet(`${OWA_REST}/mailFolders/${wellKnown}?$select=Id`, { readBody: true });
+        dest = String((folder && folder.status === 200 && folder.json && folder.json.Id) || "");
+        if (!dest) return owaFailure(folder, action === "archive" ? "dossier Archive introuvable" : "dossier Éléments supprimés introuvable");
+        owaDestFolders.set(wellKnown, { id: dest, at: Date.now() });
+      }
       const r = await signedWrite(`${target}/move`, "POST", { DestinationId: dest });
-      if (!owaOk(r) || !r.json || !r.json.Id) return owaFailure(r, action === "archive" ? "mail non archivé" : "mail non supprimé");
+      if (!owaOk(r) || !r.json || !r.json.Id) {
+        owaDestFolders.delete(wellKnown);
+        return owaFailure(r, action === "archive" ? "mail non archivé" : "mail non supprimé");
+      }
       return { ok: true, moved_to: owaCut(r.json.Id, 400) };
     }
     // Réponse ou transfert : un brouillon d'abord (createreply / createreplyall / createforward), le texte en tête du corps.
@@ -1325,7 +1342,7 @@
   const owaCalendarApply = async ({ action, event, account, fields, deadlineMs } = {}) => {
     const credentials = calendarCredentials();
     if (!credentials?.authorization) return OWA_NO_TOKEN;
-    if (!account || (await owaMe()).address.toLowerCase() !== account) return CALENDAR_CHANGED;
+    if (!account || (await owaMe({ fresh: true })).address.toLowerCase() !== account) return CALENDAR_CHANGED;
     const beforeWrite = (current) => {
       if (!sameCalendarCredentials(credentials)) return CALENDAR_CHANGED;
       if (!Number.isFinite(deadlineMs) || Date.now() >= deadlineMs) {

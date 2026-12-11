@@ -36,7 +36,7 @@ export function TeamsWebRelay() {
       while (!stopped) {
         let res: Response;
         try {
-          res = await fetch(`${API}/api/teams-web/poll`);
+          res = await fetch(`${API}/api/teams-web/poll?batch=8`);
         } catch {
           await new Promise((r) => setTimeout(r, 5000));
           continue;
@@ -55,16 +55,24 @@ export function TeamsWebRelay() {
           opened = (await teamsWebOpen(false)) === null;
         }
         const data = await res.json().catch(() => null);
-        const cmd = data?.command;
-        if (!cmd) continue;
-        const ran = await teamsWebEval(`window.__trame && window.__trame.run(${JSON.stringify(cmd)})`);
-        if (!ran) {
-          fetch(`${API}/api/teams-web/reply`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ id: cmd.id, ok: false, error: "Teams n'est pas affiché dans la fenêtre de Trame (connexion requise ?)" }),
-          }).catch(() => undefined);
-        }
+        const cmds: Array<{ id: number | string }> = Array.isArray(data?.commands)
+          ? data.commands
+          : data?.command
+            ? [data.command]
+            : [];
+        if (!cmds.length) continue;
+        await Promise.all(
+          cmds.map(async (cmd) => {
+            const ran = await teamsWebEval(`window.__trame && window.__trame.run(${JSON.stringify(cmd)})`);
+            if (!ran) {
+              fetch(`${API}/api/teams-web/reply`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ id: cmd.id, ok: false, error: "Teams n'est pas affiché dans la fenêtre de Trame (connexion requise ?)" }),
+              }).catch(() => undefined);
+            }
+          })
+        );
       }
     };
     loop();

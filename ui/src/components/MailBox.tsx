@@ -185,6 +185,7 @@ export function MailBox({ trame }: { trame: Trame }) {
   const agent = useAgentContext();
   // Le fil voulu maintenant : une lecture lente qui aboutit après un changement de fil ne s'affiche pas.
   const wanted = useRef<string | null>(null);
+  const inflightThreads = useRef<Map<string, ReturnType<Trame["mailThread"]>>>(new Map());
   const selection = useRef(0);
   const setOpen = (conversationId: string | null) => {
     if (conversationId !== wanted.current) {
@@ -335,7 +336,14 @@ export function MailBox({ trame }: { trame: Trame }) {
       if (!fresh) setLoaded(null);
       if (!fresh || threadState !== "error") setThreadState("loading");
     }
-    const res = await trame.mailThread(conversationId);
+    let req = inflightThreads.current.get(conversationId);
+    if (!req) {
+      req = trame.mailThread(conversationId).finally(() => {
+        if (inflightThreads.current.get(conversationId) === req) inflightThreads.current.delete(conversationId);
+      });
+      inflightThreads.current.set(conversationId, req);
+    }
+    const res = await req;
     if (!res.ok) {
       if (wanted.current !== conversationId) return null;
       // Le fil en cache reste lisible, même quand Outlook demande une reconnexion.
@@ -413,11 +421,23 @@ export function MailBox({ trame }: { trame: Trame }) {
       setRowFiles(new Map(memory.rowFiles));
     });
   }, [rows]); // eslint-disable-line react-hooks/exhaustive-deps
-  const inView = (m: MailMessage) => listFocus === "all" || m.focused === (listFocus === "focused");
-  const unreadOf = (conv: string) => (list ?? []).some((m) => m.conversationId === conv && !m.read);
-  const unread = (list ?? []).filter((m) => !m.read && inView(m)).length;
+  const { unread, unreadConvs, convCounts } = useMemo(() => {
+    const unreadConvs = new Set<string>();
+    const convCounts = new Map<string, number>();
+    let unread = 0;
+    for (const m of list ?? []) {
+      const conv = mailConversation(m);
+      convCounts.set(conv, (convCounts.get(conv) ?? 0) + 1);
+      if (!m.read) {
+        if (m.conversationId) unreadConvs.add(m.conversationId);
+        if (listFocus === "all" || m.focused === (listFocus === "focused")) unread += 1;
+      }
+    }
+    return { unread, unreadConvs, convCounts };
+  }, [list, listFocus]);
+  const unreadOf = (conv: string) => unreadConvs.has(conv);
   // Le nombre de mails d'un fil dans le dossier : « [2] » devant l'objet, comme Proton Mail.
-  const countOf = (conv: string) => (list ?? []).filter((m) => mailConversation(m) === conv).length;
+  const countOf = (conv: string) => convCounts.get(conv) ?? 0;
 
   // Lu / non lu et archive portent sur les mails du dossier de ce fil (pas sur mes envoyés).
   const inboxOf = (conv: string) => (list ?? []).filter((m) => m.conversationId === conv);

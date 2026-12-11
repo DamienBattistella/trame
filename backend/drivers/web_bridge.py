@@ -192,7 +192,7 @@ class WebBridgeDriver(MailOps, TeamsDriver):
     RPC_TIMEOUT = 12.0
     # Réagir ou citer un ancien message : la page remonte le fil jusqu'à lui (15 s au plus).
     GESTURE_TIMEOUT = 30.0
-    POLL_SECONDS = 5.0
+    POLL_SECONDS = 2.0
 
 
     def __init__(self) -> None:
@@ -213,6 +213,11 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         self._favorites: Optional[list[str]] = None
 
     # --- relay side (HTTP endpoints) ---
+    def _is_live(self, cmd: dict) -> bool:
+        with self._lock:
+            live = cmd["id"] in self._pending
+        return live and time.time() < cmd["deadline"]
+
     def next_command(self, wait: float = 20.0) -> Optional[dict]:
         self._last_poll = time.monotonic()
         end = time.monotonic() + wait
@@ -223,11 +228,24 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                 return None
             # A command whose caller already gave up must never run late: a "type"
             # that timed out was reported as not sent and must stay unsent.
-            with self._lock:
-                live = cmd["id"] in self._pending
-            if live and time.time() < cmd["deadline"]:
+            if self._is_live(cmd):
                 return cmd
             self._last_poll = time.monotonic()
+
+    def next_commands(self, wait: float = 20.0, limit: int = 8) -> list[dict]:
+        first = self.next_command(wait)
+        if first is None:
+            return []
+        batch = [first]
+        cap = max(1, min(16, int(limit)))
+        while len(batch) < cap:
+            try:
+                cmd = self._commands.get_nowait()
+            except queue.Empty:
+                break
+            if self._is_live(cmd):
+                batch.append(cmd)
+        return batch
 
     def deliver(self, cid: int, ok: bool, result: Any = None, error: Optional[str] = None) -> None:
         with self._lock:
