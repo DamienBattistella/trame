@@ -861,3 +861,57 @@ test("mailcount Outlook compte les identifiants de toutes les pages dans la pér
     "ReceivedDateTime ge 2026-12-07T23:00:00Z and ReceivedDateTime lt 2026-12-08T23:00:00Z");
   assert.equal(requested[1].searchParams.get("$skip"), "2");
 });
+
+test("voie B : vider la Corbeille efface (DELETE) au plus le nombre confirmé ; Indésirables part à la Corbeille, jamais de DELETE", async () => {
+  const p = await signedPage();
+  const calls: { url: string; method: string; body: any }[] = [];
+  let trash = ["AAMkTRASH001", "AAMkTRASH002", "AAMkTRASH003"];
+  let junk = ["AAMkJUNK0001", "AAMkJUNK0002"];
+  p.ctx.fetch = async (url: string, init: any) => {
+    const method = (init && init.method) || "GET";
+    const u = decodeURIComponent(url);
+    calls.push({ url: u, method, body: init && init.body ? JSON.parse(init.body) : null });
+    const json = (o: any, status = 200) => ({ status, ok: status < 300, headers: { get: () => "application/json" }, text: async () => (o === null ? "" : JSON.stringify(o)) });
+    if (u.endsWith("/mailFolders/deleteditems?$select=Id")) return json({ Id: "FOLDER-TRASH" });
+    if (u.includes("/mailFolders/deleteditems/messages")) return json({ value: trash.map((Id) => ({ Id })) });
+    if (u.includes("/mailFolders/junkemail/messages")) return json({ value: junk.map((Id) => ({ Id })) });
+    if (u.endsWith("/mailFolders/deleteditems?$select=TotalItemCount")) return json({ TotalItemCount: trash.length });
+    if (u.endsWith("/mailFolders/junkemail?$select=TotalItemCount")) return json({ TotalItemCount: junk.length });
+    const id = /\/messages\/([^/?]+)/.exec(u)?.[1] ?? "";
+    if (method === "DELETE") {
+      trash = trash.filter((x) => x !== id);
+      return json(null, 204);
+    }
+    if (method === "POST" && u.endsWith("/move")) {
+      junk = junk.filter((x) => x !== id);
+      return json({ Id: `MOVED-${id}` }, 201);
+    }
+    return json({}, 404);
+  };
+  const ops = p.ctx.window.__trameOutlookOps;
+
+  // Corbeille : deux mails confirmés sur trois, le troisième (arrivé depuis) reste.
+  const emptied = await ops.mailempty({ folder: "deleteditems", limit: 2 });
+  assert.equal(emptied.ok, true);
+  assert.equal(emptied.done, 2);
+  assert.equal(emptied.remaining, 1);
+  const deletes = calls.filter((c) => c.method === "DELETE");
+  assert.equal(deletes.length, 2);
+  assert.ok(deletes.every((c) => /\/messages\/AAMkTRASH00[12]$/.test(c.url)));
+
+  // Indésirables : tout part dans Éléments supprimés, aucun DELETE.
+  calls.length = 0;
+  const junked = await ops.mailempty({ folder: "junkemail", limit: 10 });
+  assert.equal(junked.ok, true);
+  assert.equal(junked.done, 2);
+  assert.equal(junked.remaining, 0);
+  assert.ok(!calls.some((c) => c.method === "DELETE"));
+  assert.ok(calls.filter((c) => c.method === "POST").every((c) => c.url.endsWith("/move") && c.body.DestinationId === "FOLDER-TRASH"));
+
+  // Un autre dossier, ou un nombre illisible : rien n'est écrit.
+  calls.length = 0;
+  for (const args of [{ folder: "inbox", limit: 5 }, { folder: "archive", limit: 5 }, { folder: "deleteditems", limit: 0 }, { folder: "deleteditems" }]) {
+    assert.equal((await ops.mailempty(args)).ok, false);
+  }
+  assert.ok(!calls.some((c) => c.method !== "GET"));
+});

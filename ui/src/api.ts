@@ -1491,7 +1491,10 @@ function demoMail(): MailMessage[] {
 }
 /** Les dossiers de démo : la boîte, puis quelques envoyés, un brouillon, une archive, un indésirable. */
 const DEMO_ME_PERSON: MailPerson = { name: "Damien", address: "damien@exemple.fr" };
+/** Démo : les dossiers vidés pendant la session (Indésirables, Corbeille). */
+const demoEmptied = new Set<MailFolder>();
 function demoMailFolder(folder: MailFolder): MailMessage[] {
+  if (demoEmptied.has(folder)) return [];
   const inbox = demoMail();
   const now = Date.now();
   const mine = (id: string, to: MailPerson, subject: string, preview: string, hoursAgo: number, draft = false): MailMessage => ({
@@ -1511,13 +1514,18 @@ function demoMailFolder(folder: MailFolder): MailMessage[] {
     case "all": return [...inbox, ...sent, ...drafts].sort((a, b) => (b.received?.getTime() ?? 0) - (a.received?.getTime() ?? 0));
     case "archive": return inbox.slice(-2).map((m) => ({ ...m, id: `${m.id}-arch`, conversationId: `${m.conversationId}-arch`, read: true }));
     case "junkemail": return [{ ...mine("junk-1", DEMO_ME_PERSON, "Vous avez gagné !", "Cliquez ici pour réclamer votre lot.", 40), from: { name: "Loterie", address: "promo@loterie.exemple" }, read: false }];
-    case "deleteditems": return [];
+    case "deleteditems": return [
+      { ...mine("trash-1", DEMO_ME_PERSON, "Newsletter de novembre", "Les nouveautés du mois.", 60), from: { name: "Lettre d'info", address: "news@exemple.fr" } },
+      { ...mine("trash-2", DEMO_ME_PERSON, "Invitation webinaire", "Inscrivez-vous dès maintenant.", 90), from: { name: "Événements", address: "events@exemple.fr" } },
+    ];
   }
 }
 function demoMailCounts(): MailFolderCounts {
   const inbox = demoMail();
   return { inbox: { unread: inbox.filter((m) => !m.read).length, total: inbox.length }, drafts: { unread: 0, total: 2 }, sentitems: { unread: 0, total: 2 },
-    archive: { unread: 0, total: 2 }, junkemail: { unread: 1, total: 1 }, deleteditems: { unread: 0, total: 0 } };
+    archive: { unread: 0, total: 2 },
+    junkemail: demoEmptied.has("junkemail") ? { unread: 0, total: 0 } : { unread: 1, total: 1 },
+    deleteditems: { unread: 0, total: demoEmptied.has("deleteditems") ? 0 : 2 + (demoEmptied.has("junkemail") ? 1 : 0) } };
 }
 function demoMailThread(conversationId: string): MailMessage[] {
   const inFolders = demoMail().some((m) => m.conversationId === conversationId)
@@ -2884,6 +2892,28 @@ export function useTrame() {
     const res = await request<{ messages: any[]; me?: any; can_send?: boolean }>("GET", path);
     return res.ok ? { ok: true, messages: res.messages.map(mapMail), me: mailPerson(res.me), canSend: res.can_send === true } : res;
   };
+  /**
+   * Vider Indésirables (tout part dans la Corbeille) ou la Corbeille (effacé comme dans Outlook),
+   * au plus `count` mails : le nombre montré dans la confirmation. Jamais rejoué : une réponse
+   * perdue est « incertaine », le dossier est peut-être déjà vidé en partie.
+   */
+  const mailEmpty = async (folder: "junkemail" | "deleteditems", count: number): Promise<Result<{ done: number; failed: number; remaining: number | null }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(900);
+      const done = Math.min(count, demoMailFolder(folder).length);
+      demoEmptied.add(folder);
+      return { ok: true, done, failed: 0, remaining: 0 };
+    }
+    const res = await request<{ done?: number; failed?: number; remaining?: number | null }>("POST", "/api/mail/empty", { folder, count });
+    if (res.ok) {
+      const n = (v: unknown) => (Number.isInteger(v) && (v as number) >= 0 ? (v as number) : 0);
+      return { ok: true, done: n(res.done), failed: n(res.failed), remaining: Number.isInteger(res.remaining) ? (res.remaining as number) : null };
+    }
+    if (res.status === undefined && !res.code)
+      return { ok: false, code: "uncertain", error: "Le moteur n'a pas répondu : regarde le dossier avant de recommencer, il est peut-être déjà vidé en partie." };
+    return res;
+  };
   /** Les pièces jointes (noms, types, tailles) de quelques mails de la liste, pour les pastilles. */
   const mailListFiles = async (ids: string[]): Promise<Result<{ files: Record<string, MailAttachment[]> }>> => {
     const wanted = [...new Set(ids)].slice(0, 30);
@@ -4044,6 +4074,7 @@ export function useTrame() {
     agentCalendarRevision,
     googleCalendarRevision,
     mailGesture,
+    mailEmpty,
     mailAttachment,
     mailMime,
     mailPhotos,

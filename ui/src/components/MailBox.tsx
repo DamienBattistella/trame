@@ -65,7 +65,7 @@ import { acceptOf, addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS,
 import { useMedia } from "@/lib/useMedia";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailWatch, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
-import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailPreview, mailRows, mailWaiting, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl } from "@/lib/mail";
+import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailPreview, mailRows, mailWaiting, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
 import { MAIL_TEXT, MailLegal, MailRichBody, TeamsDetails } from "@/components/MailRichBody";
@@ -562,10 +562,38 @@ export function MailBox({ trame }: { trame: Trame }) {
     if (f !== folderRef.current) memory.folders.delete(f);
     chooseFolder(f);
   };
+  // Vider Indésirables ou la Corbeille : jamais optimiste (la Corbeille s'efface pour de bon).
+  // Une confirmation montre le nombre de mails ; le bouton attend la preuve (le dossier relu).
+  const [emptyAsk, setEmptyAsk] = useState<{ folder: EmptyableFolder; count: number } | null>(null);
+  const [emptying, setEmptying] = useState<EmptyableFolder | null>(null);
+  const emptyFolder = async (f: EmptyableFolder, count: number) => {
+    if (emptying) return;
+    setEmptying(f);
+    try {
+      const res = await trame.mailEmpty(f, count);
+      // Fait ou non, le dossier a peut-être bougé : il est relu, la Corbeille aussi (Indésirables y part).
+      for (const k of [f, "deleteditems", "all"] as MailFolder[]) memory.folders.delete(k);
+      void loadCounts();
+      if (folderRef.current === f || folderRef.current === "deleteditems") void load();
+      setEmptyAsk(null);
+      if (!res.ok) {
+        reportMailFailure(res);
+        toast.error(res.code === "uncertain" ? "Vidage non confirmé" : `${folderLabel(f)} non vidé`, { description: `${res.error} ${mailHint(res, trame.mailSource)}` });
+        return;
+      }
+      const said = emptyOutcome(f, res);
+      if (said.complete) doneFlashes.flash(folderDone(f), `${said.title} : ${said.description}`);
+      else toast.warning(said.title, { description: said.description });
+    } finally {
+      setEmptying(null);
+    }
+  };
   const folderMenu = (f: MailFolder) => {
     const known = folderList(f);
     const links = [...(known ?? []), ...(mailWatchState().inbox ?? [])].map((m) => m.webLink);
     return {
+      // Vider : Indésirables et la Corbeille, par Outlook web seulement ; null : pas proposé.
+      empty: voieB && isEmptyable(f) ? (counts[f]?.total ?? known?.length ?? 0) : null,
       // Non lus que le geste peut viser ; null : dossier pas encore lu (il le sera au clic).
       unread: known ? folderUnread(known).length : f === "inbox" || (counts[f] && !counts[f]!.unread) ? 0 : null,
       total: counts[f]?.unread ?? 0,
@@ -718,7 +746,12 @@ export function MailBox({ trame }: { trame: Trame }) {
       <div className={cn("flex min-h-0 flex-1", !wide && "flex-col")}>
         {showList && (
           <MailFolders folder={folder} counts={counts} loading={loading} wide={wide} onChoose={chooseFolder}
-            menuFor={folderMenu} onRefresh={refreshFolder} onMarkRead={(f) => void markFolderRead(f)} />
+            menuFor={folderMenu} onRefresh={refreshFolder} onMarkRead={(f) => void markFolderRead(f)}
+            busy={emptying} onEmpty={(f, count) => isEmptyable(f) && setEmptyAsk({ folder: f, count })} />
+        )}
+        {emptyAsk && (
+          <EmptyFolderDialog ask={emptyAsk} busy={emptying === emptyAsk.folder} onCancel={() => setEmptyAsk(null)}
+            onConfirm={() => void emptyFolder(emptyAsk.folder, emptyAsk.count)} />
         )}
         {showList && (
           <ResizableListPane
@@ -1855,10 +1888,12 @@ function MailBodyText({ text, meeting = false }: { text: string; meeting?: boole
  * Brouillons, Envoyés, puis Tous les mails, Indésirables, Archive et Corbeille avec leur total.
  * Sur un écran étroit, une bande qui défile au-dessus de la liste.
  */
-function MailFolders({ folder, counts, loading, wide, onChoose, menuFor, onRefresh, onMarkRead }: {
+function MailFolders({ folder, counts, loading, wide, onChoose, menuFor, onRefresh, onMarkRead, busy, onEmpty }: {
   folder: MailFolder; counts: MailFolderCounts; loading: boolean; wide: boolean; onChoose: (f: MailFolder) => void;
-  menuFor: (f: MailFolder) => { unread: number | null; total: number; url: string | null };
+  menuFor: (f: MailFolder) => FolderMenu;
   onRefresh: (f: MailFolder) => void; onMarkRead: (f: MailFolder) => void;
+  /** Le dossier en train d'être vidé : il tourne jusqu'à la preuve. */
+  busy: MailFolder | null; onEmpty: (f: MailFolder, count: number) => void;
 }) {
   // Lu à l'ouverture du menu : les non lus et le lien du moment, pas ceux du dernier rendu.
   const [menu, setMenu] = useState<ReturnType<typeof menuFor> | null>(null);
@@ -1889,8 +1924,8 @@ function MailFolders({ folder, counts, loading, wide, onChoose, menuFor, onRefre
                 <Icon className="size-4" aria-hidden />
               </DoneIcon>
               <span className="truncate">{f.label}</span>
-              {active && loading ? (
-                <Loader2 className="ml-auto size-3.5 shrink-0 animate-spin" aria-label="Lecture en cours" />
+              {(active && loading) || busy === f.value ? (
+                <Loader2 className="ml-auto size-3.5 shrink-0 animate-spin" aria-label={busy === f.value ? "Vidage en cours" : "Lecture en cours"} />
               ) : (
                 <>
                   {badge && (
@@ -1912,7 +1947,8 @@ function MailFolders({ folder, counts, loading, wide, onChoose, menuFor, onRefre
             </button>
             </ContextMenuTrigger>
             <ContextMenuContent className="min-w-60" aria-label={`Actions sur le dossier ${f.label}`}>
-              {menu && <FolderMenuItems label={f.label} menu={menu} onRefresh={() => onRefresh(f.value)} onMarkRead={() => onMarkRead(f.value)} />}
+              {menu && <FolderMenuItems label={f.label} menu={menu} emptying={busy === f.value} onRefresh={() => onRefresh(f.value)} onMarkRead={() => onMarkRead(f.value)}
+                onEmpty={() => menu.empty && onEmpty(f.value, menu.empty)} />}
             </ContextMenuContent>
             </ContextMenu>
           </div>
@@ -1927,8 +1963,9 @@ function MailFolders({ folder, counts, loading, wide, onChoose, menuFor, onRefre
  * comme lu, ouvrir le dossier dans Outlook web. Les gestes sur l'arborescence (créer, renommer,
  * déplacer, couleur, partage) n'ont pas lieu d'être : Trame montre des dossiers fixes.
  */
-function FolderMenuItems({ label, menu, onRefresh, onMarkRead }: {
-  label: string; menu: { unread: number | null; total: number; url: string | null }; onRefresh: () => void; onMarkRead: () => void;
+type FolderMenu = { unread: number | null; total: number; url: string | null; empty: number | null };
+function FolderMenuItems({ label, menu, emptying, onRefresh, onMarkRead, onEmpty }: {
+  label: string; menu: FolderMenu; emptying: boolean; onRefresh: () => void; onMarkRead: () => void; onEmpty: () => void;
 }) {
   // Dossier déjà lu : seuls ses mails chargés sont marqués ; s'il en reste d'autres plus anciens, le libellé le dit.
   const n = menu.unread;
@@ -1941,6 +1978,15 @@ function FolderMenuItems({ label, menu, onRefresh, onMarkRead }: {
       <ContextMenuItem disabled={n === 0} onSelect={onMarkRead}>
         <MailCheck /> {markLabel}
       </ContextMenuItem>
+      {menu.empty !== null && (
+        <>
+          <ContextMenuSeparator />
+          <ContextMenuItem disabled={!menu.empty || emptying} onSelect={onEmpty}
+            className="text-destructive focus:text-destructive [&_svg:not([class*='text-'])]:text-destructive">
+            <Trash2 /> Vider{menu.empty ? ` (${menu.empty})` : ""}
+          </ContextMenuItem>
+        </>
+      )}
       {menu.url && (
         <>
           <ContextMenuSeparator />
@@ -1950,6 +1996,43 @@ function FolderMenuItems({ label, menu, onRefresh, onMarkRead }: {
         </>
       )}
     </>
+  );
+}
+
+/**
+ * Confirmer avant de vider : le nombre de mails, ce qu'ils deviennent. Le bouton tourne jusqu'à
+ * la preuve ; fermer la fenêtre n'arrête rien (le dossier tourne aussi dans la colonne).
+ */
+function EmptyFolderDialog({ ask, busy, onCancel, onConfirm }: {
+  ask: { folder: EmptyableFolder; count: number }; busy: boolean; onCancel: () => void; onConfirm: () => void;
+}) {
+  const text = emptyConfirm(ask.folder, ask.count);
+  const cancel = useRef<HTMLButtonElement>(null);
+  return (
+    <Dialog open onOpenChange={(o) => !o && onCancel()}>
+      <DialogContent
+        className="sm:max-w-md"
+        onOpenAutoFocus={(event) => {
+          // Le choix sûr a le focus : Entrée n'efface rien.
+          event.preventDefault();
+          cancel.current?.focus();
+        }}
+      >
+        <DialogHeader className="pr-6 text-left">
+          <DialogTitle>{text.title}</DialogTitle>
+          <DialogDescription>{text.description}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button ref={cancel} variant="ghost" onClick={onCancel}>
+            {busy ? "Fermer" : "Annuler"}
+          </Button>
+          <Button variant={ask.folder === "deleteditems" ? "destructive" : "default"} onClick={onConfirm} disabled={busy}>
+            {busy ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
+            {busy ? "Vidage…" : text.action}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
