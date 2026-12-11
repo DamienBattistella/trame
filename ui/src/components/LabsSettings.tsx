@@ -6,9 +6,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { GroupList, InitialsAvatar, PRESENCE, SectionLabel, Segment } from "@/components/kit";
+import { GroupList, InitialsAvatar, PRESENCE, Segment } from "@/components/kit";
 import { cn } from "@/lib/utils";
 import {
+  categoryOf,
   categoryShares,
   clock,
   duration,
@@ -146,8 +147,7 @@ function MyDay({ trame }: { trame: Trame }) {
   );
   return (
     <div className="flex flex-col gap-3 pl-1">
-      <div className="flex items-center justify-between gap-3">
-        <SectionLabel>Ma journée</SectionLabel>
+      <div className="flex items-center justify-end gap-3">
         <Segment
           label="Jour"
           value={which}
@@ -178,20 +178,12 @@ const CATEGORY: Record<DayCategory, { label: string; className: string }> = {
   offline: { label: "Hors ligne", className: "bg-presence-offline" },
 };
 
-const TONE_BG = {
-  available: "bg-presence-available",
-  busy: "bg-presence-busy",
-  away: "bg-presence-away",
-  ooo: "bg-presence-ooo",
-  offline: "bg-presence-offline",
-} as const;
-
 function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <div className="flex min-w-0 flex-col gap-0.5 rounded-2xl border bg-card px-4 py-3">
       <span className="text-xs text-muted-foreground">{label}</span>
-      <span className="text-lg font-semibold tabular-nums">{value}</span>
-      {sub && <span className="truncate text-xs text-muted-foreground">{sub}</span>}
+      <span className="text-lg font-semibold whitespace-nowrap tabular-nums">{value}</span>
+      {sub && <span className="text-xs text-muted-foreground">{sub}</span>}
     </div>
   );
 }
@@ -202,7 +194,7 @@ function MyDayBody({ s }: { s: MyDaySummary }) {
   const hours = [8, 10, 12, 14, 16, 18];
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2">
         <Stat label="Horaires" value={s.firstAt && s.lastAt ? `${clock(s.firstAt)} – ${clock(s.lastAt)}` : "—"} sub="Première et dernière présence" />
         <Stat
           label="Réunions et appels"
@@ -225,7 +217,7 @@ function MyDayBody({ s }: { s: MyDaySummary }) {
             return (
               <span
                 key={i}
-                className={cn("absolute inset-y-0", TONE_BG[PRESENCE[t.presence].tone])}
+                className={cn("absolute inset-y-0", CATEGORY[categoryOf(t.presence)].className)}
                 style={{ left: `${box.left}%`, width: `${box.width}%` }}
                 title={`${clock(t.start)} – ${clock(t.end)} : ${PRESENCE[t.presence].label}`}
               />
@@ -262,7 +254,6 @@ function ReachTimes({ trame }: { trame: Trame }) {
   );
   return (
     <div className="flex flex-col gap-3 pl-1">
-      <SectionLabel>Quand joindre</SectionLabel>
       {!value ? (
         <LoadState what="les tendances" error={error} onRetry={retry} />
       ) : !value.length ? (

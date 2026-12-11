@@ -23,6 +23,14 @@ export interface ReachPerson {
   knownHours: number;
 }
 
+/** Même rangement que le moteur (`labs._category`) : la frise et la légende disent la même chose. */
+export function categoryOf(p: Presence): DayCategory {
+  if (p === "in_meeting" || p === "in_call" || p === "presenting") return "meeting";
+  if (p === "available" || p === "busy" || p === "dnd") return "working";
+  if (p === "brb" || p === "away") return "pause";
+  return "offline";
+}
+
 const PRESENCES: readonly Presence[] = ["available", "busy", "in_call", "in_meeting", "presenting", "dnd", "brb", "away", "ooo", "offline"];
 const HM = /^\d{2}:\d{2}$/;
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
