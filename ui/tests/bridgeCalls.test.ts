@@ -129,6 +129,26 @@ test("un appel entrant est repéré, avec qui appelle, et annoncé à Trame", as
   assert.equal(event?.caller, "Lucas Bernard");
 });
 
+test("le nom reçu pendant la sonnerie actualise le même appel", async () => {
+  const p = page();
+  const call = ring(p.body, "");
+  const initial = (await p.run("callstate")).result;
+  assert.equal(initial.caller, "");
+
+  const caller = call.toast.children[0];
+  caller.text = "Lucas Bernard";
+  assert.equal((await p.run("callstate")).result.caller, "Lucas Bernard");
+  await p.run("callstate");
+  caller.text = "";
+  assert.equal((await p.run("callstate")).result.caller, "Lucas Bernard");
+
+  const events = p.replies.filter((x) => x.type === "call");
+  assert.deepEqual(events.map(({ event, id, caller }) => [event, id, caller]), [
+    ["ringing", initial.id, ""],
+    ["ringing", initial.id, "Lucas Bernard"],
+  ]);
+});
+
 test("une invitation de réunion (Accepter / Refuser sans audio ni vidéo) n'est pas un appel", async () => {
   const p = page();
   p.body.add(new El({}).add(new El({}, "Point hebdo"), button("Accepter"), button("Refuser")));

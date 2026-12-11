@@ -6068,8 +6068,11 @@
         const m = /^(.{1,120}?)\s+(vous appelle|t'appelle|is calling( you)?|calling)\b/i.exec(l) || /^(?:appel entrant de|incoming call from)\s+(.{1,120})$/i.exec(l);
         if (m) return m[1].trim();
       }
-      const plain = lines.filter((l) => !skip.has(l) && !/^(appel|call|incoming|entrant|vid[ée]o|audio)\b/i.test(l) && l.length <= 120);
-      return plain[0] || "";
+      return lines.find((l) =>
+        l.length <= 120 && !skip.has(l) &&
+        !/^(appel|call|incoming|entrant|vid[ée]o|audio)\b/i.test(l) &&
+        !/^(?:vous appelle|t['’]appelle|is calling(?: you)?|calling)[.!…\s]*$/i.test(l)
+      ) || "";
     };
     const hangup = () => Array.from(document.querySelectorAll(HANGUP_SEL)).find(visible) || buttons(document, (l) => HANGUP.test(l))[0] || null;
     let state = { phase: "idle", caller: "", video: false, since: 0, id: 0 };
@@ -6090,6 +6093,13 @@
         if (next === "ringing") state = { phase: "ringing", caller: callerOf(t), video: Boolean(t.video), since: Date.now(), id: ++seq };
         else state = { ...state, phase: next, since: Date.now() };
         emit();
+      } else if (t) {
+        // Teams peut afficher les boutons avant le nom. Le bandeau actualise le même appel.
+        const caller = callerOf(t);
+        if (caller && caller !== state.caller) {
+          state = { ...state, caller };
+          emit();
+        }
       }
     };
     // Une fois par seconde : quelques requêtes sur la page, sans aucun appel réseau.
