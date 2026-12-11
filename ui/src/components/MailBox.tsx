@@ -8,6 +8,7 @@ import {
   CircleHelp,
   ArrowLeft,
   Download,
+  EllipsisVertical,
   ExternalLink,
   FileText,
   FilePen,
@@ -16,7 +17,6 @@ import {
   Folder,
   Mails,
   ShieldAlert,
-  Star,
   CalendarDays,
   Forward,
   ImageIcon,
@@ -47,6 +47,7 @@ import { AGENT_PANEL_ID } from "@/components/AgentPanel";
 import { useAgentContext, useAgentScreen } from "@/lib/agentContext";
 import { ANSWERS, answerable, inviteOf, RECEIVED_LABEL, splitTeamsFooter, teamsJoinIn } from "@/lib/mailMeeting";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ComposerTextarea } from "@/components/ComposerTextarea";
@@ -80,7 +81,7 @@ const FOCUS: readonly { value: MailFocus; label: string }[] = [
 /** Les dossiers de la colonne, dans l'ordre de Proton Mail : les principaux, puis les autres. */
 const FOLDERS: readonly { value: MailFolder; label: string; icon: typeof Inbox; more?: boolean }[] = [
   { value: "inbox", label: "Réception", icon: Inbox },
-  { value: "starred", label: "Suivis", icon: Star },
+  { value: "starred", label: "Suivis", icon: Flag },
   { value: "drafts", label: "Brouillons", icon: FilePen },
   { value: "sentitems", label: "Envoyés", icon: SendHorizontal },
   { value: "all", label: "Tous les mails", icon: Mails, more: true },
@@ -565,7 +566,7 @@ export function MailBox({ trame }: { trame: Trame }) {
       beginGesture(targets.map((m) => m.id), { flagged }),
       targets,
       (m) => trame.mailGesture({ action: "flag", messageId: m.id, conversationId: conv, flagged, subject: m.subject }),
-      (res) => void toast.error(flagged ? "Indicateur non posé" : "Indicateur non retiré", { description: `${res.error} ${mailHint(res, trame.mailSource)}` })
+      (res) => void toast.error(flagged ? "Suivi impossible" : "Retrait du suivi impossible", { description: `${res.error} ${mailHint(res, trame.mailSource)}` })
     );
   };
   // Clic droit sur un dossier, « Marquer tout comme lu » : ses non lus déjà lus par Trame passent en
@@ -894,7 +895,11 @@ export function MailBox({ trame }: { trame: Trame }) {
                           {outgoingRow ? (recipients.length ? `À : ${recipients.map(who).join(", ")}` : "(Aucun destinataire)") : who(m.from)}
                         </span>
                         {m.draft && folder !== "drafts" && <span className="shrink-0 text-xs font-medium text-destructive">Brouillon</span>}
-                        <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                        <span className={cn(
+                          "ml-auto flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground",
+                          // Les actions de survol prennent la place de la date le temps du survol.
+                          !(wide && open === conv) && "group-focus-within/row:invisible group-hover/row:invisible",
+                        )}>
                           {invite?.meeting && <CalendarDays className="size-3.5" aria-label="Invitation" />}
                           {m.attachments && <Paperclip className="size-3.5" aria-label="Pièce jointe" />}
                           <span className={cn(isUnread && "font-semibold text-foreground")}>{when(m.received, now)}</span>
@@ -910,47 +915,49 @@ export function MailBox({ trame }: { trame: Trame }) {
                       <span className="truncate text-xs text-muted-foreground">{mailPreview(m.preview)}</span>
                     </span>
                   </button>
-                  {/* L'étoile de Proton Mail = l'indicateur de suivi d'Outlook. */}
-                  {voieB ? (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void setFlag(conv, !flagged)}
-                      aria-pressed={flagged}
-                      aria-label={flagged ? "Retirer le suivi" : "Suivre (étoile)"}
-                      title={flagged ? "Retirer le suivi" : "Suivre"}
-                      className={cn(
-                        "absolute top-3 left-13 flex size-6 items-center justify-center rounded-md hover:bg-background focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-60",
-                        flagged ? "text-amber-500" : "text-muted-foreground/60 hover:text-foreground",
-                      )}
-                    >
-                      <Star className={cn("size-4", flagged && "fill-current")} />
-                    </button>
+                  {/* Le suivi d'Outlook (drapeau). Sur le fil ouvert, il se règle dans l'en-tête : ici, simple marque. */}
+                  {voieB && !(wide && open === conv) ? (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void setFlag(conv, !flagged)}
+                          aria-pressed={flagged}
+                          aria-label={flagged ? "Retirer le suivi" : "Assurer un suivi"}
+                          className={cn(
+                            "absolute top-3 left-13 flex size-6 items-center justify-center rounded-full hover:bg-background focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-60",
+                            flagged ? "text-warning" : "text-muted-foreground/60 hover:text-foreground",
+                          )}
+                        >
+                          <Flag className={cn("size-4", flagged && "fill-current")} />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent>{flagged ? "Retirer le suivi" : "Assurer un suivi"}</TooltipContent>
+                    </Tooltip>
                   ) : flagged ? (
-                    <Star className="absolute top-4 left-14 size-4 fill-current text-amber-500" aria-label="Suivi" />
+                    <Flag className="absolute top-4 left-14 size-4 fill-current text-warning" aria-label="Suivi" />
                   ) : null}
-                  {inboxOf(conv).length > 0 && (
-                    // Actions rapides au survol, à droite de la ligne comme dans Outlook : elles couvrent la date
-                    // le temps du survol (ou du focus clavier) et restent affichées pendant leur geste.
+                  {/* Au survol : archiver et le menu ⋮ (le même que le clic droit). Rien sur le fil ouvert, dont
+                      l'en-tête porte déjà les actions. */}
+                  {!(wide && open === conv) && (
                     <div
                       role="toolbar"
                       aria-label={`Actions rapides sur « ${m.subject || "(sans objet)"} »`}
                       className={cn(
                         // linger : restent 300 ms après la sortie de la souris (coyote time, index.css).
-                        "absolute top-2 right-3 hidden items-center gap-0.5 rounded-md bg-accent pl-2 opacity-0 linger",
+                        "absolute top-2 right-3 hidden items-center gap-0.5 rounded-full bg-accent pl-2 opacity-0 linger",
                         "group-focus-within/row:flex group-focus-within/row:opacity-100 group-focus-within/row:delay-0 group-hover/row:flex group-hover/row:opacity-100 group-hover/row:delay-0",
                       )}
                     >
-                      {canArchive && (
+                      {canArchive && inboxOf(conv).length > 0 && (
                         <RowAction label="Archiver" disabled={busy} onClick={() => void move(conv, "archive")}
                           icon={<Archive />} />
                       )}
-                      {canDelete && (
-                        <RowAction label="Supprimer" disabled={busy} onClick={() => void move(conv, "delete")} danger
-                          icon={<Trash2 />} />
-                      )}
-                      <RowAction label={isUnread ? "Marquer comme lu" : "Marquer comme non lu"} disabled={busy} onClick={() => void setRead(conv, isUnread)}
-                        icon={isUnread ? <MailCheck /> : <MailOpen />} />
+                      <RowAction label="Plus d'actions" menu onClick={(e) => {
+                        const r = e.currentTarget.getBoundingClientRect();
+                        e.currentTarget.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: r.left, clientY: r.bottom + 2 }));
+                      }} icon={<EllipsisVertical />} />
                     </div>
                   )}
                   {m.attachments && rowFiles.get(m.id) && (
@@ -1001,20 +1008,20 @@ export function MailBox({ trame }: { trame: Trame }) {
                   )}
                   <ContextMenuSeparator />
                   {voieB && (
-                    <ContextMenuItem disabled={busy} onSelect={() => void move(conv, "delete")}>
-                      <Trash2 /> Supprimer
+                    <ContextMenuItem disabled={busy} onSelect={() => void setFlag(conv, !flagged)}>
+                      {flagged ? <FlagOff /> : <Flag />} {flagged ? "Retirer le suivi" : "Assurer un suivi"}
                     </ContextMenuItem>
                   )}
-                  <ContextMenuItem disabled={busy} onSelect={() => void move(conv, "archive")}>
-                    <Archive /> Archiver
-                  </ContextMenuItem>
-                  <ContextMenuSeparator />
                   <ContextMenuItem disabled={busy} onSelect={() => void setRead(conv, isUnread)}>
                     {isUnread ? <MailCheck /> : <MailOpen />} {isUnread ? "Marquer comme lu" : "Marquer comme non lu"}
                   </ContextMenuItem>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem disabled={busy} onSelect={() => void move(conv, "archive")}>
+                    <Archive /> Archiver
+                  </ContextMenuItem>
                   {voieB && (
-                    <ContextMenuItem disabled={busy} onSelect={() => void setFlag(conv, !flaggedOf(conv))}>
-                      {flaggedOf(conv) ? <FlagOff /> : <Flag />} {flaggedOf(conv) ? "Retirer l'indicateur" : "Assurer un suivi"}
+                    <ContextMenuItem disabled={busy} onSelect={() => void move(conv, "delete")}>
+                      <Trash2 /> Supprimer
                     </ContextMenuItem>
                   )}
                   {m.webLink && (
@@ -1057,7 +1064,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                       <>
                         {voieB && (
                           <ToolButton
-                            label={flaggedOf(open) ? "Retirer l'indicateur" : "Indicateur"}
+                            label={flaggedOf(open) ? "Retirer le suivi" : "Assurer un suivi"}
                             icon={flaggedOf(open) ? <FlagOff className="size-4" /> : <Flag className="size-4" />}
                             onClick={() => void setFlag(open, !flaggedOf(open))}
                           />
@@ -1231,21 +1238,29 @@ export function MailBox({ trame }: { trame: Trame }) {
 }
 
 // Un bouton d'action rapide d'une ligne de la boîte : icône seule, nom en infobulle et pour les lecteurs d'écran.
-function RowAction({ label, icon, onClick, disabled, danger }: { label: string; icon: React.ReactNode; onClick: () => void; disabled?: boolean; danger?: boolean }) {
+function RowAction({ label, icon, onClick, disabled, danger, menu }: { label: string; icon: React.ReactNode; onClick: (e: React.MouseEvent<HTMLButtonElement>) => void; disabled?: boolean; danger?: boolean; menu?: boolean }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      aria-label={label}
-      title={label}
-      className={cn(
-        "flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50 [&_svg]:size-4",
-        danger && "hover:text-destructive",
-      )}
-    >
-      {icon}
-    </button>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onClick(e);
+          }}
+          disabled={disabled}
+          aria-label={label}
+          aria-haspopup={menu ? "menu" : undefined}
+          className={cn(
+            "flex size-6 items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50 [&_svg]:size-4",
+            danger && "hover:text-destructive",
+          )}
+        >
+          {icon}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
   );
 }
 
