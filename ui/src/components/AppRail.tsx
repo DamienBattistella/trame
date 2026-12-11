@@ -17,10 +17,10 @@ import { missedNoticesSince } from "@/lib/calls";
 const SECTIONS: { id: Exclude<PanelTab, "settings">; label: string; icon: React.ElementType; key: string }[] = [
   { id: "inbox", label: "Discussions", icon: MessagesSquare, key: "1" },
   { id: "mail", label: "Mails", icon: Mail, key: "2" },
-  { id: "meetings", label: "Réunions", icon: Captions, key: "3" },
   { id: "calendar", label: "Calendrier", icon: CalendarDays, key: "4" },
-  { id: "organigram", label: "Organigram", icon: Network, key: "5" },
   { id: "calls", label: "Appels", icon: Phone, key: "6" },
+  { id: "meetings", label: "Réunions", icon: Captions, key: "3" },
+  { id: "organigram", label: "Organigram", icon: Network, key: "5" },
 ];
 
 const iconButton =
