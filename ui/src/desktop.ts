@@ -1,4 +1,4 @@
-import type { NotificationSound } from "@/types";
+import type { UpdateNotificationSound } from "@/types";
 
 type TauriGlobal = {
   core?: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
@@ -295,8 +295,8 @@ export async function openExternal(url: string): Promise<void> {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
-/** Affiche une notification Windows, muette ou avec un son du système. Sans effet hors de l'application installée. */
-export async function notify(title: string, body: string, sound: NotificationSound = "off"): Promise<boolean> {
+/** Affiche une notification Windows. Sans effet hors de l'application installée. */
+export async function notify(title: string, body: string, sound: UpdateNotificationSound = "off"): Promise<boolean> {
   try {
     const t = tauri();
     if (!t?.core) return false;
