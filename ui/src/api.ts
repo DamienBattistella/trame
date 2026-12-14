@@ -1185,6 +1185,13 @@ export async function fetchMcpNetwork(): Promise<McpNetwork | null> {
   return { listening: Boolean(res.listening), addresses: Array.isArray(res.addresses) ? res.addresses.map(String) : [] };
 }
 
+export type DiscoveredMcpServer = { name: string; url: string };
+
+export async function discoverRemoteMcpServers(): Promise<DiscoveredMcpServer[]> {
+  const res = await request<{ servers: DiscoveredMcpServer[] }>("GET", "/api/mcp/remotes/discover");
+  return res.ok && Array.isArray(res.servers) ? res.servers : [];
+}
+
 export type RemoteServerCheck = {
   status: RemoteMcpStatus;
   paired: boolean;

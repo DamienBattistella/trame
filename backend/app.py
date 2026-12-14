@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 import json
+from ipaddress import ip_address
 import os
 from datetime import date, datetime
 import re
@@ -8,6 +9,8 @@ import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePath
 from typing import Annotated, Any, Callable, Literal, Optional
+from urllib import request as urlrequest
+from urllib.parse import urlsplit
 
 from fastapi import Body, FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
@@ -23,6 +26,7 @@ import jira_links
 import presence as presencemod
 import journal as journalmod
 import lan as lanmod
+from mcp_discovery import discover_servers
 import soul_template as soultpl
 from mcp_server import make_router as make_mcp_router
 import settings as settingsmod
@@ -909,14 +913,25 @@ def create_app(
             raise ActionError(422, "L'adresse du serveur doit commencer par http:// ou https://.")
         return u
 
+    def _open_remote(req: urlrequest.Request, timeout: int):
+        try:
+            ip = ip_address(urlsplit(req.full_url).hostname or "")
+        except ValueError:
+            ip = None
+        if ip is not None and (ip.is_loopback or lanmod.is_lan(ip)):
+            return urlrequest.build_opener(urlrequest.ProxyHandler({})).open(req, timeout=timeout)
+        return urlrequest.urlopen(req, timeout=timeout)
+
+    @app.get("/api/mcp/remotes/discover")
+    def mcp_remote_discover():
+        return {"ok": True, "servers": discover_servers()}
+
     @app.post("/api/mcp/remotes/check")
     def mcp_remote_check(body: RemoteServerCheckBody):
-        import urllib.error
-        import urllib.request
         url = _normalize_remote_url(body.url)
         try:
-            req = urllib.request.Request(f"{url}/health", method="GET")
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            req = urlrequest.Request(f"{url}/health", method="GET")
+            with _open_remote(req, timeout=5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except Exception as exc:
             return {"ok": True, "status": "offline", "teamsAuthenticated": False, "outlookAuthenticated": False, "error": str(exc)}
@@ -937,18 +952,17 @@ def create_app(
     def mcp_remote_pair(body: RemoteServerPairBody):
         import time as _time
         import urllib.error
-        import urllib.request
         import uuid
         url = _normalize_remote_url(body.url)
         payload = json.dumps({"code": body.code, "session": body.session}).encode("utf-8")
-        req = urllib.request.Request(
+        req = urlrequest.Request(
             f"{url}/api/pairing/claim",
             data=payload,
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=45) as resp:
+            with _open_remote(req, timeout=45) as resp:
                 remote_res = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
