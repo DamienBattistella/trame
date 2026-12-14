@@ -66,6 +66,9 @@ export function gestureTarget(thread: MailMessage[], me: MailPerson | null, prop
 export const threadFor = <T extends { id: string }>(open: string | null, loaded: T | null): T | null =>
   loaded && open !== null && loaded.id === open ? loaded : null;
 
+/** Ordre de lecture d'un fil de mails : le dernier mail en haut, puis l'historique en descendant. */
+export const mailThreadNewestFirst = <T>(messages: readonly T[]): T[] => [...messages].reverse();
+
 /**
  * Les destinataires de la réponse, comme Outlook les mettra : l'adresse de réponse (Reply-To)
  * quand le mail en porte une, sinon l'expéditeur ; avec « à tous », les autres sauf moi.

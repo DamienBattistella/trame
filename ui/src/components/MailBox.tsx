@@ -1,5 +1,4 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { StickToBottom } from "use-stick-to-bottom";
 import {
   AlertTriangle,
   Archive,
@@ -70,7 +69,7 @@ import { useMedia } from "@/lib/useMedia";
 import { clearMailRequest, pendingMail } from "@/lib/shortcuts";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailWatch, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
-import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailFocusCounts, mailPreview, mailRows, mailWaiting, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
+import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, mailWaiting, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
 import { MAIL_TEXT, MailLegal, MailRichBody, TeamsDetails } from "@/components/MailRichBody";
@@ -1101,10 +1100,8 @@ export function MailBox({ trame }: { trame: Trame }) {
                     {lastLink && <IconAction label="Ouvrir dans Outlook" onClick={() => void openExternal(lastLink)}><ExternalLink /></IconAction>}
                   </div>
                 </header>
-                {/* Comme une conversation Teams : le fil défile, du plus ancien au plus récent,
-                    collé en bas ; la zone de réponse reste fixe sous le fil. */}
-                <StickToBottom key={`${trame.mailSource}:${open}`} className="relative min-h-0 flex-1" resize="smooth" initial="instant">
-                <StickToBottom.Content className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-3 p-3 @sm/reader:gap-4 @sm/reader:p-4">
+                <div key={`${trame.mailSource}:${open}`} className="relative min-h-0 flex-1 overflow-y-auto">
+                <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-3 p-3 @sm/reader:gap-4 @sm/reader:p-4">
                 {threadState === "loading" && !thread && (
                   <p className="flex items-center gap-2 text-sm text-muted-foreground">
                     <Loader2 className="size-4 animate-spin" /> Lecture du fil…
@@ -1121,7 +1118,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                     est dans Outlook.
                   </p>
                 )}
-                {thread?.messages.map((m) => (
+                {(thread ? mailThreadNewestFirst(thread.messages) : []).map((m) => (
                   <article key={m.id} className={cn("min-w-0 rounded-xl border bg-card shadow-xs", samePerson(m.from, me) && "border-primary/30")}>
                     <header className="flex items-start gap-3 rounded-t-xl border-b bg-muted/25 p-3 @sm/reader:px-4">
                       <MailAvatar person={m.from} me={me} myPhoto={myPhoto} className="size-9 shrink-0" />
@@ -1184,8 +1181,8 @@ export function MailBox({ trame }: { trame: Trame }) {
                     )}
                   </article>
                 ))}
-                </StickToBottom.Content>
-                </StickToBottom>
+                </div>
+                </div>
                 {thread && (
                   <div className="max-h-[60%] shrink-0 overflow-y-auto border-t px-3 py-3 @sm/reader:px-5">
                     <div className="mx-auto w-full max-w-3xl">
