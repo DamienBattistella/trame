@@ -1337,6 +1337,35 @@
     });
     return exact.sort((a, b) => label(a).length - label(b).length)[0] || null;
   };
+  // >>> find-open-item
+  const findOpenItem = async (name, id) => {
+    const find = () => {
+      if (!id) return findItem(name);
+      const key = CSS.escape(`chat-list-item_${id}`);
+      const title = rail()?.querySelector(`#title-${key}, #${key}`);
+      return title?.closest('[role="treeitem"]') || null;
+    };
+    const item = find();
+    if (item) return item;
+    const box = railScroller();
+    if (!box) return null;
+    const top = box.scrollTop;
+    const end = Date.now() + 4000;
+    box.scrollTop = 0;
+    for (let still = 0; still < 3 && Date.now() < end && !late(); ) {
+      await sleep(250);
+      if (late()) break;
+      const found = find();
+      if (found) return found;
+      const height = box.scrollHeight;
+      const before = box.scrollTop;
+      box.scrollTop += Math.max(100, box.clientHeight * 0.8);
+      still = before === box.scrollTop && height === box.scrollHeight ? still + 1 : 0;
+    }
+    box.scrollTop = top;
+    return null;
+  };
+  // <<< find-open-item
   // Pastille « non lu » d'une ligne de la liste, et entrée lu / non lu de son menu.
   const UNREAD = LM.unread;
   const READ_ENTRY = LM.read_entry;
@@ -6369,10 +6398,12 @@
       box.scrollTop = top;
       return Array.from(seen.values());
     },
-    open: async ({ name }) => {
-      if (isOpen(name)) return { ok: true, title: document.title };
-      const item = findItem(name);
+    open: async ({ name, id }) => {
+      if (!id && isOpen(name)) return { ok: true, title: document.title };
+      const item = await findOpenItem(name, id);
       if (!item) return { ok: false, title: document.title, error: `« ${name} » absente de la liste (${items().length} éléments)` };
+      const target = id && item.querySelector(`#${CSS.escape(`title-chat-list-item_${id}`)}`);
+      const expected = flat(target?.textContent) || name;
       item.scrollIntoView({ block: "nearest" });
       // Un simple click() ne suffit pas toujours : Teams écoute parfois les événements
       // pointeur sur l'élément intérieur. On essaie l'un puis l'autre.
@@ -6384,8 +6415,9 @@
         }
       };
       for (const act of [() => item.click(), () => press(inner), () => press(item)]) {
+        if (late()) break;
         act();
-        if (await waitFor(() => isOpen(name), 1800)) return { ok: true, title: document.title };
+        if (await waitFor(() => isOpen(expected), 1800)) return { ok: true, title: document.title, id };
       }
       return {
         ok: false,

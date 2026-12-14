@@ -330,8 +330,11 @@ class TranscriptPage:
             return [{"label": "Group chat Point interop Last message Ana: on commence 10:02", "id": "title-chat-list-item_19:meeting_abc@thread.v2"},
                     {"label": "Chat Autre Last message salut 09:00", "id": "title-chat-list-item_19:autre@thread.v2"}]
         if op == "open":
-            self.title = f"Conversation | {a['name']} | Microsoft Teams"
-            return {"ok": True, "title": self.title}
+            name = {"19:meeting_abc@thread.v2": "Point interop", "19:autre@thread.v2": "Autre"}.get(a["id"])
+            if name is None:
+                return {"ok": False, "title": self.title}
+            self.title = f"Conversation | {name} | Microsoft Teams"
+            return {"ok": True, "title": self.title, "id": a["id"]}
         if op == "recaps":
             return {"recaps": [{"mid": "17", "title": "Point interop", "when": "lundi 23 novembre 2026 10:00 - 10:30",
                                 "transcript": True}]}
@@ -363,9 +366,9 @@ def test_web_bridge_lists_meetings_and_puts_back_the_conversation():
     assert found == [{"thread_id": "title-chat-list-item_19:meeting_abc@thread.v2".replace("chat-list-item_", ""),
                       "chat": "Point interop", "mid": "17", "title": "Point interop",
                       "when": "lundi 23 novembre 2026 10:00 - 10:30", "transcript": True}]
-    opened = [a["name"] for op, a in page.ops if op == "open"]
+    opened = [a["id"] for op, a in page.ops if op == "open"]
     # Seule la conversation de réunion est ouverte, puis celle d'avant revient.
-    assert opened == ["Point interop", "Autre"]
+    assert opened == ["19:meeting_abc@thread.v2", "19:autre@thread.v2"]
 
 
 def test_web_bridge_transcript_relays_entries():

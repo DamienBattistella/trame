@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from drivers.web_api import WebApiDriver, ACTIONS
+from drivers.web_bridge import WebBridgeDriver
 
 
 class FakeInner:
@@ -29,6 +30,22 @@ def test_webapi_delegates_everything_to_the_page_driver():
     # Les attributs écrits sur le wrapper atteignent le pilote de la page.
     d.last_error = "oops"
     assert inner.last_error == "oops"
+
+
+def test_page_open_matches_the_teams_id_when_the_group_title_changed(monkeypatch):
+    driver = WebBridgeDriver()
+    chat_id = "19:fixture@thread.v2"
+    thread_id = f"title-{chat_id}"
+    driver._names[thread_id] = "Ancien titre"
+
+    def open_in_page(op, **args):
+        assert op == "open"
+        assert args == {"name": "Ancien titre", "id": chat_id}
+        return {"ok": True, "title": "Conversation | Nouveau titre | Microsoft Teams", "id": chat_id}
+
+    monkeypatch.setattr(driver, "_rpc", open_in_page)
+    assert driver.open_thread(thread_id)
+    assert driver._names[thread_id] == "Nouveau titre"
 
 
 def test_webapi_routes_lists_every_action_read_on_the_chat_service():
