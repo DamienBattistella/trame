@@ -21,7 +21,7 @@ class OutlookMailBridge(MailOps):
     can_read_mail = True
     RPC_TIMEOUT = 30.0
     # Toutes les ops mail sont « quiet » : un échec ne dit rien de repères à recontrôler.
-    _QUIET_OPS = frozenset({"maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailready", "mailme", "mailgesture", "mailempty", "mailattachment", "mailanalysisfiles", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel", "calendarcategories", "calendarmetadata"})
+    _QUIET_OPS = frozenset({"maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailready", "mailme", "mailgesture", "mailempty", "mailattachment", "mailanalysisfiles", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel", "calendarcategories", "calendarmetadata", "calendareventbody"})
     # Gestes faits en voie B, ouvrir une pièce jointe reçue, transférer et répondre à une invitation compris.
     GESTURES = ("read", "archive", "delete", "flag", "draft", "send", "forward", "attachment", "mime", "respond", "empty")
     # L'API REST d'Outlook prend un fichier joint en un seul POST : 3 Mo au plus par fichier.
@@ -161,6 +161,9 @@ class OutlookMailBridge(MailOps):
 
     def calendar_categories(self) -> dict:
         return {"categories": self._mail_call("calendarcategories", timeout=10).get("categories", [])}
+
+    def calendar_event_body(self, event_id: str) -> dict:
+        return self._mail_call("calendareventbody", timeout=8, eventId=event_id)
 
     def calendar_metadata(self, start: str, end: str) -> dict:
         raw = self._mail_call("calendarmetadata", timeout=8, start=start, end=end).get("events")

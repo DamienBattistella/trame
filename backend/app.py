@@ -956,6 +956,11 @@ def create_app(
         et les réunions connues (transcriptions) : rien n'est ouvert dans la fenêtre Teams."""
         return {"ok": True, **watcher.calendar(start, end)}
 
+    @app.get("/api/calendar/event-body")
+    def calendar_event_body(event_id: str, day: date, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return {"ok": True, **watcher.calendar_event_body(event_id, day)}
+
     @app.get("/api/calendar/google/status")
     def google_calendar_status(response: Response):
         response.headers["Cache-Control"] = "no-store"

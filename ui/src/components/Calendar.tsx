@@ -50,6 +50,8 @@ import { meetingUrl } from "@/lib/meeting";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { InitialsAvatar, Segment } from "@/components/kit";
 import { MeetingReportAction, useMeetingReportTargets } from "@/components/MeetingReportAction";
+import { MailRichBody } from "@/components/MailRichBody";
+import { MessageText } from "@/components/MessageText";
 import { ReportDialog } from "@/components/ReportDialog";
 import { memory, RepoReportBadge, type Fetch } from "@/components/Meetings";
 import { cn } from "@/lib/utils";
@@ -560,6 +562,9 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
     );
     const join = e?.online && e.joinUrl && !e.ended && !e.cancelled ? <JoinMeeting meeting={{ url: e.joinUrl, live: e.started }} /> : null;
     const people = e && e.attendees.length > 0 ? <Attendees key={e.id} event={e} /> : null;
+    const invitation = e && e.source !== "google" && !e.private && e.eventId
+      ? <InvitationContent key={`invitation-${e.id}`} read={() => trame.calendarEventBody(e.eventId, e.date)} />
+      : null;
     const rsvp = e && canAnswer(e) ? (
       <div className="rounded-xl border p-3">
         <Rsvp current={e.response === "pending" ? "none" : (e.response as MeetingResponse)} requested organizer={e.organizer}
@@ -592,7 +597,7 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
         </Chip>
       </div>
     ) : null;
-    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} people={people} categories={categories} rsvp={rsvp ?? manage} prepare={prepareOf(it)} onClose={() => setSelectedId(null)} />;
+    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} people={people} categories={categories} rsvp={rsvp ?? manage} invitation={invitation} prepare={prepareOf(it)} onClose={() => setSelectedId(null)} />;
     const raw = it.meeting;
     // Le titre et le créneau de l'agenda quand il y en a un ; l'organisateur de l'agenda à défaut.
     const m: Meeting = { ...raw, title: it.title, date: it.date, start: it.start ?? raw.start, end: it.end ?? raw.end, organizer: raw.organizer || e?.organizer || "" };
@@ -608,6 +613,7 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
         join={join}
         chat={chat}
         people={people}
+        invitation={invitation}
         categories={categories}
         manage={manage}
         onClose={() => setSelectedId(null)}
@@ -1432,6 +1438,7 @@ function MeetingCard({
   join,
   chat,
   people,
+  invitation,
   categories,
   manage,
   onClose,
@@ -1453,6 +1460,7 @@ function MeetingCard({
   join: React.ReactNode;
   chat: React.ReactNode;
   people: React.ReactNode;
+  invitation: React.ReactNode;
   categories: React.ReactNode;
   manage?: React.ReactNode;
   onClose: () => void;
@@ -1518,6 +1526,7 @@ function MeetingCard({
         </div>
         {people}
         {manage}
+        {invitation}
         {reportAction}
       </div>
 
@@ -1766,7 +1775,7 @@ function CancelMeeting({ trame, event: e, onClose, onDone }: { trame: Trame; eve
 const canAnswer = (e: CalendarEvent) =>
   e.source !== "google" && !e.cancelled && !e.ended && ["pending", "tentative", "accepted", "declined"].includes(e.response);
 
-function EventCard({ item, event: e, now, tone, join, chat, people, categories, rsvp, prepare, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; people: React.ReactNode; categories: React.ReactNode; rsvp: React.ReactNode; prepare: React.ReactNode; onClose: () => void }) {
+function EventCard({ item, event: e, now, tone, join, chat, people, categories, rsvp, invitation, prepare, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; people: React.ReactNode; categories: React.ReactNode; rsvp: React.ReactNode; invitation: React.ReactNode; prepare: React.ReactNode; onClose: () => void }) {
   const day = parseDay(item.date);
   const duration = e.allDay ? "" : durationLabel(durationMinutes(e.start, e.end));
   const relative = e.allDay ? null : relativeLabel(item, now);
@@ -1835,9 +1844,52 @@ function EventCard({ item, event: e, now, tone, join, chat, people, categories, 
       )}
       {people}
       {rsvp}
+      {invitation}
       {prepare}
       {chat && <div className="flex flex-wrap items-center gap-2">{chat}</div>}
     </div>
+  );
+}
+
+function InvitationContent({ read }: { read: () => ReturnType<Trame["calendarEventBody"]> }) {
+  const [result, setResult] = useState<Awaited<ReturnType<typeof read>> | null>(null);
+  const loading = useRef(false);
+  const load = async () => {
+    if (loading.current) return;
+    loading.current = true;
+    setResult(null);
+    try {
+      setResult(await read());
+    } finally {
+      loading.current = false;
+    }
+  };
+  const empty = <p className="text-sm text-muted-foreground">Cette invitation ne contient pas de texte.</p>;
+  return (
+    <details className="group min-w-0 rounded-xl border"
+      onToggle={(event) => { if (event.currentTarget.open && !result) void load(); }}>
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl p-3 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+        <FileText className="size-4 shrink-0 text-link" aria-hidden />
+        <span className="flex-1">Contenu de l’invitation</span>
+        <ChevronRight className="size-4 shrink-0 text-muted-foreground group-open:rotate-90" aria-hidden />
+      </summary>
+      <div className="min-w-0 overflow-x-auto px-3 pt-1 pb-3">
+        {!result ? (
+          <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="size-3.5 animate-spin" aria-hidden /> Lecture de l’invitation…
+          </p>
+        ) : !result.ok ? (
+          <div className="flex flex-col items-start gap-2 text-sm text-muted-foreground">
+            <p role="status">{result.error}</p>
+            <Chip icon={<RefreshCw className="size-3.5" />} onClick={() => void load()}>Réessayer</Chip>
+          </div>
+        ) : !result.body.trim() ? empty : result.format === "html" ? (
+          <MailRichBody html={result.body} fallback={empty} />
+        ) : (
+          <div className="text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere"><MessageText text={result.body} /></div>
+        )}
+      </div>
+    </details>
   );
 }
 

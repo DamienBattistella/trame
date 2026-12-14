@@ -130,6 +130,8 @@ const page = async (opts: { derived400?: boolean; expandStatus?: number; after?:
       return json(null, opts.status ?? 202);
     }
     if (u.includes(`/events/${EID}?$select=Id,ResponseStatus`)) return json({ Id: EID, ResponseStatus: { Response: response } });
+    if (u.includes(`/events/${EID}?$select=Body,Sensitivity`))
+      return json({ Body: { ContentType: "Text", Content: "Bonjour,\nVoici l’ordre du jour." }, Sensitivity: "Normal" });
     if (u.includes(`/events/${EID}?$select=Id,Start`)) return json(event(response, opts.responseRequested));
     if (u.includes(`/events/${EID}?$select=Id,Subject`)) return json(event(response, opts.responseRequested));
     if (u.includes("/events/AAMkMYMEETING?$select=")) return json({ ...event("Organizer"), Id: "AAMkMYMEETING" });
@@ -347,6 +349,17 @@ test("calendrier : charge les catégories Outlook et relit les libellés d'évé
   });
   assert.equal(p.calls.filter((c) => c.url.includes("/masterCategories?")).length, 2);
   assert.ok(p.calls.every((c) => c.method === "GET" && !c.url.includes("example.test")));
+});
+
+test("calendrier : lit le texte de l'événement Outlook sans modifier l'invitation", async () => {
+  const p = await page();
+  const r = await p.ops.calendareventbody({ eventId: EID });
+  assert.deepEqual(JSON.parse(JSON.stringify(r)), {
+    ok: true, body: "Bonjour,\nVoici l’ordre du jour.", format: "text",
+  });
+  assert.equal(p.calls.length, 1);
+  assert.equal(p.calls[0].method, "GET");
+  assert.ok(p.calls[0].url.endsWith(`/events/${EID}?$select=Body,Sensitivity`));
 });
 
 test("calendrier : création perdue, cherchée dans l'agenda, jamais rejouée", async () => {

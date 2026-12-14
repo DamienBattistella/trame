@@ -1904,6 +1904,25 @@ class Watcher:
             raise self._mail_failed(e, "Mail non téléchargé")
         return out
 
+    def calendar_event_body(self, event_id: str, day: date) -> dict:
+        """Relit seulement le corps de l'événement sélectionné pour le volet du calendrier."""
+        if not self.CALENDAR_EVENT_ID.fullmatch(event_id):
+            raise ActionError(422, "Identifiant d’événement illisible.")
+        sources = []
+        if callable(read := getattr(self.driver, "calendar_event_body", None)):
+            sources.append(lambda: read(event_id, day.isoformat()))
+        if self._mail_source() == "outlook" and self.outlook_mail.relay_connected():
+            sources.append(lambda: self.outlook_mail.calendar_event_body(event_id))
+        for source in sources:
+            try:
+                result = source()
+            except Exception:
+                continue
+            if (isinstance(result, dict) and result.get("ok") is True
+                    and isinstance(result.get("body"), str) and result.get("format") in ("text", "html")):
+                return {"body": result["body"][:250_000], "format": result["format"]}
+        raise ActionError(502, "Le contenu de cet événement est indisponible.")
+
     def calendar(self, start: str, end: str, now: Optional[datetime] = None) -> dict:
         """L'agenda du jour `start` au jour `end` (inclus), comme le calendrier de Teams : chaque
         événement découpé par jour, en heure locale. Les réunions Teams passées de la période dont

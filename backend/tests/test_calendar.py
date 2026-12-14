@@ -137,6 +137,39 @@ def test_api_calendar_errors(make_client):
     assert bad.status_code == 502 and "Graph refuse" in bad.json()["error"]
 
 
+def test_api_calendar_reads_invitation_content_only_for_the_requested_event(make_client):
+    driver = calendar_driver([ev(id="AAMkEVENT01")], [])
+    requests = []
+
+    def read_body(event_id, day):
+        requests.append((event_id, day))
+        return {"ok": True, "format": "html", "body": "<p>Ordre du jour</p>", "ignored": "metadata"}
+
+    driver.calendar_event_body = read_body
+    client, _w, _d = make_client(driver=driver)
+    agenda = client.get("/api/calendar", params={"start": "2026-11-23", "end": "2026-11-29"}).json()
+    assert "body" not in agenda["events"][0] and requests == []
+    path = "/api/calendar/event-body"
+    r = client.get(path, params={"event_id": "AAMkEVENT01", "day": "2026-11-25"})
+    assert r.headers["Cache-Control"] == "no-store"
+    assert r.json() == {"ok": True, "format": "html", "body": "<p>Ordre du jour</p>"}
+    assert client.get(path, params={"event_id": "../events", "day": "2026-11-25"}).status_code == 422
+    assert requests == [("AAMkEVENT01", "2026-11-25")]
+
+
+def test_api_calendar_uses_the_connected_outlook_bridge_when_teams_has_no_body(make_client, monkeypatch):
+    driver = calendar_driver([], [])
+    driver.calendar_event_body = lambda event_id, day: {"ok": False}
+    client, watcher, _driver = make_client(driver=driver)
+    monkeypatch.setattr(watcher, "_mail_source", lambda: "outlook")
+    monkeypatch.setattr(watcher.outlook_mail, "relay_connected", lambda: True)
+    monkeypatch.setattr(watcher.outlook_mail, "calendar_event_body",
+                        lambda event_id: {"ok": True, "format": "text", "body": "Ordre du jour"}
+                        if event_id == "AAMkEVENT01" else {"ok": False})
+    r = client.get("/api/calendar/event-body", params={"event_id": "AAMkEVENT01", "day": "2026-11-25"})
+    assert r.json() == {"ok": True, "format": "text", "body": "Ordre du jour"}
+
+
 # --- Réunions de canal : fil de la publication, transcription lue sur Graph ---------------
 CHANNEL = "19:canal42@thread.tacv2"
 CHAN_THREAD = f"{CHANNEL};messageid=1795000000000"
