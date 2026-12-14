@@ -1,6 +1,7 @@
 // Présence : mise en forme des synthèses « Ma journée » et « Quand joindre ».
 // Logique pure, testée dans tests/labs.test.ts.
 import type { Presence } from "../types.ts";
+import { fold } from "./textSearch.ts";
 
 export type DayCategory = "meeting" | "working" | "pause" | "offline";
 
@@ -104,6 +105,16 @@ export function reachHint(p: ReachPerson | undefined): string | null {
 export function sortReach(people: ReachPerson[]): ReachPerson[] {
   const rank = (p: ReachPerson) => (p.knownHours < 3 ? 2 : p.best.length ? 0 : 1);
   return [...people].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, "fr"));
+}
+
+/** Personnes dont le nom contient tous les mots de la requête, sans accents ni casse. */
+export function filterReach(people: ReachPerson[], query: string): ReachPerson[] {
+  const words = fold(query).split(" ").filter(Boolean);
+  if (!words.length) return people;
+  return people.filter((p) => {
+    const name = fold(p.name);
+    return words.every((w) => name.includes(w));
+  });
 }
 
 /** Part de chaque catégorie dans le temps observé, en %, arrondie à l'entier, total 100. */

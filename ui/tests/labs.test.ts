@@ -1,7 +1,7 @@
 // Présence : mise en forme de « Ma journée » et « Quand joindre ».
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bestText, categoryOf, reachHint, categoryShares, clock, duration, mapMyDay, mapReachPerson, reachSentence, sortReach, timelineBox } from "../src/lib/labs.ts";
+import { bestText, categoryOf, reachHint, categoryShares, clock, filterReach, duration, mapMyDay, mapReachPerson, reachSentence, sortReach, timelineBox } from "../src/lib/labs.ts";
 
 test("durées et heures lisibles", () => {
   assert.equal(duration(0), "0 min");
@@ -61,4 +61,14 @@ test("en-tête : une tendance seulement quand elle est sûre", () => {
   assert.equal(reachHint({ ...sure, knownHours: 2 }), null);
   assert.equal(reachHint({ ...sure, best: [] }), null);
   assert.equal(reachHint(undefined), null);
+});
+
+test("recherche d'une personne dans Quand joindre", () => {
+  const p = (name: string) => ({ name }) as Parameters<typeof filterReach>[0][number];
+  const people = [p("Chloé Julenon"), p("Christian Reichmann [C]"), p("Didier Bertaux")];
+  assert.deepEqual(filterReach(people, "").map((x) => x.name), people.map((x) => x.name));
+  assert.deepEqual(filterReach(people, "  chloe ").map((x) => x.name), ["Chloé Julenon"]);
+  assert.deepEqual(filterReach(people, "CHRI").map((x) => x.name), ["Christian Reichmann [C]"]);
+  assert.deepEqual(filterReach(people, "bertaux didier").map((x) => x.name), ["Didier Bertaux"]);
+  assert.deepEqual(filterReach(people, "zoé"), []);
 });
