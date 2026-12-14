@@ -203,6 +203,9 @@ Theme = Literal["dark", "light"]
 # Son des notifications Windows : « off » (muet, comportement historique) ou un son du système.
 NotificationSound = Literal["off", "Default", "IM", "Mail", "Reminder", "SMS"]
 NOTIFICATION_SOUNDS = ("off", "Default", "IM", "Mail", "Reminder", "SMS")
+UpdateNotificationSound = Literal[NotificationSound, "UpdateChime"]
+DEFAULT_UPDATE_NOTIFICATION_SOUND: UpdateNotificationSound = "UpdateChime"
+UPDATE_NOTIFICATION_SOUND_MIGRATED = "update_notification_sound_migrated"
 # « week » : 7 jours ; « work_week » : du lundi au vendredi, comme la vue « Work week » de Teams.
 CalendarView = Literal["week", "work_week", "day"]
 CALENDAR_VIEWS = ("week", "work_week", "day")
@@ -268,7 +271,7 @@ class UiSettings(BaseModel):
     notification_sound: NotificationSound = "off"
     conversation_notification_sound: NotificationSound = "off"
     mail_notification_sound: NotificationSound = "off"
-    update_notification_sound: NotificationSound = "off"
+    update_notification_sound: UpdateNotificationSound = DEFAULT_UPDATE_NOTIFICATION_SOUND
     calendar_view: CalendarView = "week"
     # Absences, événements privés et événements sans réunion Teams dans le calendrier.
     calendar_source: CalendarSource = "outlook"
@@ -409,7 +412,7 @@ class UiPatch(_Patch):
     notification_sound: Optional[NotificationSound] = None
     conversation_notification_sound: Optional[NotificationSound] = None
     mail_notification_sound: Optional[NotificationSound] = None
-    update_notification_sound: Optional[NotificationSound] = None
+    update_notification_sound: Optional[UpdateNotificationSound] = None
     calendar_view: Optional[CalendarView] = None
     calendar_source: Optional[CalendarSource] = None
     calendar_personal: Optional[bool] = None
@@ -521,7 +524,7 @@ def from_config(cfg: dict) -> Settings:
 
 
 def normalize_notification_prefs(cfg: dict) -> tuple[dict, bool]:
-    """Fill notification keys only when they are absent; never overwrite saved values."""
+    """Fill missing notification preferences and migrate the legacy muted update alert once."""
     out = copy.deepcopy(cfg)
     ui_value = out.get("ui")
     if not isinstance(ui_value, dict):
@@ -531,14 +534,18 @@ def normalize_notification_prefs(cfg: dict) -> tuple[dict, bool]:
     defaults = {
         "conversation_notification_sound": legacy_sound,
         "mail_notification_sound": legacy_sound,
-        "update_notification_sound": "off",
+        "update_notification_sound": DEFAULT_UPDATE_NOTIFICATION_SOUND,
         "notifications": True,
         "notify_scope": "all",
         "notify_quiet": False,
         "notify_quiet_from": "19:00",
         "notify_quiet_to": "08:00",
     }
-    changed = False
+    changed = ui.get(UPDATE_NOTIFICATION_SOUND_MIGRATED) is not True
+    if changed:
+        if _uses_legacy_update_mute(ui):
+            ui["update_notification_sound"] = DEFAULT_UPDATE_NOTIFICATION_SOUND
+        ui[UPDATE_NOTIFICATION_SOUND_MIGRATED] = True
     for key, value in defaults.items():
         if key not in ui:
             ui[key] = value
@@ -572,10 +579,17 @@ def _notification_sound(value, fallback: NotificationSound = "off") -> Notificat
     return value if value in NOTIFICATION_SOUNDS else fallback
 
 
+def _uses_legacy_update_mute(ui: dict) -> bool:
+    return ui.get("update_notification_sound") == "off" and ui.get(UPDATE_NOTIFICATION_SOUND_MIGRATED) is not True
+
+
 def _ui(u: dict) -> UiSettings:
     u = u if isinstance(u, dict) else {}
     sort, every = u.get("conversation_sort"), u.get("update_check_minutes")
     legacy_sound = _notification_sound(u.get("notification_sound"))
+    update_sound = u.get("update_notification_sound", DEFAULT_UPDATE_NOTIFICATION_SOUND)
+    if _uses_legacy_update_mute(u):
+        update_sound = DEFAULT_UPDATE_NOTIFICATION_SOUND
     return UiSettings(
         conversation_sort=sort if sort in ("recent", "alpha") else "recent",
         conversation_list_width=_list_width(u.get("conversation_list_width")),
@@ -586,7 +600,7 @@ def _ui(u: dict) -> UiSettings:
         notification_sound=legacy_sound,
         conversation_notification_sound=_notification_sound(u.get("conversation_notification_sound"), legacy_sound),
         mail_notification_sound=_notification_sound(u.get("mail_notification_sound"), legacy_sound),
-        update_notification_sound=_notification_sound(u.get("update_notification_sound")),
+        update_notification_sound="UpdateChime" if update_sound == "UpdateChime" else _notification_sound(update_sound),
         calendar_view=view if (view := u.get("calendar_view")) in CALENDAR_VIEWS else "week",
         calendar_source=source if (source := u.get("calendar_source")) in CALENDAR_SOURCES else "outlook",
         calendar_personal=u.get("calendar_personal") is True,
@@ -680,6 +694,7 @@ def apply(cfg: dict, patch: SettingsPatch) -> tuple[dict, Settings]:
         section = out.get(name)
         values = getattr(merged, name).model_dump(exclude={"mail_source"} if name == "ui" else None)
         out[name] = {**(section if isinstance(section, dict) else {}), **values}
+    out["ui"][UPDATE_NOTIFICATION_SOUND_MIGRATED] = True
     # Le sélecteur a disparu. Un ancien choix est conservé sur disque, mais seul
     # un choix explicite fait après ce changement (outil MCP) sert au diagnostic.
     if "mail_source" in raw.get("ui", {}):

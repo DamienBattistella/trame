@@ -221,7 +221,7 @@ def test_settings_get(make_client):
         "labs": {"my_day": False, "reach_times": False, "morning_brief": False},
         "ui": {"conversation_sort": "recent", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off",
             "conversation_list_width": None, "mail_list_width": None,
-            "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "off",
+            "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
             "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
             "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None},
@@ -480,7 +480,7 @@ def test_update_check_minutes_defaults_to_15_and_persists(make_client, fresh_hom
     ui = r.json()["settings"]["ui"]
     assert ui == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off",
             "conversation_list_width": None, "mail_list_width": None,
-            "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "off",
+            "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
             "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
             "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None}
@@ -507,7 +507,7 @@ def test_theme_defaults_to_dark_and_persists_without_losing_other_ui_keys(make_c
     assert r.status_code == 200
     assert r.json()["settings"]["ui"] == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "light", "notification_sound": "off",
             "conversation_list_width": None, "mail_list_width": None,
-            "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "off",
+            "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
             "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
             "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None}
@@ -549,9 +549,10 @@ def test_notification_sound_hand_edited_falls_back_to_off():
     assert (legacy.notification_sound, legacy.conversation_notification_sound, legacy.mail_notification_sound) == (
         "Mail", "Mail", "Mail"
     )
-    # A config written before the sound existed keeps its other UI choices, and stays silent.
+    # A config without a sound choice gets the update chime and keeps its other UI choices.
     cfg = from_config({"ui": {"theme": "light"}}).ui
     assert (cfg.theme, cfg.notification_sound) == ("light", "off")
+    assert cfg.update_notification_sound == "UpdateChime"
 
 
 def test_notification_sounds_migrate_and_persist_independently(make_client, fresh_home):
@@ -570,7 +571,7 @@ def test_notification_sounds_migrate_and_persist_independently(make_client, fres
         "notification_sound": "IM",
         "conversation_notification_sound": "IM",
         "mail_notification_sound": "off",
-        "update_notification_sound": "off",
+        "update_notification_sound": "UpdateChime",
     }
     ui = client.get("/api/settings").json()["settings"]["ui"]
     assert {key: ui[key] for key in defaults} == defaults
@@ -593,6 +594,45 @@ def test_notification_sounds_migrate_and_persist_independently(make_client, fres
     client, _watcher, _driver = make_client()
     ui = client.get("/api/settings").json()["settings"]["ui"]
     assert {key: ui[key] for key in expected} == expected
+
+    response = client.put("/api/settings", json={"ui": {"update_notification_sound": "UpdateChime"}})
+    assert response.status_code == 200
+    expected["update_notification_sound"] = "UpdateChime"
+    for key in ("notification_sound", "conversation_notification_sound", "mail_notification_sound"):
+        assert client.put("/api/settings", json={"ui": {key: "UpdateChime"}}).status_code == 422
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert {key: saved[key] for key in expected} == expected
+    assert saved["future_option"] == 1
+    client, _watcher, _driver = make_client()
+    assert client.get("/api/settings").json()["settings"]["ui"]["update_notification_sound"] == "UpdateChime"
+
+
+def test_update_notification_sound_migrates_legacy_off_once(make_client, fresh_home):
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg["ui"] = {
+        "update_notification_sound": "off",
+        "conversation_notification_sound": "IM",
+        "notifications": False,
+        "notify_quiet": True,
+    }
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    client, _watcher, _driver = make_client()
+    ui = client.get("/api/settings").json()["settings"]["ui"]
+    assert ui["update_notification_sound"] == "UpdateChime"
+    assert ui["conversation_notification_sound"] == "IM"
+    assert ui["notifications"] is False
+    assert ui["notify_quiet"] is True
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert saved["update_notification_sound"] == "UpdateChime"
+
+    response = client.put("/api/settings", json={"ui": {"update_notification_sound": "off"}})
+    assert response.status_code == 200
+    client, _watcher, _driver = make_client()
+    assert client.get("/api/settings").json()["settings"]["ui"]["update_notification_sound"] == "off"
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert saved["update_notification_sound"] == "off"
 
 
 def test_settings_put_same_brain_keeps_instance(make_client):
