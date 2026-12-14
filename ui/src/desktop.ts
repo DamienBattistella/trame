@@ -306,3 +306,20 @@ export async function notify(title: string, body: string, sound: NotificationSou
     return false;
   }
 }
+
+
+export type ExportedPairingSession = {
+  source?: string;
+  userAgent?: string;
+  cookies: Record<string, unknown>[];
+  origins: { origin: string; localStorage: { name: string; value: string }[]; sessionStorage: { name: string; value: string }[] }[];
+};
+
+/** Exporte la session WebView2 (cookies + stockage web) pour appairer un serveur Trame Linux MCP. */
+export async function exportPairingSession(): Promise<ExportedPairingSession> {
+  const t = tauri();
+  if (!t?.core) {
+    throw new Error("Ouvre Trame dans l'application Windows installée pour capturer ta session Microsoft.");
+  }
+  return (await t.core.invoke("export_pairing_session")) as ExportedPairingSession;
+}

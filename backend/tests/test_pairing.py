@@ -91,3 +91,38 @@ def test_validate_session_rejects_empty_bundle(tmp_path: Path):
     created = mgr.create_code()
     with pytest.raises(ValueError):
         mgr.claim(created["code"], {"cookies": [], "origins": []})
+
+
+def test_settings_preserve_remote_servers_and_view():
+    import settings as settingsmod
+
+    base = {
+        "mcp": {
+            "enabled": True,
+            "token": "tok",
+            "custom_future_key": "keep-me",
+            "remote_servers": [
+                {
+                    "id": "srv-1",
+                    "name": "LS002279",
+                    "url": "http://127.0.0.1:8732",
+                    "transport": "tunnel",
+                    "last_synced_at": 1700000000.0,
+                    "last_status": "online",
+                    "teams_authenticated": True,
+                    "outlook_authenticated": True,
+                }
+            ],
+        },
+        "ui": {"mcp_servers_view": "list", "unknown_ui_key": 42},
+    }
+    loaded = settingsmod.from_config(base)
+    assert len(loaded.mcp.remote_servers) == 1
+    assert loaded.mcp.remote_servers[0].name == "LS002279"
+    assert loaded.ui.mcp_servers_view == "list"
+
+    out_cfg, merged = settingsmod.apply(base, settingsmod.SettingsPatch.model_validate({"mcp": {"lan": True}}))
+    assert out_cfg["mcp"]["custom_future_key"] == "keep-me"
+    assert out_cfg["ui"]["unknown_ui_key"] == 42
+    assert len(merged.mcp.remote_servers) == 1
+    assert merged.ui.mcp_servers_view == "list"

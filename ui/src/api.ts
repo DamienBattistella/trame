@@ -35,6 +35,9 @@ import {
   ReportNotice,
   SearchScope,
   Reaction,
+  RemoteMcpServer,
+  RemoteMcpStatus,
+  RemoteMcpTransport,
   Settings,
   SettingsPatch,
   Surface,
@@ -396,6 +399,36 @@ function mapState(s: any): TrameState {
 function messageRef(m: MessageRef) {
   return { id: m.id ?? null, sender: m.sender, text: m.text, at: m.at };
 }
+function toRemoteServers(raw: unknown): RemoteMcpServer[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .map((item) => ({
+      id: String(item.id ?? ""),
+      name: String(item.name ?? ""),
+      url: String(item.url ?? ""),
+      transport: (item.transport === "tunnel" || item.transport === "direct" ? item.transport : "lan") as RemoteMcpTransport,
+      lastSyncedAt: typeof item.last_synced_at === "number" ? item.last_synced_at : (typeof item.lastSyncedAt === "number" ? item.lastSyncedAt : null),
+      lastStatus: (item.last_status === "online" || item.last_status === "offline" ? item.last_status : (item.lastStatus === "online" || item.lastStatus === "offline" ? item.lastStatus : "standby")) as RemoteMcpStatus,
+      teamsAuthenticated: Boolean(item.teams_authenticated ?? item.teamsAuthenticated),
+      outlookAuthenticated: Boolean(item.outlook_authenticated ?? item.outlookAuthenticated),
+    }))
+    .filter((s) => Boolean(s.id && s.url));
+}
+
+function remoteServersToBackend(list: RemoteMcpServer[]) {
+  return list.map((s) => ({
+    id: s.id,
+    name: s.name,
+    url: s.url,
+    transport: s.transport,
+    last_synced_at: s.lastSyncedAt,
+    last_status: s.lastStatus,
+    teams_authenticated: s.teamsAuthenticated,
+    outlook_authenticated: s.outlookAuthenticated,
+  }));
+}
+
 function mapSettings(s: any): Settings {
   const g = s?.github ?? {};
   const f = s?.safety ?? {};
@@ -462,6 +495,7 @@ function mapSettings(s: any): Settings {
       token: String(s?.mcp?.token ?? ""),
       allowSend: Boolean(s?.mcp?.allow_send),
       lan: Boolean(s?.mcp?.lan),
+      remoteServers: toRemoteServers(s?.mcp?.remote_servers),
     },
     teamsWeb: { enabled: Boolean(s?.teams_web?.enabled) },
     labs: {
@@ -493,6 +527,7 @@ function mapSettings(s: any): Settings {
       activityUnreadOnly: s?.ui?.activity_unread_only === true,
       callsFilter: (CALLS_FILTERS as readonly unknown[]).includes(s?.ui?.calls_filter) ? s.ui.calls_filter : "all",
       callsSeenAt: typeof s?.ui?.calls_seen_at === "string" && SEEN_AT.test(s.ui.calls_seen_at) ? s.ui.calls_seen_at : null,
+      mcpServersView: s?.ui?.mcp_servers_view === "list" ? "list" : "map",
       mailWatch: s?.ui?.mail_watch === true,
       mailKnowledge: s?.ui?.mail_knowledge !== false,
       notifications: s?.ui?.notifications !== false,
@@ -761,6 +796,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.mcp.regenerateToken) m.regenerate_token = true;
     if (p.mcp.allowSend !== undefined) m.allow_send = p.mcp.allowSend;
     if (p.mcp.lan !== undefined) m.lan = p.mcp.lan;
+    if (p.mcp.remoteServers !== undefined) m.remote_servers = remoteServersToBackend(p.mcp.remoteServers);
     out.mcp = m;
   }
   if (p.labs) {
@@ -797,6 +833,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.activityUnreadOnly !== undefined) u.activity_unread_only = p.ui.activityUnreadOnly;
     if (p.ui.callsFilter !== undefined) u.calls_filter = p.ui.callsFilter;
     if (p.ui.callsSeenAt !== undefined && p.ui.callsSeenAt !== null) u.calls_seen_at = p.ui.callsSeenAt;
+    if (p.ui.mcpServersView !== undefined) u.mcp_servers_view = p.ui.mcpServersView;
     if (p.ui.notifications !== undefined) u.notifications = p.ui.notifications;
     if (p.ui.notifyScope !== undefined) u.notify_scope = p.ui.notifyScope;
     if (p.ui.notifyQuiet !== undefined) u.notify_quiet = p.ui.notifyQuiet;
@@ -826,6 +863,7 @@ export function mergeSettings(s: Settings, p: SettingsPatch): Settings {
       token: p.mcp?.enabled && !s.mcp.token ? "demo-jeton-local" : s.mcp.token,
       allowSend: p.mcp?.allowSend ?? s.mcp.allowSend,
       lan: p.mcp?.lan ?? s.mcp.lan,
+      remoteServers: p.mcp?.remoteServers ?? s.mcp.remoteServers,
     },
   };
 }
@@ -895,7 +933,7 @@ let localSettings: Settings = {
   followUps: { enabled: true, delayHours: 24 },
   archive: { afterDays: 0, hideInTeams: false },
   telemetry: { enabled: false, endpoint: "", includeContent: false },
-  mcp: { enabled: false, token: "", allowSend: false, lan: false },
+  mcp: { enabled: false, token: "", allowSend: false, lan: false, remoteServers: [] },
   teamsWeb: { enabled: false },
   labs: { myDay: false, reachTimes: false, morningBrief: false },
   ui: {
@@ -906,7 +944,7 @@ let localSettings: Settings = {
     presenceCalendar: true, presenceIdleMinutes: 5,
     mailFocus: "focused", mailFolder: "inbox", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,
     notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00",
-    callsFilter: "all", callsSeenAt: null,
+    callsFilter: "all", callsSeenAt: null, mcpServersView: "map",
   },
 };
 const localBriefs = new Map<string, Brief>();
@@ -1142,6 +1180,47 @@ export async function fetchMcpNetwork(): Promise<McpNetwork | null> {
   if (!res.ok) return null;
   return { listening: Boolean(res.listening), addresses: Array.isArray(res.addresses) ? res.addresses.map(String) : [] };
 }
+
+export type RemoteServerCheck = {
+  status: RemoteMcpStatus;
+  paired: boolean;
+  teamsAuthenticated: boolean;
+  outlookAuthenticated: boolean;
+  error?: string;
+};
+
+export async function checkRemoteMcpServer(url: string): Promise<RemoteServerCheck> {
+  const res = await request<RemoteServerCheck>("POST", "/api/mcp/remotes/check", { url });
+  if (!res.ok) {
+    return { status: "offline", paired: false, teamsAuthenticated: false, outlookAuthenticated: false, error: res.error };
+  }
+  return {
+    status: res.status ?? "offline",
+    paired: Boolean(res.paired),
+    teamsAuthenticated: Boolean(res.teamsAuthenticated),
+    outlookAuthenticated: Boolean(res.outlookAuthenticated),
+    error: res.error,
+  };
+}
+
+export async function pairRemoteMcpServer(payload: {
+  id?: string;
+  name: string;
+  url: string;
+  transport: RemoteMcpTransport;
+  code: string;
+  session: Record<string, unknown>;
+}): Promise<{ ok: true; server: RemoteMcpServer; settings?: Settings } | { ok: false; error: string }> {
+  const res = await request<{ server: Record<string, unknown>; settings?: unknown }>("POST", "/api/mcp/remotes/pair", payload);
+  if (!res.ok) return { ok: false, error: res.error || "Appairage impossible." };
+  const mapped = toRemoteServers([res.server])[0];
+  return {
+    ok: true,
+    server: mapped,
+    settings: res.settings ? mapSettings(res.settings as Record<string, unknown>) : undefined,
+  };
+}
+
 
 // Mode démo : skills fictifs, activation gardée le temps de la page.
 const demoSkillState: SkillsSummary = demoSkills();
