@@ -30,7 +30,7 @@ def test_lan_is_off_by_default_and_keeps_saved_mcp_options(make_client, fresh_ho
     assert client.get("/api/settings").json()["settings"]["mcp"]["lan"] is False
     assert client.put("/api/settings", json={"mcp": {"lan": True}}).json()["settings"]["mcp"]["lan"] is True
     saved = json.loads(path.read_text(encoding="utf-8"))["mcp"]
-    assert saved == {"enabled": True, "token": "jeton-deja-la", "allow_send": True, "future_option": 1, "lan": True}
+    assert saved == {"enabled": True, "token": "jeton-deja-la", "allow_send": True, "future_option": 1, "lan": True, "remote_servers": []}
     assert client.put("/api/settings", json={"ui": {"theme": "light"}}).status_code == 200
     assert json.loads(path.read_text(encoding="utf-8"))["mcp"]["lan"] is True
 

@@ -216,7 +216,7 @@ def test_settings_get(make_client):
         "follow_ups": {"enabled": True, "delay_hours": 24},
         "archive": {"after_days": 0, "hide_in_teams": False},
         "telemetry": {"enabled": False, "endpoint": "", "include_content": False},
-        "mcp": {"enabled": False, "token": "", "allow_send": False, "lan": False},
+        "mcp": {"enabled": False, "token": "", "allow_send": False, "lan": False, "remote_servers": []},
         "teams_web": {"enabled": True},
         "labs": {"my_day": False, "reach_times": False, "morning_brief": False},
         "ui": {"conversation_sort": "recent", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off",
@@ -224,7 +224,7 @@ def test_settings_get(make_client):
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
             "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
-            "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None},
+            "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None, "mcp_servers_view": "map"},
     }
 
 
@@ -483,7 +483,7 @@ def test_update_check_minutes_defaults_to_15_and_persists(make_client, fresh_hom
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
             "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
-            "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None}
+            "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None, "mcp_servers_view": "map"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["update_check_minutes"] == 60
     # 0: at launch only; values outside the offered choices are refused.
@@ -510,7 +510,7 @@ def test_theme_defaults_to_dark_and_persists_without_losing_other_ui_keys(make_c
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
             "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
-            "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None}
+            "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None, "mcp_servers_view": "map"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["theme"] == "light"
     assert saved["ui"]["update_check_minutes"] == 60

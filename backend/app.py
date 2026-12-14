@@ -892,6 +892,104 @@ def create_app(
         the engine listens beyond loopback: a change of `mcp.lan` applies at the next start."""
         return {"ok": True, "listening": bool(app.state.lan_listening), "addresses": lanmod.addresses()}
 
+    class RemoteServerCheckBody(BaseModel):
+        url: str = Field(min_length=4, max_length=300)
+
+    class RemoteServerPairBody(BaseModel):
+        id: Optional[str] = None
+        name: str = Field(min_length=1, max_length=80)
+        url: str = Field(min_length=4, max_length=300)
+        transport: Literal["lan", "tunnel", "direct"] = "lan"
+        code: str = Field(min_length=4, max_length=32)
+        session: dict[str, Any]
+
+    def _normalize_remote_url(raw: str) -> str:
+        u = raw.strip().rstrip("/")
+        if not (u.startswith("http://") or u.startswith("https://")):
+            raise ActionError(422, "L'adresse du serveur doit commencer par http:// ou https://.")
+        return u
+
+    @app.post("/api/mcp/remotes/check")
+    def mcp_remote_check(body: RemoteServerCheckBody):
+        import urllib.error
+        import urllib.request
+        url = _normalize_remote_url(body.url)
+        try:
+            req = urllib.request.Request(f"{url}/health", method="GET")
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            return {"ok": True, "status": "offline", "teamsAuthenticated": False, "outlookAuthenticated": False, "error": str(exc)}
+        browser = data.get("browser") or {}
+        teams_ok = bool(browser.get("teamsAuthenticated"))
+        outlook_ok = bool(browser.get("outlookAuthenticated"))
+        paired = bool((data.get("pairing") or {}).get("paired"))
+        status = "online" if (teams_ok or outlook_ok) else ("standby" if paired or data.get("ok") else "offline")
+        return {
+            "ok": True,
+            "status": status,
+            "paired": paired,
+            "teamsAuthenticated": teams_ok,
+            "outlookAuthenticated": outlook_ok,
+        }
+
+    @app.post("/api/mcp/remotes/pair")
+    def mcp_remote_pair(body: RemoteServerPairBody):
+        import time as _time
+        import urllib.error
+        import urllib.request
+        import uuid
+        url = _normalize_remote_url(body.url)
+        payload = json.dumps({"code": body.code, "session": body.session}).encode("utf-8")
+        req = urllib.request.Request(
+            f"{url}/api/pairing/claim",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                remote_res = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            try:
+                msg = json.loads(detail).get("error") or detail
+            except Exception:
+                msg = detail
+            raise ActionError(exc.code, f"Serveur Linux : {msg}")
+        except Exception as exc:
+            raise ActionError(502, f"Impossible de joindre le serveur Linux ({url}) : {exc}")
+
+        applied = remote_res.get("applied") or {}
+        teams_ok = bool(applied.get("teamsAuthenticated"))
+        outlook_ok = bool(applied.get("outlookAuthenticated"))
+        status = "online" if (teams_ok or outlook_ok) else "standby"
+
+        cfg = cfgmod.load()
+        current = settingsmod.from_config(cfg).mcp.remote_servers
+        server_id = body.id or f"srv-{uuid.uuid4().hex[:8]}"
+        entry = settingsmod.RemoteMcpServer(
+            id=server_id,
+            name=body.name.strip(),
+            url=url,
+            transport=body.transport,
+            last_synced_at=_time.time(),
+            last_status=status,
+            teams_authenticated=teams_ok,
+            outlook_authenticated=outlook_ok,
+        )
+        updated = [s for s in current if s.id != server_id and s.url.rstrip("/") != url]
+        updated.append(entry)
+        patch = SettingsPatch.model_validate({"mcp": {"remote_servers": [s.model_dump() for s in updated]}})
+        new_cfg, new_settings = settingsmod.apply(cfg, patch)
+        cfgmod.save(new_cfg)
+        return {
+            "ok": True,
+            "server": entry.model_dump(),
+            "remote": remote_res,
+            "settings": new_settings.model_dump(),
+        }
+
     @app.post("/api/threads/{thread_id:path}/brief")
     def post_brief(thread_id: str, body: Optional[BriefBody] = None):
         brief = watcher.generate_brief(thread_id, body.last_messages if body else None, body.range if body else None)

@@ -1,3 +1,16 @@
+export type RemoteMcpTransport = "lan" | "tunnel" | "direct";
+export type RemoteMcpStatus = "online" | "standby" | "offline";
+export type RemoteMcpServer = {
+  id: string;
+  name: string;
+  url: string;
+  transport: RemoteMcpTransport;
+  lastSyncedAt: number | null;
+  lastStatus: RemoteMcpStatus;
+  teamsAuthenticated: boolean;
+  outlookAuthenticated: boolean;
+};
+
 import type { SkinTone } from "@/lib/emoji";
 
 export type Surface = "dm" | "group" | "channel";
@@ -140,7 +153,7 @@ export interface Settings {
   /** Archivage : sans activité depuis afterDays jours (0 : jamais), et masquer aussi dans Teams (service de chat). */
   archive: { afterDays: number; hideInTeams: boolean };
   telemetry: { enabled: boolean; endpoint: string; includeContent: boolean };
-  mcp: { enabled: boolean; token: string; allowSend: boolean; lan: boolean };
+  mcp: { enabled: boolean; token: string; allowSend: boolean; lan: boolean; remoteServers: RemoteMcpServer[] };
   teamsWeb: { enabled: boolean };
   /** Réglages › Labs : essais désactivés par défaut. */
   labs: { myDay: boolean; reachTimes: boolean; morningBrief: boolean };
@@ -160,6 +173,7 @@ export interface Settings {
     notifyQuiet: boolean; notifyQuietFrom: string; notifyQuietTo: string;
     /** Section Appels : le filtre choisi, et la dernière visite (ISO, heure locale). */
     callsFilter: CallsFilter; callsSeenAt: string | null;
+    mcpServersView: "map" | "list";
   };
 }
 
@@ -344,7 +358,7 @@ export interface SettingsPatch {
   followUps?: Partial<Settings["followUps"]>;
   archive?: Partial<Settings["archive"]>;
   telemetry?: Partial<Settings["telemetry"]>;
-  mcp?: { enabled?: boolean; regenerateToken?: boolean; allowSend?: boolean; lan?: boolean };
+  mcp?: { enabled?: boolean; regenerateToken?: boolean; allowSend?: boolean; lan?: boolean; remoteServers?: RemoteMcpServer[] };
   labs?: Partial<Settings["labs"]>;
   ui?: Partial<Settings["ui"]>;
 }
