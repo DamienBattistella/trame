@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Laptop,
   Link2,
@@ -16,7 +16,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Segment } from "@/components/kit";
 import { cn } from "@/lib/utils";
-import { checkRemoteMcpServer, pairRemoteMcpServer } from "@/api";
+import { checkRemoteMcpServer, discoverRemoteMcpServers, pairRemoteMcpServer } from "@/api";
+import type { DiscoveredMcpServer } from "@/api";
 import { exportPairingSession } from "@/desktop";
 import type { RemoteMcpServer, RemoteMcpStatus, RemoteMcpTransport } from "@/types";
 
@@ -60,6 +61,21 @@ export function McpEnvironmentsMap({ servers, view, onViewChange, onServersChang
   const [query, setQuery] = useState("");
   const [zoom, setZoom] = useState(1);
   const [refreshing, setRefreshing] = useState(false);
+  const [discoveryAttempt, setDiscoveryAttempt] = useState(0);
+  const [discovered, setDiscovered] = useState<DiscoveredMcpServer[] | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void discoverRemoteMcpServers().then((results) => {
+      if (active) setDiscovered(results);
+    });
+    return () => { active = false; };
+  }, [discoveryAttempt]);
+
+  const suggestions = discovered?.filter(
+    (candidate) => !servers.some((server) => server.url.replace(/\/$/, "") === candidate.url),
+  ) ?? [];
+  const searching = discovered === null;
 
   // Formulaire d'appairage (ajout ou resynchronisation d'un serveur existant)
   const [formOpen, setFormOpen] = useState(false);
@@ -81,11 +97,11 @@ export function McpEnvironmentsMap({ servers, view, onViewChange, onServersChang
     );
   }, [servers, query]);
 
-  const openAdd = () => {
+  const openAdd = (candidate?: DiscoveredMcpServer) => {
     setEditingId(null);
-    setName("LS002279");
-    setUrl("http://127.0.0.1:8732");
-    setTransport("tunnel");
+    setName(candidate?.name ?? "LS002279");
+    setUrl(candidate?.url ?? "http://127.0.0.1:8732");
+    setTransport(candidate ? "lan" : "tunnel");
     setCode("");
     setFormOpen(true);
   };
@@ -105,6 +121,8 @@ export function McpEnvironmentsMap({ servers, view, onViewChange, onServersChang
   };
 
   const refreshAll = async () => {
+    setDiscovered(null);
+    setDiscoveryAttempt((attempt) => attempt + 1);
     if (servers.length === 0) return;
     setRefreshing(true);
     try {
@@ -199,18 +217,37 @@ export function McpEnvironmentsMap({ servers, view, onViewChange, onServersChang
             variant="ghost"
             size="sm"
             className="h-8 rounded-full text-xs text-muted-foreground"
-            disabled={refreshing || servers.length === 0}
+            disabled={refreshing || searching || pairing}
             onClick={refreshAll}
           >
-            <RefreshCw className={cn("size-3.5", refreshing && "animate-spin")} />
+            <RefreshCw className={cn("size-3.5", (refreshing || searching) && "animate-spin")} />
             Actualiser
           </Button>
-          <Button type="button" variant="outline" size="sm" className="h-8 rounded-full text-xs" onClick={openAdd}>
+          <Button type="button" variant="outline" size="sm" className="h-8 rounded-full text-xs" onClick={() => openAdd()}>
             <Plus className="size-3.5" />
             Lier un serveur
           </Button>
         </div>
       </div>
+
+      {suggestions.length > 0 && (
+        <section aria-label="Serveurs détectés" className="rounded-xl border border-border/80 bg-card/70">
+          <h3 className="px-3 py-2 text-xs font-medium">Serveurs détectés</h3>
+          <ul className="divide-y divide-border/60 border-t border-border/60">
+            {suggestions.map((candidate) => (
+              <li key={candidate.url} className="flex items-center justify-between gap-3 px-3 py-2">
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-medium">{candidate.name}</div>
+                  <div className="truncate font-mono text-xs text-muted-foreground">{candidate.url}</div>
+                </div>
+                <Button type="button" variant="outline" size="sm" disabled={pairing} onClick={() => openAdd(candidate)}>
+                  Lier
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {/* Panneau de saisie du code de liaison */}
       {formOpen && (
@@ -307,7 +344,7 @@ export function McpEnvironmentsMap({ servers, view, onViewChange, onServersChang
               className="h-8 pl-8 text-xs"
             />
           </div>
-          <Button type="button" variant="outline" size="sm" className="h-7 rounded-md text-xs" onClick={openAdd}>
+          <Button type="button" variant="outline" size="sm" className="h-7 rounded-md text-xs" onClick={() => openAdd()}>
             Saisir un code…
           </Button>
         </div>
