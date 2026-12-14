@@ -57,12 +57,12 @@ export function AppRail({
   trame,
   tab,
   onTab,
-  presenceAvailable,
+  isSectionAvailable,
 }: {
   trame: Trame;
   tab: PanelTab;
   onTab: (t: PanelTab) => void;
-  presenceAvailable: boolean;
+  isSectionAvailable: (t: PanelTab) => boolean;
 }) {
   const drafts = trame.state.drafts.length;
   // Fils Prioritaire non lus, à la dernière lecture de la boîte (veille ou section Mails).
@@ -77,7 +77,7 @@ export function AppRail({
     <nav aria-label="Navigation principale" className="flex w-14 shrink-0 flex-col items-center gap-1 border-r bg-sidebar py-2 lg:w-[4.5rem]">
       <ul className="flex min-h-0 w-full flex-col items-center gap-1 overflow-y-auto px-1.5 py-0.5 [scrollbar-width:none]">
         {SECTIONS.map((s) => {
-          if (s.id === "presence" && !presenceAvailable) return null;
+          if (!isSectionAvailable(s.id)) return null;
           const Icon = s.icon;
           const active = tab === s.id;
           const count = s.id === "inbox" ? drafts : s.id === "mail" ? mailUnread : s.id === "calls" ? missedCalls : 0;

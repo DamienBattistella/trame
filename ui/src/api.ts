@@ -464,7 +464,11 @@ function mapSettings(s: any): Settings {
       lan: Boolean(s?.mcp?.lan),
     },
     teamsWeb: { enabled: Boolean(s?.teams_web?.enabled) },
-    labs: { myDay: s?.labs?.my_day === true, reachTimes: s?.labs?.reach_times === true },
+    labs: {
+      myDay: s?.labs?.my_day === true,
+      reachTimes: s?.labs?.reach_times === true,
+      morningBrief: s?.labs?.morning_brief === true,
+    },
     ui: {
       conversationSort: toSort(s?.ui?.conversation_sort),
       conversationListWidth: toListWidth(s?.ui?.conversation_list_width),
@@ -763,6 +767,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     const l: Record<string, unknown> = {};
     if (p.labs.myDay !== undefined) l.my_day = p.labs.myDay;
     if (p.labs.reachTimes !== undefined) l.reach_times = p.labs.reachTimes;
+    if (p.labs.morningBrief !== undefined) l.morning_brief = p.labs.morningBrief;
     out.labs = l;
   }
   if (p.ui) {
@@ -892,7 +897,7 @@ let localSettings: Settings = {
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false, lan: false },
   teamsWeb: { enabled: false },
-  labs: { myDay: false, reachTimes: false },
+  labs: { myDay: false, reachTimes: false, morningBrief: false },
   ui: {
     conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off",
     conversationListWidth: null, mailListWidth: null,

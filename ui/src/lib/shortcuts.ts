@@ -59,7 +59,7 @@ export const isHelpKey = (e: KeyboardEvent) =>
   ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "/" || e.code === "Slash" || e.code === "NumpadDivide")) ||
   (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey && !isTyping(e));
 
-/** Sections du rail : Ctrl+1 à 6 (rangée du haut ou pavé, par le code de la touche : en AZERTY, Ctrl+1 donne « & »). */
+/** Sections du rail : Ctrl+1 à 7 (rangée du haut ou pavé, par le code de la touche : en AZERTY, Ctrl+1 donne « & »). */
 const SECTION_KEYS = ["inbox", "mail", "meetings", "calendar", "organigram", "calls", "morning"] as const;
 export type SectionKey = (typeof SECTION_KEYS)[number] | "presence" | "settings";
 
@@ -107,14 +107,15 @@ export function clearMailRequest() {
   mailPending = null;
 }
 
-export type ShortcutGroup = { title: string; items: { keys: string[][]; label: string }[] };
+export type ShortcutGroup = { title: string; items: { keys: string[][]; label: string; section?: SectionKey }[] };
 
 /** Tout ce que l'aide affiche : une touche par case, plusieurs combinaisons séparées par « ou ». */
 export const SHORTCUTS: ShortcutGroup[] = [
   {
     title: "Navigation",
     items: [
-      { keys: [["Ctrl", "1"], ["Ctrl", "2"], ["Ctrl", "3"], ["Ctrl", "4"], ["Ctrl", "5"], ["Ctrl", "6"], ["Ctrl", "7"]], label: "Discussions, Mails, Réunions, Calendrier, Organigram, Appels, Matin" },
+      { keys: [["Ctrl", "1"], ["Ctrl", "2"], ["Ctrl", "3"], ["Ctrl", "4"], ["Ctrl", "5"], ["Ctrl", "6"]], label: "Discussions, Mails, Réunions, Calendrier, Organigram, Appels" },
+      { keys: [["Ctrl", "7"]], label: "Matin", section: "morning" },
       { keys: [["Ctrl", ","]], label: "Réglages" },
       { keys: [["Ctrl", "K"]], label: "Palette : aller à une conversation, ou « > » pour les commandes" },
       { keys: [["Ctrl", "F"]], label: "Rechercher une discussion ou un message" },
