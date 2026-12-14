@@ -348,12 +348,38 @@ class MailOps:
             out["to"] = [self._mail_who(p) for p in (res.get("to") if isinstance(res.get("to"), list) else [])[:30]]
             out["cc"] = [self._mail_who(p) for p in (res.get("cc") if isinstance(res.get("cc"), list) else [])[:30]]
         if action == "draft":
+            did = _one_line(res.get("draft_id"), 400)
+            if did:
+                out["draft_id"] = did
             link = str(res.get("web_link") or "")
             out["web_link"] = link[:2000] if re.match(r"^https://outlook\.(office365\.com|office\.com|cloud\.microsoft)/", link) else ""
         if action == "send":
             out["sent"] = res.get("sent") is True
         if args.get("files"):
             out["files"] = [_one_line(n, 255) for n in (res.get("files") if isinstance(res.get("files"), list) else [])[:3]]
+        return out
+
+    def mail_draft_attachment_api(self, action: str, message_id: str, conversation_id: str,
+                                  files: Optional[list] = None, attachment_id: str = "") -> dict:
+        """Ajoute ou retire une pièce jointe sur un brouillon existant (vérifié isDraft dans la page)."""
+        if action not in ("add", "remove"):
+            raise ValueError(f"geste de pièce jointe inconnu : {action}")
+        args: dict = {"action": action, "id": str(message_id), "conversationId": str(conversation_id)}
+        if action == "add":
+            if not files:
+                raise ValueError("aucun fichier à joindre")
+            args["files"] = [f.wire() for f in files]
+        else:
+            aid = str(attachment_id or "").strip()
+            if not re.fullmatch(r"[A-Za-z0-9+/=_-]{8,600}", aid):
+                raise ValueError("pièce jointe illisible")
+            args["attachmentId"] = aid
+        res = self._mail_call("maildraftattachment", timeout=180 if action == "add" else 60, **args)
+        out: dict = {"ok": True, "draft_id": _one_line(res.get("draft_id") or message_id, 400)}
+        if action == "remove":
+            out["removed"] = _one_line(res.get("removed") or attachment_id, 400)
+        if (parsed_files := self._mail_files(res.get("files"))) is not None:
+            out["files"] = parsed_files
         return out
 
     # Vider : Indésirables (vers Éléments supprimés) ou Éléments supprimés (effacé, comme dans Outlook).

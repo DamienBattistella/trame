@@ -4707,6 +4707,41 @@
     }
     return { ok: true, files };
   };
+  const mailDraftAttachment = async ({ action = "", id = "", conversationId = "", files = null, attachmentId = "" } = {}) => {
+    const mid = String(id || "");
+    const conv = String(conversationId || "");
+    if (!MAIL_ID.test(mid) || !MAIL_CONVERSATION.test(conv)) return { ok: false, reason: "error", error: "brouillon illisible" };
+    if (action !== "add" && action !== "remove") return { ok: false, reason: "error", error: "geste de pièce jointe inconnu" };
+    const attach = action === "add" ? mailFilesIn(files) : [];
+    if (action === "add" && (!attach || !attach.length))
+      return { ok: false, reason: "error", error: "pièces jointes absentes ou illisibles : rien n'a été fait" };
+    const aid = String(attachmentId || "");
+    if (action === "remove" && !MAIL_ID.test(aid)) return { ok: false, reason: "error", error: "pièce jointe illisible" };
+    const target = `${GRAPH_ME}/messages/${encodeURIComponent(mid)}`;
+    if (!apiCapture.signable(target)) return NO_GRAPH;
+    const seen = await mailGet(`${target}?$select=id,conversationId,isDraft`);
+    if (!seen || !seen.ok || !seen.json) return mailFailure(seen, "brouillon introuvable");
+    if (String(seen.json.conversationId || "") !== conv) return { ok: false, reason: "error", error: "ce brouillon n'est plus dans cette conversation" };
+    if (seen.json.isDraft !== true) return { ok: false, reason: "error", error: "ce message n'est pas un brouillon : rien n'a été modifié" };
+    if (action === "add") {
+      for (const f of attach) {
+        const added = await mailAddFile(target, f);
+        if (!added.ok) return added;
+      }
+      if (!(await mailFilesOn(target, attach)))
+        return { ok: false, reason: "uncertain", error: "les pièces jointes n'ont pas pu être relues sur le brouillon" };
+      const r = await mailGet(`${target}/attachments?$select=id,name,contentType,size,isInline&$top=50`);
+      const list = r && r.ok && r.json && Array.isArray(r.json.value) ? r.json.value.filter((a) => a && a.isInline !== true).map(mailAttachmentItem) : [];
+      return { ok: true, draft_id: mid, files: list };
+    }
+    const del = await mailSend(`${target}/attachments/${encodeURIComponent(aid)}`, "DELETE", null);
+    if (!del || !del.ok) return mailFailure(del, "pièce jointe non retirée");
+    const r = await mailGet(`${target}/attachments?$select=id,name,contentType,size,isInline&$top=50`);
+    const raw = r && r.ok && r.json && Array.isArray(r.json.value) ? r.json.value : null;
+    if (raw && raw.some((a) => String((a && a.id) || "") === aid))
+      return { ok: false, reason: "uncertain", error: "Outlook montre encore cette pièce jointe sur le brouillon" };
+    return { ok: true, draft_id: mid, removed: aid, files: raw ? raw.filter((a) => a && a.isInline !== true).map(mailAttachmentItem) : [] };
+  };
   const mailAttachment = async ({ id = "", conversationId = "", attachmentId = "", analysis = false } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
@@ -6248,6 +6283,7 @@
     mailsearch: (args) => mailSearch(args || {}),
     // Un geste sur un mail (lu, archive, brouillon de réponse, envoi), vérifié puis prouvé.
     mailgesture: (args) => mailGesture(args || {}),
+    maildraftattachment: (args) => mailDraftAttachment(args || {}),
     mailattachment: (args) => mailAttachment(args || {}),
     mailanalysisfiles: (args) => mailAnalysisFiles(args || {}),
     // La boîte est-elle lisible maintenant (jeton Graph valide posé par Teams) ? Aucun appel
@@ -7464,7 +7500,7 @@
         // attendre ni écraser le délai d'un geste de page en cours.
         const graphOnly =
           op === ops.maillist || op === ops.mailfolders || op === ops.mailfiles || op === ops.mailcount ||
-          op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.mailattachment ||
+          op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.maildraftattachment || op === ops.mailattachment ||
           op === ops.mailanalysisfiles || op === ops.chatread || op === ops.chatlist || op === ops.teamspeople ||
           op === ops.chatmeetings || op === ops.graphpins || op === ops.calendarevents ||
           op === ops.calendareventbody || op === ops.chatsvc;

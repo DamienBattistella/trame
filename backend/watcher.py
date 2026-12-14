@@ -1648,6 +1648,43 @@ class Watcher:
         self._mail_folders_cache = None
         return out
 
+    def mail_draft_attachment(self, action: str, message_id: str, conversation_id: str,
+                              files: Optional[list] = None, attachment_id: str = "") -> dict:
+        """Ajoute ou retire une pièce jointe sur un brouillon Outlook existant (vérifié isDraft)."""
+        if action not in ("add", "remove"):
+            raise ActionError(422, "Action de pièce jointe inconnue : add ou remove.")
+        d = self._mail_target(message_id, conversation_id, "draft_attachment")
+        if not callable(getattr(d, "mail_draft_attachment", None)):
+            raise ActionError(501, "Gérer les pièces jointes d'un brouillon est indisponible sur cette source.")
+        if action == "add":
+            if not files:
+                raise ActionError(422, "Aucun fichier à joindre.")
+            cap = getattr(d, "MAIL_FILE_MAX", None)
+            if cap and (big := next((f for f in files if f.size > cap), None)):
+                raise ActionError(413, f"« {big.name} » dépasse {cap // (1024 * 1024)} Mo, la limite d'Outlook web : "
+                                       "joins-le depuis Outlook, ou passe la source des mails sur Teams.")
+        elif not str(attachment_id or "").strip():
+            raise ActionError(422, "Identifiant de pièce jointe manquant.")
+        via = "Outlook web" if self._mail_source() == "outlook" else "Teams"
+        try:
+            with telemetry.span(f"outlook.draft_attachment.{action}", source=self._mail_source()):
+                out = d.mail_draft_attachment(action, message_id, conversation_id,
+                                              files=list(files) if files else None,
+                                              attachment_id=str(attachment_id or ""))
+        except ActionError:
+            raise
+        except Exception as e:
+            if getattr(e, "dispatched", False):
+                raise ActionError(409, f"Pièce jointe non confirmée : {via} n'a pas répondu à temps. "
+                                       "Vérifie le brouillon dans Outlook avant de recommencer.", "uncertain")
+            what = "Pièce jointe non ajoutée" if action == "add" else "Pièce jointe non retirée"
+            raise self._mail_failed(e, what)
+        if action == "add":
+            self.log("draft", f"Pièce jointe ajoutée au brouillon Outlook : {attachmod.describe(files)}")
+        else:
+            self.log("draft", "Pièce jointe retirée d'un brouillon Outlook")
+        return out
+
     MAIL_EMPTY_NAMES = {"junkemail": "Indésirables", "deleteditems": "Éléments supprimés"}
 
     def mail_empty(self, folder: str, count: int) -> dict:

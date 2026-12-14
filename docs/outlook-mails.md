@@ -205,7 +205,7 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 - Jamais de mode automatique pour les mails.
 
 **MCP** : `list_mails`, `read_mail` (rend `truncated`, et les noms et tailles des pièces jointes), `suggest_mail_reply` (lecture),
-`draft_mail_reply` (brouillon dans Outlook). **Aucun outil n'envoie un mail**, même avec l'envoi
+`draft_mail_reply` (brouillon dans Outlook, avec pièces jointes base64 optionnelles), `add_mail_draft_attachment` et `remove_mail_draft_attachment` (ajout/retrait de pièces jointes sur un brouillon existant vérifié `isDraft`). **Aucun outil n'envoie un mail**, même avec l'envoi
 autorisé pour Teams. Fil secret ou tronqué : suggestion et brouillon refusés.
 
 **Veille** (Réglages › Général › « Me prévenir des nouveaux mails », `ui.mail_watch`, **désactivée par défaut**) : une
