@@ -280,6 +280,18 @@
     font-size: 0.9em;
   }
   .mail-rich-body pre { white-space: pre-wrap; }
+  .mail-rich-body .mail-md-code {
+    border-radius: 0.25rem;
+    background-color: var(--muted);
+    padding: 0.1em 0.35em;
+  }
+  .mail-rich-body .mail-md-pre {
+    overflow-x: auto;
+    border-radius: 0.5rem;
+    background-color: var(--muted);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.85em;
+  }
   .mail-rich-body img {
     display: inline-block;
     max-inline-size: 100%;
