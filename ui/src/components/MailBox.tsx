@@ -747,6 +747,7 @@ export function MailBox({ trame }: { trame: Trame }) {
   // Ni archiver ce qui est dans Archive, ni mettre à la corbeille ce qui y est déjà.
   const canArchive = folder !== "archive";
   const canDelete = voieB && folder !== "deleteditems";
+  const archiveInList = wide && canArchive && shownRows.some((m) => mailConversation(m) === open);
   const lastLink = thread ? [...thread.messages].reverse().find((m) => m.webLink)?.webLink ?? "" : "";
   const lastMessage = thread?.messages[thread.messages.length - 1];
   // L'invitation du fil ouvert : sa carte se montre sur ce mail-là seulement.
@@ -860,6 +861,8 @@ export function MailBox({ trame }: { trame: Trame }) {
             )}
             {shownRows.map((m) => {
               const conv = mailConversation(m);
+              const isOpen = open === conv;
+              const canArchiveRow = canArchive && inboxOf(conv).length > 0;
               const isUnread = unreadOf(conv);
               const invite = inviteInInbox(conv);
               const busy = answering !== null;
@@ -877,7 +880,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                   "group/row relative border-b transition-colors hover:bg-accent has-[button:focus-visible]:bg-accent",
                   // Proton Mail : un mail lu se fond dans le fond, un non lu ressort.
                   !isUnread && "bg-muted/40",
-                  open === conv && "bg-accent before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-primary",
+                  isOpen && "bg-accent before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-primary",
                 )}>
                   <button
                     type="button"
@@ -893,7 +896,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                       next.click();
                     }}
                     data-conv={conv}
-                    aria-current={open === conv ? "true" : undefined}
+                    aria-current={isOpen ? "true" : undefined}
                     className="flex w-full gap-3 py-2.5 pr-4 pl-3 text-left outline-none"
                   >
                     <MailAvatar person={shown} me={me} myPhoto={myPhoto} className="mt-0.5 size-8 shrink-0 rounded-lg *:rounded-lg" />
@@ -908,7 +911,8 @@ export function MailBox({ trame }: { trame: Trame }) {
                         <span className={cn(
                           "ml-auto flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground",
                           // Les actions de survol prennent la place de la date le temps du survol.
-                          !(wide && open === conv) && "group-focus-within/row:invisible group-hover/row:invisible",
+                          !isOpen && "group-focus-within/row:invisible group-hover/row:invisible",
+                          isOpen && canArchiveRow && "pr-6",
                         )}>
                           {invite?.meeting && <CalendarDays className="size-3.5" aria-label="Invitation" />}
                           {m.attachments && <Paperclip className="size-3.5" aria-label="Pièce jointe" />}
@@ -948,25 +952,28 @@ export function MailBox({ trame }: { trame: Trame }) {
                   ) : flagged ? (
                     <Flag className="absolute top-4 left-14 size-4 fill-current text-warning" aria-label="Suivi" />
                   ) : null}
-                  {/* Au survol : archiver et le menu ⋮ (le même que le clic droit). Rien sur le fil ouvert, dont
-                      l'en-tête porte déjà les actions. */}
-                  {!(wide && open === conv) && (
+                  {/* L'archivage reste visible sur le fil ouvert ; les autres lignes affichent leurs actions au survol. */}
+                  {(!isOpen || canArchiveRow) && (
                     <div
                       role="toolbar"
                       aria-label={`Actions rapides sur « ${m.subject || "(sans objet)"} »`}
                       className={cn(
-                        // linger : restent 300 ms après la sortie de la souris (coyote time, index.css).
-                        "absolute top-2 right-3 hidden items-center gap-0.5 rounded-full bg-accent pl-2 opacity-0 linger",
-                        "group-focus-within/row:flex group-focus-within/row:opacity-100 group-focus-within/row:delay-0 group-hover/row:flex group-hover/row:opacity-100 group-hover/row:delay-0",
+                        "absolute top-2 right-3 items-center gap-0.5 rounded-full bg-accent",
+                        isOpen ? "flex" : [
+                          "hidden pl-2 opacity-0 linger",
+                          "group-focus-within/row:flex group-focus-within/row:opacity-100 group-focus-within/row:delay-0 group-hover/row:flex group-hover/row:opacity-100 group-hover/row:delay-0",
+                        ],
                       )}
                     >
-                      {canArchive && inboxOf(conv).length > 0 && (
+                      {canArchiveRow && (
                         <IconAction label="Archiver" size="sm" className="hover:bg-background" disabled={busy} onClick={() => void move(conv, "archive")}><Archive /></IconAction>
                       )}
-                      <IconAction label="Plus d'actions" size="sm" className="hover:bg-background" aria-haspopup="menu" onClick={(e) => {
-                        const r = e.currentTarget.getBoundingClientRect();
-                        e.currentTarget.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: r.left, clientY: r.bottom + 2 }));
-                      }}><EllipsisVertical /></IconAction>
+                      {!isOpen && (
+                        <IconAction label="Plus d'actions" size="sm" className="hover:bg-background" aria-haspopup="menu" onClick={(e) => {
+                          const r = e.currentTarget.getBoundingClientRect();
+                          e.currentTarget.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: r.left, clientY: r.bottom + 2 }));
+                        }}><EllipsisVertical /></IconAction>
+                      )}
                     </div>
                   )}
                   {m.attachments && rowFiles.get(m.id) && (
@@ -1081,7 +1088,9 @@ export function MailBox({ trame }: { trame: Trame }) {
                         ) : (
                           <IconAction label="Marquer comme non lu" onClick={() => void setRead(open, false)}><MailOpen /></IconAction>
                         )}
-                        <IconAction label="Archiver" onClick={() => void move(open, "archive")}><Archive /></IconAction>
+                        {!archiveInList && (
+                          <IconAction label="Archiver" onClick={() => void move(open, "archive")}><Archive /></IconAction>
+                        )}
                         {voieB && (
                           <IconAction label="Supprimer" danger onClick={() => void move(open, "delete")}><Trash2 /></IconAction>
                         )}
