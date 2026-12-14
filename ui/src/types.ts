@@ -152,7 +152,7 @@ export interface Settings {
     notificationSound: NotificationSound;
     conversationNotificationSound: NotificationSound;
     mailNotificationSound: NotificationSound;
-    updateNotificationSound: NotificationSound;
+    updateNotificationSound: UpdateNotificationSound;
     calendarView: CalendarView; calendarSource: CalendarSource; calendarPersonal: boolean; emojiTone: SkinTone; entourageView: EntourageView;
     presenceCalendar: boolean; presenceIdleMinutes: PresenceIdleMinutes;
     orgDepth: number; mailFocus: MailFocus; mailFolder: MailFolder; mailSource: MailSource; activityUnreadOnly: boolean;
@@ -201,6 +201,7 @@ export type MailSource = "teams" | "outlook";
 export type EntourageView = "list" | "org";
 /** Son des notifications Windows : « off » (muet) ou un son du système. */
 export type NotificationSound = "off" | "Default" | "IM" | "Mail" | "Reminder" | "SMS";
+export type UpdateNotificationSound = NotificationSound | "UpdateChime";
 export const NOTIFICATION_SOUNDS: readonly NotificationSound[] = ["off", "Default", "IM", "Mail", "Reminder", "SMS"];
 /** Minutes entre deux recherches de mise à jour pendant que Trame tourne (0 : au lancement seulement). */
 export type UpdateCheckMinutes = 0 | 5 | 15 | 60 | 360;
