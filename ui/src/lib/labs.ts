@@ -1,4 +1,4 @@
-// Réglages › Labs : mise en forme des synthèses « Ma journée » et « Quand joindre ».
+// Présence : mise en forme des synthèses « Ma journée » et « Quand joindre ».
 // Logique pure, testée dans tests/labs.test.ts.
 import type { Presence } from "../types.ts";
 

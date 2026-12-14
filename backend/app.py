@@ -443,7 +443,7 @@ class MailDiscussionBody(DiscussionBody, MailDiscussionTarget):
 
 
 class AgentScreenContext(BaseModel):
-    section: Literal["inbox", "mail", "meetings", "calendar", "organigram", "calls", "settings"]
+    section: Literal["inbox", "mail", "meetings", "calendar", "organigram", "calls", "presence", "settings"]
     label: str = Field(max_length=400)
     text: str = Field(default="", max_length=7200)
     meeting_id: str | None = Field(default=None, max_length=700)

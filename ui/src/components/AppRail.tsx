@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react";
-import { CalendarDays, Captions, Mail, MessageSquareWarning, MessagesSquare, Network, Phone, Settings, Sun } from "lucide-react";
+import { Activity, CalendarDays, Captions, Mail, MessageSquareWarning, MessagesSquare, Network, Phone, Settings, Sun } from "lucide-react";
 import { openFeedback } from "@/lib/feedback";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Kbd } from "@/components/ui/kbd";
@@ -14,7 +14,7 @@ import { mailWatchState, subscribeMailWatch } from "@/lib/mailWatch";
 import { callState, subscribeCalls } from "@/lib/callStore";
 import { missedNoticesSince } from "@/lib/calls";
 
-const SECTIONS: { id: Exclude<PanelTab, "settings">; label: string; icon: React.ElementType; key: string }[] = [
+const SECTIONS: { id: Exclude<PanelTab, "settings">; label: string; icon: React.ElementType; key?: string }[] = [
   { id: "morning", label: "Matin", icon: Sun, key: "7" },
   { id: "inbox", label: "Discussions", icon: MessagesSquare, key: "1" },
   { id: "mail", label: "Mails", icon: Mail, key: "2" },
@@ -22,6 +22,7 @@ const SECTIONS: { id: Exclude<PanelTab, "settings">; label: string; icon: React.
   { id: "calls", label: "Appels", icon: Phone, key: "6" },
   { id: "meetings", label: "Réunions", icon: Captions, key: "3" },
   { id: "organigram", label: "Organigram", icon: Network, key: "5" },
+  { id: "presence", label: "Présence", icon: Activity },
 ];
 
 const iconButton =
@@ -56,10 +57,12 @@ export function AppRail({
   trame,
   tab,
   onTab,
+  presenceAvailable,
 }: {
   trame: Trame;
   tab: PanelTab;
   onTab: (t: PanelTab) => void;
+  presenceAvailable: boolean;
 }) {
   const drafts = trame.state.drafts.length;
   // Fils Prioritaire non lus, à la dernière lecture de la boîte (veille ou section Mails).
@@ -72,8 +75,9 @@ export function AppRail({
   const inCall = useSyncExternalStore(subscribeCalls, () => Boolean(callState().active || callState().incoming));
   return (
     <nav aria-label="Navigation principale" className="flex w-14 shrink-0 flex-col items-center gap-1 border-r bg-sidebar py-2 lg:w-[4.5rem]">
-      <ul className="flex w-full flex-col items-center gap-1 px-1.5">
+      <ul className="flex min-h-0 w-full flex-col items-center gap-1 overflow-y-auto px-1.5 py-0.5 [scrollbar-width:none]">
         {SECTIONS.map((s) => {
+          if (s.id === "presence" && !presenceAvailable) return null;
           const Icon = s.icon;
           const active = tab === s.id;
           const count = s.id === "inbox" ? drafts : s.id === "mail" ? mailUnread : s.id === "calls" ? missedCalls : 0;
@@ -90,7 +94,7 @@ export function AppRail({
             .join(", ");
           return (
             <li key={s.id} className="w-full">
-              <Tip label={s.label} keys={["Ctrl", s.key]}>
+              <Tip label={s.label} keys={s.key ? ["Ctrl", s.key] : undefined}>
                 <button
                   type="button"
                   data-nav={s.id}
@@ -151,7 +155,7 @@ export function AppRail({
 
       <div className="flex-1" />
 
-      <div className="flex w-full flex-col items-center gap-1 px-1.5">
+      <div className="flex w-full shrink-0 flex-col items-center gap-1 px-1.5">
         <UpdateLed side="right" />
         <Tip label="Signaler un problème ou une idée" keys={["Ctrl", "Maj", "S"]}>
           <button type="button" data-nav="feedback" aria-label="Signaler un problème ou une idée" onClick={() => openFeedback()} className={iconButton}>

@@ -30,8 +30,10 @@ const LABELS: Record<AgentScreen["section"], string> = {
   calendar: "Calendrier",
   organigram: "Organigramme",
   calls: "Appels",
+  presence: "Présence",
   settings: "Réglages",
 };
+const EXAMPLE_GENERAL = "Aide-moi à organiser ma journée.";
 const EXAMPLES: Record<AgentScreen["section"], string> = {
   morning: "Par quoi devrais-je commencer ma matinée ?",
   inbox: "Quels sont les points à retenir de cette discussion ?",
@@ -40,9 +42,9 @@ const EXAMPLES: Record<AgentScreen["section"], string> = {
   calendar: "Quels créneaux sont libres dans la période affichée ?",
   organigram: "Qui est rattaché à cette personne ?",
   calls: "Aide-moi à préparer mon prochain appel.",
-  settings: "Aide-moi à organiser ma journée.",
+  presence: EXAMPLE_GENERAL,
+  settings: EXAMPLE_GENERAL,
 };
-const EXAMPLE_GENERAL = "Aide-moi à organiser ma journée.";
 const QUESTION_STYLE = "ml-auto w-fit max-w-[90%] rounded-2xl bg-secondary px-3 py-2 wrap-anywhere whitespace-pre-wrap";
 const emptyScreen = () => undefined;
 const emptySubscription = () => () => {};

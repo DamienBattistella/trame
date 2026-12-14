@@ -1,9 +1,10 @@
 import { createContext, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { useMedia } from "@/lib/useMedia";
+import type { SectionKey } from "@/lib/shortcuts";
 import type { MailMessage } from "@/types";
 
 export type AgentScreen = {
-  section: "morning" | "inbox" | "mail" | "meetings" | "calendar" | "organigram" | "calls" | "settings";
+  section: SectionKey;
   label: string;
   text?: string;
   meetingId?: string;
