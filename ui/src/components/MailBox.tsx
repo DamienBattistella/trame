@@ -72,7 +72,8 @@ import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailWatch,
 import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, mailWaiting, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
-import { MAIL_TEXT, MailLegal, MailRichBody, TeamsDetails } from "@/components/MailRichBody";
+import { MAIL_TEXT, MailLegal, MailRichBody, renderMailMarkdown, TeamsDetails } from "@/components/MailRichBody";
+import { looksLikeMarkdown } from "@/lib/mailMarkdown";
 
 const FOCUS: readonly { value: MailFocus; label: string }[] = [
   { value: "focused", label: "Prioritaire" },
@@ -1865,10 +1866,11 @@ function MailBodyText({ text, meeting = false }: { text: string; meeting?: boole
   const parts = useMemo(() => (meeting ? splitTeamsFooter(text) : { main: text, footer: "" }), [text, meeting]);
   const body = useMemo(() => mailBody(parts.main), [parts.main]);
   const footer = useMemo(() => (parts.footer ? mailBody(parts.footer) : null), [parts.footer]);
+  const markdown = useMemo(() => (!body.links.length && looksLikeMarkdown(body.text) ? renderMailMarkdown(body.text) : null), [body.links.length, body.text]);
   const [details, setDetails] = useState(false);
   return (
-    <div className={cn(MAIL_TEXT, "max-w-[80ch] whitespace-pre-wrap [overflow-wrap:anywhere]")}>
-      <MessageText text={body.text} links={body.links} />
+    <div className={cn(MAIL_TEXT, markdown ? "mail-rich-body" : "max-w-[80ch] whitespace-pre-wrap [overflow-wrap:anywhere]")}>
+      {markdown ?? <MessageText text={body.text} links={body.links} />}
       {footer && (
         <TeamsDetails open={details} onToggle={() => setDetails((v) => !v)}>
           <MessageText text={footer.text} links={footer.links} />

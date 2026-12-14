@@ -4,6 +4,7 @@ import { openExternal } from "@/desktop";
 import { isTeamsRule } from "@/lib/mailMeeting";
 import { isTrackingPixel, signatureContactIcons, splitLegal, splitQuotedHistory, tidyMail, type ContactIcon } from "@/lib/mailHtml";
 import { backgroundColor, cssBorder, cssLength, cssPadding, fontSize, fontTagSize, textColor } from "@/lib/mailCss";
+import { extractMarkdownFromHtmlFragment, parseMailInline, parseMailMarkdown } from "@/lib/mailMarkdown";
 import { cn } from "@/lib/utils";
 
 const ELEMENTS = new Set([
@@ -234,6 +235,111 @@ const hasContent = (nodes: ReactNode[]) => nodes.some((node) => (typeof node ===
 /** Une balise template garde le document inerte pendant l'analyse. React reçoit uniquement
  * les éléments et attributs reconstruits ci-dessus. `meeting` : le pied d'invitation Teams est
  * replié sous un bouton (la carte de la réunion porte déjà « Rejoindre »). */
+
+function renderMailInline(text: string, prefix = "in"): ReactNode[] {
+  let segmentIndex = 0;
+  return parseMailInline(text).map((segment) => {
+    const key = `${prefix}-${segmentIndex++}`;
+    if (segment.kind === "text") return segment.text;
+    if (segment.kind === "code") return <code key={key} className="mail-md-code">{segment.text}</code>;
+    if (segment.kind === "strong") return <strong key={key}>{renderMailInline(segment.text, key)}</strong>;
+    if (segment.kind === "em") return <em key={key}>{renderMailInline(segment.text, key)}</em>;
+    const href = urlFor(segment.href, ["https:", "http:"]);
+    if (!href) return segment.text;
+    return (
+      <a
+        key={key}
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={(event) => {
+          event.preventDefault();
+          void openExternal(href);
+        }}
+        onAuxClick={(event) => {
+          event.preventDefault();
+          void openExternal(href);
+        }}
+      >
+        {segment.text}
+      </a>
+    );
+  });
+}
+
+function renderLinesWithBreaks(lines: string[], prefix: string): ReactNode[] {
+  return lines.map((line, index) => (
+    <Fragment key={`${prefix}-${index}`}>
+      {index > 0 && <br />}
+      {renderMailInline(line, `${prefix}-${index}`)}
+    </Fragment>
+  ));
+}
+
+export function renderMailMarkdown(text: string): ReactNode[] {
+  return parseMailMarkdown(text).map((block, index) => {
+    const key = `md-${index}`;
+    switch (block.kind) {
+      case "heading":
+        return createElement(`h${block.level}`, { key }, renderMailInline(block.text, key));
+      case "code":
+        return (
+          <pre key={key} className="mail-md-pre">
+            <code>{block.code}</code>
+          </pre>
+        );
+      case "hr":
+        return <hr key={key} />;
+      case "blockquote":
+        return <blockquote key={key}>{renderLinesWithBreaks(block.lines, key)}</blockquote>;
+      case "list": {
+        const listTag = block.ordered ? "ol" : "ul";
+        return createElement(
+          listTag,
+          { key, ...(block.start ? { start: block.start } : {}) },
+          block.items.map((item, itemIndex) => (
+            <li key={`${key}-${itemIndex}`}>
+              {item.checked !== undefined ? (
+                <Fragment>
+                  {item.checked ? "☑ " : "☐ "}
+                  {renderMailInline(item.text, `${key}-${itemIndex}`)}
+                </Fragment>
+              ) : (
+                renderMailInline(item.text, `${key}-${itemIndex}`)
+              )}
+            </li>
+          )),
+        );
+      }
+      case "table":
+        return (
+          <div key={key} className="mail-table-scroll" tabIndex={0} role="region" aria-label="Tableau du message">
+            <table className="mail-table-bordered">
+              <thead>
+                <tr>
+                  {block.head.map((cell, cellIndex) => (
+                    <th key={`${key}-h-${cellIndex}`}>{renderMailInline(cell, `${key}-h-${cellIndex}`)}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {block.rows.map((row, rowIndex) => (
+                  <tr key={`${key}-r-${rowIndex}`}>
+                    {row.map((cell, cellIndex) => (
+                      <td key={`${key}-c-${rowIndex}-${cellIndex}`}>{renderMailInline(cell, `${key}-c-${rowIndex}-${cellIndex}`)}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      case "paragraph":
+        return <p key={key}>{renderLinesWithBreaks(block.lines, key)}</p>;
+    }
+  });
+}
+
 const NO_IMAGES: InlineImages = {};
 
 export function MailRichBody({ html, images = NO_IMAGES, fallback, meeting = false }: {
@@ -249,9 +355,13 @@ export function MailRichBody({ html, images = NO_IMAGES, fallback, meeting = fal
     const cut = meeting ? detachTeamsFooter(template.content) : null;
     const legal = splitLegal(template.content);
     const render = (root: ParentNode) => Array.from(root.childNodes, (node, index) => renderMailNode(node, index, 0, images));
+    const markdown = extractMarkdownFromHtmlFragment(template.content);
     return {
-      body: render(template.content), footer: cut ? render(cut) : [], legal: legal ? render(legal) : [],
-      history: quoted ? render(quoted) : [], gaps,
+      body: markdown ? renderMailMarkdown(markdown) : render(template.content),
+      footer: cut ? render(cut) : [],
+      legal: legal ? render(legal) : [],
+      history: quoted ? render(quoted) : [],
+      gaps: markdown ? false : gaps,
     };
   }, [html, images, meeting]);
   if (!hasContent(body) && !hasContent(footer) && !hasContent(history)) return fallback;
