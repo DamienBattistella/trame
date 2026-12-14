@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw, Search } from "lucide-react";
 import type { Trame } from "@/api";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { GroupList, InitialsAvatar, PRESENCE, Segment } from "@/components/kit";
 import { cn } from "@/lib/utils";
@@ -10,6 +11,7 @@ import {
   categoryShares,
   clock,
   duration,
+  filterReach,
   reachSentence,
   sortReach,
   timelineBox,
@@ -21,7 +23,7 @@ import {
 export function PresencePage({ trame }: { trame: Trame }) {
   return (
     <ScrollArea className="min-h-0 flex-1 [&_[data-radix-scroll-area-viewport]>div]:!block">
-      <div className="flex max-w-3xl flex-col gap-6 pr-3 pb-6">
+      <div className="flex w-full max-w-7xl flex-col gap-6 pr-3 pb-6">
         <header className="flex flex-col gap-1">
           <h1 className="text-xl font-semibold tracking-tight">Présence</h1>
           <p className="text-sm text-muted-foreground">
@@ -30,7 +32,6 @@ export function PresencePage({ trame }: { trame: Trame }) {
         </header>
         {trame.labs.myDay && (
           <section aria-labelledby="presence-my-day" className="flex flex-col gap-3">
-            <h2 id="presence-my-day" className="text-base font-semibold">Ma journée</h2>
             <MyDay trame={trame} />
           </section>
         )}
@@ -99,7 +100,8 @@ function MyDay({ trame }: { trame: Trame }) {
   })();
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-end gap-3">
+      <div className="flex items-center justify-between gap-3">
+        <h2 id="presence-my-day" className="text-base font-semibold">Ma journée</h2>
         <Segment
           label="Jour"
           value={which}
@@ -157,7 +159,7 @@ function MyDayBody({ s }: { s: MyDaySummary }) {
   const hours = [8, 10, 12, 14, 16, 18];
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
         <Stat label="Horaires" value={s.firstAt && s.lastAt ? `${clock(s.firstAt)} – ${clock(s.lastAt)}` : "—"} sub="Première et dernière présence" />
         <Stat
           label="Réunions et appels"
@@ -215,8 +217,35 @@ function ReachTimes({ trame }: { trame: Trame }) {
     },
     [trame.connected],
   );
+  const [query, setQuery] = useState("");
+  const shown = value ? filterReach(sortReach(value), query) : [];
   return (
     <div className="flex flex-col gap-3">
+      {value && value.length > 0 && (
+        <div className="flex items-center gap-3">
+          <div className="relative max-w-md min-w-48 flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <Input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && query) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setQuery("");
+                }
+              }}
+              placeholder="Chercher une personne"
+              aria-label="Chercher une personne"
+              className="rounded-full pl-9"
+            />
+          </div>
+          <span className="text-xs text-muted-foreground tabular-nums" aria-live="polite">
+            {query.trim() ? `${shown.length} sur ${value.length}` : `${value.length} ${value.length > 1 ? "personnes" : "personne"}`}
+          </span>
+        </div>
+      )}
       {!value ? (
         <LoadState what="les tendances" error={error} onRetry={retry} />
       ) : !value.length ? (
@@ -224,7 +253,11 @@ function ReachTimes({ trame }: { trame: Trame }) {
           Pas encore de tendance. Il faut quelques heures d’observation en semaine, Trame ouvert.
         </p>
       ) : (
-        <ReachList people={sortReach(value)} />
+        shown.length ? (
+          <ReachList people={shown} />
+        ) : (
+          <p className="px-1 text-sm text-muted-foreground">Personne ne correspond à « {query.trim()} ».</p>
+        )
       )}
     </div>
   );
@@ -236,21 +269,25 @@ function ReachList({ people }: { people: ReachPerson[] }) {
   return (
     <GroupList>
       <div className="flex items-center gap-3 px-4 pt-2.5 pb-1 text-[10px] text-muted-foreground">
-        <span className="min-w-0 flex-1" />
-        <div className="grid w-[16.25rem] shrink-0 grid-cols-13 gap-0.5 tabular-nums" aria-hidden>
+        <span className="w-8 shrink-0" />
+        <span className="w-56 shrink-0 lg:w-80" />
+        <div className="grid min-w-[16.25rem] flex-1 grid-cols-13 gap-1 tabular-nums" aria-hidden>
           {HOURS.map((h) => (
-            <span key={h} className="text-center">{h % 2 ? "" : h}</span>
+            <span key={h} className="text-center">
+              <span className="lg:hidden">{h % 2 ? "" : h}</span>
+              <span className="hidden lg:inline">{h} h</span>
+            </span>
           ))}
         </div>
       </div>
       {people.map((p) => (
         <div key={p.threadId} className="flex items-center gap-3 px-4 py-2.5">
           <InitialsAvatar name={p.name} className="size-8" />
-          <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex w-56 min-w-0 shrink-0 flex-col lg:w-80">
             <span className="truncate text-sm font-medium">{p.name}</span>
             <span className="truncate text-xs text-muted-foreground">{reachSentence(p)}</span>
           </div>
-          <div className="grid w-[16.25rem] shrink-0 grid-cols-13 gap-0.5" role="img" aria-label={`${p.name} : ${reachSentence(p)}`}>
+          <div className="grid min-w-[16.25rem] flex-1 grid-cols-13 gap-1" role="img" aria-label={`${p.name} : ${reachSentence(p)}`}>
             {HOURS.map((h) => {
               const ratio = p.hours.find((x) => x.hour === h)?.ratio ?? null;
               return (

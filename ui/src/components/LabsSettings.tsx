@@ -15,10 +15,18 @@ export function LabsSettings({ value, saving, onChange }: {
   return (
     <div className="flex flex-col gap-4">
       <p className="text-sm text-muted-foreground">
-        Les fonctionnalités activées apparaissent dans la page Présence de la barre latérale.
-        Désactiver une fonctionnalité efface ses données.
+        « Ma journée » et « Quand joindre » apparaissent dans la page Présence.
+        Les désactiver efface les données de présence associées.
       </p>
       <GroupList>
+        <LabRow
+          icon={Sun}
+          label="Matin"
+          hint="Affiche dans la barre latérale le résumé du jour et la liste des tâches."
+          checked={value.morningBrief}
+          disabled={saving}
+          onChange={(morningBrief) => onChange({ morningBrief })}
+        />
         <LabRow
           icon={Sun}
           label="Ma journée"

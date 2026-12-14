@@ -2,7 +2,7 @@
 // annoncée, mail secret, cible d'une proposition, issue d'un brouillon ou d'un envoi.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailConversationAfterMove, mailMatches, mailFocusCounts, mailPreview, mailRows, unwrapSafeLink, mailHint, mailNeedsOutlookSignIn, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome } from "../src/lib/mail.ts";
+import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailConversationAfterMove, mailMatches, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, unwrapSafeLink, mailHint, mailNeedsOutlookSignIn, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome } from "../src/lib/mail.ts";
 import type { MailFolder, MailMessage } from "../src/types.ts";
 
 const me = { name: "Damien", address: "damien@dedalus.fr" };
@@ -311,4 +311,10 @@ test("mailFocusCounts compte les fils par catégorie (Prioritaire, Autres, Tous)
   ];
   assert.deepEqual(mailFocusCounts(list), { focused: 1, other: 2, all: 3 });
   assert.deepEqual(mailFocusCounts(list, "alpha"), { focused: 1, other: 1, all: 2 });
+});
+
+test("mailThreadNewestFirst affiche le dernier mail en haut sans muter le fil", () => {
+  const thread = [mail({ id: "ancien" }), mail({ id: "milieu" }), mail({ id: "dernier" })];
+  assert.deepEqual(mailThreadNewestFirst(thread).map((m) => m.id), ["dernier", "milieu", "ancien"]);
+  assert.deepEqual(thread.map((m) => m.id), ["ancien", "milieu", "dernier"]);
 });

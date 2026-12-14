@@ -97,7 +97,10 @@ export default function App() {
   const trame = useTrame();
   const [selectedTab, setPanelTab] = useState<PanelTab>("inbox");
   const presenceAvailable = trame.labs.myDay || trame.labs.reachTimes;
-  const panelTab = selectedTab === "presence" && !presenceAvailable ? "inbox" : selectedTab;
+  const morningAvailable = trame.labs.morningBrief;
+  const sectionAvailable = (tab: PanelTab) =>
+    (tab !== "presence" || presenceAvailable) && (tab !== "morning" || morningAvailable);
+  const panelTab = sectionAvailable(selectedTab) ? selectedTab : "inbox";
   useEffect(() => {
     if (selectedTab !== panelTab) setPanelTab(panelTab);
   }, [selectedTab, panelTab]);
@@ -218,20 +221,20 @@ export default function App() {
   }, [trame.connected]);
 
   const openSection = (tab: PanelTab) => {
-    if (tab === "presence" && !presenceAvailable) return;
+    if (!sectionAvailable(tab)) return false;
     if (tab === "settings" && panelTab !== "settings") setSettingsPane("general");
     setPanelTab(tab);
+    return true;
   };
 
   // Ctrl+K depuis une autre section : retour aux Discussions, où la palette s'ouvre
   // (dans l'onglet Discussions, c'est la liste elle-même qui l'écoute).
   const switchToInbox = useRef<() => boolean>(() => false);
-  // Ctrl+1 à 6 et Ctrl+, ouvrent les sections du rail.
+  // Ctrl+1 à 7 et Ctrl+, ouvrent les sections disponibles du rail.
   const goToSection = useRef<(t: PanelTab) => boolean>(() => false);
   goToSection.current = (t) => {
     if (!configured || overlayOpen()) return false;
-    openSection(t);
-    return true;
+    return openSection(t);
   };
   switchToInbox.current = () => {
     if (!configured || panelTab === "inbox") return false;
@@ -272,7 +275,11 @@ export default function App() {
 
   // Ce que la palette Ctrl+K sait faire hors des discussions : sections, agent, affichage.
   const appCommands: PaletteCommand[] = [
-    { id: "go:morning", group: "Aller à", label: "Matin (résumé du jour)", keys: ["Ctrl", "7"], keywords: ["matin", "résumé", "briefing", "journée", "tâches"], run: () => setPanelTab("morning") },
+    ...(morningAvailable ? [{
+      id: "go:morning", group: "Aller à", label: "Matin (résumé du jour)", keys: ["Ctrl", "7"],
+      keywords: ["matin", "résumé", "briefing", "journée", "tâches"],
+      run: () => openSection("morning"),
+    }] : []),
     { id: "go:mail", group: "Aller à", label: "Mails", keys: ["Ctrl", "2"], keywords: ["outlook", "courriel", "boîte"], run: () => setPanelTab("mail") },
     { id: "go:meetings", group: "Aller à", label: "Réunions", keys: ["Ctrl", "3"], keywords: ["comptes-rendus", "transcriptions"], run: () => setPanelTab("meetings") },
     { id: "go:calendar", group: "Aller à", label: "Calendrier", keys: ["Ctrl", "4"], keywords: ["agenda"], run: () => setPanelTab("calendar") },
@@ -349,7 +356,7 @@ export default function App() {
                     trame={trame}
                     tab={panelTab}
                     onTab={openSection}
-                    presenceAvailable={presenceAvailable}
+                    isSectionAvailable={sectionAvailable}
                   />
                 )}
                 <div className="h-full min-w-0 flex-1">
@@ -403,7 +410,7 @@ export default function App() {
       <WhatsNew />
       <Toaster richColors position="bottom-right" />
       <UndoAutoToasts trame={trame} />
-      <ShortcutsHelp />
+      <ShortcutsHelp morningAvailable={morningAvailable} />
       <Tour ready={railShown} onTab={setPanelTab} />
       <FeedbackDialog trame={trame} screen={configured ? SCREEN_LABEL[panelTab] ?? panelTab : "Assistant de démarrage"} />
     </TooltipProvider>

@@ -28,14 +28,29 @@ def feed(store: labs.LabsStore, start: datetime, minutes: int, mine=None, others
 def test_labs_are_off_by_default():
     s = settingsmod.from_config({})
     assert s.labs.my_day is False and s.labs.reach_times is False
+    assert s.labs.morning_brief is False
 
 
 def test_labs_save_keeps_keys_it_does_not_know():
     cfg = {"labs": {"my_day": True, "future_trial": {"x": 1}}, "ui": {"theme": "light"}}
     out, merged = settingsmod.apply(cfg, settingsmod.SettingsPatch(labs=settingsmod.LabsPatch(reach_times=True)))
-    assert out["labs"] == {"my_day": True, "reach_times": True, "future_trial": {"x": 1}}
+    assert out["labs"] == {
+        "my_day": True, "reach_times": True, "morning_brief": False, "future_trial": {"x": 1},
+    }
     assert merged.labs.my_day and merged.labs.reach_times
     assert out["ui"]["theme"] == "light"
+
+
+def test_morning_brief_toggle_preserves_other_labs_settings():
+    cfg = {"labs": {"my_day": True, "reach_times": True, "future_trial": {"x": 1}}}
+    for enabled in (True, False):
+        patch = settingsmod.SettingsPatch(labs=settingsmod.LabsPatch(morning_brief=enabled))
+        cfg, saved = settingsmod.apply(cfg, patch)
+        assert saved.labs.morning_brief is enabled
+        assert settingsmod.from_config(cfg).labs.morning_brief is enabled
+        assert cfg["labs"] == {
+            "my_day": True, "reach_times": True, "morning_brief": enabled, "future_trial": {"x": 1},
+        }
 
 
 def test_another_section_save_keeps_labs():

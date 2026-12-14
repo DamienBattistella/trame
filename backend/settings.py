@@ -187,11 +187,12 @@ class TeamsWebSettings(BaseModel):
 
 class LabsSettings(BaseModel):
     """Réglages › Labs : fonctionnalités expérimentales, toutes désactivées par défaut.
-    Désactiver un essai efface ses données (`labs.json`), jamais ce réglage."""
+    Les données de présence (`labs.json`) sont effacées quand leur essai est désactivé."""
     # Synthèse de ta propre journée à partir de ta présence Teams.
     my_day: bool = False
     # Tendance horaire « souvent joignable » des personnes des conversations 1:1.
     reach_times: bool = False
+    morning_brief: bool = False
 
 
 ConversationSort = Literal["recent", "alpha"]
@@ -396,6 +397,7 @@ class McpPatch(_Patch):
 class LabsPatch(_Patch):
     my_day: Optional[bool] = None
     reach_times: Optional[bool] = None
+    morning_brief: Optional[bool] = None
 
 
 class UiPatch(_Patch):
@@ -612,7 +614,11 @@ def _ui(u: dict) -> UiSettings:
 
 def _labs(value: object) -> LabsSettings:
     labs = value if isinstance(value, dict) else {}
-    return LabsSettings(my_day=labs.get("my_day") is True, reach_times=labs.get("reach_times") is True)
+    return LabsSettings(
+        my_day=labs.get("my_day") is True,
+        reach_times=labs.get("reach_times") is True,
+        morning_brief=labs.get("morning_brief") is True,
+    )
 
 
 def _telemetry(t: dict) -> TelemetrySettings:
