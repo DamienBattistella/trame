@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import importlib
+import shutil
 import sys
 from pathlib import Path
 
@@ -9,13 +9,11 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
-def test_linux_mcp_pairing_and_mcp_endpoint(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("TRAME_HOME", str(tmp_path))
+def test_linux_mcp_pairing_and_mcp_endpoint(fresh_home: Path):
     import config as cfgmod
-    importlib.reload(cfgmod)
     import run_linux_mcp
-    importlib.reload(run_linux_mcp)
 
+    shutil.rmtree(fresh_home / "linux-mcp", ignore_errors=True)
     app = run_linux_mcp.build_linux_app(start_browser=False)
     with TestClient(app) as client:
         r = client.get("/health")
