@@ -294,7 +294,7 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         return err
 
     # Opérations sans geste dans Teams : leur échec ne dit rien des repères.
-    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailgesture", "mailready", "mailattachment", "mailanalysisfiles", "calendarreminderprobe"})
+    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailgesture", "mailready", "mailattachment", "mailanalysisfiles", "calendarreminderprobe", "calendareventbody"})
 
     def _page_failed(self) -> None:
         hook = self.on_page_failure
@@ -936,6 +936,9 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         if not isinstance(result, dict):
             return {"ok": False, "error": "réponse illisible de la page Teams"}
         return result
+
+    def calendar_event_body_api(self, event_id: str, day: str) -> dict:
+        return self._rpc("calendareventbody", timeout=10, eventId=event_id, day=day)
 
     def calendar_api(self, start: str, end: str, timeout: float = 30.0) -> list[dict]:
         """L'agenda du jour `start` au jour `end` (AAAA-MM-JJ, inclus), lu DANS la page sur Graph

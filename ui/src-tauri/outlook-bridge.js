@@ -1090,6 +1090,18 @@
     if (/^[0-3]$/.test(v)) return OWA_SENS[Number(v)];
     return OWA_SENS.includes(v) ? v : "unknown";
   };
+  const owaCalendarEventBody = async ({ eventId = "" } = {}) => {
+    if (!OWA_EVENT_ID.test(eventId)) return { ok: false };
+    const target = `${OWA_REST}/events/${encodeURIComponent(eventId)}`;
+    if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
+    const r = await signedGet(`${target}?$select=Body,Sensitivity`, { readBody: true });
+    if (!owaOk(r) || !r.json) return { ok: false };
+    if (["private", "personal", "confidential"].includes(owaEventSensitivity(r.json)))
+      return { ok: true, body: "", format: "text" };
+    const body = r.json.Body;
+    if (typeof body?.Content !== "string") return { ok: false };
+    return { ok: true, body: body.Content.slice(0, 250000), format: String(body.ContentType).toLowerCase() === "html" ? "html" : "text" };
+  };
   const owaCalendarCollection = async (target, query, headers = null) => {
     if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
     const items = [];
@@ -1885,7 +1897,7 @@
     if (!done && failed) return owaFailure(lastError, how === "move" ? "Indésirables non vidé" : "Éléments supprimés non vidé");
     return { ok: true, done, failed, remaining };
   };
-  window.__trameOutlookOps = { maillist: owaList, mailfolders: owaFolders, mailfiles: owaFiles, mailcount: owaMailCount, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, mailempty: owaEmpty, calendarprepare: owaCalendarPrepare, calendarapply: owaCalendarApply, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarcategories: owaCalendarCategories, calendarmetadata: owaCalendarMetadata, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailanalysisfiles: owaAnalysisFiles, mailmime: owaMime, mailphotos: owaPhotos };
+  window.__trameOutlookOps = { maillist: owaList, mailfolders: owaFolders, mailfiles: owaFiles, mailcount: owaMailCount, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, mailempty: owaEmpty, calendarprepare: owaCalendarPrepare, calendarapply: owaCalendarApply, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarcategories: owaCalendarCategories, calendarmetadata: owaCalendarMetadata, calendareventbody: owaCalendarEventBody, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailanalysisfiles: owaAnalysisFiles, mailmime: owaMime, mailphotos: owaPhotos };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {

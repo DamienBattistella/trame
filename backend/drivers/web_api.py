@@ -1499,6 +1499,9 @@ class WebApiDriver:
     def can_read_calendar(self) -> bool:
         return callable(getattr(self._inner, "calendar_api", None))
 
+    def calendar_event_body(self, event_id: str, day: str) -> dict:
+        return self._inner.calendar_event_body_api(event_id, day)
+
     def calendar_events(self, start: str, end: str) -> list[dict]:
         """Les événements de l'agenda du jour `start` au jour `end` (inclus). Lève si Graph refuse."""
         events = self._inner.calendar_api(start, end)

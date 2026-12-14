@@ -50,6 +50,8 @@ import { meetingUrl } from "@/lib/meeting";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { InitialsAvatar, Segment } from "@/components/kit";
 import { MeetingReportAction, useMeetingReportTargets } from "@/components/MeetingReportAction";
+import { MailRichBody } from "@/components/MailRichBody";
+import { MessageText } from "@/components/MessageText";
 import { ReportDialog } from "@/components/ReportDialog";
 import { memory, RepoReportBadge, type Fetch } from "@/components/Meetings";
 import { cn } from "@/lib/utils";
@@ -335,7 +337,7 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
   // Dépôts réellement fouillés : sinon, on ne prétend pas qu'un compte-rendu manque.
   const crSearched = Boolean(githubReady && crIndex && !crIndex.reason && crIndex.repos.length);
   // « Préparer » : la boîte mail partagée avec la veille et la section Mails (une lecture toutes les
-  // 3 min au plus), relue seulement quand le volet d'une réunion à venir s'ouvre et qu'elle est trop vieille.
+  // 3 min au plus), relue à l'ouverture de « Préparer » si elle est trop vieille.
   const inbox = useSyncExternalStore(subscribeMailWatch, () => mailWatchState().inbox);
   const [mailState, setMailState] = useState<"idle" | "loading" | "unavailable">("idle");
   const readInbox = async () => {
@@ -347,13 +349,6 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
     if (res.ok) setMailInbox(res.messages, res.me, res.canSend, gen);
     setMailState(res.ok || mailWatchState().inbox ? "idle" : "unavailable");
   };
-  const preparing = (it: Item | undefined) => {
-    const e = it?.event;
-    return Boolean(e && !e.ended && !e.cancelled && e.showAs !== "oof" && !e.private);
-  };
-  useEffect(() => {
-    if (preparing(items.find((x) => x.key === selectedId))) void readInbox();
-  }, [selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
   // Le fil Teams de la réunion, lu seulement à la demande : le lire ouvre la conversation dans
   // la fenêtre Teams (sans rien y écrire). Gardé par réunion le temps de la session.
   const [threads, setThreads] = useState<Record<string, ThreadRead>>(() => Object.fromEntries(threadReads));
@@ -368,12 +363,15 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
     else put({ state: "error", error: res.status === 404 ? "Teams ne montre pas encore ce fil : ouvre la conversation." : res.error });
   };
   const prepareOf = (it: Item) => {
-    if (!preparing(it)) return null;
+    const e = it.event;
+    if (!e || e.ended || e.cancelled || e.showAs === "oof" || e.private) return null;
     const chatId = meetingChatId(it);
     const previous = previousOccurrence(it, meetings ?? [], now);
     const saved = previous ? savedOf(previous) : null;
     return (
       <Prepare
+        key={it.key}
+        onOpen={() => void readInbox()}
         previous={previous}
         cr={previous ? crState({ event: null, meeting: previous }, crIndex?.results[previous.meetingId], crSearched, Boolean(saved), now) : null}
         crReport={previous ? crIndex?.results[previous.meetingId]?.match ?? null : null}
@@ -560,6 +558,9 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
     );
     const join = e?.online && e.joinUrl && !e.ended && !e.cancelled ? <JoinMeeting meeting={{ url: e.joinUrl, live: e.started }} /> : null;
     const people = e && e.attendees.length > 0 ? <Attendees key={e.id} event={e} /> : null;
+    const invitation = e && e.source !== "google" && !e.private && e.eventId
+      ? <InvitationContent key={`invitation-${e.id}`} read={() => trame.calendarEventBody(e.eventId, e.date)} />
+      : null;
     const rsvp = e && canAnswer(e) ? (
       <div className="rounded-xl border p-3">
         <Rsvp current={e.response === "pending" ? "none" : (e.response as MeetingResponse)} requested organizer={e.organizer}
@@ -592,7 +593,7 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
         </Chip>
       </div>
     ) : null;
-    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} people={people} categories={categories} rsvp={rsvp ?? manage} prepare={prepareOf(it)} onClose={() => setSelectedId(null)} />;
+    if (!it.meeting) return <EventCard item={it} event={e!} now={now} tone={toneOf(it)} join={join} chat={chat} people={people} categories={categories} rsvp={rsvp ?? manage} invitation={invitation} prepare={prepareOf(it)} onClose={() => setSelectedId(null)} />;
     const raw = it.meeting;
     // Le titre et le créneau de l'agenda quand il y en a un ; l'organisateur de l'agenda à défaut.
     const m: Meeting = { ...raw, title: it.title, date: it.date, start: it.start ?? raw.start, end: it.end ?? raw.end, organizer: raw.organizer || e?.organizer || "" };
@@ -608,6 +609,7 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
         join={join}
         chat={chat}
         people={people}
+        invitation={invitation}
         categories={categories}
         manage={manage}
         onClose={() => setSelectedId(null)}
@@ -1432,6 +1434,7 @@ function MeetingCard({
   join,
   chat,
   people,
+  invitation,
   categories,
   manage,
   onClose,
@@ -1453,6 +1456,7 @@ function MeetingCard({
   join: React.ReactNode;
   chat: React.ReactNode;
   people: React.ReactNode;
+  invitation: React.ReactNode;
   categories: React.ReactNode;
   manage?: React.ReactNode;
   onClose: () => void;
@@ -1518,6 +1522,7 @@ function MeetingCard({
         </div>
         {people}
         {manage}
+        {invitation}
         {reportAction}
       </div>
 
@@ -1630,13 +1635,6 @@ const minutesLabel = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(
 const HATCH: React.CSSProperties = {
   backgroundImage: "repeating-linear-gradient(135deg, var(--teams) 0 2px, transparent 2px 5px)",
 };
-const RESPONSE_NOTE: Record<string, string> = {
-  pending: "Tu n'as pas encore répondu à l'invitation.",
-  tentative: "Tu as répondu « provisoire ».",
-  declined: "Tu as refusé l'invitation.",
-  accepted: "Tu as accepté l'invitation.",
-};
-
 /** Lecture à la demande du fil Teams d'une réunion (bloc « Préparer »). */
 type ThreadRead = { state: "idle" | "loading" | "ok" | "error"; messages?: ThreadMessage[]; error?: string };
 /** Fils déjà lus pendant la session, par id Teams de la réunion : rouvrir le volet ne relit pas. */
@@ -1766,25 +1764,13 @@ function CancelMeeting({ trame, event: e, onClose, onDone }: { trame: Trame; eve
 const canAnswer = (e: CalendarEvent) =>
   e.source !== "google" && !e.cancelled && !e.ended && ["pending", "tentative", "accepted", "declined"].includes(e.response);
 
-function EventCard({ item, event: e, now, tone, join, chat, people, categories, rsvp, prepare, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; people: React.ReactNode; categories: React.ReactNode; rsvp: React.ReactNode; prepare: React.ReactNode; onClose: () => void }) {
+function EventCard({ item, event: e, now, tone, join, chat, people, categories, rsvp, invitation, prepare, onClose }: { item: Item; event: CalendarEvent; now: Date; tone: Tone; join: React.ReactNode; chat: React.ReactNode; people: React.ReactNode; categories: React.ReactNode; rsvp: React.ReactNode; invitation: React.ReactNode; prepare: React.ReactNode; onClose: () => void }) {
   const day = parseDay(item.date);
   const duration = e.allDay ? "" : durationLabel(durationMinutes(e.start, e.end));
   const relative = e.allDay ? null : relativeLabel(item, now);
   const when = [day ? dayLabel(day) : "", e.allDay ? "toute la journée" : `${e.start} à ${e.end}`].filter(Boolean).join(", ");
   const mark = eventMark(e);
-  const status = e.source === "google"
-    ? e.showAs === "oof" ? "Absence dans ton agenda Google." : null
-    : e.cancelled
-    ? "Réunion annulée par l'organisateur."
-    : e.showAs === "oof"
-    ? "Absence dans ton agenda."
-    : !e.online
-      ? "Événement de ton agenda, sans réunion Teams."
-      : !e.started
-        ? "Réunion Teams à venir : sa transcription arrivera ici une fois la réunion terminée."
-        : !e.ended
-          ? "Réunion en cours."
-          : "Aucun appel Teams terminé trouvé pour cette réunion : pas de transcription.";
+  const noTranscript = e.online && e.ended && !e.cancelled;
   return (
     <div className="flex flex-col gap-2.5 px-5 pt-4 pb-4">
       <div className="flex items-center gap-1.5">
@@ -1826,18 +1812,71 @@ function EventCard({ item, event: e, now, tone, join, chat, people, categories, 
           {join}
         </div>
       )}
-      {(status || e.recurring) && (
-        <p className="rounded-xl border bg-muted/40 p-3 text-sm text-pretty text-muted-foreground">
-          {status}
-          {e.recurring && " Événement récurrent."}
-          {!e.cancelled && RESPONSE_NOTE[e.response] && ` ${RESPONSE_NOTE[e.response]}`}
+      {invitation}
+      {rsvp}
+      {people}
+      {e.recurring && (
+        <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Repeat className="size-3.5 shrink-0" aria-hidden /> Événement récurrent
         </p>
       )}
-      {people}
-      {rsvp}
+      {noTranscript && <p className="text-xs text-muted-foreground">Aucune transcription disponible.</p>}
       {prepare}
       {chat && <div className="flex flex-wrap items-center gap-2">{chat}</div>}
     </div>
+  );
+}
+
+function EventDisclosure({ label, icon: Icon, onOpen, children }: {
+  label: string;
+  icon: typeof FileText;
+  onOpen?: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <details className="group min-w-0 rounded-xl border"
+      onToggle={(event) => { if (event.currentTarget.open) onOpen?.(); }}>
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl p-3 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+        <Icon className="size-4 shrink-0 text-link" aria-hidden />
+        <span className="flex-1">{label}</span>
+        <ChevronRight className="size-4 shrink-0 text-muted-foreground group-open:rotate-90" aria-hidden />
+      </summary>
+      <div className="flex min-w-0 flex-col gap-2.5 overflow-x-auto px-3 pt-1 pb-3">{children}</div>
+    </details>
+  );
+}
+
+function InvitationContent({ read }: { read: () => ReturnType<Trame["calendarEventBody"]> }) {
+  const [result, setResult] = useState<Awaited<ReturnType<typeof read>> | null>(null);
+  const loading = useRef(false);
+  const load = async () => {
+    if (loading.current) return;
+    loading.current = true;
+    setResult(null);
+    try {
+      setResult(await read());
+    } finally {
+      loading.current = false;
+    }
+  };
+  const empty = <p className="text-sm text-muted-foreground">Cette invitation ne contient pas de texte.</p>;
+  return (
+    <EventDisclosure label="Contenu de l’invitation" icon={FileText} onOpen={() => { if (!result) void load(); }}>
+      {!result ? (
+        <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="size-3.5 animate-spin" aria-hidden /> Lecture de l’invitation…
+        </p>
+      ) : !result.ok ? (
+        <div className="flex flex-col items-start gap-2 text-sm text-muted-foreground">
+          <p role="status">{result.error}</p>
+          <Chip icon={<RefreshCw className="size-3.5" />} onClick={() => void load()}>Réessayer</Chip>
+        </div>
+      ) : !result.body.trim() ? empty : result.format === "html" ? (
+        <MailRichBody html={result.body} fallback={empty} />
+      ) : (
+        <div className="text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere"><MessageText text={result.body} /></div>
+      )}
+    </EventDisclosure>
   );
 }
 
@@ -1854,15 +1893,14 @@ const ATTENDEE_GROUPS: { response: string; label: string; count: (n: number) => 
     icon: <Clock className="size-3 text-muted-foreground" aria-hidden /> },
 ];
 
-/** Qui vient : le décompte des réponses, et la liste dépliable par réponse. Repliée d'emblée au-delà
- *  de six personnes, pour garder le volet court. L'organisateur est ajouté s'il manque à la liste. */
+/** Le décompte des réponses et la liste dépliable. L'organisateur est ajouté s'il manque à la liste. */
 function Attendees({ event: e }: { event: CalendarEvent }) {
   const listed = e.organizer && !e.attendees.some((a) => a.name === e.organizer)
     ? [{ name: e.organizer, response: "organizer", optional: false }, ...e.attendees]
     : e.attendees;
   const more = Math.max(0, e.attendeesTotal - e.attendees.length);
   const total = listed.length + more;
-  const [open, setOpen] = useState(listed.length <= 6);
+  const [open, setOpen] = useState(false);
   const groups = ATTENDEE_GROUPS.map((g) => ({ ...g, people: listed.filter((a) => (a.response || "pending") === g.response) }))
     .filter((g) => g.people.length > 0);
   // Une réponse hors vocabulaire tombe dans « Sans réponse », plutôt que de disparaître.
@@ -1923,6 +1961,7 @@ function Attendees({ event: e }: { event: CalendarEvent }) {
  *  mails du même sujet. Le fil Teams reste derrière « Ouvrir la conversation » : le lire ouvrirait
  *  la conversation dans la fenêtre Teams. */
 function Prepare({
+  onOpen,
   previous,
   cr,
   crReport,
@@ -1933,6 +1972,7 @@ function Prepare({
   thread,
   onReadThread,
 }: {
+  onOpen: () => void;
   previous: Meeting | null;
   cr: CrState | null;
   crReport: RepoReport | null;
@@ -1945,10 +1985,7 @@ function Prepare({
 }) {
   const prevDay = parseDay(previous?.date ?? null);
   return (
-    <section aria-label="Préparer la réunion" className="flex flex-col gap-2.5 rounded-xl border p-3">
-      <h3 className="flex items-center gap-2 text-sm font-medium">
-        <ClipboardList className="size-4 text-link" /> Préparer
-      </h3>
+    <EventDisclosure label="Préparer" icon={ClipboardList} onOpen={onOpen}>
       <div className="flex flex-col gap-1.5">
         <span className="text-xs text-muted-foreground">Dernière fois</span>
         {previous && prevDay ? (
@@ -2055,7 +2092,7 @@ function Prepare({
           )}
         </div>
       )}
-    </section>
+    </EventDisclosure>
   );
 }
 

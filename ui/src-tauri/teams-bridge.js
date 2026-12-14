@@ -4228,6 +4228,38 @@
     return { ok: false, error: (viaGraph && viaGraph.error) || viaMt.error };
   };
   const GRAPH_CALENDAR = "https://graph.microsoft.com/v1.0/me/calendarView";
+  const calendarPrivate = (e) => e.isPrivate === true ||
+    ["private", "personal", "confidential", "1", "2", "3"].includes(String(e.sensitivity ?? "").toLowerCase());
+  const calendarBody = (body) => {
+    const text = body?.content ?? body?.Content ?? body;
+    if (typeof text !== "string") return null;
+    const html = String(body?.contentType ?? body?.ContentType ?? "").toLowerCase() === "html";
+    return { ok: true, body: text.slice(0, 250000), format: html ? "html" : "text" };
+  };
+  const calendarEventBody = async ({ eventId = "", day = "" } = {}) => {
+    if (!/^[A-Za-z0-9+/=_-]{8,600}$/.test(eventId)) return { ok: false };
+    const url = `https://graph.microsoft.com/v1.0/me/events/${encodeURIComponent(eventId)}?$select=body,sensitivity`;
+    if (apiCapture.signable(url)) {
+      try {
+        const r = await ops.webfetch({ url, method: "GET", sign: true, json: true, cookies: false });
+        if (r.status === 401) apiCapture.reject(url);
+        if (r.ok && r.json) {
+          if (calendarPrivate(r.json)) return { ok: true, body: "", format: "text" };
+          const body = calendarBody(r.json.body);
+          if (body) return body;
+        }
+      } catch {
+        // Le même événement peut être rendu par le service d'agenda de Teams.
+      }
+    }
+    const period = calendarPeriod(day, day);
+    if (!period.ok) return { ok: false };
+    const r = await mtCalendarRows(period.from, period.to);
+    const event = r.rows?.find((e) => (e?.objectId || e?.id) === eventId);
+    if (!event) return { ok: false };
+    if (calendarPrivate(event)) return { ok: true, body: "", format: "text" };
+    return calendarBody(event.body ?? event.Body) || { ok: false };
+  };
   const oneLine = (v, n) => String(v == null ? "" : v).replace(/\s+/g, " ").trim().slice(0, n);
   // Les participants d'une réunion : le nom, la réponse et obligatoire/facultatif, comme la
   // liste de Teams. Jamais l'adresse. Les salles (ressources) sont déjà le lieu ; bornés à 80.
@@ -4375,7 +4407,7 @@
         startDay: localDay(e.startTime),
         endDay: localDay(e.endTime),
         showAs: showAs(e.showAs),
-        private: e.isPrivate === true || ["private", "personal", "confidential", "1", "2", "3"].includes(String(e.sensitivity ?? "").toLowerCase()),
+        private: calendarPrivate(e),
         categories: e.categories ?? e.Categories,
         cancelled: e.isCancelled === true,
         online: e.isOnlineMeeting === true,
@@ -4423,7 +4455,7 @@
           startDay: String((e.start && e.start.dateTime) || "").slice(0, 10),
           endDay: String((e.end && e.end.dateTime) || "").slice(0, 10),
           showAs: e.showAs,
-          private: ["private", "personal", "confidential"].includes(String(e.sensitivity || "")),
+          private: calendarPrivate(e),
           categories: e.categories,
           cancelled: e.isCancelled === true,
           online: e.isOnlineMeeting === true,
@@ -6170,6 +6202,7 @@
     chatmeetings: (args) => chatMeetings(args || {}),
     // L'agenda de l'utilisateur sur une période (Graph, jeton que Teams a posé), en lecture seule.
     calendarevents: (args) => calendarEvents(args || {}),
+    calendareventbody: (args) => calendarEventBody(args || {}),
     calendarreminderprobe: (args) => calendarReminderProbe(args || {}),
     // La transcription d'une réunion (de canal) lue sur Graph, sans rien ouvrir dans la page.
     graphtranscript: (args) => graphTranscript(args || {}),
@@ -7401,7 +7434,8 @@
           op === ops.maillist || op === ops.mailfolders || op === ops.mailfiles || op === ops.mailcount ||
           op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.mailattachment ||
           op === ops.mailanalysisfiles || op === ops.chatread || op === ops.chatlist || op === ops.teamspeople ||
-          op === ops.chatmeetings || op === ops.graphpins || op === ops.calendarevents || op === ops.chatsvc;
+          op === ops.chatmeetings || op === ops.graphpins || op === ops.calendarevents ||
+          op === ops.calendareventbody || op === ops.chatsvc;
         if (own && !graphOnly) {
           while (stale()) {
             if (cmd.deadline_ms && Date.now() + 200 > cmd.deadline_ms) throw new Error("geste précédent encore en cours dans Teams");

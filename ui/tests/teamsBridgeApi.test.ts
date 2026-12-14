@@ -2487,6 +2487,43 @@ test("calendarevents : l'agenda de la période, signé avec le jeton Graph de Te
   assert.equal(urls.length, 2);
 });
 
+test("calendareventbody : lit le corps de l'occurrence sélectionnée par son id et masque celui d'un événement privé", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  await p.ctx.window.fetch("https://graph.microsoft.com/v1.0/me/events", { headers: { authorization: "Bearer GRAPH-SECRET" } });
+  const calls: string[] = [];
+  p.setResponse((url: string, init: any) => {
+    calls.push(url);
+    assert.equal(init?.method, "GET");
+    const sensitivity = url.includes("AAMkPRIVATE") ? "private" : "normal";
+    return fakeResponse(JSON.stringify({ sensitivity, body: { contentType: "html", content: "<p>Ordre du jour</p>" } }));
+  });
+  const read = async (eventId: string) => (await p.run("calendareventbody", { eventId, day: "2026-11-25" })).result;
+  assert.deepEqual(JSON.parse(JSON.stringify(await read("AAMkEVENT+/="))), {
+    ok: true, body: "<p>Ordre du jour</p>", format: "html",
+  });
+  assert.equal((await read("AAMkPRIVATE")).body, "");
+  assert.equal((await read("../events")).ok, false);
+  assert.deepEqual(calls, [
+    "https://graph.microsoft.com/v1.0/me/events/AAMkEVENT%2B%2F%3D?$select=body,sensitivity",
+    "https://graph.microsoft.com/v1.0/me/events/AAMkPRIVATE?$select=body,sensitivity",
+  ]);
+});
+
+test("calendareventbody : dans l'agenda Teams, seul l'identifiant de l'occurrence détermine le corps", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  p.setResponse((url: string) => {
+    assert.ok(url.includes("/beta/me/calendarEvents?"));
+    return fakeResponse(JSON.stringify([
+      { objectId: "AAMkFIRST01", subject: "Revue", body: { content: "Autre occurrence" } },
+      { objectId: "AAMkSECOND1", subject: "Revue", body: { contentType: "text", content: "Ordre du jour\nDécisions" } },
+    ]));
+  });
+  const r = (await p.run("calendareventbody", { eventId: "AAMkSECOND1", day: "2026-11-25" })).result;
+  assert.deepEqual(JSON.parse(JSON.stringify(r)), { ok: true, body: "Ordre du jour\nDécisions", format: "text" });
+});
+
 // Agenda tel que le middletier de Teams le rend (beta/me/calendarEvents).
 const MT_AGENDA = (meet: string) => [
   { objectId: "m1", subject: "Point hebdo", startTime: "2026-11-25T08:45:00Z", endTime: "2026-11-25T09:15:00Z",

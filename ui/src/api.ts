@@ -2759,6 +2759,16 @@ export function useTrame() {
       "GET", `/api/calendar?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`);
     return res.ok ? { ok: true, events: res.events.map((event) => mapEvent(event)), meetings: res.meetings.map(mapMeeting), directory: res.directory } : res;
   };
+  const calendarEventBody = async (eventId: string, day: string): Promise<Result<{ body: string; format: "html" | "text" }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      return demo(300, { body: "Bonjour,\n\nVoici les sujets proposés pour notre rendez-vous :\n• Faire le point sur les actions en cours.\n• Décider des prochaines étapes.", format: "text" });
+    }
+    const query = new URLSearchParams({ event_id: eventId, day });
+    const res = await request<{ body: string; format: "html" | "text" }>("GET", `/api/calendar/event-body?${query}`);
+    if (res.ok && typeof res.body !== "string") return { ok: false, error: "Le contenu de cet événement est indisponible." };
+    return res;
+  };
   const googleCalendarStatus = (): Promise<Result<GoogleCalendarStatus>> => {
     if (demoRef.current) return Promise.resolve({ ok: true, state: "connected" });
     return request("GET", "/api/calendar/google/status");
@@ -4306,6 +4316,7 @@ export function useTrame() {
     listMeetings,
     knownMeetings,
     calendar,
+    calendarEventBody,
     googleCalendar,
     googleCalendarStatus,
     configureGoogleCalendar,
