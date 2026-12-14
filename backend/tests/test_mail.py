@@ -894,7 +894,7 @@ def test_mcp_draft_attachments_flow_and_guards(make_client):
     client, _w, _d = make_client(driver=driver)
     token = _enable(client)
     names = {t["name"] for t in _call(client, token, "tools/list").json()["result"]["tools"]}
-    assert {"draft_mail_reply", "add_mail_draft_attachment", "remove_mail_draft_attachment"} <= names
+    assert {"draft_mail_reply", "add_mail_draft_attachment", "detach_mail_draft_attachment"} <= names
 
     # 1. draft_mail_reply avec pièce jointe base64
     err, out = _tool(client, token, "draft_mail_reply", conversation_id=CONV, text="Voici le devis.",
@@ -902,11 +902,11 @@ def test_mcp_draft_attachments_flow_and_guards(make_client):
     assert not err, out
     assert out["files"] == ["Devis.pdf"] and [f.name for f in driver.files[-1]] == ["Devis.pdf"]
 
-    # 2. add_mail_draft_attachment et remove_mail_draft_attachment sur brouillon existant
+    # 2. add_mail_draft_attachment et detach_mail_draft_attachment sur brouillon existant
     err, out = _tool(client, token, "add_mail_draft_attachment", conversation_id=CONV, message_id="AAMkDRAFT01",
                      attachments=[{"name": "Annexe.pdf", "type": "application/pdf", "data": PDF}])
     assert not err and out["draft_id"] == "AAMkDRAFT01" and out["files"][0]["id"] == AID
-    err, out = _tool(client, token, "remove_mail_draft_attachment", conversation_id=CONV,
+    err, out = _tool(client, token, "detach_mail_draft_attachment", conversation_id=CONV,
                      message_id="AAMkDRAFT01", attachment_id=AID)
     assert not err and out["removed"] == AID and out["files"] == []
     assert draft_ops == [
