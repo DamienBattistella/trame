@@ -977,15 +977,36 @@ async fn export_pairing_session(app: AppHandle) -> Result<serde_json::Value, Str
 }
 
 /// Windows notification requested by Trame.
-/// `sound`: a Windows system sound (Default, IM, Mail, Reminder, SMS); none keeps the toast silent.
+/// `sound`: a Windows sound, the Trame update chime, or none for a silent toast.
 #[tauri::command]
 fn notify(app: AppHandle, title: String, body: String, sound: Option<String>) -> Result<(), String> {
     use tauri_plugin_notification::NotificationExt;
     let mut toast = app.notification().builder().title(title).body(body);
+    #[cfg(windows)]
+    if sound.as_deref() == Some("UpdateChime") {
+        toast.show().map_err(|e| e.to_string())?;
+        play_update_chime();
+        return Ok(());
+    }
     if let Some(sound) = sound.filter(|s| !s.is_empty() && s != "off") {
         toast = toast.sound(sound);
     }
     toast.show().map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn play_update_chime() {
+    use windows::core::PCSTR;
+    use windows::Win32::Media::Audio::{PlaySoundA, SND_ASYNC, SND_MEMORY, SND_NODEFAULT, SND_SYSTEM};
+
+    static WAVE: &[u8] = include_bytes!("../sounds/update-chime.wav");
+    // SAFETY: SND_MEMORY treats the pointer as WAVE data, which stays valid during playback.
+    let played = unsafe {
+        PlaySoundA(PCSTR(WAVE.as_ptr()), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT | SND_SYSTEM)
+    };
+    if !played.as_bool() {
+        eprintln!("[update] Carillon Trame non joué.");
+    }
 }
 
 /// Read the saved preference even when the launch updater runs before the webview is ready.
@@ -1002,14 +1023,24 @@ fn update_notification_sound(app: &AppHandle) -> Option<String> {
             .or_else(|| app.path().home_dir().ok().map(|path| path.join(".config")))
             .map(|path| path.join("Trame"))
     })?;
-    let json = fs::read_to_string(home.join("config.json")).ok()?;
-    let config: serde_json::Value = serde_json::from_str(&json).ok()?;
+    let config: serde_json::Value = match fs::read_to_string(home.join("config.json")) {
+        Ok(json) => serde_json::from_str(&json).ok()?,
+        // The launch updater can run before the backend seeds the file.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Value::Null,
+        Err(_) => return None,
+    };
     let ui = &config["ui"];
     if ui["notifications"].as_bool() == Some(false) {
         return None;
     }
-    let sound = ui["update_notification_sound"].as_str()?;
-    if !matches!(sound, "Default" | "IM" | "Mail" | "Reminder" | "SMS") {
+    let sound = match ui.get("update_notification_sound") {
+        // Match the backend migration when the updater reads the old config first.
+        Some(value) if value.as_str() == Some("off")
+            && ui["update_notification_sound_migrated"].as_bool() != Some(true) => "UpdateChime",
+        Some(value) => value.as_str()?,
+        None => "UpdateChime",
+    };
+    if !matches!(sound, "Default" | "IM" | "Mail" | "Reminder" | "SMS" | "UpdateChime") {
         return None;
     }
     if ui["notify_quiet"].as_bool() == Some(true) {

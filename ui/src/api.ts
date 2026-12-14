@@ -429,11 +429,14 @@ function remoteServersToBackend(list: RemoteMcpServer[]) {
   }));
 }
 
+const DEFAULT_UPDATE_NOTIFICATION_SOUND = "UpdateChime";
+
 function mapSettings(s: any): Settings {
   const g = s?.github ?? {};
   const f = s?.safety ?? {};
   const b = s?.brief ?? {};
   const legacySound = toSound(s?.ui?.notification_sound);
+  const updateSound = s?.ui?.update_notification_sound;
   return {
     onboarded: Boolean(s?.onboarded),
     brain: s?.brain === "copilot" ? "copilot" : "claude",
@@ -512,7 +515,8 @@ function mapSettings(s: any): Settings {
       notificationSound: legacySound,
       conversationNotificationSound: toSound(s?.ui?.conversation_notification_sound, legacySound),
       mailNotificationSound: toSound(s?.ui?.mail_notification_sound, legacySound),
-      updateNotificationSound: toSound(s?.ui?.update_notification_sound),
+      updateNotificationSound: updateSound === undefined || updateSound === DEFAULT_UPDATE_NOTIFICATION_SOUND
+        ? DEFAULT_UPDATE_NOTIFICATION_SOUND : toSound(updateSound),
       calendarView: toCalendarView(s?.ui?.calendar_view),
       calendarSource: s?.ui?.calendar_source === "google" || s?.ui?.calendar_source === "both" ? s.ui.calendar_source : "outlook",
       calendarPersonal: s?.ui?.calendar_personal === true,
@@ -939,7 +943,7 @@ let localSettings: Settings = {
   ui: {
     conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off",
     conversationListWidth: null, mailListWidth: null,
-    conversationNotificationSound: "off", mailNotificationSound: "off", updateNotificationSound: "off",
+    conversationNotificationSound: "off", mailNotificationSound: "off", updateNotificationSound: DEFAULT_UPDATE_NOTIFICATION_SOUND,
     calendarView: "week", calendarSource: "outlook", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3,
     presenceCalendar: true, presenceIdleMinutes: 5,
     mailFocus: "focused", mailFolder: "inbox", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,

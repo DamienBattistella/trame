@@ -54,7 +54,7 @@ import { mergeSettings, Result, Trame } from "@/api";
 import { HealthPane } from "@/components/HealthPane";
 import { autostartEnabled, isDesktop, notify, setAutostart } from "@/desktop";
 import { type NotifyScope } from "@/lib/notifyPrefs";
-import { AutoReportRecord, DraftItem, RepoAnswer, Settings, SettingsPatch, Surface, NotificationSound, Theme, WatchEntity } from "@/types";
+import { AutoReportRecord, DraftItem, RepoAnswer, Settings, SettingsPatch, Surface, NotificationSound, UpdateNotificationSound, Theme, WatchEntity } from "@/types";
 
 
 type OpenBrief = (t: BriefTarget) => void;
@@ -1606,7 +1606,7 @@ const SOUND_SETTINGS = [
 
 /** Réglages › Général › Notifications. Tout est enregistré dans config.json (section ui). */
 function NotificationsRow({ trame }: { trame: Trame }) {
-  const [pendingSound, setPendingSound] = useState<{ key: (typeof SOUND_SETTINGS)[number]["key"]; sound: NotificationSound } | null>(null);
+  const [pendingSound, setPendingSound] = useState<{ key: (typeof SOUND_SETTINGS)[number]["key"]; sound: UpdateNotificationSound } | null>(null);
   const { notifyPrefs: prefs, setNotifyPrefs: update } = trame;
   const active = trame.notifications && isDesktop();
   return (
@@ -1657,7 +1657,8 @@ function NotificationsRow({ trame }: { trame: Trame }) {
                 aria-busy={pendingSound?.key === key || undefined}
                 disabled={!active || pendingSound !== null}
                 onChange={async (e) => {
-                  const sound = e.target.value as NotificationSound;
+                  const sound = e.target.value as UpdateNotificationSound;
+                  if (sound === "UpdateChime" && key !== "updateNotificationSound") return;
                   setPendingSound({ key, sound });
                   try {
                     const res = await trame.updateSettings({ ui: { [key]: sound } });
@@ -1673,6 +1674,7 @@ function NotificationsRow({ trame }: { trame: Trame }) {
                 className="h-8 min-w-0 max-w-72 flex-1 rounded-md border bg-background px-2 text-sm aria-busy:opacity-60"
               >
                 {SOUNDS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                {key === "updateNotificationSound" && <option value="UpdateChime">Carillon Trame</option>}
               </select>
             </label>
           ))}
