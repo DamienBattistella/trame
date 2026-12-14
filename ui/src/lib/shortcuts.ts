@@ -61,7 +61,7 @@ export const isHelpKey = (e: KeyboardEvent) =>
 
 /** Sections du rail : Ctrl+1 à 6 (rangée du haut ou pavé, par le code de la touche : en AZERTY, Ctrl+1 donne « & »). */
 const SECTION_KEYS = ["inbox", "mail", "meetings", "calendar", "organigram", "calls", "morning"] as const;
-export type SectionKey = (typeof SECTION_KEYS)[number] | "settings";
+export type SectionKey = (typeof SECTION_KEYS)[number] | "presence" | "settings";
 
 /** Ctrl+1 à 7 : Discussions, Mails, Réunions, Calendrier, Organigram, Appels, Matin ; Ctrl+, : Réglages. Null pour toute autre frappe. */
 export function sectionFromKey(e: KeyboardEvent): SectionKey | null {

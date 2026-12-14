@@ -34,6 +34,8 @@ import { ActivityLog } from "@/components/ActivityLog";
 import { McpSettings } from "@/components/McpSettings";
 import { SkillsSettings } from "@/components/SkillsSettings";
 import { LabsSettings } from "@/components/LabsSettings";
+import { PresencePage } from "@/components/PresencePage";
+import { forgetReachTimes } from "@/components/ThreadPresence";
 import { TeamsWebSettings } from "@/components/TeamsWebSettings";
 import { ApiTeamsWebSettings } from "@/components/ApiTeamsWebSettings";
 import { TeamsCheckBanner } from "@/components/TeamsCheck";
@@ -220,6 +222,7 @@ export function Panel({
             <Calls trame={trame} onOpenConversation={onOpenConversation} />
           </div>
         )}
+        {tab === "presence" && <PresencePage trame={trame} />}
         {tab === "settings" && (
           <div className="min-h-0 flex-1 overflow-hidden">
             <SettingsView trame={trame} pane={settingsPane} onPaneChange={onSettingsPaneChange} onRestartSetup={onRestartSetup} onBrief={setBriefFor} />
@@ -389,6 +392,7 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
     if (timers.current[section]) clearTimeout(timers.current[section]);
     mark(section, "saving");
     const res = await trame.updateSettings(patch);
+    if (res.ok && patch.labs?.reachTimes === false) forgetReachTimes();
     if (n !== seq.current[section]) return;
     if (!res.ok) {
       setSettings((cur) => (cur ? slice(prev, cur) : cur));
@@ -890,7 +894,7 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
       state: save.labs,
       body: (
         <motion.div animate={labsCtl}>
-          <LabsSettings trame={trame} value={settings.labs} onChange={(labs) => update("labs", { labs })} />
+          <LabsSettings value={settings.labs} saving={save.labs === "saving"} onChange={(labs) => update("labs", { labs })} />
         </motion.div>
       ),
     },

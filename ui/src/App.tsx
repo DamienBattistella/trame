@@ -62,6 +62,7 @@ const SCREEN_LABEL: Record<PanelTab, string> = {
   calendar: "Calendrier",
   organigram: "Organigram",
   calls: "Appels",
+  presence: "Présence",
   settings: "Réglages",
 };
 
@@ -94,7 +95,12 @@ function WindowControls() {
 export default function App() {
   const [view, setView] = useState<"wizard" | "panel" | null>(null);
   const trame = useTrame();
-  const [panelTab, setPanelTab] = useState<PanelTab>("inbox");
+  const [selectedTab, setPanelTab] = useState<PanelTab>("inbox");
+  const presenceAvailable = trame.labs.myDay || trame.labs.reachTimes;
+  const panelTab = selectedTab === "presence" && !presenceAvailable ? "inbox" : selectedTab;
+  useEffect(() => {
+    if (selectedTab !== panelTab) setPanelTab(panelTab);
+  }, [selectedTab, panelTab]);
   const [settingsPane, setSettingsPane] = useState<SettingsPane>("general");
   const configured = view === "panel";
   const [agentOpen, setAgentOpen] = useState(false);
@@ -212,6 +218,7 @@ export default function App() {
   }, [trame.connected]);
 
   const openSection = (tab: PanelTab) => {
+    if (tab === "presence" && !presenceAvailable) return;
     if (tab === "settings" && panelTab !== "settings") setSettingsPane("general");
     setPanelTab(tab);
   };
@@ -271,6 +278,11 @@ export default function App() {
     { id: "go:calendar", group: "Aller à", label: "Calendrier", keys: ["Ctrl", "4"], keywords: ["agenda"], run: () => setPanelTab("calendar") },
     { id: "go:organigram", group: "Aller à", label: "Organigram", keys: ["Ctrl", "5"], keywords: ["organigramme", "entourage", "annuaire", "équipes"], run: () => setPanelTab("organigram") },
     { id: "go:calls", group: "Aller à", label: "Appels", keys: ["Ctrl", "6"], keywords: ["appeler", "téléphone", "visio", "manqués", "historique"], run: () => setPanelTab("calls") },
+    ...(presenceAvailable ? [{
+      id: "go:presence", group: "Aller à", label: "Présence",
+      keywords: ["statut", "disponibilité", ...(trame.labs.myDay ? ["ma journée"] : []), ...(trame.labs.reachTimes ? ["quand joindre"] : [])],
+      run: () => openSection("presence"),
+    }] : []),
     { id: "go:logs", group: "Aller à", label: "Réglages › Journaux", keywords: ["journal", "logs", "activité"], run: () => {
       setSettingsPane("telemetry");
       setPanelTab("settings");
@@ -337,6 +349,7 @@ export default function App() {
                     trame={trame}
                     tab={panelTab}
                     onTab={openSection}
+                    presenceAvailable={presenceAvailable}
                   />
                 )}
                 <div className="h-full min-w-0 flex-1">

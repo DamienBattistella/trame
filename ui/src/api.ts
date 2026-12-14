@@ -1684,7 +1684,7 @@ export function useTrame() {
   const [mailWatch, setMailWatchState] = useState<boolean>(localSettings.ui.mailWatch);
   // Répondre sur Teams avec les mails (recherche dans toute la boîte), enregistré dans config.json.
   const [mailKnowledge, setMailKnowledgeState] = useState<boolean>(localSettings.ui.mailKnowledge);
-  // Réglages › Labs : essais activés (l'en-tête des conversations en dépend).
+  // Fonctionnalités activées pour la page Présence et les conversations.
   const [labs, setLabsState] = useState<Settings["labs"]>(localSettings.labs);
   const [activityUnreadOnly, setActivityUnreadOnlyState] = useState<boolean>(localSettings.ui.activityUnreadOnly);
   // Section Appels : filtre et dernière visite (les manqués d'après comptent sur le rail), dans config.json.

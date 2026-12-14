@@ -28,6 +28,17 @@ def test_agent_discussion_keeps_context_and_history_between_screens(make_client)
         assert fact in prompt
 
 
+def test_agent_discussion_accepts_presence_screen(make_client):
+    brain = FakeBrain(completion="Bonjour.")
+    client, _, _ = make_client(brain=brain)
+    response = client.post("/api/agent/discuss", json={
+        "question": "Bonjour.",
+        "screen": {"section": "presence", "label": "Présence"},
+    })
+    assert response.status_code == 200
+    assert "presence · Présence" in brain.prompts[-1]
+
+
 def test_agent_discussion_reads_only_a_known_meeting_transcript(make_client, fresh_home, monkeypatch):
     brain = FakeBrain(completion="La validation a été reportée.")
     client, watcher, _ = make_client(brain=brain)

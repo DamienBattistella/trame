@@ -1,4 +1,4 @@
-// Réglages › Labs : mise en forme de « Ma journée » et « Quand joindre ».
+// Présence : mise en forme de « Ma journée » et « Quand joindre ».
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { bestText, categoryOf, reachHint, categoryShares, clock, duration, mapMyDay, mapReachPerson, reachSentence, sortReach, timelineBox } from "../src/lib/labs.ts";

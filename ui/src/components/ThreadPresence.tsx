@@ -50,31 +50,37 @@ export function useThreadPeople(trame: Trame, c: WatchEntity): ThreadPeople {
   }, [group, members, c.displayName, c.presence]);
 }
 
-// Labs › Quand joindre : la liste change lentement (compteurs par heure), relue au plus toutes les 5 min.
+// Quand joindre : la liste change lentement (compteurs par heure), relue au plus toutes les 5 min.
 const REACH_TTL = 5 * 60_000;
 let reachCache: { at: number; people: ReachPerson[] } | null = null;
+let reachCacheVersion = 0;
 
 /** Désactiver l'essai efface les données côté moteur : on oublie aussi la copie en mémoire. */
 export function forgetReachTimes() {
   reachCache = null;
+  reachCacheVersion++;
 }
 
-/** Labs › Quand joindre, dans l'en-tête d'une conversation 1:1 : « Souvent disponible 9 h – 11 h »,
+/** Quand joindre, dans l'en-tête d'une conversation 1:1 : « Souvent disponible 9 h – 11 h »,
  *  seulement quand l'essai est activé et que la tendance est sûre. */
 export function useReachHint(trame: Trame, c: WatchEntity): string | null {
   const on = trame.labs.reachTimes && c.surface === "dm";
   const [people, setPeople] = useState<ReachPerson[] | null>(on && reachCache ? reachCache.people : null);
   useEffect(() => {
-    if (!on) return;
+    if (!on) {
+      setPeople(null);
+      return;
+    }
     if (reachCache && Date.now() - reachCache.at < REACH_TTL) {
       setPeople(reachCache.people);
       return;
     }
     let alive = true;
+    const version = reachCacheVersion;
     void trame.labsReachTimes().then((r) => {
-      if (!r.ok) return;
+      if (!alive || version !== reachCacheVersion || !r.ok) return;
       reachCache = { at: Date.now(), people: r.people };
-      if (alive) setPeople(r.people);
+      setPeople(r.people);
     });
     return () => {
       alive = false;
@@ -93,7 +99,7 @@ export function ReachHint({ text }: { text: string }) {
           {text}
         </span>
       </TooltipTrigger>
-      <TooltipContent>Labs › Quand joindre : tendance des jours ouvrés observés par Trame, approximative.</TooltipContent>
+      <TooltipContent>Quand joindre · Tendance approximative des jours ouvrés observés par Trame.</TooltipContent>
     </Tooltip>
   );
 }
