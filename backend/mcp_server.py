@@ -288,7 +288,7 @@ TOOLS: list[dict] = [
                                                     "type": {"type": "string", "maxLength": 200}},
                                      "required": ["name", "data"], "additionalProperties": False}}},
           ["conversation_id", "message_id", "attachments"], LOCAL),
-    _tool("remove_mail_draft_attachment", "Retirer une pièce jointe d'un brouillon Outlook",
+    _tool("detach_mail_draft_attachment", "Retirer une pièce jointe d'un brouillon Outlook",
           "Retire une pièce jointe d'un brouillon Outlook existant (vérifié isDraft dans Outlook). L'attachment_id vient "
           "de read_mail ou d'add_mail_draft_attachment. Refusé si le message n'est pas un brouillon.",
           {**MAIL_CONVERSATION,
@@ -968,7 +968,7 @@ def make_router(watcher: Watcher, google: GoogleCalendar) -> APIRouter:
         out = watcher.mail_draft_attachment("add", mid, conv, files=files)
         return {**out, "note": "Pièce jointe ajoutée au brouillon dans Outlook : rien n'est envoyé."}
 
-    def tool_remove_mail_draft_attachment(args: dict) -> Any:
+    def tool_detach_mail_draft_attachment(args: dict) -> Any:
         conv = str(args["conversation_id"])
         mid = str(args["message_id"])
         aid = str(args["attachment_id"])
@@ -1185,7 +1185,7 @@ def make_router(watcher: Watcher, google: GoogleCalendar) -> APIRouter:
         "list_saved_messages": tool_saved, "list_activity": tool_activity, "list_meetings": tool_meetings, "get_meeting_transcript": tool_transcript,
         "send_draft": tool_send_draft, "send_message": tool_send_message,
         "list_mails": tool_list_mails, "search_mails": tool_search_mails, "read_mail": tool_read_mail, "suggest_mail_reply": tool_suggest_mail,
-        "draft_mail_reply": tool_draft_mail, "add_mail_draft_attachment": tool_add_mail_draft_attachment, "remove_mail_draft_attachment": tool_remove_mail_draft_attachment, "diagnose_outlook": lambda _a: watcher.outlook_capture(),
+        "draft_mail_reply": tool_draft_mail, "add_mail_draft_attachment": tool_add_mail_draft_attachment, "detach_mail_draft_attachment": tool_detach_mail_draft_attachment, "diagnose_outlook": lambda _a: watcher.outlook_capture(),
         "open_outlook_web": lambda a: watcher.request_outlook_web(True, bool(a.get("visible", False))),
         "probe_outlook": lambda _a: watcher.request_outlook_probe(),
         "shape_outlook": lambda _a: watcher.request_outlook_shape(),
