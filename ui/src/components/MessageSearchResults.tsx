@@ -11,7 +11,7 @@ const DEBOUNCE_MS = 250;
 
 /** Extrait avec la plage [début, fin) surlignée ; liens raccourcis, pas cliquables (la ligne entière l'est). */
 export function Highlight({ text, range, links }: { text: string; range: [number, number] | null; links?: TextLink[] }) {
-  return <MessageText text={text} range={range} links={links} interactive={false} />;
+  return <MessageText text={text} range={range} links={links} interactive={false} markdown />;
 }
 
 function since(iso: string) {

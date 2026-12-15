@@ -123,7 +123,7 @@ function Quote({ target, className, children }: { target: MessageRef; className?
         <span className="font-medium">{target.sender || "Message"}</span>
         {target.at && <span className="ml-1.5 text-muted-foreground tabular-nums">{target.at}</span>}
         <p className="line-clamp-2 text-muted-foreground">
-          <MessageText text={target.text} interactive={false} />
+          <MessageText text={target.text} interactive={false} markdown />
         </p>
       </div>
       {children}

@@ -2,9 +2,10 @@ import { Fragment, useEffect, useState } from "react";
 import { CircleDot, Cloud, FileText, GitCommitHorizontal, GitPullRequest } from "lucide-react";
 import { openExternal } from "@/desktop";
 import { ConfluenceLogo, FigmaLogo, GithubLogo, GitlabLogo, JiraLogo, TeamsLogo } from "@/brands";
-import { APP_NAME, jiraTicketRef, type App, type JiraTicketRef } from "@/lib/apps";
-import { blocksOf, codeSpans, mentionSpans, type Align } from "@/lib/blocks";
-import { linkify, linkLabel, type GithubRef, type Segment, type TextLink } from "@/lib/linkify";
+import { APP_NAME, appRef, jiraTicketRef, type App, type JiraTicketRef } from "@/lib/apps";
+import { mentionSpans } from "@/lib/blocks";
+import { MessageMarkdown } from "@/components/MessageMarkdown";
+import { githubRef, linkify, linkLabel, type GithubRef, type Segment, type TextLink } from "@/lib/linkify";
 import { shortUrl, updatedLabel } from "@/lib/linkPreview";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { GH_ICON, GH_TONE, GithubLabel, GithubStatePill } from "@/components/GithubState";
@@ -242,11 +243,9 @@ function Link({ seg, github, jiraIssue, interactive }: {
   );
 }
 
-/** Code en ligne (`main`) : chasse fixe sur un fond léger. */
-const CODE = "rounded-[0.3rem] bg-foreground/[0.07] px-1 py-px font-mono text-[0.85em]";
-
 /** Personne mentionnée : en couleur et en gras, comme dans Teams. */
 const MENTION = "font-semibold text-link";
+const HIGHLIGHT = "rounded-sm bg-warning/30 px-0.5 text-foreground";
 
 /** Texte simple avec ses mentions mises en valeur. */
 function withMentions(text: string, names: string[] | undefined): React.ReactNode {
@@ -254,96 +253,6 @@ function withMentions(text: string, names: string[] | undefined): React.ReactNod
   return mentionSpans(text, names).map((s, i) => (s.mention ? <span key={i} className={MENTION}>{s.text}</span> : s.text));
 }
 
-type InlineProps = {
-  text: string;
-  /** Position de `text` dans le message (surlignage). */
-  offset?: number;
-  links?: TextLink[];
-  jira?: Record<string, string>;
-  range?: [number, number] | null;
-  interactive: boolean;
-  github?: GithubLookup;
-  jiraIssue?: JiraLookup;
-  code: boolean;
-  mentions?: string[];
-};
-
-/** Texte en ligne : liens et pastilles, mentions, code en ligne (`code`), plage surlignée. */
-function Inline({ text, offset = 0, links, jira, range = null, interactive, github, jiraIssue, code, mentions }: InlineProps) {
-  const r: [number, number] | null = range ? [range[0] - offset, range[1] - offset] : null;
-  const mark = (s: number, e: number, node: React.ReactNode, key: string | number) =>
-    r && s < r[1] && e > r[0] ? (
-      <mark key={key} className="rounded-sm bg-warning/30 px-0.5 text-foreground">
-        {node}
-      </mark>
-    ) : (
-      node
-    );
-  return (
-    <>
-      {linkify(text, links, jira).map((seg, i) => {
-        if (seg.type === "link") return mark(seg.start, seg.end, <Link key={i} seg={seg} github={github} jiraIssue={jiraIssue} interactive={interactive} />, i);
-        if (!r || r[1] <= seg.start || r[0] >= seg.end) {
-          if (!code) return <span key={i}>{withMentions(seg.text, mentions)}</span>;
-          return (
-            <span key={i}>
-              {codeSpans(seg.text).map((c, j) =>
-                c.code ? <code key={j} className={CODE}>{c.text}</code> : <Fragment key={j}>{withMentions(c.text, mentions)}</Fragment>
-              )}
-            </span>
-          );
-        }
-        // Surlignage à cheval sur ce morceau de texte : avant, surligné, après.
-        const s = Math.max(r[0], seg.start) - seg.start;
-        const e = Math.min(r[1], seg.end) - seg.start;
-        return (
-          <span key={i}>
-            {seg.text.slice(0, s)}
-            {mark(r[0], r[1], seg.text.slice(s, e), "m")}
-            {seg.text.slice(e)}
-          </span>
-        );
-      })}
-    </>
-  );
-}
-
-const ALIGN: Record<Exclude<Align, null>, string> = { left: "text-left", center: "text-center", right: "text-right" };
-
-/** Tableau d'un message (Markdown, ou tableau Teams transcrit) : en-tête discret, lignes fines,
- *  défilement horizontal s'il est large. Chaque cellule garde liens, pastilles et code. */
-function Table({ head, rows, align, cell }: { head: string[]; rows: string[][]; align: Align[]; cell: (text: string) => React.ReactNode }) {
-  return (
-    <div className="my-1 max-w-full overflow-x-auto rounded-xl border border-border/80 whitespace-normal">
-      <table className="w-full border-collapse text-left text-sm">
-        <thead>
-          <tr className="bg-muted/60">
-            {head.map((h, i) => (
-              <th key={i} scope="col" className={cn("px-3 py-1.5 text-xs font-semibold text-muted-foreground", align[i] && ALIGN[align[i]!])}>
-                {cell(h)}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, r) => (
-            <tr key={r} className="border-t border-border/70 align-top">
-              {row.map((c, i) => (
-                <td key={i} className={cn("px-3 py-1.5 leading-relaxed", align[i] && ALIGN[align[i]!])}>
-                  {cell(c)}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-/** Texte d'un message : liens reconnus (pastille par application, cliquables si `interactive`),
- *  plage surlignée en option ; avec `rich`, tableaux Markdown et code en ligne.
- *  Rendu par éléments React uniquement : le texte n'est jamais interprété comme du HTML. */
 export function MessageText({
   text,
   range = null,
@@ -353,6 +262,7 @@ export function MessageText({
   links,
   jira,
   rich = false,
+  markdown = false,
   mentions,
 }: {
   text: string;
@@ -370,31 +280,70 @@ export function MessageText({
   github?: GithubLookup;
   /** Détails d'un ticket Jira, chargés à l'ouverture de l'infobulle. */
   jiraIssue?: JiraLookup;
-  /** Vue conversation : tableaux et code en ligne rendus. */
+  /** Vue conversation : rendu Markdown avec les blocs. */
   rich?: boolean;
+  /** Aperçu compact : mise en forme en ligne. */
+  markdown?: boolean;
 }) {
   if (!text) return null;
-  const inline = { links, jira, range, interactive, github, jiraIssue, code: rich, mentions };
-  const blocks = rich ? blocksOf(text) : null;
-  // Un seul élément : dans une bulle en colonne flex, chaque morceau deviendrait sinon une ligne.
-  if (!blocks || !blocks.some((b) => b.type === "table")) {
+
+  const renderLink = (seg: Extract<Segment, { type: "link" }>) => {
+    const node = <Link seg={seg} github={github} jiraIssue={jiraIssue} interactive={interactive} />;
+    return range && seg.start < range[1] && seg.end > range[0]
+      ? <mark className={HIGHLIGHT}>{node}</mark>
+      : node;
+  };
+  const renderText = (start: number, end: number, value?: string, names?: string[]): React.ReactNode => {
+    if (!range || start >= range[1] || end <= range[0]) return withMentions(value ?? text.slice(start, end), names);
+    if (value !== undefined) return <mark className={HIGHLIGHT}>{value}</mark>;
+    const from = Math.max(start, range[0]);
+    const to = Math.min(end, range[1]);
     return (
-      <span>
-        <Inline text={text} {...inline} />
-      </span>
+      <>
+        {withMentions(text.slice(start, from), names)}
+        <mark className={HIGHLIGHT}>{withMentions(text.slice(from, to), names)}</mark>
+        {withMentions(text.slice(to, end), names)}
+      </>
     );
-  }
+  };
+  const renderSegments = (start: number, end: number, nativeLinks?: TextLink[]) =>
+    linkify(text.slice(start, end), nativeLinks, jira).map((seg) => (
+      <Fragment key={start + seg.start}>
+        {seg.type === "link"
+          ? renderLink({ ...seg, start: start + seg.start, end: start + seg.end })
+          : renderText(start + seg.start, start + seg.end, undefined, mentions)}
+      </Fragment>
+    ));
+
+  if (!rich && !markdown) return <span>{renderSegments(0, text.length, links)}</span>;
+
+  // Les libellés de liens Teams peuvent se répéter. On retrouve leurs positions une seule fois.
+  const nativeLinks = links?.length ? linkify(text, links).filter(
+    (seg): seg is Extract<Segment, { type: "link" }> => seg.type === "link" && seg.text !== seg.url,
+  ) : [];
+  const renderLeaf = (start: number, end: number) => {
+    const nodes: React.ReactNode[] = [];
+    let from = start;
+    for (const seg of nativeLinks) {
+      if (seg.start < from || seg.end > end) continue;
+      nodes.push(...renderSegments(from, seg.start));
+      nodes.push(<Fragment key={seg.start}>{renderLink(seg)}</Fragment>);
+      from = seg.end;
+    }
+    nodes.push(...renderSegments(from, end));
+    return nodes;
+  };
+
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      {blocks.map((b, i) =>
-        b.type === "text" ? (
-          <span key={i}>
-            <Inline text={b.text} offset={b.start} {...inline} />
-          </span>
-        ) : (
-          <Table key={i} head={b.head} rows={b.rows} align={b.align} cell={(c) => <Inline text={c} {...inline} range={null} />} />
-        )
-      )}
-    </div>
+    <MessageMarkdown
+      source={text}
+      compact={!rich}
+      text={renderLeaf}
+      literal={renderText}
+      link={(start, end, url, label) => renderLink({
+        type: "link", text: text.slice(start, end), start, end, url, label, title: "",
+        app: appRef(url), github: githubRef(url),
+      })}
+    />
   );
 }
