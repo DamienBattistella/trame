@@ -4610,7 +4610,9 @@
     return who || { name: "", address: "" };
   };
   const MAIL_ID = /^[A-Za-z0-9+/=_-]{8,400}$/;
-  const mailSend = (url, method, body) => mailCall({ url, method, body, headers: { "Content-Type": "application/json" } });
+  const mailSend = (url, method, body, etag) => mailCall({
+    url, method, body, headers: { "Content-Type": "application/json", ...(etag ? { "If-Match": etag } : {}) },
+  });
   const escapeHtml = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   // Le texte de la réponse en HTML (paragraphes, sauts de ligne), placé en tête du corps que
   // Graph a préparé (signature et citation du mail d'origine gardées en dessous).
@@ -4839,19 +4841,61 @@
   //              vise d'autres (Reply-To, alias), rien ne part.
   //   files      : pour draft et send, les fichiers à joindre ({name, type, data en base64}) ; ils
   //                sont ajoutés au brouillon puis relus sur lui avant tout envoi.
-  const mailGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, renderedHtml = "" } = {}) => {
+  const mailPreviewImages = async (id, html) => {
+    const normalizeCid = (value) => {
+      try { return decodeURIComponent(value).trim().replace(/^<|>$/g, "").toLowerCase(); }
+      catch { return value.trim().replace(/^<|>$/g, "").toLowerCase(); }
+    };
+    const cids = new Set(Array.from(html.matchAll(/<img\b[^>]*?\bsrc\s*=\s*["']?\s*cid:([^"'\s>]+)/gi), (m) => normalizeCid(m[1])));
+    if (!cids.size) return {};
+    const url = attachmentsUrl(id);
+    const list = await mailGet(`${url}?$select=id,contentType,size,isInline&$top=50`);
+    const attachments = Array.isArray(list?.json?.value) ? list.json.value : [];
+    const wanted = attachments.filter((item) => item?.isInline === true &&
+      MAIL_ATTACHMENT_ID.test(item.id || "") && /^image\/(png|jpeg|gif|webp)$/i.test(item.contentType) &&
+      item.size <= 1024 * 1024 * 1.4).slice(0, 12);
+    const results = await Promise.all(wanted.map((a) => mailGet(`${url}/${encodeURIComponent(a.id)}`, null, 1_450_000)));
+    const images = Object.create(null);
+    let remaining = 6 * 1024 * 1024;
+    for (const [i, r] of results.entries()) {
+      const cid = normalizeCid(String(r?.json?.contentId || ""));
+      const data = String(r?.json?.contentBytes || "");
+      const size = b64Size(data);
+      if (!r?.ok || !cids.has(cid) || !data || !B64.test(data) || data.length % 4 ||
+          size > Math.min(1024 * 1024, remaining)) continue;
+      images[cid] = `data:${wanted[i].contentType.toLowerCase()};base64,${data}`;
+      remaining -= size;
+    }
+    return images;
+  };
+  const mailSendPreviews = new Map();
+  const mailGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, renderedHtml = "", previewId = "" } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     if (!MAIL_ID.test(mid) || !MAIL_CONVERSATION.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
-    if (!["read", "archive", "draft", "send"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
-    if ((action === "draft" || action === "send") && !String(text || "").trim()) return { ok: false, reason: "error", error: "réponse vide" };
-    const attach = action === "draft" || action === "send" ? mailFilesIn(files) : [];
+    if (!["read", "archive", "draft", "preview", "cancel_preview", "send"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
+    if ((action === "draft" || action === "preview" || (action === "send" && !previewId)) && !String(text || "").trim()) return { ok: false, reason: "error", error: "réponse vide" };
+    const attach = action === "draft" || action === "preview" || (action === "send" && !previewId) ? mailFilesIn(files) : [];
     if (!attach) return { ok: false, reason: "error", error: "pièces jointes illisibles : rien n'a été fait" };
     const confirmed = Array.isArray(expect) ? expect.map((a) => String(a || "").trim().toLowerCase()) : [];
-    if (action === "send" && (!confirmed.length || confirmed.length > 60 || confirmed.some((a) => !a || a.length > 200)))
+    if ((action === "send" || action === "preview") && (!confirmed.length || confirmed.length > 60 || confirmed.some((a) => !a || a.length > 200)))
       return { ok: false, reason: "error", error: "destinataires confirmés absents ou illisibles : rien n'a été envoyé" };
-    if (action === "send" && !mailCanSend())
+    if ((action === "send" || action === "preview") && !mailCanSend())
       return { ok: false, reason: "forbidden", error: "Le jeton de Teams n'a pas le droit d'envoyer un mail (Mail.Send) : dépose un brouillon et envoie-le depuis Outlook." };
+    const prepared = previewId ? mailSendPreviews.get(previewId) : null;
+    const changed = { ok: false, reason: "preview_changed", error: "Le brouillon a changé ou l’aperçu a expiré. Vérifie le brouillon dans Outlook." };
+    if ((previewId || action === "cancel_preview") &&
+        (!prepared || prepared.mid !== mid || prepared.conv !== conv || !["cancel_preview", "send"].includes(action))) return changed;
+    const readPrepared = () => mailGet(`${GRAPH_ME}/messages/${encodeURIComponent(previewId)}?$select=id,conversationId,isDraft,changeKey`);
+    const sameDraft = (r) => r?.ok && r.json?.isDraft === true && r.json.id === previewId &&
+      r.json.conversationId === conv && (r.json["@odata.etag"] || r.json.changeKey) === prepared.version;
+    if (action === "cancel_preview") {
+      mailSendPreviews.delete(previewId);
+      const current = await readPrepared();
+      if (!sameDraft(current)) return changed;
+      const removed = await mailSend(`${GRAPH_ME}/messages/${encodeURIComponent(previewId)}`, "DELETE", null, current.json["@odata.etag"]);
+      return removed?.ok ? { ok: true } : mailFailure(removed, "brouillon non supprimé");
+    }
     const target = `${GRAPH_ME}/messages/${encodeURIComponent(mid)}`;
     if (!apiCapture.signable(target)) return NO_GRAPH;
     const seen = await mailGet(`${target}?$select=id,conversationId,isRead,subject`);
@@ -4871,57 +4915,85 @@
       if (!r || !r.ok || !r.json || !r.json.id) return mailFailure(r, "mail non archivé");
       return { ok: true, moved_to: oneLine(r.json.id, 400) };
     }
-    // Réponse : un brouillon d'abord (createReply / createReplyAll), le texte en tête du corps.
-    const created = await mailSend(`${target}/${all ? "createReplyAll" : "createReply"}`, "POST", {});
-    if (!created || !created.ok || !created.json || !MAIL_ID.test(String(created.json.id || ""))) return mailFailure(created, "brouillon non créé");
-    const draftId = String(created.json.id);
-    const draft = `${GRAPH_ME}/messages/${encodeURIComponent(draftId)}`;
-    const bodyHtml = (created.json.body && created.json.body.content) || "";
-    const rich = action === "draft" && renderedHtml;
-    const patched = await mailSend(draft, "PATCH", { body: { contentType: "HTML", content: withReply(bodyHtml, text, rich) } });
-    if (!patched || !patched.ok) return { ...mailFailure(patched, "texte non posé dans le brouillon"), draft_left: true };
-    // Les fichiers, un par un, puis relus sur le brouillon : un envoi ne part jamais sans eux.
-    const nothingSent = (r) => (action === "send" ? { ...r, error: `${r.error} : rien n'a été envoyé` } : r);
-    for (const f of attach) {
-      const added = await mailAddFile(draft, f);
-      if (!added.ok) return { ...nothingSent(added), draft_left: true };
-    }
-    if (attach.length && !(await mailFilesOn(draft, attach))) {
-      const lost = { ok: false, reason: action === "send" ? "error" : "uncertain", error: "les pièces jointes n'ont pas pu être relues sur le brouillon" };
-      return { ...nothingSent(lost), draft_left: true };
-    }
-    const joined = attach.map((f) => f.name);
-    const check = await mailGet(`${draft}?$select=id,isDraft,bodyPreview,webLink,toRecipients,ccRecipients`);
-    const head = mailFlat(rich ? text.split("\n", 1)[0] : text).slice(0, 30);
-    const preview = mailFlat(check?.json?.bodyPreview);
-    // L'aperçu d'Outlook peut préfixer le premier élément d'une liste avec une puce ou un numéro.
-    const matched = preview.startsWith(head) || (rich && preview.replace(/^(?:[•·*-]|\d+[.)])\s+/, "").startsWith(head));
-    if (!check || !check.ok || !check.json || check.json.isDraft !== true || !matched) {
-      // Avant l'envoi, rien n'est parti : jamais « uncertain », réservé à l'après-envoi.
-      if (action === "send") {
-        const base = check && !check.ok ? mailFailure(check, "brouillon non relu") : { ok: false, reason: "error", error: "le brouillon n'a pas pu être relu" };
-        return { ...base, error: `${base.error} : rien n'a été envoyé`, draft_left: true };
+    let draftId = previewId;
+    let draft = previewId ? `${GRAPH_ME}/messages/${encodeURIComponent(previewId)}` : "";
+    let recipients, webLink, joined;
+    if (prepared) {
+      if (mailSendPreviews.get(previewId) !== prepared) return changed;
+      const actual = new Set([...prepared.recipients.to, ...prepared.recipients.cc].map((p) => p.address.trim().toLowerCase()));
+      if (actual.size !== new Set(confirmed).size || confirmed.some((address) => !actual.has(address))) return changed;
+      mailSendPreviews.delete(previewId);
+      ({ recipients, webLink, joined } = prepared);
+    } else {
+      // Réponse : un brouillon d'abord (createReply / createReplyAll), le texte en tête du corps.
+      const created = await mailSend(`${target}/${all ? "createReplyAll" : "createReply"}`, "POST", {});
+      if (!created || !created.ok || !created.json || !MAIL_ID.test(String(created.json.id || ""))) return mailFailure(created, "brouillon non créé");
+      draftId = String(created.json.id);
+      draft = `${GRAPH_ME}/messages/${encodeURIComponent(draftId)}`;
+      const bodyHtml = (created.json.body && created.json.body.content) || "";
+      const rich = renderedHtml;
+      const patched = await mailSend(draft, "PATCH", { body: { contentType: "HTML", content: withReply(bodyHtml, text, rich) } });
+      if (!patched || !patched.ok) return { ...mailFailure(patched, "texte non posé dans le brouillon"), draft_left: true };
+      // Les fichiers, un par un, puis relus sur le brouillon : un envoi ne part jamais sans eux.
+      const nothingSent = (r) => (action === "send" ? { ...r, error: `${r.error} : rien n'a été envoyé` } : r);
+      for (const f of attach) {
+        const added = await mailAddFile(draft, f);
+        if (!added.ok) return { ...nothingSent(added), draft_left: true };
       }
-      return { ok: false, reason: "uncertain", error: "le brouillon n'a pas pu être relu", draft_left: true };
+      if (attach.length && !(await mailFilesOn(draft, attach))) {
+        const lost = { ok: false, reason: action === "send" ? "error" : "uncertain", error: "les pièces jointes n'ont pas pu être relues sur le brouillon" };
+        return { ...nothingSent(lost), draft_left: true };
+      }
+      joined = attach.map((f) => f.name);
+      const extra = action === "preview" ? ",body,conversationId,changeKey,bccRecipients" : "";
+      const check = await mailGet(`${draft}?$select=id,isDraft,bodyPreview,webLink,toRecipients,ccRecipients${extra}`);
+      const head = mailFlat(rich ? text.split("\n", 1)[0] : text).slice(0, 30);
+      const preview = mailFlat(check?.json?.bodyPreview);
+      // L'aperçu d'Outlook peut préfixer le premier élément d'une liste avec une puce ou un numéro.
+      const matched = preview.startsWith(head) || (rich && preview.replace(/^(?:[•·*-]|\d+[.)])\s+/, "").startsWith(head));
+      if (!check || !check.ok || !check.json || check.json.isDraft !== true || !matched) {
+        // Avant l'envoi, rien n'est parti : jamais « uncertain », réservé à l'après-envoi.
+        if (action === "send") {
+          const base = check && !check.ok ? mailFailure(check, "brouillon non relu") : { ok: false, reason: "error", error: "le brouillon n'a pas pu être relu" };
+          return { ...base, error: `${base.error} : rien n'a été envoyé`, draft_left: true };
+        }
+        return { ok: false, reason: "uncertain", error: "le brouillon n'a pas pu être relu", draft_left: true };
+      }
+      recipients = { to: mailPeople(check.json.toRecipients), cc: mailPeople(check.json.ccRecipients) };
+      const link = String(check.json.webLink || "");
+      webLink = /^https:\/\/outlook\.(office365|office)\.com\//.test(link) ? link.slice(0, 2000) : "";
+      if (action === "preview") {
+        const item = check.json;
+        const version = item["@odata.etag"] || item.changeKey;
+        const html = item.body?.content;
+        if (!version || item.conversationId !== conv || typeof html !== "string" || !html || html.length > 250_000)
+          return { ok: false, reason: "error", error: "Le corps complet du brouillon n’a pas pu être relu.", draft_left: true };
+        if ([item.toRecipients, item.ccRecipients].some((list) => !Array.isArray(list) || list.length > 30) ||
+            !Array.isArray(item.bccRecipients) || item.bccRecipients.length)
+          return { ok: false, reason: "recipients_changed", error: "Vérifie les destinataires du brouillon dans Outlook.", draft_left: true };
+        const actual = new Set([...recipients.to, ...recipients.cc].map((p) => p.address.trim().toLowerCase()));
+        if (!actual.size || actual.size !== new Set(confirmed).size || confirmed.some((address) => !actual.has(address)))
+          return { ok: false, reason: "recipients_changed", error: "Outlook a préparé le brouillon pour d’autres destinataires.", draft_left: true };
+        const images = await mailPreviewImages(draftId, html);
+        mailSendPreviews.set(draftId, { mid, conv, version, recipients, joined, webLink });
+        return { ok: true, draft_id: draftId, body_html: html, images, web_link: webLink, ...recipients };
+      }
+      if (action === "draft") return { ok: true, draft_id: draftId, web_link: webLink, files: joined, ...recipients };
+      // Les destinataires que Graph a mis sur le brouillon sont-ils ceux confirmés à l'écran ?
+      const actual = new Set([...recipients.to, ...recipients.cc].map((w) => w.address.trim().toLowerCase()).filter(Boolean));
+      const wanted = new Set(confirmed);
+      // Une liste coupée (plus de 30 par champ) ne se compare pas : refus, comme un écart.
+      const cut = [check.json.toRecipients, check.json.ccRecipients].some((l) => Array.isArray(l) && l.length > 30);
+      if (cut || !actual.size || actual.size !== wanted.size || [...actual].some((a) => !wanted.has(a)))
+        return {
+          ok: false,
+          reason: "recipients_changed",
+          error: "Outlook adresse cette réponse à d'autres destinataires que ceux confirmés : relis le brouillon dans Outlook.",
+          draft_left: true,
+          web_link: webLink,
+          ...recipients,
+        };
     }
-    const recipients = { to: mailPeople(check.json.toRecipients), cc: mailPeople(check.json.ccRecipients) };
-    const link = String(check.json.webLink || "");
-    const webLink = /^https:\/\/outlook\.(office365|office)\.com\//.test(link) ? link.slice(0, 2000) : "";
-    if (action === "draft") return { ok: true, draft_id: draftId, web_link: webLink, files: joined, ...recipients };
-    // Les destinataires que Graph a mis sur le brouillon sont-ils ceux confirmés à l'écran ?
-    const actual = new Set([...recipients.to, ...recipients.cc].map((w) => w.address.trim().toLowerCase()).filter(Boolean));
-    const wanted = new Set(confirmed);
-    // Une liste coupée (plus de 30 par champ) ne se compare pas : refus, comme un écart.
-    const cut = [check.json.toRecipients, check.json.ccRecipients].some((l) => Array.isArray(l) && l.length > 30);
-    if (cut || !actual.size || actual.size !== wanted.size || [...actual].some((a) => !wanted.has(a)))
-      return {
-        ok: false,
-        reason: "recipients_changed",
-        error: "Outlook adresse cette réponse à d'autres destinataires que ceux confirmés : relis le brouillon dans Outlook.",
-        draft_left: true,
-        web_link: webLink,
-        ...recipients,
-      };
     const left = { draft_left: true, web_link: webLink, ...recipients };
     // Repère de la preuve : les mails de cette conversation déjà dans Éléments envoyés, relevés
     // juste avant l'envoi (par id : pas d'horloge, donc ni décalage ni réponse voisine comptée).
@@ -4935,7 +5007,13 @@
     if (snap.json["@odata.nextLink"] || snap.json.value.length >= 100)
       return { ok: false, reason: "error", error: "trop de réponses envoyées dans ce fil pour prouver l'envoi : rien n'a été envoyé, envoie le brouillon depuis Outlook", ...left };
     const before = new Set(snap.json.value.map((m) => String((m && m.id) || "")));
-    const sent = await mailSend(`${draft}/send`, "POST", null);
+    let etag;
+    if (prepared) {
+      const current = await readPrepared();
+      if (!sameDraft(current)) return { ...changed, ...left };
+      etag = current.json["@odata.etag"];
+    }
+    const sent = await mailSend(`${draft}/send`, "POST", null, etag);
     // Un 4xx est un refus net : rien n'est parti, le brouillon reste.
     if (sent && typeof sent.status === "number" && sent.status >= 400 && sent.status < 500) return { ...mailFailure(sent, "mail non envoyé"), ...left };
     // Sans réponse (réseau coupé) ou sur un 5xx, le mail a pu partir quand même : la preuve tranche.

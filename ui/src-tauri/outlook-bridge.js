@@ -762,12 +762,13 @@
     if (id) owaDestFolders.set(name, { id, at: folder.at, anchor });
     return folder;
   };
-  const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, forward = false, to = null, flagged = true, response = "", sendResponse = true, renderedHtml = "" } = {}) => {
+  const owaSendPreviews = new Map();
+  const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, forward = false, to = null, flagged = true, response = "", sendResponse = true, renderedHtml = "", previewId = "" } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     if (!owaMid.test(mid) || !owaConv.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
-    if (!["read", "archive", "delete", "flag", "draft", "send", "respond"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
-    const reply = action === "draft" || action === "send";
+    if (!["read", "archive", "delete", "flag", "draft", "preview", "cancel_preview", "send", "respond"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
+    const reply = action === "draft" || action === "preview" || (action === "send" && !previewId);
     if (reply && !String(text || "").trim()) return { ok: false, reason: "error", error: forward ? "message de transfert vide" : "réponse vide" };
     // Un transfert vise les adresses saisies, et seulement elles : illisibles, rien n'est fait.
     const forwardTo = forward ? (Array.isArray(to) ? [...new Set(to.map((a) => String(a || "").trim().toLowerCase()))] : []) : [];
@@ -778,10 +779,24 @@
     if (attach.big)
       return { ok: false, reason: "error", error: `« ${attach.big} » dépasse 3 Mo, la limite d'Outlook web pour Trame : rien n'a été fait, joins-le depuis Outlook` };
     const confirmed = Array.isArray(expect) ? expect.map((a) => String(a || "").trim().toLowerCase()) : [];
-    if (action === "send" && (!confirmed.length || confirmed.length > 60 || confirmed.some((a) => !a || a.length > 200)))
+    if ((action === "send" || action === "preview") && (!confirmed.length || confirmed.length > 60 || confirmed.some((a) => !a || a.length > 200)))
       return { ok: false, reason: "error", error: "destinataires confirmés absents ou illisibles : rien n'a été envoyé" };
-    if (action === "send" && !owaCanSend())
+    if ((action === "send" || action === "preview") && !owaCanSend())
       return { ok: false, reason: "forbidden", error: "Le jeton d'Outlook web n'a pas le droit d'envoyer un mail (Mail.Send) : dépose un brouillon et envoie-le depuis Outlook." };
+    const prepared = previewId ? owaSendPreviews.get(previewId) : null;
+    const changed = { ok: false, reason: "preview_changed", error: "Le brouillon a changé ou l’aperçu a expiré. Vérifie le brouillon dans Outlook." };
+    if ((previewId || action === "cancel_preview") &&
+        (!prepared || prepared.mid !== mid || prepared.conv !== conv || !["cancel_preview", "send"].includes(action))) return changed;
+    const readPrepared = () => signedGet(`${OWA_REST}/messages/${encodeURIComponent(previewId)}?$select=Id,ConversationId,IsDraft,ChangeKey`, { readBody: true });
+    const sameDraft = (r) => r?.status === 200 && r.json?.IsDraft === true && r.json.Id === previewId &&
+      r.json.ConversationId === conv && (r.json["@odata.etag"] || r.json.ChangeKey) === prepared.version;
+    if (action === "cancel_preview") {
+      owaSendPreviews.delete(previewId);
+      const current = await readPrepared();
+      if (!sameDraft(current)) return changed;
+      const removed = await signedWrite(`${OWA_REST}/messages/${encodeURIComponent(previewId)}`, "DELETE", null, current.json["@odata.etag"]);
+      return owaOk(removed) ? { ok: true } : owaFailure(removed, "brouillon non supprimé");
+    }
     const target = `${OWA_REST}/messages/${encodeURIComponent(mid)}`;
     if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
     const seen = await signedGet(`${target}?$select=Id,ConversationId,IsRead`, { readBody: true });
@@ -818,71 +833,101 @@
       }
       return { ok: true, moved_to: owaCut(r.json.Id, 400) };
     }
-    // Réponse ou transfert : un brouillon d'abord (createreply / createreplyall / createforward), le texte en tête du corps.
-    const created = await signedWrite(`${target}/${forward ? "createforward" : all ? "createreplyall" : "createreply"}`, "POST", {});
-    if (!owaOk(created) || !created.json || !owaMid.test(String(created.json.Id || ""))) return owaFailure(created, "brouillon non créé");
-    const draftId = String(created.json.Id);
-    const draft = `${OWA_REST}/messages/${encodeURIComponent(draftId)}`;
-    const bodyHtml = (created.json.Body && created.json.Body.Content) || "";
-    const rich = action === "draft" && renderedHtml;
-    const patch = { Body: { ContentType: "HTML", Content: withReply(bodyHtml, text, rich) } };
-    if (forward) patch.ToRecipients = forwardTo.map((a) => ({ EmailAddress: { Address: a } }));
-    const patched = await signedWrite(draft, "PATCH", patch);
-    if (!owaOk(patched)) return { ...owaFailure(patched, "texte non posé dans le brouillon"), draft_left: true };
-    // Les fichiers, un par un, puis relus sur le brouillon : un envoi ne part jamais sans eux.
-    const nothingSent = (r) => (action === "send" ? { ...r, error: `${r.error} : rien n'a été envoyé` } : r);
-    for (const f of attach) {
-      const added = await signedWrite(`${draft}/attachments`, "POST", {
-        "@odata.type": "#Microsoft.OutlookServices.FileAttachment",
-        Name: f.name,
-        ContentType: f.type,
-        ContentBytes: f.data,
-      });
-      if (!owaOk(added)) return { ...nothingSent(owaFailure(added, `« ${f.name} » non joint`)), draft_left: true };
-    }
-    if (attach.length && !(await owaFilesOn(draft, attach))) {
-      const lost = { ok: false, reason: action === "send" ? "error" : "uncertain", error: "les pièces jointes n'ont pas pu être relues sur le brouillon" };
-      return { ...nothingSent(lost), draft_left: true };
-    }
-    const joined = attach.map((f) => f.name);
-    const check = await signedGet(`${draft}?$select=Id,IsDraft,BodyPreview,WebLink,ToRecipients,CcRecipients`, { readBody: true });
-    const head = owaFlat(rich ? text.split("\n", 1)[0] : text).slice(0, 30);
-    const preview = owaFlat(check?.json?.BodyPreview);
-    // L'aperçu d'Outlook peut préfixer le premier élément d'une liste avec une puce ou un numéro.
-    const matched = preview.startsWith(head) || (rich && preview.replace(/^(?:[•·*-]|\d+[.)])\s+/, "").startsWith(head));
-    if (!check || check.status !== 200 || !check.json || check.json.IsDraft !== true || !matched) {
-      // Avant l'envoi, rien n'est parti : jamais « uncertain », réservé à l'après-envoi.
-      if (action === "send") {
-        const base = check && check.status !== 200 ? owaFailure(check, "brouillon non relu") : { ok: false, reason: "error", error: "le brouillon n'a pas pu être relu" };
-        return { ...base, error: `${base.error} : rien n'a été envoyé`, draft_left: true };
+    let draftId = previewId;
+    let draft = previewId ? `${OWA_REST}/messages/${encodeURIComponent(previewId)}` : "";
+    let recipients, webLink, joined;
+    if (prepared) {
+      if (owaSendPreviews.get(previewId) !== prepared) return changed;
+      const actual = new Set([...prepared.recipients.to, ...prepared.recipients.cc].map((p) => p.address.trim().toLowerCase()));
+      if (actual.size !== new Set(confirmed).size || confirmed.some((address) => !actual.has(address))) return changed;
+      owaSendPreviews.delete(previewId);
+      ({ recipients, webLink, joined } = prepared);
+    } else {
+      // Réponse ou transfert : un brouillon d'abord (createreply / createreplyall / createforward), le texte en tête du corps.
+      const created = await signedWrite(`${target}/${forward ? "createforward" : all ? "createreplyall" : "createreply"}`, "POST", {});
+      if (!owaOk(created) || !created.json || !owaMid.test(String(created.json.Id || ""))) return owaFailure(created, "brouillon non créé");
+      draftId = String(created.json.Id);
+      draft = `${OWA_REST}/messages/${encodeURIComponent(draftId)}`;
+      const bodyHtml = (created.json.Body && created.json.Body.Content) || "";
+      const rich = renderedHtml;
+      const patch = { Body: { ContentType: "HTML", Content: withReply(bodyHtml, text, rich) } };
+      if (forward) patch.ToRecipients = forwardTo.map((a) => ({ EmailAddress: { Address: a } }));
+      const patched = await signedWrite(draft, "PATCH", patch);
+      if (!owaOk(patched)) return { ...owaFailure(patched, "texte non posé dans le brouillon"), draft_left: true };
+      // Les fichiers, un par un, puis relus sur le brouillon : un envoi ne part jamais sans eux.
+      const nothingSent = (r) => (action === "send" ? { ...r, error: `${r.error} : rien n'a été envoyé` } : r);
+      for (const f of attach) {
+        const added = await signedWrite(`${draft}/attachments`, "POST", {
+          "@odata.type": "#Microsoft.OutlookServices.FileAttachment",
+          Name: f.name,
+          ContentType: f.type,
+          ContentBytes: f.data,
+        });
+        if (!owaOk(added)) return { ...nothingSent(owaFailure(added, `« ${f.name} » non joint`)), draft_left: true };
       }
-      return { ok: false, reason: "uncertain", error: "le brouillon n'a pas pu être relu", draft_left: true };
+      if (attach.length && !(await owaFilesOn(draft, attach))) {
+        const lost = { ok: false, reason: action === "send" ? "error" : "uncertain", error: "les pièces jointes n'ont pas pu être relues sur le brouillon" };
+        return { ...nothingSent(lost), draft_left: true };
+      }
+      joined = attach.map((f) => f.name);
+      const extra = action === "preview" ? ",Body,ConversationId,ChangeKey,BccRecipients" : "";
+      const check = await signedGet(`${draft}?$select=Id,IsDraft,BodyPreview,WebLink,ToRecipients,CcRecipients${extra}`, { readBody: true });
+      const head = owaFlat(rich ? text.split("\n", 1)[0] : text).slice(0, 30);
+      const preview = owaFlat(check?.json?.BodyPreview);
+      // L'aperçu d'Outlook peut préfixer le premier élément d'une liste avec une puce ou un numéro.
+      const matched = preview.startsWith(head) || (rich && preview.replace(/^(?:[•·*-]|\d+[.)])\s+/, "").startsWith(head));
+      if (!check || check.status !== 200 || !check.json || check.json.IsDraft !== true || !matched) {
+        // Avant l'envoi, rien n'est parti : jamais « uncertain », réservé à l'après-envoi.
+        if (action === "send") {
+          const base = check && check.status !== 200 ? owaFailure(check, "brouillon non relu") : { ok: false, reason: "error", error: "le brouillon n'a pas pu être relu" };
+          return { ...base, error: `${base.error} : rien n'a été envoyé`, draft_left: true };
+        }
+        return { ok: false, reason: "uncertain", error: "le brouillon n'a pas pu être relu", draft_left: true };
+      }
+      recipients = { to: owaPeople(check.json.ToRecipients), cc: owaPeople(check.json.CcRecipients) };
+      const link = String(check.json.WebLink || "");
+      webLink = OWA_WEB_LINK.test(link) ? link.slice(0, 2000) : "";
+      if (forward) {
+        const on = [...recipients.to, ...recipients.cc].map((w) => w.address.trim().toLowerCase());
+        if (on.length !== forwardTo.length || forwardTo.some((a) => !on.includes(a)))
+          return { ok: false, reason: action === "send" ? "recipients_changed" : "uncertain",
+            error: "Outlook n'a pas adressé le transfert aux destinataires saisis : relis le brouillon dans Outlook." + (action === "send" ? " Rien n'a été envoyé." : ""),
+            draft_left: true, web_link: webLink, ...recipients };
+      }
+      if (action === "preview") {
+        const item = check.json;
+        const version = item["@odata.etag"] || item.ChangeKey;
+        const html = item.Body?.Content;
+        if (!version || item.ConversationId !== conv || typeof html !== "string" || !html || html.length > 250_000)
+          return { ok: false, reason: "error", error: "Le corps complet du brouillon n’a pas pu être relu.", draft_left: true };
+        if ([item.ToRecipients, item.CcRecipients].some((list) => !Array.isArray(list) || list.length > 30) ||
+            !Array.isArray(item.BccRecipients) || item.BccRecipients.length)
+          return { ok: false, reason: "recipients_changed", error: "Vérifie les destinataires du brouillon dans Outlook.", draft_left: true };
+        const actual = new Set([...recipients.to, ...recipients.cc].map((p) => p.address.trim().toLowerCase()));
+        if (!actual.size || actual.size !== new Set(confirmed).size || confirmed.some((address) => !actual.has(address)))
+          return { ok: false, reason: "recipients_changed", error: "Outlook a préparé le brouillon pour d’autres destinataires.", draft_left: true };
+        const cids = owaCidsIn(html);
+        const raw = cids.size ? await owaRawAttachments(draftId) : null;
+        const images = raw ? await owaInlineImages(draftId, raw, cids, { left: OWA_INLINE_PER_THREAD }) : {};
+        owaSendPreviews.set(draftId, { mid, conv, version, recipients, joined, webLink });
+        return { ok: true, draft_id: draftId, body_html: html, images, web_link: webLink, ...recipients };
+      }
+      if (action === "draft") return { ok: true, draft_id: draftId, web_link: webLink, files: joined, ...recipients };
+      // Les destinataires qu'Outlook a mis sur le brouillon sont-ils ceux confirmés à l'écran ?
+      const actual = new Set([...recipients.to, ...recipients.cc].map((w) => w.address.trim().toLowerCase()).filter(Boolean));
+      const wanted = new Set(confirmed);
+      // Une liste coupée (plus de 30 par champ) ne se compare pas : refus, comme un écart.
+      const cut = [check.json.ToRecipients, check.json.CcRecipients].some((l) => Array.isArray(l) && l.length > 30);
+      if (cut || !actual.size || actual.size !== wanted.size || [...actual].some((a) => !wanted.has(a)))
+        return {
+          ok: false,
+          reason: "recipients_changed",
+          error: `Outlook adresse ${forward ? "ce transfert" : "cette réponse"} à d'autres destinataires que ceux confirmés : relis le brouillon dans Outlook.`,
+          draft_left: true,
+          web_link: webLink,
+          ...recipients,
+        };
     }
-    const recipients = { to: owaPeople(check.json.ToRecipients), cc: owaPeople(check.json.CcRecipients) };
-    const link = String(check.json.WebLink || "");
-    const webLink = OWA_WEB_LINK.test(link) ? link.slice(0, 2000) : "";
-    if (forward) {
-      const on = [...recipients.to, ...recipients.cc].map((w) => w.address.trim().toLowerCase());
-      if (on.length !== forwardTo.length || forwardTo.some((a) => !on.includes(a)))
-        return { ok: false, reason: action === "send" ? "recipients_changed" : "uncertain",
-          error: "Outlook n'a pas adressé le transfert aux destinataires saisis : relis le brouillon dans Outlook." + (action === "send" ? " Rien n'a été envoyé." : ""),
-          draft_left: true, web_link: webLink, ...recipients };
-    }
-    if (action === "draft") return { ok: true, draft_id: draftId, web_link: webLink, files: joined, ...recipients };
-    // Les destinataires qu'Outlook a mis sur le brouillon sont-ils ceux confirmés à l'écran ?
-    const actual = new Set([...recipients.to, ...recipients.cc].map((w) => w.address.trim().toLowerCase()).filter(Boolean));
-    const wanted = new Set(confirmed);
-    // Une liste coupée (plus de 30 par champ) ne se compare pas : refus, comme un écart.
-    const cut = [check.json.ToRecipients, check.json.CcRecipients].some((l) => Array.isArray(l) && l.length > 30);
-    if (cut || !actual.size || actual.size !== wanted.size || [...actual].some((a) => !wanted.has(a)))
-      return {
-        ok: false,
-        reason: "recipients_changed",
-        error: `Outlook adresse ${forward ? "ce transfert" : "cette réponse"} à d'autres destinataires que ceux confirmés : relis le brouillon dans Outlook.`,
-        draft_left: true,
-        web_link: webLink,
-        ...recipients,
-      };
     const left = { draft_left: true, web_link: webLink, ...recipients };
     // Repère de la preuve : les mails de cette conversation déjà dans Éléments envoyés, relevés
     // juste avant l'envoi (par id : pas d'horloge). Sans ce relevé complet, rien ne part.
@@ -895,7 +940,13 @@
     if (snap.json["@odata.nextLink"] || snap.json.value.length >= 100)
       return { ok: false, reason: "error", error: "trop de réponses envoyées dans ce fil pour prouver l'envoi : rien n'a été envoyé, envoie le brouillon depuis Outlook", ...left };
     const before = new Set(snap.json.value.map((m) => String((m && m.Id) || "")));
-    const sent = await signedWrite(`${draft}/send`, "POST", null);
+    let etag;
+    if (prepared) {
+      const current = await readPrepared();
+      if (!sameDraft(current)) return { ...changed, ...left };
+      etag = current.json["@odata.etag"];
+    }
+    const sent = await signedWrite(`${draft}/send`, "POST", null, etag);
     // Un 4xx est un refus net : rien n'est parti, le brouillon reste.
     if (sent && sent.status >= 400 && sent.status < 500) return { ...owaFailure(sent, "mail non envoyé"), ...left };
     // Sans réponse (réseau coupé) ou sur un 5xx, le mail a pu partir quand même : la preuve tranche.

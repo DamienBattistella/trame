@@ -3026,7 +3026,8 @@ const outlook = (over: OutlookOver = {}) => {
       }
       if (url.includes(`/messages/${DRAFT_ID}`)) {
         if (state.sendTried && over.gone) return jsonRes({ error: { code: "ErrorItemNotFound" } }, 404);
-        return jsonRes({ id: DRAFT_ID, isDraft: true, bodyPreview: over.preview ?? previewOf(state.draftBody),
+        return jsonRes({ id: DRAFT_ID, isDraft: true, conversationId: MAIL_CONV, changeKey: "v1", bccRecipients: [],
+          body: { content: state.draftBody }, bodyPreview: over.preview ?? previewOf(state.draftBody),
           webLink: "https://outlook.office365.com/owa/?ItemID=x",
           toRecipients: (over.to ?? ["ana@ex.fr"]).map((address) => ({ emailAddress: { name: "Ana Martin", address } })), ccRecipients: [] });
       }
@@ -3096,6 +3097,22 @@ test("mailgesture draft : le HTML Dedalus précède le corps préparé par Graph
   assert.equal(r.ok, true, r.error);
   assert.ok(o.state.draftBody.includes(`<body>${rich}<p>Signature</p><blockquote>origine</blockquote>`));
   assert.equal(o.state.sendTried, false);
+});
+
+test("mailgesture preview : Graph relit le corps avec la signature puis envoie ce brouillon", async () => {
+  const p = await mailPage();
+  const o = outlook();
+  p.setResponse(o.route);
+  const rich = "<p><strong>Merci Ana</strong></p>";
+  const preview = (await p.run("mailgesture", { ...SEND, action: "preview", text: "Merci Ana", renderedHtml: rich })).result;
+  assert.equal(preview.ok, true, preview.error);
+  assert.equal(preview.body_html, o.state.draftBody);
+  assert.ok(preview.body_html.includes(`${rich}<p>Signature</p>`));
+  assert.equal(sends(p), 0);
+  const sent = (await p.run("mailgesture", { ...SEND, text: "", previewId: preview.draft_id })).result;
+  assert.equal(sent.sent, true, sent.error);
+  assert.equal(sends(p), 1);
+  assert.equal(p.fetchCalls.filter((c: any) => c.url.endsWith("/createReply")).length, 1);
 });
 
 test("mailgesture draft all : répondre à tous passe par createReplyAll", async () => {
