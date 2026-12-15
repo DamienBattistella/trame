@@ -51,6 +51,7 @@
     "allow-notify",
     "allow-save-mail-eml",
     "allow-set-tray-badge",
-    "allow-set-tray-status"
+    "allow-set-tray-status",
+    "allow-export-pairing-session"
   ]
 }
