@@ -122,7 +122,10 @@ def test_mcp_exposes_deletion_only_for_outlook_drafts(make_client):
     res = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
                       headers={"Authorization": f"Bearer {s['token']}"}).json()
     names = {t["name"] for t in res["result"]["tools"]}
-    assert {n for n in names if "delete" in n or "remove" in n or "supprim" in n} == {"delete_mail_draft"}
+    assert {n for n in names if "delete" in n or "remove" in n or "supprim" in n} == {
+        "delete_mail_draft",
+        "onedrive_delete",
+    }
     assert driver.deleted == set()
 
 

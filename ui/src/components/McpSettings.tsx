@@ -38,6 +38,12 @@ const TOOL_GROUPS: { title: string; send?: boolean; tools: [string, string][] }[
       ["get_calendar", "ton agenda Teams, invitations sans réponse"],
       ["get_google_calendar_status · sync_google_calendar", "état de la connexion Google et actualisation de l’agenda"],
       ["list_follow_ups · list_people", "relances proposées, entourage (sans adresses)"],
+      ["sharepoint_search · sharepoint_recent", "recherche KQL et documents SharePoint / OneDrive récents"],
+      ["sharepoint_list_sites · sharepoint_list_drives · sharepoint_list_pages", "sites, bibliothèques et pages modernes SharePoint"],
+      ["sharepoint_list_files · sharepoint_read_file · sharepoint_open_url", "fichiers SharePoint, extraction texte/PDF/Word (DOCX)/PPTX/XLSX et ouverture d’URL"],
+      ["onedrive_list · onedrive_download", "liste et téléchargement de fichiers Word / Office dans ton OneDrive personnel"],
+      ["clarity_get_me · clarity_list_timesheets · clarity_get_timesheet", "profil et feuilles de temps Clarity PPM (avec périodes manquantes)"],
+      ["clarity_search_projects · clarity_search_tasks · clarity_list_approvals", "projets, tâches et approbations Clarity PPM"],
     ],
   },
   {
@@ -64,6 +70,8 @@ const TOOL_GROUPS: { title: string; send?: boolean; tools: [string, string][] }[
       ["organize_mail", "mail lu ou non lu, indicateur de suivi, archive"],
       ["set_favorite · set_archived · set_muted", "favori, archive, notifications d'une discussion"],
       ["handle_follow_up", "repousse ou écarte une relance proposée"],
+      ["onedrive_upload · onedrive_delete", "dépôt ou suppression de documents Word / Office dans ton OneDrive personnel"],
+      ["clarity_save_timesheet · clarity_batch_fill_timesheets", "brouillons de feuilles de temps Clarity (statut Open, jamais soumis)"],
     ],
   },
   {
