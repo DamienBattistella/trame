@@ -57,6 +57,8 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { isReplyProposalShortcut, ProposeReplyButton, ReplyProposal, replyComposerSurface, replyProposalTextarea } from "@/components/ReplyProposal";
 import { ReflectionPanel } from "@/components/ReflectionPanel";
 import { BadgedAvatar, Segment } from "@/components/kit";
+import { PersonPopover, usePeopleIndex } from "@/components/PersonCard";
+import type { PeopleIndex } from "@/lib/people";
 import { ImageViewer } from "@/components/ImageViewer";
 import { PendingFiles } from "@/components/PendingFiles";
 import { ResizableListPane } from "@/components/ResizableListPane";
@@ -163,6 +165,32 @@ function MailAvatar({ person, me, myPhoto, className }: { person: MailPerson; me
   return <BadgedAvatar name={who(person)} photo={photo} className={className} aria-hidden />;
 }
 
+/** Une personne de l'en-tête d'un mail, cliquable : sa fiche en pop-over. */
+function MailPersonName({ person, me, myPhoto, people, label, className }: { person: MailPerson; me: MailPerson | null; myPhoto: string | null; people: PeopleIndex; label?: string; className?: string }) {
+  const byAddress = useMailPhoto(person.address);
+  const photo = (samePerson(person, me) && myPhoto) || byAddress;
+  return (
+    <PersonPopover name={who(person)} address={person.address} photo={photo} people={people} className={className}>
+      {label ?? who(person)}
+    </PersonPopover>
+  );
+}
+
+/** « À : Alice, Bob » avec chaque nom cliquable. */
+function MailPeopleLine({ label, persons: list, me, myPhoto, people }: { label: string; persons: MailPerson[]; me: MailPerson | null; myPhoto: string | null; people: PeopleIndex }) {
+  return (
+    <span>
+      {label} :{" "}
+      {list.map((p, i) => (
+        <span key={`${p.address}:${i}`}>
+          {i > 0 && ", "}
+          <MailPersonName person={p} me={me} myPhoto={myPhoto} people={people} />
+        </span>
+      ))}
+    </span>
+  );
+}
+
 /**
  * Boîte de réception Outlook, lue à la demande. Liste à gauche (Prioritaire, Autres, Tous), fil à droite.
  */
@@ -193,6 +221,7 @@ export function MailBox({ trame }: { trame: Trame }) {
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [open, setOpenState] = useState<string | null>(pendingMail);
+  const { index: peopleIndex } = usePeopleIndex(trame, open ?? "");
   const [discussion, setDiscussion] = useState<{ source: Trame["mailSource"]; messageId: string } | null>(null);
   const [reflectionOpen, setReflectionOpen] = useState(false);
   useEffect(() => setReflectionOpen(false), [trame.mailSource]);
@@ -1125,12 +1154,12 @@ export function MailBox({ trame }: { trame: Trame }) {
                       <MailAvatar person={m.from} me={me} myPhoto={myPhoto} className="size-9 shrink-0" />
                       <div className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted-foreground wrap-anywhere">
                         <span className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-                          <span className="text-sm font-semibold text-card-foreground">{samePerson(m.from, me) ? "Moi" : who(m.from)}</span>
+                          <MailPersonName person={m.from} me={me} myPhoto={myPhoto} people={peopleIndex} label={samePerson(m.from, me) ? "Moi" : who(m.from)} className="text-sm font-semibold text-card-foreground" />
                           {m.received && <time dateTime={m.received.toISOString()} className="tabular-nums">{fullDate(m.received)}</time>}
                         </span>
                         {m.from.address && <span>{m.from.address}</span>}
-                        {m.to.length > 0 && <span>À : {m.to.map(who).join(", ")}</span>}
-                        {m.cc.length > 0 && <span>Cc : {m.cc.map(who).join(", ")}</span>}
+                        {m.to.length > 0 && <MailPeopleLine label="À" persons={m.to} me={me} myPhoto={myPhoto} people={peopleIndex} />}
+                        {m.cc.length > 0 && <MailPeopleLine label="Cc" persons={m.cc} me={me} myPhoto={myPhoto} people={peopleIndex} />}
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
                         {voieB && !m.draft && <MailEmlButton trame={trame} message={m} conversationId={open} />}
