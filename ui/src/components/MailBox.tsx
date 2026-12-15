@@ -1480,9 +1480,18 @@ function Composer({
     if (v.trim()) memory.forwardTo.set(conversationId, v);
     else memory.forwardTo.delete(conversationId);
   };
-  const [busy, setBusy] = useState<"idle" | "draft" | "send" | "reread">("idle");
-  // Ce que la fenêtre d'envoi montre est figé à son ouverture : le mail visé et ses destinataires.
-  const [confirm, setConfirm] = useState<null | { targetId: string; expect: string[]; recipients: MailPerson[]; outside: MailPerson[] }>(null);
+  const [busy, setBusy] = useState<"idle" | "draft" | "preview" | "send" | "reread">("idle");
+  const [confirm, setConfirm] = useState<null | {
+    targetId: string; expect: string[]; outside: MailPerson[]; text: string; files: PendingFile[]; forward: boolean;
+    preview?: { id: string; html: string; images?: Record<string, string>; to: MailPerson[]; cc: MailPerson[] };
+  }>(null);
+  const discardPreview = useRef<(() => void) | null>(null);
+  useEffect(() => () => discardPreview.current?.(), []);
+  const closePreview = () => {
+    discardPreview.current?.();
+    discardPreview.current = null;
+    setConfirm(null);
+  };
   const cancelSend = useRef<HTMLButtonElement>(null);
   // Un envoi ou un brouillon que rien n'a prouvé : il est peut-être parti, on ne le rejoue pas à l'aveugle.
   const [unproven, setUnprovenState] = useState<null | "draft" | "send">(() => memory.unproven.get(conversationId) ?? null);
@@ -1605,17 +1614,56 @@ function Composer({
     if (fresh) setUnproven(null);
     else toast.error("Fil non relu", { description: "Réessaie dans un instant, ou vérifie dans Outlook." });
   };
-  const gesture = async (action: "draft" | "send") => {
-    if (targetMissing) return;
-    if (action === "send" && !(confirm && confirmationHolds(confirm, target.id, expect))) {
+  const preparePreview = async () => {
+    const snapshot = { targetId: target.id, expect, outside, text, files, forward };
+    setConfirm(snapshot);
+    setBusy("preview");
+    const res = await trame.mailGesture({
+      action: "preview", messageId: snapshot.targetId, conversationId, text: expandFinalEmoticon(text),
+      replyAll: !forward && all, subject: target.subject, expect, files,
+      ...(forward ? { forwardTo: typed.valid } : {}),
+    });
+    const previewId = res.ok ? res.previewId : undefined;
+    const discard = () => {
+      if (!previewId) return;
+      void trame.mailGesture({ action: "cancel_preview", messageId: snapshot.targetId, conversationId, previewId }).then((result) => {
+        if (!result.ok) toast.error("Brouillon d’aperçu à vérifier dans Outlook", { description: result.error });
+      });
+    };
+    if (!box.current) {
+      discard();
+      return;
+    }
+    setBusy("idle");
+    if (!res.ok || !previewId || !res.bodyHtml) {
+      discard();
       setConfirm(null);
+      if (!res.ok) onFailure(res);
+      toast.error("Aperçu indisponible", { description: res.ok ? "Le corps du brouillon est indisponible." : res.error });
+      return;
+    }
+    const to = res.to ?? [];
+    const cc = res.cc ?? [];
+    discardPreview.current = discard;
+    setConfirm({ ...snapshot, outside: outsiders([...to, ...cc], me),
+      preview: { id: previewId, html: res.bodyHtml, images: res.images, to, cc } });
+  };
+
+  const gesture = async (action: "draft" | "send") => {
+    if (targetMissing && action === "draft") return;
+    const preview = confirm?.preview;
+    if (action === "send" && !(preview && confirm && !targetMissing && confirm.forward === forward && confirmationHolds(confirm, target.id, expect))) {
+      closePreview();
       toast.error("Pas envoyé", { description: "Le fil a changé pendant la confirmation : vérifie les destinataires, puis confirme à nouveau." });
       return;
     }
     setBusy(action);
-    const res = await trame.mailGesture({
+    if (action === "send") discardPreview.current = null;
+    const res = await trame.mailGesture(action === "send" && confirm && preview ? {
+      action, messageId: confirm.targetId, conversationId, subject: target.subject,
+      expect: confirm.expect, previewId: preview.id,
+    } : {
       action, messageId: target.id, conversationId, text: expandFinalEmoticon(text), replyAll: !forward && all, subject: target.subject,
-      ...(action === "send" ? { expect } : {}),
       ...(files.length ? { files } : {}),
       ...(forward ? { forwardTo: typed.valid } : {}),
     });
@@ -1799,7 +1847,7 @@ function Composer({
               size="sm"
               className="min-w-24 rounded-full"
               disabled={!canSend || !text.trim() || busy !== "idle" || disarmed || unaddressed || targetMissing || expect.length === 0}
-              onClick={() => setConfirm({ targetId: target.id, expect, recipients, outside })}
+              onClick={() => void preparePreview()}
               title={canSend ? undefined : `Le jeton de ${tokenOf} n'a pas le droit d'envoyer un mail : dépose un brouillon et envoie-le depuis Outlook.`}
             >
               {busy === "send" ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />} Envoyer…
@@ -1830,16 +1878,16 @@ function Composer({
           Envoi depuis Trame indisponible : le jeton de {tokenOf} ne porte pas le droit d'envoyer (Mail.Send). Dépose un brouillon, puis envoie-le depuis Outlook.
         </p>
       )}
-      <Dialog open={confirm !== null} onOpenChange={(o) => busy === "idle" && !o && setConfirm(null)}>
+      <Dialog open={confirm !== null} onOpenChange={(o) => busy === "idle" && !o && closePreview()}>
         <DialogContent
-          className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-xl"
+          className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-2xl"
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             cancelSend.current?.focus();
           }}
         >
           <DialogHeader className="shrink-0 pr-6 text-left">
-            <DialogTitle>{forward ? "Envoyer ce transfert ?" : "Envoyer cette réponse ?"}</DialogTitle>
+            <DialogTitle>{confirm?.forward ? "Envoyer ce transfert ?" : "Envoyer cette réponse ?"}</DialogTitle>
             <DialogDescription>Le message sera envoyé immédiatement depuis ta boîte Outlook.</DialogDescription>
           </DialogHeader>
           <div
@@ -1848,37 +1896,47 @@ function Composer({
             tabIndex={0}
             className="min-h-0 min-w-0 space-y-2 overflow-y-auto rounded-lg text-sm [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
           >
-            <p>
-              <span className="text-muted-foreground">À : </span>
-              {(confirm?.recipients ?? []).map((p) => `${who(p)}${p.address ? ` <${p.address}>` : ""}`).join(", ")}
-            </p>
+            {confirm?.preview && ([
+              ["À", confirm.preview.to], ["Cc", confirm.preview.cc],
+            ] as const).map(([label, people]) => people.length > 0 && (
+              <p key={label}>
+                <span className="text-muted-foreground">{label} : </span>
+                {people.map((p) => p.name && p.address ? `${p.name} <${p.address}>` : who(p)).join(", ")}
+              </p>
+            ))}
             {(confirm?.outside.length ?? 0) > 0 && (
               <span className="flex items-start gap-2 text-destructive">
                 <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
                 Hors de ton domaine : {(confirm?.outside ?? []).map(who).join(", ")}
               </span>
             )}
-            {files.length > 0 && (
+            {Boolean(confirm?.files.length) && (
               <span className="flex items-start gap-2">
                 <Paperclip className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
-                {files.map((f) => `${f.name} (${humanSize(f.size)})`).join(", ")}
+                {confirm?.files.map((f) => `${f.name} (${humanSize(f.size)})`).join(", ")}
               </span>
             )}
-            {files.length === 0 && announcesAttachment(text) && (
+            {confirm && confirm.files.length === 0 && announcesAttachment(confirm.text) && (
               <span className="flex items-start gap-2 text-destructive">
                 <Paperclip className="mt-0.5 size-4 shrink-0" aria-hidden />
                 Le texte annonce une pièce jointe, mais aucune n'est jointe.
               </span>
             )}
-            <div className="rounded-lg border bg-muted/40 px-4 py-3">
-              <MailBodyText text={text} />
-            </div>
+            {confirm?.preview ? (
+              <div className="rounded-lg border bg-muted/40 px-4 py-3">
+                <MailRichBody html={confirm.preview.html} images={confirm.preview.images} fallback={null} />
+              </div>
+            ) : (
+              <p role="status" className="flex items-center gap-2 text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" aria-hidden /> Préparation de l’aperçu Outlook…
+              </p>
+            )}
           </div>
           <DialogFooter className="shrink-0">
-            <Button ref={cancelSend} variant="ghost" onClick={() => setConfirm(null)} disabled={busy !== "idle"}>
+            <Button ref={cancelSend} variant="ghost" onClick={closePreview} disabled={busy !== "idle"}>
               Annuler
             </Button>
-            <Button onClick={() => void gesture("send")} disabled={busy !== "idle"}>
+            <Button onClick={() => void gesture("send")} disabled={busy !== "idle" || !confirm?.preview}>
               {busy === "send" ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
               Envoyer
             </Button>

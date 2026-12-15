@@ -1568,11 +1568,13 @@ class WebApiDriver:
 
     def mail_gesture(self, action: str, message_id: str, conversation_id: str, text: str = "",
                      reply_all: bool = False, read: bool = True, expect: Optional[list] = None,
-                     files: Optional[list] = None, reply_html: str = "") -> dict:
+                     files: Optional[list] = None, reply_html: str = "", preview_id: str = "") -> dict:
         """Lu / non lu, archive, brouillon de réponse ou envoi (pièces jointes comprises), vérifié puis prouvé dans la page."""
         more = {}
         if files:
             more["files"] = files
+        if preview_id:
+            more["preview_id"] = preview_id
         if reply_html:
             more["reply_html"] = reply_html
         return self._inner.mail_gesture_api(action, message_id, conversation_id, text, reply_all, read, expect=expect, **more)

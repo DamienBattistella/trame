@@ -262,6 +262,32 @@ def test_api_mail_gestures_reach_the_driver_and_are_logged(make_client):
     assert driver.gestures[-1][0] == "read" and driver.gestures[-1][5] is False
 
 
+def test_api_mail_previews_rich_html_and_sends_only_the_prepared_draft(make_client):
+    driver = full_driver([raw()])
+    calls = []
+
+    def gesture(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"ok": True, "draft_id": "draft123", "body_html": "<p>Réponse</p><p>Signature</p>"}
+
+    driver.mail_gesture = gesture
+    client, _watcher, _driver = make_client(driver=driver)
+    target = {"message_id": MID, "conversation_id": CONV, "expect": ["ana@ex.fr"]}
+    preview = client.post("/api/mail/gesture", json={**target, "action": "preview", "text": "**Réponse**"})
+    assert preview.status_code == 200 and "Signature" in preview.json()["body_html"]
+    args, kwargs = calls[-1]
+    assert args[:4] == ("preview", MID, CONV, "Réponse")
+    assert "<strong style=" in kwargs["reply_html"]
+    assert client.post("/api/mail/gesture", json={
+        **target, "action": "send", "preview_id": "draft123", "text": "Autre texte",
+    }).status_code == 422
+    assert len(calls) == 1
+    assert client.post("/api/mail/gesture", json={
+        **target, "action": "send", "preview_id": "draft123",
+    }).status_code == 200
+    assert calls[-1][1] == {"expect": ["ana@ex.fr"], "preview_id": "draft123"}
+
+
 def test_api_mail_send_not_proven_is_409_uncertain_and_logged(make_client):
     err = WebBridgeDriver.ApiError("envoyé, mais pas encore vu dans Éléments envoyés")
     err.reason, err.draft_left = "uncertain", False

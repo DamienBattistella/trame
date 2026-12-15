@@ -17,7 +17,7 @@ const jwt = (scp: string) => `${b64url({ alg: "none" })}.${b64url({ scp, upn: "S
 type Call = { url: string; method: string; body: any; hasBody: boolean; auth: string; etag?: string };
 
 /** Une page Outlook web où Outlook a déjà posé son jeton, et un faux serveur REST. */
-const page = async (token: string, opts: { to?: string[]; sentAfter?: boolean; sendStatus?: number; existing?: Record<string, any> } = {}) => {
+const page = async (token: string, opts: { to?: string[]; sentAfter?: boolean; sendStatus?: number; existing?: Record<string, any>; signature?: string } = {}) => {
   const timers: Function[] = [];
   const ctx: any = {
     location: { hostname: "outlook.cloud.microsoft", origin: "https://outlook.cloud.microsoft", pathname: "/mail/" },
@@ -41,6 +41,7 @@ const page = async (token: string, opts: { to?: string[]; sentAfter?: boolean; s
   const calls: Call[] = [];
   let body = "";
   let isDraft = true;
+  let changeKey = "v1";
   const files: string[] = [];
   const to = (opts.to ?? ["ana@ex.fr"]).map((a) => ({ EmailAddress: { Name: a.split("@")[0], Address: a } }));
   const existing = opts.existing;
@@ -73,6 +74,12 @@ const page = async (token: string, opts: { to?: string[]; sentAfter?: boolean; s
         return json({ value: existing.IsDraft || moved || !opts.sentAfter ? [] : [{ ...existing, Id: "AAMkSENT01" }] });
     }
     if (u.endsWith(`/messages/${MID}?$select=Id,ConversationId,IsRead`)) return json({ Id: MID, ConversationId: CONV, IsRead: true });
+    if (u.endsWith(`/messages/${DRAFT}?$select=Id,ConversationId,IsDraft,ChangeKey`))
+      return json({ Id: DRAFT, ConversationId: CONV, IsDraft: isDraft, ChangeKey: changeKey, "@odata.etag": `W/"${changeKey}"` });
+    if (method === "DELETE" && u.endsWith(`/messages/${DRAFT}`)) {
+      isDraft = false;
+      return json(null, 204);
+    }
     if (u.endsWith(`/messages/${DRAFT}?$select=Id,ConversationId,IsDraft`)) return json({ Id: DRAFT, ConversationId: CONV, IsDraft: isDraft });
     if (u.endsWith(`/messages/${MID}?$select=Id,ConversationId,IsDraft`)) return json({ Id: MID, ConversationId: CONV, IsDraft: false });
     if (method === "DELETE" && u.includes(`/messages/${DRAFT}/attachments/`)) {
@@ -81,7 +88,7 @@ const page = async (token: string, opts: { to?: string[]; sentAfter?: boolean; s
       if (idx >= 0) files.splice(idx, 1);
       return json(null, 204);
     }
-    if (/\/messages\/AAMk00001\/createreply(all)?$/.test(u)) return json({ Id: DRAFT, Body: { ContentType: "HTML", Content: "<html><body><div>Signature</div><hr>Citation</body></html>" } }, 201);
+    if (/\/messages\/AAMk00001\/createreply(all)?$/.test(u)) return json({ Id: DRAFT, Body: { ContentType: "HTML", Content: `<html><body>${opts.signature ?? "<div>Signature</div>"}<hr>Citation</body></html>` } }, 201);
     if (method === "PATCH" && u.endsWith(`/messages/${DRAFT}`)) {
       body = JSON.parse(init.body).Body.Content;
       return json({});
@@ -90,9 +97,13 @@ const page = async (token: string, opts: { to?: string[]; sentAfter?: boolean; s
       files.push(JSON.parse(init.body).Name);
       return json({ Id: "ATT1" }, 201);
     }
+    if (opts.signature && u.endsWith(`/messages/${DRAFT}/attachments/LOGO00001`))
+      return json({ ContentBytes: "aW1hZ2U=" });
+    if (opts.signature && u.includes(`/messages/${DRAFT}/attachments?`))
+      return json({ value: [{ Id: "LOGO00001", ContentId: "logo@ex.fr", ContentType: "image/png", Size: 5, IsInline: true }] });
     if (u.includes(`/messages/${DRAFT}/attachments?`)) return json({ value: files.map((n, i) => ({ Id: `ATT00000${i + 1}`, Name: n, ContentType: "application/pdf", Size: 10, IsInline: false })) });
     if (u.includes(`/messages/${DRAFT}?$select=Id,IsDraft,BodyPreview`))
-      return json({ Id: DRAFT, IsDraft: isDraft, BodyPreview: body.replace(/<[^>]+>/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"), WebLink: "https://outlook.office365.com/owa/?ItemID=X", ToRecipients: to, CcRecipients: [] });
+      return json({ Id: DRAFT, IsDraft: isDraft, ConversationId: CONV, ChangeKey: changeKey, "@odata.etag": `W/"${changeKey}"`, BccRecipients: [], Body: { Content: body }, BodyPreview: body.replace(/<[^>]+>/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"), WebLink: "https://outlook.office365.com/owa/?ItemID=X", ToRecipients: to, CcRecipients: [] });
     if (u.includes("/mailFolders/sentitems/messages")) return json({ value: isDraft || !opts.sentAfter ? [{ Id: "OLD" }] : [{ Id: "OLD" }, { Id: "NEW" }] });
     if (method === "POST" && u.endsWith(`/messages/${DRAFT}/send`)) {
       if ((opts.sendStatus ?? 202) < 300) isDraft = false;
@@ -100,7 +111,7 @@ const page = async (token: string, opts: { to?: string[]; sentAfter?: boolean; s
     }
     return json({ value: [] });
   };
-  return { ops: ctx.window.__trameOutlookOps, calls, draftBody: () => body };
+  return { ops: ctx.window.__trameOutlookOps, calls, draftBody: () => body, changeDraft: () => { changeKey = "v2"; } };
 };
 
 const writes = (calls: Call[]) => calls.filter((c) => c.method !== "GET");
@@ -116,6 +127,48 @@ test("voie B, brouillon : createreply, texte échappé en tête du corps prépar
   assert.ok(p.calls.every((c) => c.auth === `Bearer ${jwt("Mail.ReadWrite")}`));
   assert.ok(!p.calls.some((c) => c.url.endsWith("/send")), "un brouillon ne part jamais");
   assert.ok(!/SECRET|Bearer/.test(JSON.stringify(r)), "le jeton a fuité");
+});
+
+const previewArgs = { id: MID, conversationId: CONV, expect: ["ana@ex.fr"] };
+
+test("voie B : le HTML relu avec la signature est celui du seul brouillon envoyé", async () => {
+  const signature = '<div>Signature <img src="cid:logo@ex.fr"></div>';
+  const p = await page(jwt("Mail.ReadWrite Mail.Send"), { sentAfter: true, signature });
+  const rich = "<p><strong>Bonjour Ana</strong></p>";
+  const preview = await p.ops.mailgesture({ ...previewArgs, action: "preview", text: "Bonjour Ana", renderedHtml: rich });
+  assert.equal(preview.ok, true, preview.error);
+  assert.equal(preview.body_html, p.draftBody());
+  assert.ok(preview.body_html.includes(`${rich}${signature}<hr>Citation`));
+  assert.equal(preview.images["logo@ex.fr"], "data:image/png;base64,aW1hZ2U=");
+  assert.ok(!p.calls.some((c) => c.url.endsWith("/send")));
+
+  const sent = await p.ops.mailgesture({ ...previewArgs, action: "send", previewId: preview.draft_id });
+  assert.equal(sent.sent, true, sent.error);
+  assert.equal(p.calls.filter((c) => c.url.endsWith("/createreply")).length, 1);
+  assert.equal(p.calls.filter((c) => c.method === "PATCH").length, 1);
+  assert.equal(p.calls.find((c) => c.url.endsWith("/send"))?.etag, 'W/"v1"');
+});
+
+test("voie B : un brouillon modifié depuis l’aperçu ne part pas", async () => {
+  const p = await page(jwt("Mail.ReadWrite Mail.Send"));
+  const preview = await p.ops.mailgesture({ ...previewArgs, action: "preview", text: "Bonjour Ana" });
+  assert.equal(preview.ok, true, preview.error);
+  p.changeDraft();
+  const result = await p.ops.mailgesture({ ...previewArgs, action: "send", previewId: preview.draft_id });
+  assert.equal(result.reason, "preview_changed");
+  assert.ok(!p.calls.some((c) => c.url.endsWith("/send")));
+});
+
+test("voie B : annuler retire le brouillon préparé et invalide l’aperçu", async () => {
+  const p = await page(jwt("Mail.ReadWrite Mail.Send"));
+  const preview = await p.ops.mailgesture({ ...previewArgs, action: "preview", text: "Bonjour Ana" });
+  assert.equal(preview.ok, true, preview.error);
+  const cancel = await p.ops.mailgesture({ ...previewArgs, action: "cancel_preview", previewId: preview.draft_id });
+  assert.equal(cancel.ok, true, cancel.error);
+  assert.equal(p.calls.find((c) => c.method === "DELETE")?.etag, 'W/"v1"');
+  const sent = await p.ops.mailgesture({ ...previewArgs, action: "send", previewId: preview.draft_id });
+  assert.equal(sent.reason, "preview_changed");
+  assert.ok(!p.calls.some((c) => c.url.endsWith("/send")));
 });
 
 test("voie B, brouillon à tous avec fichier : createreplyall, fichier joint puis relu sur le brouillon", async () => {

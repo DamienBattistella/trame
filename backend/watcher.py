@@ -822,7 +822,7 @@ class Watcher:
     # --- Mails Outlook : lus sur Graph dans la page Teams, en lecture seule ---------------------
     MAIL_CONVERSATION = re.compile(r"[A-Za-z0-9+/=_-]{8,400}")
     MAIL_STATUS = {"forbidden": 403, "no_graph_token": 503, "expired": 503, "not_ready": 503, "uncertain": 409,
-                   "recipients_changed": 409}
+                   "recipients_changed": 409, "preview_changed": 409}
     # Lire un fil puis demander s'il était tronqué se fait en deux appels au pilote : un verrou
     # garde la paire entière, sinon deux lectures simultanées échangeraient leurs réponses.
     _mail_thread_lock = threading.Lock()
@@ -1545,7 +1545,7 @@ class Watcher:
                      reply_all: bool = False, read: bool = True, subject: str = "",
                      expect: Optional[list] = None, files: Optional[list] = None,
                      forward_to: Optional[list] = None, flagged: bool = True,
-                     response: str = "", send_response: bool = True, reply_html: str = "") -> dict:
+                     response: str = "", send_response: bool = True, reply_html: str = "", preview_id: str = "") -> dict:
         """Lu / non lu, archive, brouillon de réponse ou envoi dans Outlook, vérifié puis prouvé.
         response : pour « respond », accepter, provisoire ou refuser une invitation (send_response :
         prévenir l'organisateur ; text : un mot facultatif). Jamais rejoué : une réponse perdue
@@ -1555,7 +1555,11 @@ class Watcher:
         files : pièces jointes validées (attachments.parse) pour un brouillon ou un envoi.
         forward_to : un transfert (brouillon ou envoi) à ces adresses au lieu d'une réponse.
         flagged : pour « flag », poser ou retirer l'indicateur de suivi."""
-        if forward_to is not None and action not in ("draft", "send"):
+        if (preview_id and action not in ("send", "cancel_preview")) or (action == "cancel_preview" and not preview_id):
+            raise ActionError(422, "Aperçu de brouillon illisible.")
+        if preview_id and (files or forward_to is not None or text):
+            raise ActionError(422, "Le brouillon préparé doit être envoyé tel qu’il apparaît dans l’aperçu.")
+        if forward_to is not None and action not in ("draft", "preview", "send"):
             raise ActionError(422, "Un transfert est un brouillon ou un envoi.")
         d = self._mail_target(message_id, conversation_id, "forward" if forward_to is not None else action)
         if forward_to is not None:
@@ -1565,15 +1569,15 @@ class Watcher:
             # Un envoi part aux adresses saisies, et l'utilisateur les a confirmées : les mêmes.
             if action == "send" and sorted({str(a or "").strip().lower() for a in (expect or [])} - {""}) != to:
                 raise ActionError(422, "Destinataires confirmés différents de ceux du transfert : rien n'est envoyé.")
-        if action in ("draft", "send") and not str(text or "").strip():
+        if action in ("draft", "preview", "send") and not preview_id and not str(text or "").strip():
             raise ActionError(422, "Réponse vide.")
-        if reply_html and action != "draft":
+        if reply_html and action not in ("draft", "preview"):
             raise ActionError(422, "La mise en forme Dedalus est réservée aux brouillons.")
         if action == "respond" and response not in ("accept", "tentative", "decline"):
             raise ActionError(422, "Réponse à l'invitation manquante : accepter, provisoire ou refuser.")
         if action != "respond" and response:
             raise ActionError(422, "Une réponse d'invitation se donne avec le geste « respond ».")
-        if files and action not in ("draft", "send"):
+        if files and action not in ("draft", "preview", "send"):
             raise ActionError(422, "Pièces jointes seulement pour un brouillon ou un envoi.")
         # Une fenêtre qui joint moins lourd (Outlook web : 3 Mo par fichier) : refus avant tout geste.
         cap = getattr(d, "MAIL_FILE_MAX", None)
@@ -1583,6 +1587,8 @@ class Watcher:
         # Qui exécute le geste, pour le dire juste quand il ne répond pas.
         via = "Outlook web" if self._mail_source() == "outlook" else "Teams"
         more: dict = {}
+        if preview_id:
+            more["preview_id"] = preview_id
         if reply_html:
             more["reply_html"] = reply_html
         if files:
@@ -1594,7 +1600,7 @@ class Watcher:
         if action == "respond":
             more["response"] = response
             more["send_response"] = bool(send_response)
-        if action == "send":
+        if action in ("preview", "send"):
             wanted = sorted({str(a or "").strip().lower() for a in (expect or [])} - {""})
             if not wanted or len(wanted) > self.MAIL_EXPECT_MAX or any(len(a) > 200 for a in wanted):
                 raise ActionError(422, "Destinataires confirmés manquants ou illisibles : rien n'est envoyé.")
@@ -1612,7 +1618,7 @@ class Watcher:
                 self.log("warn", f"Réponse à l'invitation {label} non confirmée : vérifie l'agenda avant de répondre à nouveau")
                 raise ActionError(409, f"Réponse non confirmée : {via} n'a pas répondu à temps. Vérifie l'agenda "
                                        "avant de répondre à nouveau.", "uncertain")
-            if action in ("draft", "send") and getattr(e, "dispatched", False):
+            if action in ("draft", "preview", "send") and getattr(e, "dispatched", False):
                 if action == "send":
                     self.log("warn", f"Envoi de la réponse à {label} non prouvé : vérifie Éléments envoyés avant de renvoyer")
                     raise ActionError(409, f"Envoi non confirmé : {via} n'a pas répondu à temps. Vérifie Éléments envoyés "
@@ -1622,6 +1628,7 @@ class Watcher:
                                        "avant de recommencer.", "uncertain")
             what = {"read": "Mail non marqué", "archive": "Mail non archivé", "delete": "Mail non supprimé",
                     "flag": "Indicateur non changé", "draft": "Brouillon non déposé",
+                    "preview": "Aperçu indisponible", "cancel_preview": "Brouillon non supprimé",
                     "send": "Mail non envoyé", "respond": "Invitation sans réponse"}.get(action, "Geste refusé")
             # La page dit « incertain » : le mail est peut-être parti, le brouillon peut-être déposé.
             # Jamais « non envoyé » ni « non déposé » dans ce cas (sauf brouillon resté : /send n'a pas abouti).

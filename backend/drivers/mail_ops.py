@@ -22,7 +22,7 @@ class MailOps:
             self.status = status
 
     MAIL_REASONS = ("no_graph_token", "forbidden", "expired", "uncertain", "recipients_changed")
-    MAIL_ACTIONS = ("read", "archive", "delete", "flag", "draft", "send", "respond")
+    MAIL_ACTIONS = ("read", "archive", "delete", "flag", "draft", "preview", "cancel_preview", "send", "respond")
     # Réponse à une invitation : accepter, provisoire, refuser.
     MAIL_RESPONSES = ("accept", "tentative", "decline")
     # Une adresse de destinataire saisie (transfert) : même règle que la page.
@@ -297,7 +297,7 @@ class MailOps:
     def mail_gesture_api(self, action: str, message_id: str, conversation_id: str, text: str = "",
                          reply_all: bool = False, read: bool = True, expect: Optional[list] = None,
                          files: Optional[list] = None, forward_to: Optional[list] = None, flagged: bool = True,
-                         response: str = "", send_response: bool = True, reply_html: str = "") -> dict:
+                         response: str = "", send_response: bool = True, reply_html: str = "", preview_id: str = "") -> dict:
         """Un geste sur un mail, fait DANS la page : le mail est vérifié (même conversation) avant,
         le résultat relu après. Lève ApiError (`reason` « uncertain » quand on ne peut pas prouver).
         expect : pour un envoi, les adresses que l'utilisateur a confirmées ; la page n'envoie
@@ -312,7 +312,7 @@ class MailOps:
             raise ValueError(f"geste inconnu : {action}")
         args: dict = {"action": action, "id": str(message_id), "conversationId": str(conversation_id),
                       "text": str(text or ""), "all": bool(reply_all), "read": bool(read)}
-        if action == "draft" and reply_html:
+        if action in ("draft", "preview") and reply_html:
             args["renderedHtml"] = reply_html
         if action == "flag":
             args["flagged"] = bool(flagged)
@@ -324,16 +324,18 @@ class MailOps:
             args["text"] = str(text or "")[:2000]
         if forward_to is not None:
             to = sorted({str(a or "").strip().lower() for a in forward_to} - {""})
-            if action not in ("draft", "send") or not to or len(to) > 30 or not all(self.MAIL_ADDRESS.fullmatch(a) for a in to):
+            if action not in ("draft", "preview", "send") or not to or len(to) > 30 or not all(self.MAIL_ADDRESS.fullmatch(a) for a in to):
                 raise ValueError("destinataires du transfert absents ou illisibles : rien n'est fait")
             args["forward"] = True
             args["to"] = to
-        if action == "send":
+        if preview_id:
+            args["previewId"] = preview_id
+        if action in ("preview", "send"):
             wanted = sorted({str(a or "").strip().lower() for a in (expect or [])} - {""})
             if not wanted or len(wanted) > self.MAIL_EXPECT_MAX or any(len(a) > 200 for a in wanted):
                 raise ValueError("destinataires confirmés absents ou illisibles : rien n'est envoyé")
             args["expect"] = wanted
-        if files and action in ("draft", "send"):
+        if files and action in ("draft", "preview", "send"):
             args["files"] = [f.wire() for f in files]
         # Des fichiers à monter : jusqu'à 15 Mo, en morceaux pour les plus lourds.
         res = self._mail_call("mailgesture", timeout=180 if args.get("files") else 60, **args)
@@ -346,10 +348,13 @@ class MailOps:
             out["response"] = r if (r := _one_line(res.get("response"), 20)) in ("accepted", "tentative", "declined") else ""
             if isinstance(res.get("response_requested"), bool):
                 out["response_requested"] = res["response_requested"]
-        if action in ("draft", "send"):
+        if action in ("draft", "preview", "send"):
             out["to"] = [self._mail_who(p) for p in (res.get("to") if isinstance(res.get("to"), list) else [])[:30]]
             out["cc"] = [self._mail_who(p) for p in (res.get("cc") if isinstance(res.get("cc"), list) else [])[:30]]
-        if action == "draft":
+        if action == "preview":
+            out["body_html"] = res.get("body_html")
+            out["images"] = self._mail_inline_images(res.get("images"))
+        if action in ("draft", "preview"):
             did = _one_line(res.get("draft_id"), 400)
             if did:
                 out["draft_id"] = did
