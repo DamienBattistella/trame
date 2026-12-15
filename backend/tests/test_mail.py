@@ -188,10 +188,15 @@ def full_driver(thread, gesture=None, me=None):
     d.mail_me = lambda: {"name": "Damien", "address": "damien@ex.fr"} if me is None else me
     d.gestures = []
     d.expects = []
+    d.reply_html = ""
+    d.files = []
 
-    def mail_gesture(action, message_id, conversation_id, text="", reply_all=False, read=True, expect=None):
+    def mail_gesture(action, message_id, conversation_id, text="", reply_all=False, read=True,
+                     expect=None, reply_html="", files=None):
         d.gestures.append((action, message_id, conversation_id, text, reply_all, read))
         d.expects.append(expect)
+        d.reply_html = reply_html
+        d.files = files or []
         if isinstance(gesture, Exception):
             raise gesture
         return gesture or {"ok": True}
@@ -330,6 +335,35 @@ def test_mcp_mail_tools_read_suggest_and_draft_but_never_send(make_client):
     assert not err and out["text"] == "Bonjour Ana, je valide."
     err, out = _tool(client, token, "draft_mail_reply", conversation_id=CONV, text="Bonjour Ana, je valide.")
     assert not err and driver.gestures == [("draft", MID, CONV, "Bonjour Ana, je valide.", False, True)]
+    assert driver.reply_html == ""
+
+
+def test_mcp_formats_mail_and_uses_same_html_in_outlook_draft(make_client):
+    from tests.test_mcp import _enable, _tool
+    driver = full_driver([raw(id=MID)])
+    client, _w, _d = make_client(driver=driver)
+    token = _enable(client)
+    body = ("## Suivi **important**\n\n- Lot 2\n\n| Action | État |\n| --- | --- |\n| Vérification | OK |"
+            "\n\n[Compte rendu](https://example.test/) [lien](file:///index.html)"
+            "\n\n<img src=x onerror=alert(1)> ![Schéma](https://example.test/image.png)")
+    err, out = _tool(client, token, "format_mail", text=body)
+    assert not err
+    html = out["html"]
+    assert all(color in html for color in ("#1d4f91", "#c5e86c", "#4298b5", "#bec6c4"))
+    assert "<h2 " in html and "<strong " in html and "<ul " in html and "<th " in html
+    assert 'href="https://example.test/"' in html and 'href="file:' not in html
+    assert "&lt;img" in html and "<img" not in html and "https://example.test/image.png" not in html
+    assert out["text"].startswith("Suivi important\nLot 2")
+    assert driver.gestures == []
+
+    err, _ = _tool(client, token, "draft_mail_reply", conversation_id=CONV, text=body, format="dedalus", reply_all=True,
+                   attachments=[{"name": "Devis.pdf", "type": "application/pdf", "data": PDF}])
+    assert not err and driver.reply_html == html
+    assert [file.name for file in driver.files] == ["Devis.pdf"]
+    assert driver.gestures == [("draft", MID, CONV, out["text"], True, True)]
+
+    err, _ = _tool(client, token, "draft_mail_reply", conversation_id=CONV, text="---", format="dedalus")
+    assert err and len(driver.gestures) == 1
 
 
 def test_inbox_says_whether_the_teams_token_can_send(make_client):

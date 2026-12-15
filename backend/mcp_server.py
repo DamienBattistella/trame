@@ -22,6 +22,7 @@ import presence as presencemod
 import telemetry
 import transcripts as transcriptsmod
 from brain.agent_data import AgentData
+from brain.mail_design import render_dedalus_mail
 from google_calendar import GoogleCalendar, GoogleCalendarClient
 from models import MessageRef
 import attachments as attachmod
@@ -258,13 +259,21 @@ TOOLS: list[dict] = [
           "entourage, échanges Teams avec l'expéditeur). Rien n'est écrit dans Outlook. Refusé pour un mail confidentiel "
           "ou privé et pour un fil trop long pour être lu en entier.",
           {**MAIL_CONVERSATION, "reply_all": {"type": "boolean", "default": False}}, ["conversation_id"]),
+    _tool("format_mail", "Mettre en forme un mail aux couleurs de Dedalus",
+          "Transforme le Markdown d'un mail en HTML prêt pour Outlook, avec une version texte. "
+          "Accepte titres, gras, listes, tableaux, citations et liens. Utile pour préparer un nouveau mail "
+          "sans toucher à la boîte Outlook. Pour déposer une réponse, passe directement le Markdown à draft_mail_reply.",
+          {"text": {"type": "string", "minLength": 1, "maxLength": 20000, "description": "Corps du mail en Markdown"}}, ["text"]),
     _tool("draft_mail_reply", "Déposer un brouillon de réponse",
           "Crée la réponse (ou « répondre à tous ») au dernier mail reçu du fil dans les Brouillons d'Outlook, ton texte en "
           "tête, citation gardée, avec pièces jointes optionnelles en base64 (3 fichiers max ; 3 Mo/fichier avec Outlook web). "
           "Rien n'est envoyé : l'utilisateur relit et envoie depuis Outlook ou Trame. Refusé "
           "pour un fil trop long pour être lu en entier. Une erreur « uncertain » : le brouillon existe peut-être, ne "
-          "recommence pas sans que l'utilisateur ait vérifié ses Brouillons.",
+          "recommence pas sans que l'utilisateur ait vérifié ses Brouillons. Pour une présentation aux couleurs de "
+          "Dedalus, utilise format=dedalus et donne le corps en Markdown.",
           {**MAIL_CONVERSATION, "text": {"type": "string", "minLength": 1, "maxLength": 20000},
+           "format": {"type": "string", "enum": ["text", "dedalus"], "default": "text",
+                      "description": "text : texte brut ; dedalus : Markdown mis en forme pour Outlook"},
            "reply_all": {"type": "boolean", "default": False},
            "attachments": {"type": "array", "maxItems": 3,
                            "description": "Pièces jointes facultatives en base64 (3 fichiers max ; 3 Mo/fichier par Outlook web).",
@@ -942,6 +951,11 @@ def make_router(watcher: Watcher, google: GoogleCalendar) -> APIRouter:
 
     def tool_draft_mail(args: dict) -> Any:
         conv = str(args["conversation_id"])
+        text = args["text"]
+        mail_format = args.get("format", "text")
+        if mail_format not in ("text", "dedalus"):
+            raise ValueError("Format de mail inconnu.")
+        rendered = render_dedalus_mail(text) if mail_format == "dedalus" else None
         files = _parse_mcp_attachments(args.get("attachments"))
         # Même règle que la proposition : fil lu en entier, mon adresse connue, dernier mail reçu.
         thread = watcher.mail_whole_thread(conv)
@@ -952,8 +966,10 @@ def make_router(watcher: Watcher, google: GoogleCalendar) -> APIRouter:
         kwargs: dict[str, Any] = {"subject": str(last.get("subject") or "")}
         if files:
             kwargs["files"] = files
-        out = watcher.mail_gesture("draft", str(last["id"]), conv, str(args["text"]), bool(args.get("reply_all", False)),
-                                   **kwargs)
+        if rendered:
+            kwargs["reply_html"] = rendered["html"]
+        out = watcher.mail_gesture("draft", str(last["id"]), conv, rendered["text"] if rendered else str(text),
+                                   bool(args.get("reply_all", False)), **kwargs)
         return {**out, "note": "Brouillon déposé dans Outlook : rien n'est envoyé."}
 
     def tool_add_mail_draft_attachment(args: dict) -> Any:
@@ -1186,7 +1202,10 @@ def make_router(watcher: Watcher, google: GoogleCalendar) -> APIRouter:
         "list_saved_messages": tool_saved, "list_activity": tool_activity, "list_meetings": tool_meetings, "get_meeting_transcript": tool_transcript,
         "send_draft": tool_send_draft, "send_message": tool_send_message,
         "list_mails": tool_list_mails, "search_mails": tool_search_mails, "read_mail": tool_read_mail, "suggest_mail_reply": tool_suggest_mail,
-        "draft_mail_reply": tool_draft_mail, "add_mail_draft_attachment": tool_add_mail_draft_attachment, "detach_mail_draft_attachment": tool_detach_mail_draft_attachment, "diagnose_outlook": lambda _a: watcher.outlook_capture(),
+        "format_mail": lambda args: render_dedalus_mail(args["text"]),
+        "draft_mail_reply": tool_draft_mail, "add_mail_draft_attachment": tool_add_mail_draft_attachment,
+        "detach_mail_draft_attachment": tool_detach_mail_draft_attachment,
+        "diagnose_outlook": lambda _a: watcher.outlook_capture(),
         "open_outlook_web": lambda a: watcher.request_outlook_web(True, bool(a.get("visible", False))),
         "probe_outlook": lambda _a: watcher.request_outlook_probe(),
         "shape_outlook": lambda _a: watcher.request_outlook_shape(),
@@ -1446,7 +1465,10 @@ def make_router(watcher: Watcher, google: GoogleCalendar) -> APIRouter:
                     "serverInfo": {"name": "trame", "title": "Trame", "version": os.environ.get("TRAME_VERSION", "dev")},
                     "instructions": "Trame donne accès aux discussions Teams de l'utilisateur. " + UNTRUSTED +
                                     " Les ressources trame:// (état, persona, discussions, réponses à relire) se lisent "
-                                    "sans outil." +
+                                    "sans outil. Quand l'utilisateur te demande de préparer un mail, mets-le en forme "
+                                    "aux couleurs de Dedalus avec format_mail et le corps en Markdown, sauf demande "
+                                    "de texte brut. Pour déposer une réponse dans Outlook, passe directement le Markdown "
+                                    "à draft_mail_reply avec format=dedalus." +
                                     (" L'envoi direct est autorisé : n'envoie qu'à sa demande explicite ; si ton client "
                                      "sait poser une question, Trame lui demande de confirmer chaque envoi."
                                      if send_allowed() else

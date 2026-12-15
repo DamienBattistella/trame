@@ -709,8 +709,8 @@
       .split(/\n{2,}/)
       .map((para) => `<p>${escapeHtml(para).replace(/\n/g, "<br>")}</p>`)
       .join("");
-  const withReply = (html, text) => {
-    const ours = `<div>${replyHtml(text)}</div>`;
+  const withReply = (html, text, renderedHtml) => {
+    const ours = renderedHtml || `<div>${replyHtml(text)}</div>`;
     const body = String(html || "");
     const m = /<body[^>]*>/i.exec(body);
     return m ? body.slice(0, m.index + m[0].length) + ours + body.slice(m.index + m[0].length) : ours + body;
@@ -751,7 +751,7 @@
   };
   const OWA_ADDRESS = /^[^@\s<>"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$/;
   const owaDestFolders = new Map();
-  const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, forward = false, to = null, flagged = true, response = "", sendResponse = true } = {}) => {
+  const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, forward = false, to = null, flagged = true, response = "", sendResponse = true, renderedHtml = "" } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     if (!owaMid.test(mid) || !owaConv.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
@@ -819,7 +819,8 @@
     const draftId = String(created.json.Id);
     const draft = `${OWA_REST}/messages/${encodeURIComponent(draftId)}`;
     const bodyHtml = (created.json.Body && created.json.Body.Content) || "";
-    const patch = { Body: { ContentType: "HTML", Content: withReply(bodyHtml, text) } };
+    const rich = action === "draft" && renderedHtml;
+    const patch = { Body: { ContentType: "HTML", Content: withReply(bodyHtml, text, rich) } };
     if (forward) patch.ToRecipients = forwardTo.map((a) => ({ EmailAddress: { Address: a } }));
     const patched = await signedWrite(draft, "PATCH", patch);
     if (!owaOk(patched)) return { ...owaFailure(patched, "texte non posé dans le brouillon"), draft_left: true };
@@ -840,8 +841,11 @@
     }
     const joined = attach.map((f) => f.name);
     const check = await signedGet(`${draft}?$select=Id,IsDraft,BodyPreview,WebLink,ToRecipients,CcRecipients`, { readBody: true });
-    const head = owaFlat(text).slice(0, 40);
-    if (!check || check.status !== 200 || !check.json || check.json.IsDraft !== true || !owaFlat(check.json.BodyPreview).startsWith(head.slice(0, Math.min(head.length, 30)))) {
+    const head = owaFlat(rich ? text.split("\n", 1)[0] : text).slice(0, 30);
+    const preview = owaFlat(check?.json?.BodyPreview);
+    // L'aperçu d'Outlook peut préfixer le premier élément d'une liste avec une puce ou un numéro.
+    const matched = preview.startsWith(head) || (rich && preview.replace(/^(?:[•·*-]|\d+[.)])\s+/, "").startsWith(head));
+    if (!check || check.status !== 200 || !check.json || check.json.IsDraft !== true || !matched) {
       // Avant l'envoi, rien n'est parti : jamais « uncertain », réservé à l'après-envoi.
       if (action === "send") {
         const base = check && check.status !== 200 ? owaFailure(check, "brouillon non relu") : { ok: false, reason: "error", error: "le brouillon n'a pas pu être relu" };

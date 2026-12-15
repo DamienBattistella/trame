@@ -4621,8 +4621,8 @@
       .split(/\n{2,}/)
       .map((para) => `<p>${escapeHtml(para).replace(/\n/g, "<br>")}</p>`)
       .join("");
-  const withReply = (html, text) => {
-    const ours = `<div>${replyHtml(text)}</div>`;
+  const withReply = (html, text, renderedHtml) => {
+    const ours = renderedHtml || `<div>${replyHtml(text)}</div>`;
     const body = String(html || "");
     const m = /<body[^>]*>/i.exec(body);
     return m ? body.slice(0, m.index + m[0].length) + ours + body.slice(m.index + m[0].length) : ours + body;
@@ -4839,7 +4839,7 @@
   //              vise d'autres (Reply-To, alias), rien ne part.
   //   files      : pour draft et send, les fichiers à joindre ({name, type, data en base64}) ; ils
   //                sont ajoutés au brouillon puis relus sur lui avant tout envoi.
-  const mailGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null } = {}) => {
+  const mailGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, renderedHtml = "" } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     if (!MAIL_ID.test(mid) || !MAIL_CONVERSATION.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
@@ -4877,7 +4877,8 @@
     const draftId = String(created.json.id);
     const draft = `${GRAPH_ME}/messages/${encodeURIComponent(draftId)}`;
     const bodyHtml = (created.json.body && created.json.body.content) || "";
-    const patched = await mailSend(draft, "PATCH", { body: { contentType: "HTML", content: withReply(bodyHtml, text) } });
+    const rich = action === "draft" && renderedHtml;
+    const patched = await mailSend(draft, "PATCH", { body: { contentType: "HTML", content: withReply(bodyHtml, text, rich) } });
     if (!patched || !patched.ok) return { ...mailFailure(patched, "texte non posé dans le brouillon"), draft_left: true };
     // Les fichiers, un par un, puis relus sur le brouillon : un envoi ne part jamais sans eux.
     const nothingSent = (r) => (action === "send" ? { ...r, error: `${r.error} : rien n'a été envoyé` } : r);
@@ -4891,8 +4892,11 @@
     }
     const joined = attach.map((f) => f.name);
     const check = await mailGet(`${draft}?$select=id,isDraft,bodyPreview,webLink,toRecipients,ccRecipients`);
-    const head = mailFlat(text).slice(0, 40);
-    if (!check || !check.ok || !check.json || check.json.isDraft !== true || !mailFlat(check.json.bodyPreview).startsWith(head.slice(0, Math.min(head.length, 30)))) {
+    const head = mailFlat(rich ? text.split("\n", 1)[0] : text).slice(0, 30);
+    const preview = mailFlat(check?.json?.bodyPreview);
+    // L'aperçu d'Outlook peut préfixer le premier élément d'une liste avec une puce ou un numéro.
+    const matched = preview.startsWith(head) || (rich && preview.replace(/^(?:[•·*-]|\d+[.)])\s+/, "").startsWith(head));
+    if (!check || !check.ok || !check.json || check.json.isDraft !== true || !matched) {
       // Avant l'envoi, rien n'est parti : jamais « uncertain », réservé à l'après-envoi.
       if (action === "send") {
         const base = check && !check.ok ? mailFailure(check, "brouillon non relu") : { ok: false, reason: "error", error: "le brouillon n'a pas pu être relu" };

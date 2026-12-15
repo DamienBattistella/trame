@@ -1545,7 +1545,7 @@ class Watcher:
                      reply_all: bool = False, read: bool = True, subject: str = "",
                      expect: Optional[list] = None, files: Optional[list] = None,
                      forward_to: Optional[list] = None, flagged: bool = True,
-                     response: str = "", send_response: bool = True) -> dict:
+                     response: str = "", send_response: bool = True, reply_html: str = "") -> dict:
         """Lu / non lu, archive, brouillon de réponse ou envoi dans Outlook, vérifié puis prouvé.
         response : pour « respond », accepter, provisoire ou refuser une invitation (send_response :
         prévenir l'organisateur ; text : un mot facultatif). Jamais rejoué : une réponse perdue
@@ -1567,6 +1567,8 @@ class Watcher:
                 raise ActionError(422, "Destinataires confirmés différents de ceux du transfert : rien n'est envoyé.")
         if action in ("draft", "send") and not str(text or "").strip():
             raise ActionError(422, "Réponse vide.")
+        if reply_html and action != "draft":
+            raise ActionError(422, "La mise en forme Dedalus est réservée aux brouillons.")
         if action == "respond" and response not in ("accept", "tentative", "decline"):
             raise ActionError(422, "Réponse à l'invitation manquante : accepter, provisoire ou refuser.")
         if action != "respond" and response:
@@ -1581,6 +1583,8 @@ class Watcher:
         # Qui exécute le geste, pour le dire juste quand il ne répond pas.
         via = "Outlook web" if self._mail_source() == "outlook" else "Teams"
         more: dict = {}
+        if reply_html:
+            more["reply_html"] = reply_html
         if files:
             more["files"] = list(files)
         if forward_to is not None:

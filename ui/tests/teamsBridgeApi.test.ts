@@ -3085,6 +3085,19 @@ test("mailgesture draft : le texte en tête du corps préparé, échappé, signa
   assert.ok(p.fetchCalls.some((c: any) => c.url.endsWith(`/messages/${MAIL_ID}/createReply`)));
 });
 
+test("mailgesture draft : le HTML Dedalus précède le corps préparé par Graph", async () => {
+  const p = await mailPage();
+  const o = outlook({ preview: "Point confirmé Signature origine" });
+  p.setResponse(o.route);
+  const rich = '<h2 style="color:#1d4f91;">Point confirmé</h2>';
+  const r = (await p.run("mailgesture", {
+    action: "draft", id: MAIL_ID, conversationId: MAIL_CONV, text: "Point confirmé", renderedHtml: rich,
+  })).result;
+  assert.equal(r.ok, true, r.error);
+  assert.ok(o.state.draftBody.includes(`<body>${rich}<p>Signature</p><blockquote>origine</blockquote>`));
+  assert.equal(o.state.sendTried, false);
+});
+
 test("mailgesture draft all : répondre à tous passe par createReplyAll", async () => {
   const p = await mailPage();
   const o = outlook();

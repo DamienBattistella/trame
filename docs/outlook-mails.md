@@ -208,6 +208,15 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 `draft_mail_reply` (brouillon dans Outlook, avec pièces jointes base64 optionnelles), `add_mail_draft_attachment` et `detach_mail_draft_attachment` (ajout/retrait de pièces jointes sur un brouillon existant vérifié `isDraft`). **Aucun outil n'envoie un mail**, même avec l'envoi
 autorisé pour Teams. Fil secret ou tronqué : suggestion et brouillon refusés.
 
+Depuis l'ADE, `format_mail` transforme le corps Markdown d'un nouveau mail en HTML et fournit
+une version texte. Pour déposer une réponse, passe le Markdown à `draft_mail_reply` avec
+`format: "dedalus"`. Outlook reçoit les titres, le gras, les listes, les tableaux, les citations
+et les liens avec des styles intégrés aux couleurs de Dedalus. La signature et le fil cités
+restent sous la réponse. Les appels sans paramètre de format continuent à utiliser le texte brut.
+
+Le rendu reprend l'approche de [Dedalus MCP](https://github.com/Dedalus-ERP-PAS/dedalus-mcp/blob/main/src/markdown.ts)
+et la [palette officielle](https://github.com/Dedalus-ERP-PAS/brand/blob/main/design-system/tokens.json).
+
 **Veille** (Réglages › Général › « Me prévenir des nouveaux mails », `ui.mail_watch`, **désactivée par défaut**) : une
 question à la page par minute ; dès que la boîte est lisible, une lecture au plus toutes les
 3 min. Compteur des fils Prioritaire non lus sur l'entrée Mails du rail ; une seule notification

@@ -147,7 +147,8 @@ class OutlookMailBridge(MailOps):
         return self.mail_gesture_api(action, message_id, conversation_id, text, reply_all, read,
                                      expect=more.get("expect"), files=more.get("files"),
                                      forward_to=more.get("forward_to"), flagged=more.get("flagged", True),
-                                     response=more.get("response", ""), send_response=more.get("send_response", True))
+                                     response=more.get("response", ""), send_response=more.get("send_response", True),
+                                     reply_html=more.get("reply_html", ""))
 
     def mail_draft_attachment(self, action: str, message_id: str, conversation_id: str,
                               files: Optional[list] = None, attachment_id: str = "") -> dict:

@@ -297,7 +297,7 @@ class MailOps:
     def mail_gesture_api(self, action: str, message_id: str, conversation_id: str, text: str = "",
                          reply_all: bool = False, read: bool = True, expect: Optional[list] = None,
                          files: Optional[list] = None, forward_to: Optional[list] = None, flagged: bool = True,
-                         response: str = "", send_response: bool = True) -> dict:
+                         response: str = "", send_response: bool = True, reply_html: str = "") -> dict:
         """Un geste sur un mail, fait DANS la page : le mail est vérifié (même conversation) avant,
         le résultat relu après. Lève ApiError (`reason` « uncertain » quand on ne peut pas prouver).
         expect : pour un envoi, les adresses que l'utilisateur a confirmées ; la page n'envoie
@@ -312,6 +312,8 @@ class MailOps:
             raise ValueError(f"geste inconnu : {action}")
         args: dict = {"action": action, "id": str(message_id), "conversationId": str(conversation_id),
                       "text": str(text or ""), "all": bool(reply_all), "read": bool(read)}
+        if action == "draft" and reply_html:
+            args["renderedHtml"] = reply_html
         if action == "flag":
             args["flagged"] = bool(flagged)
         if action == "respond":
