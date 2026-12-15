@@ -291,7 +291,7 @@ function Watchlist({ trame, onBrief }: { trame: Trame; onBrief: OpenBrief }) {
   );
 }
 
-type Section = "brain" | "github" | "safety" | "brief" | "followUps" | "archive" | "telemetry" | "mcp" | "labs";
+type Section = "brain" | "github" | "safety" | "brief" | "followUps" | "archive" | "telemetry" | "mcp" | "labs" | "mailSignature";
 type SaveState = "idle" | "saving" | "saved";
 
 const COUNTDOWNS = [0, 3, 5, 10];
@@ -349,8 +349,9 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [copilotSetupCount, setCopilotSetupCount] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [save, setSave] = useState<Record<Section, SaveState>>({ brain: "idle", github: "idle", safety: "idle", brief: "idle", followUps: "idle", archive: "idle", telemetry: "idle", mcp: "idle", labs: "idle" });
-  const seq = useRef<Record<Section, number>>({ brain: 0, github: 0, safety: 0, brief: 0, followUps: 0, archive: 0, telemetry: 0, mcp: 0, labs: 0 });
+  const [signatureDraft, setSignatureDraft] = useState<string | null>(null);
+  const [save, setSave] = useState<Record<Section, SaveState>>({ brain: "idle", github: "idle", safety: "idle", brief: "idle", followUps: "idle", archive: "idle", telemetry: "idle", mcp: "idle", labs: "idle", mailSignature: "idle" });
+  const seq = useRef<Record<Section, number>>({ brain: 0, github: 0, safety: 0, brief: 0, followUps: 0, archive: 0, telemetry: 0, mcp: 0, labs: 0, mailSignature: 0 });
   const timers = useRef<Partial<Record<Section, ReturnType<typeof setTimeout>>>>({});
   const brainCtl = useAnimationControls();
   const githubCtl = useAnimationControls();
@@ -361,7 +362,8 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
   const telemetryCtl = useAnimationControls();
   const mcpCtl = useAnimationControls();
   const labsCtl = useAnimationControls();
-  const ctl = { brain: brainCtl, github: githubCtl, safety: safetyCtl, brief: briefCtl, followUps: followUpsCtl, archive: archiveCtl, telemetry: telemetryCtl, mcp: mcpCtl, labs: labsCtl };
+  const signatureCtl = useAnimationControls();
+  const ctl = { brain: brainCtl, github: githubCtl, safety: safetyCtl, brief: briefCtl, followUps: followUpsCtl, archive: archiveCtl, telemetry: telemetryCtl, mcp: mcpCtl, labs: labsCtl, mailSignature: signatureCtl };
 
   const load = async () => {
     setLoadError(null);
@@ -378,7 +380,7 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
 
   /** Optimiste : on applique tout de suite, on annule si le moteur refuse. */
   const update = async (section: Section, patch: SettingsPatch) => {
-    if (!settings) return;
+    if (!settings) return false;
     // Only the patched keys move: a late answer or rollback for one section must not
     // undo another section saved in the meantime.
     const keys = Object.keys(patch) as (keyof Settings)[];
@@ -394,17 +396,18 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
     mark(section, "saving");
     const res = await trame.updateSettings(patch);
     if (res.ok && patch.labs?.reachTimes === false) forgetReachTimes();
-    if (n !== seq.current[section]) return;
+    if (n !== seq.current[section]) return false;
     if (!res.ok) {
       setSettings((cur) => (cur ? slice(prev, cur) : cur));
       mark(section, "idle");
       ctl[section].start(shake);
       toast.error("Réglage non enregistré", { description: `${res.error} Ton ancien réglage est conservé.` });
-      return;
+      return false;
     }
     setSettings((cur) => (cur ? slice(res.settings, cur) : res.settings));
     mark(section, "saved");
     timers.current[section] = setTimeout(() => mark(section, "idle"), 1600);
+    return true;
   };
 
   const settingsStatus = !settings && (
@@ -460,6 +463,7 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
   }
 
   const { github, safety, brief, followUps } = settings;
+  const signature = signatureDraft ?? settings.ui.mailSignature;
   const countdowns = Array.from(new Set([...COUNTDOWNS, safety.countdownSeconds])).sort((a, b) => a - b);
   const depths = Array.from(new Set([...BRIEF_DEPTHS, brief.lastMessages])).sort((a, b) => a - b);
   const delays = Array.from(new Set([...FOLLOW_UP_DELAYS, followUps.delayHours])).sort((a, b) => a - b);
@@ -494,6 +498,37 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
             checked={trame.mailKnowledge}
             onChange={trame.setMailKnowledge}
           />
+          <motion.div animate={signatureCtl} className="flex flex-col gap-2 px-4 py-3">
+            <Label htmlFor="mail-signature">Signature Outlook</Label>
+            <p id="mail-signature-hint" className="text-xs text-muted-foreground">
+              Trame ajoute ce texte sous les réponses et les transferts, avant la signature et les citations fournies par Outlook.
+              Laisse le champ vide pour désactiver la signature de Trame.
+            </p>
+            <Textarea
+              id="mail-signature"
+              aria-describedby="mail-signature-hint"
+              rows={4}
+              value={signature}
+              onChange={(event) => setSignatureDraft(event.target.value)}
+            />
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="rounded-full"
+                disabled={signature === settings.ui.mailSignature || save.mailSignature === "saving"}
+                onClick={async () => {
+                  if (await update("mailSignature", { ui: { mailSignature: signature.trim() ? signature : "" } })) {
+                    setSignatureDraft((current) => current === signature ? null : current);
+                  }
+                }}
+              >
+                {save.mailSignature === "saving" ? "Enregistrement…" : "Enregistrer la signature"}
+              </Button>
+              {save.mailSignature === "saved" && <SaveIndicator state="saved" />}
+            </div>
+          </motion.div>
           <AutostartRow />
           <div className="px-4 py-2.5 text-xs text-muted-foreground">
             Fermer la fenêtre garde Trame actif dans la barre des tâches. Pour l'arrêter : clic droit sur l'icône, Quitter.

@@ -4623,8 +4623,11 @@
       .split(/\n{2,}/)
       .map((para) => `<p>${escapeHtml(para).replace(/\n/g, "<br>")}</p>`)
       .join("");
-  const withReply = (html, text, renderedHtml) => {
-    const ours = renderedHtml || `<div>${replyHtml(text)}</div>`;
+  const withReply = (html, text, renderedHtml, signature) => {
+    const reply = renderedHtml || `<div>${replyHtml(text)}</div>`;
+    const ours = typeof signature === "string" && signature.trim()
+      ? reply + `<div>${replyHtml(signature)}</div>`
+      : reply;
     const body = String(html || "");
     const m = /<body[^>]*>/i.exec(body);
     return m ? body.slice(0, m.index + m[0].length) + ours + body.slice(m.index + m[0].length) : ours + body;
@@ -4869,7 +4872,7 @@
     return images;
   };
   const mailSendPreviews = new Map();
-  const mailGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, renderedHtml = "", previewId = "" } = {}) => {
+  const mailGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, renderedHtml = "", previewId = "", signature = "" } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     if (!MAIL_ID.test(mid) || !MAIL_CONVERSATION.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
@@ -4932,7 +4935,7 @@
       draft = `${GRAPH_ME}/messages/${encodeURIComponent(draftId)}`;
       const bodyHtml = (created.json.body && created.json.body.content) || "";
       const rich = renderedHtml;
-      const patched = await mailSend(draft, "PATCH", { body: { contentType: "HTML", content: withReply(bodyHtml, text, rich) } });
+      const patched = await mailSend(draft, "PATCH", { body: { contentType: "HTML", content: withReply(bodyHtml, text, rich, signature) } });
       if (!patched || !patched.ok) return { ...mailFailure(patched, "texte non posé dans le brouillon"), draft_left: true };
       // Les fichiers, un par un, puis relus sur le brouillon : un envoi ne part jamais sans eux.
       const nothingSent = (r) => (action === "send" ? { ...r, error: `${r.error} : rien n'a été envoyé` } : r);

@@ -709,8 +709,11 @@
       .split(/\n{2,}/)
       .map((para) => `<p>${escapeHtml(para).replace(/\n/g, "<br>")}</p>`)
       .join("");
-  const withReply = (html, text, renderedHtml) => {
-    const ours = renderedHtml || `<div>${replyHtml(text)}</div>`;
+  const withReply = (html, text, renderedHtml, signature) => {
+    const reply = renderedHtml || `<div>${replyHtml(text)}</div>`;
+    const ours = typeof signature === "string" && signature.trim()
+      ? reply + `<div>${replyHtml(signature)}</div>`
+      : reply;
     const body = String(html || "");
     const m = /<body[^>]*>/i.exec(body);
     return m ? body.slice(0, m.index + m[0].length) + ours + body.slice(m.index + m[0].length) : ours + body;
@@ -763,7 +766,7 @@
     return folder;
   };
   const owaSendPreviews = new Map();
-  const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, forward = false, to = null, flagged = true, response = "", sendResponse = true, renderedHtml = "", previewId = "" } = {}) => {
+  const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, forward = false, to = null, flagged = true, response = "", sendResponse = true, renderedHtml = "", previewId = "", signature = "" } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     if (!owaMid.test(mid) || !owaConv.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
@@ -850,7 +853,7 @@
       draft = `${OWA_REST}/messages/${encodeURIComponent(draftId)}`;
       const bodyHtml = (created.json.Body && created.json.Body.Content) || "";
       const rich = renderedHtml;
-      const patch = { Body: { ContentType: "HTML", Content: withReply(bodyHtml, text, rich) } };
+      const patch = { Body: { ContentType: "HTML", Content: withReply(bodyHtml, text, rich, signature) } };
       if (forward) patch.ToRecipients = forwardTo.map((a) => ({ EmailAddress: { Address: a } }));
       const patched = await signedWrite(draft, "PATCH", patch);
       if (!owaOk(patched)) return { ...owaFailure(patched, "texte non posé dans le brouillon"), draft_left: true };

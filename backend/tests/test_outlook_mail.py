@@ -188,7 +188,7 @@ def test_engine_drafts_and_sends_through_outlook(make_client):
     from tests.test_mail import full_driver, raw, CONV, MID, PDF
     driver = full_driver([raw()])
     client, w, _d = make_client(driver=driver)
-    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook", "mail_signature": "Camille\nSupport"}})
     b = w.outlook_mail
     _ready(b)
     ana = {"name": "Ana", "address": "ana@ex.fr"}
@@ -200,12 +200,14 @@ def test_engine_drafts_and_sends_through_outlook(make_client):
     assert r.status_code == 200, r.text
     assert cmd["op"] == "mailgesture" and cmd["args"]["action"] == "draft" and cmd["args"]["all"] is True
     assert cmd["args"]["text"] == "Merci Ana" and cmd["args"]["files"][0]["name"] == "Devis.pdf"
+    assert cmd["args"]["signature"] == "Camille\nSupport"
     assert r.json()["web_link"].startswith("https://outlook.cloud.microsoft/") and r.json()["files"] == ["Devis.pdf"]
     r, cmd = _gesture_via_outlook(client, b, {
         "action": "send", "message_id": MID, "conversation_id": CONV, "text": "Merci Ana", "expect": ["Ana@ex.fr"],
     }, {"ok": True, "sent": True, "to": [ana], "cc": []})
     assert r.status_code == 200 and r.json()["sent"] is True, r.text
     assert cmd["args"]["action"] == "send" and cmd["args"]["expect"] == ["ana@ex.fr"]
+    assert cmd["args"]["signature"] == "Camille\nSupport"
     assert driver.gestures == []  # rien n'est passé par le pilote Teams
 
 

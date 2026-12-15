@@ -272,16 +272,19 @@ def test_api_mail_previews_rich_html_and_sends_only_the_prepared_draft(make_clie
 
     driver.mail_gesture = gesture
     client, _watcher, _driver = make_client(driver=driver)
+    assert client.put("/api/settings", json={"ui": {"mail_signature": "Camille\nSupport"}}).status_code == 200
     target = {"message_id": MID, "conversation_id": CONV, "expect": ["ana@ex.fr"]}
     preview = client.post("/api/mail/gesture", json={**target, "action": "preview", "text": "**Réponse**"})
     assert preview.status_code == 200 and "Signature" in preview.json()["body_html"]
     args, kwargs = calls[-1]
     assert args[:4] == ("preview", MID, CONV, "Réponse")
     assert "<strong style=" in kwargs["reply_html"]
+    assert kwargs["signature"] == "Camille\nSupport"
     assert client.post("/api/mail/gesture", json={
         **target, "action": "send", "preview_id": "draft123", "text": "Autre texte",
     }).status_code == 422
     assert len(calls) == 1
+    assert client.put("/api/settings", json={"ui": {"mail_signature": "Nouvelle signature"}}).status_code == 200
     assert client.post("/api/mail/gesture", json={
         **target, "action": "send", "preview_id": "draft123",
     }).status_code == 200

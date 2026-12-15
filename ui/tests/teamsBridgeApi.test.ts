@@ -3093,9 +3093,10 @@ test("mailgesture draft : le HTML Dedalus précède le corps préparé par Graph
   const rich = '<h2 style="color:#1d4f91;">Point confirmé</h2>';
   const r = (await p.run("mailgesture", {
     action: "draft", id: MAIL_ID, conversationId: MAIL_CONV, text: "Point confirmé", renderedHtml: rich,
+    signature: "Camille\nSupport",
   })).result;
   assert.equal(r.ok, true, r.error);
-  assert.ok(o.state.draftBody.includes(`<body>${rich}<p>Signature</p><blockquote>origine</blockquote>`));
+  assert.ok(o.state.draftBody.includes(`<body>${rich}<div><p>Camille<br>Support</p></div><p>Signature</p><blockquote>origine</blockquote>`));
   assert.equal(o.state.sendTried, false);
 });
 

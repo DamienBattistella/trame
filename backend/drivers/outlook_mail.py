@@ -148,7 +148,8 @@ class OutlookMailBridge(MailOps):
                                      expect=more.get("expect"), files=more.get("files"),
                                      forward_to=more.get("forward_to"), flagged=more.get("flagged", True),
                                      response=more.get("response", ""), send_response=more.get("send_response", True),
-                                     reply_html=more.get("reply_html", ""), preview_id=more.get("preview_id", ""))
+                                     reply_html=more.get("reply_html", ""), preview_id=more.get("preview_id", ""),
+                                     signature=more.get("signature", ""))
 
     def mail_draft(self, action: str, message_id: str, conversation_id: str, **args: Any) -> dict:
         return self._mail_call("maildraft", timeout=60, action=action, id=message_id,

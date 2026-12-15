@@ -223,7 +223,7 @@ def test_settings_get(make_client):
             "conversation_list_width": None, "mail_list_width": None,
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
             "presence_calendar": True, "presence_idle_minutes": 5,
-            "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
+            "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True, "mail_signature": "",
             "notifications": True, "notify_silent": False, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None, "mcp_servers_view": "map"},
     }
 
@@ -384,6 +384,25 @@ def test_mail_source_uses_outlook_and_preserves_legacy_preferences(make_client, 
     assert "mail_source_override" not in saved
 
 
+def test_mail_signature_persists_without_overwriting_other_settings(make_client, fresh_home):
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("ui", {}).update({"mail_watch": True, "future_option": 1})
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    client, _, _ = make_client()
+    assert client.get("/api/settings").json()["settings"]["ui"]["mail_signature"] == ""
+
+    signature = "Camille\nÉquipe Support"
+    assert client.put("/api/settings", json={"ui": {"mail_signature": signature}}).status_code == 200
+    assert client.put("/api/settings", json={"ui": {"theme": "light"}}).status_code == 200
+    restarted, _, _ = make_client()
+    assert restarted.get("/api/settings").json()["settings"]["ui"]["mail_signature"] == signature
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert saved["mail_watch"] is True and saved["future_option"] == 1
+    cleared = restarted.put("/api/settings", json={"ui": {"mail_signature": ""}})
+    assert cleared.status_code == 200 and cleared.json()["settings"]["ui"]["mail_signature"] == ""
+
+
 def test_mail_focus_is_added_without_rewriting_saved_preferences(make_client, fresh_home):
     """L'onglet de la boîte mail s'ajoute aux préférences sans rien réécrire."""
     path = fresh_home / "config.json"
@@ -482,7 +501,7 @@ def test_update_check_minutes_defaults_to_15_and_persists(make_client, fresh_hom
             "conversation_list_width": None, "mail_list_width": None,
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
             "presence_calendar": True, "presence_idle_minutes": 5,
-            "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
+            "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True, "mail_signature": "",
             "notifications": True, "notify_silent": False, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None, "mcp_servers_view": "map"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["update_check_minutes"] == 60
@@ -509,7 +528,7 @@ def test_theme_defaults_to_dark_and_persists_without_losing_other_ui_keys(make_c
             "conversation_list_width": None, "mail_list_width": None,
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
             "presence_calendar": True, "presence_idle_minutes": 5,
-            "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
+            "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True, "mail_signature": "",
             "notifications": True, "notify_silent": False, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None, "mcp_servers_view": "map"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["theme"] == "light"
