@@ -50,6 +50,7 @@ def test_linux_mcp_pairing_and_mcp_endpoint(fresh_home: Path):
         r = client.get("/api/pairing/status")
         assert r.status_code == 200
         assert r.json()["pairing"]["paired"] is True
+        assert app.state.workplace.has_session() is True
 
         # MCP endpoint requires bearer token and responds to initialize
         token = cfgmod.load()["mcp"]["token"]
@@ -75,3 +76,7 @@ def test_linux_mcp_pairing_and_mcp_endpoint(fresh_home: Path):
         )
         assert r_ok.status_code == 200
         assert "result" in r_ok.json()
+
+    # Reloading the app picks up the persisted session-bundle.json automatically
+    reloaded = run_linux_mcp.build_linux_app(start_browser=False)
+    assert reloaded.state.workplace.has_session() is True

@@ -791,7 +791,7 @@ def make_router(
     wp_session = workplace or WorkplaceSession(
         session_file=Path(os.environ["TRAME_M365_SESSION_FILE"])
         if os.environ.get("TRAME_M365_SESSION_FILE")
-        else cfgmod.HOME / "linux-mcp" / "session.json"
+        else cfgmod.HOME / "linux-mcp" / "session-bundle.json"
     )
     sp_client = SharePointClient(wp_session)
     od_client = OneDriveClient(wp_session)

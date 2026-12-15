@@ -1,7 +1,7 @@
 """Session Microsoft Entra (OAuth PKCE silencieux) et client HTTP borné.
 
 Portage de Dedalus-ERP-PAS/dedalus-mcp (`src/session.ts` et `src/http.ts`),
-branché sur le fichier de session appairé par Trame (`linux-mcp/session.json`).
+branché sur le fichier de session appairé par Trame (`linux-mcp/session-bundle.json`).
 Les cookies et jetons restent en mémoire / sur disque local (0600) et ne sont
 jamais journalisés ni renvoyés aux clients MCP.
 """
