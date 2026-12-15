@@ -49,7 +49,10 @@ from github import reports_index as ghreports
 from models import (DELETED_TEXT, REACTION_KEY, REACTIONS, reaction_emoji, AppState, Archived, Brief, BriefSources, Capabilities, CardRef, Claim, Draft, FactCheck,
                     FactCheckSources, FollowUp, IncomingMessage, LinkRef, LogItem, MessageRef, MissedCallNotice, Notice, QueuedSend, ReportNotice, QuoteRef, ForwardRef, Surface,
                     UndoableSend, WatchEntity, AutoSent, brain_text, reactions_note)
-from drivers.base import DeleteUncertain, EditUncertain, Focus, NeedsView, NotSupported, ReactUncertain, SendUncertain, TeamsDriver, same_message
+from drivers.base import (
+    DeleteUncertain, EditUncertain, Focus, NeedsView, NotSupported, ReactUncertain,
+    SendUncertain, TeamsDriver, TeamsFavoritesFull, same_message,
+)
 from brain.agent_data import AgentData
 from brain import issue_draft
 from brain import mail_files as mailfiles
@@ -184,6 +187,8 @@ class Watcher:
         self._thread: threading.Thread | None = None
         self._lock = threading.RLock()
         self._ui_lock = threading.Lock()
+        self._favorite_write_lock = threading.Lock()
+        self._local_favorites = set(self.cfg.get("local_favorites", [])) & set(self.state.favorites)
         self._missed_calls_since = datetime.now().isoformat(timespec="seconds")
         self._seen_missed_calls: dict[str, str] = {}
         self._automatic_status: Optional[dict] = None
@@ -265,7 +270,7 @@ class Watcher:
         self._check_lock = threading.Lock()
         self._landmark_marks: dict[str, dict] = {}
         driver.on_page_failure = self._check_wake.set
-        # Favoris : ceux de Teams (section « Favoris »), relus à chaque coup d'œil à la liste.
+        # Favoris de Teams : la section est relue à chaque coup d'œil à la liste.
         driver.on_favorites = self._page_favorites
         # Liste vivante : non-lu, heure et ordre suivis à chaque coup d'œil du pilote.
         driver.on_conversations = self._apply_live_list
@@ -1540,7 +1545,7 @@ class Watcher:
                      reply_all: bool = False, read: bool = True, subject: str = "",
                      expect: Optional[list] = None, files: Optional[list] = None,
                      forward_to: Optional[list] = None, flagged: bool = True,
-                     response: str = "", send_response: bool = True) -> dict:
+                     response: str = "", send_response: bool = True, reply_html: str = "") -> dict:
         """Lu / non lu, archive, brouillon de réponse ou envoi dans Outlook, vérifié puis prouvé.
         response : pour « respond », accepter, provisoire ou refuser une invitation (send_response :
         prévenir l'organisateur ; text : un mot facultatif). Jamais rejoué : une réponse perdue
@@ -1562,6 +1567,8 @@ class Watcher:
                 raise ActionError(422, "Destinataires confirmés différents de ceux du transfert : rien n'est envoyé.")
         if action in ("draft", "send") and not str(text or "").strip():
             raise ActionError(422, "Réponse vide.")
+        if reply_html and action != "draft":
+            raise ActionError(422, "La mise en forme Dedalus est réservée aux brouillons.")
         if action == "respond" and response not in ("accept", "tentative", "decline"):
             raise ActionError(422, "Réponse à l'invitation manquante : accepter, provisoire ou refuser.")
         if action != "respond" and response:
@@ -1576,6 +1583,8 @@ class Watcher:
         # Qui exécute le geste, pour le dire juste quand il ne répond pas.
         via = "Outlook web" if self._mail_source() == "outlook" else "Teams"
         more: dict = {}
+        if reply_html:
+            more["reply_html"] = reply_html
         if files:
             more["files"] = list(files)
         if forward_to is not None:
@@ -4167,14 +4176,12 @@ class Watcher:
             return
         self._sync_teams_favorites(teams)
 
-    # Les favoris de Trame suivent les épinglées de Teams, relues toutes les PINNED_EVERY s.
+    # Les épinglées de Teams sont relues toutes les PINNED_EVERY s.
     PINNED_EVERY = 300.0
 
     def sync_pinned_from_teams(self) -> Optional[str]:
-        """Aligne les favoris de Trame sur les épinglées de Teams (elles font foi) : celles qui
-        manquent à la liste y entrent (comme une ancienne conversation ouverte),
-        puis l'ordre et l'appartenance suivent Teams. Rien ne bouge tant qu'une épinglée ne se
-        relie pas à une conversation (liste pas encore complète) : la raison est rendue."""
+        """Relit les épinglées de Teams et ajoute à la liste les conversations manquantes.
+        Attend de disposer d'une liste complète avant de synchroniser les favoris."""
         if not getattr(self.driver, "teams_pins_authoritative", False):
             return "pilote sans épinglées Teams"
         try:
@@ -4217,39 +4224,48 @@ class Watcher:
                 return
 
     def _sync_teams_favorites(self, teams: list[str]) -> None:
-        """Les favoris de Trame sont ceux de Teams : on retire ceux que Teams n'a plus, on
-        ajoute à la suite ceux qu'il a en plus (dans son ordre). L'ordre choisi dans Trame
-        est gardé pour les autres."""
+        """Fusionne les favoris locaux avec les épinglées de Teams, dans l'ordre choisi dans Trame."""
         with self._lock:
             current = self.state.favorites
-            wanted = set(teams)
+            # Un favori local épinglé depuis Teams entre à son tour dans la synchronisation.
+            local = self._local_favorites.difference(teams)
+            wanted = set(teams) | local
             merged = [t for t in current if t in wanted] + [t for t in _unique(teams) if t not in current]
-            if merged == current:
+            if merged == current and local == self._local_favorites:
                 return
+            self._local_favorites = local
             self.state.favorites = merged
-        self._persist_favorites()
+            self._persist_favorites()
         self.log("info", f"Favoris alignés sur Teams ({len(merged)})")
 
     def set_favorite(self, thread_id: str, favorite: bool) -> list[str]:
-        """Ajoute (en dernier) ou retire un favori. Rien à voir avec « Suivie » ni le mode.
-        Avec Teams intégré, le favori est d'abord posé (ou retiré) dans Teams : refusé là-bas,
-        rien ne change ici, sinon la synchro le déferait au prochain coup d'œil."""
-        if favorite:
+        """Modifie un favori. À la limite de Teams, l'ajout est enregistré dans Trame seul."""
+        # L'écriture Teams relit puis réécrit la liste entière. Sérialiser les gestes
+        # sans bloquer les rappels du pilote qui mettent l'état à jour.
+        with self._favorite_write_lock:
             with self._lock:
-                self._entity(thread_id)
-        if getattr(self.driver, "supports_teams_favorites", False):
-            if not self.driver.set_teams_favorite(thread_id, favorite):
-                raise ActionError(502, getattr(self.driver, "last_error", None) or "Teams a refusé le favori.")
-        with self._lock:
-            if favorite:
-                self._entity(thread_id)
-                if thread_id not in self.state.favorites:
-                    self.state.favorites = [*self.state.favorites, thread_id]
-            else:
-                self.state.favorites = [t for t in self.state.favorites if t != thread_id]
-            favorites = list(self.state.favorites)
-        self._persist_favorites()
-        return favorites
+                if favorite:
+                    self._entity(thread_id)
+                local = thread_id in self._local_favorites
+            sync = getattr(self.driver, "supports_teams_favorites", False)
+            overflow = False
+            if sync and not local:
+                try:
+                    if not self.driver.set_teams_favorite(thread_id, favorite):
+                        raise ActionError(502, getattr(self.driver, "last_error", None) or "Teams a refusé le favori.")
+                except TeamsFavoritesFull:
+                    overflow = True
+            with self._lock:
+                if favorite:
+                    if overflow or not sync:
+                        self._local_favorites.add(thread_id)
+                    if thread_id not in self.state.favorites:
+                        self.state.favorites = [*self.state.favorites, thread_id]
+                else:
+                    self._local_favorites.discard(thread_id)
+                    self.state.favorites = [t for t in self.state.favorites if t != thread_id]
+                self._persist_favorites()
+                return list(self.state.favorites)
 
     def reorder_favorites(self, order: list[str]) -> list[str]:
         """Nouvel ordre des favoris. Seuls les favoris existants comptent ; ceux que l'ordre
@@ -4439,6 +4455,7 @@ class Watcher:
         with self._lock:
             cfg = dict(self.cfg)
             cfg["favorites"] = list(self.state.favorites)
+            cfg["local_favorites"] = [t for t in self.state.favorites if t in self._local_favorites]
             self.cfg = cfg
             try:
                 cfgmod.save(cfg)
@@ -6051,6 +6068,7 @@ class Watcher:
                 discovered = []
             self.state.watchlist = [w.model_copy(update={"watch": False, "mode": "draft"}) for w in discovered]
             self.state.favorites = []
+            self._local_favorites.clear()
             self.state.archived = {}
         self.log("info", "Trame réinitialisé : configuration à refaire")
 

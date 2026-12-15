@@ -1,6 +1,7 @@
 fastapi>=0.115
 uvicorn[standard]>=0.32
 pydantic>=2.9
+markdown-it-py>=4,<5
 # OpenTelemetry 1.46 change la signature de get_logger : la télémétrie intégrée de FastAPI
 # (activée dès qu'un fournisseur est configuré, ce que fait telemetry.py) plante alors sur
 # chaque requête. Plafonné tant que FastAPI ne suit pas.

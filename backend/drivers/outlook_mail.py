@@ -147,7 +147,8 @@ class OutlookMailBridge(MailOps):
         return self.mail_gesture_api(action, message_id, conversation_id, text, reply_all, read,
                                      expect=more.get("expect"), files=more.get("files"),
                                      forward_to=more.get("forward_to"), flagged=more.get("flagged", True),
-                                     response=more.get("response", ""), send_response=more.get("send_response", True))
+                                     response=more.get("response", ""), send_response=more.get("send_response", True),
+                                     reply_html=more.get("reply_html", ""))
 
     def mail_empty(self, folder: str, limit: int) -> dict:
         return self.mail_empty_api(folder, limit)

@@ -2,6 +2,9 @@
 from __future__ import annotations
 import json
 
+import pytest
+
+from drivers.base import TeamsFavoritesFull
 from drivers.mock import MockTeamsDriver
 from drivers.web_bridge import WebBridgeDriver
 
@@ -68,12 +71,15 @@ def test_trame_favorites_follow_teams(make_client, fresh_home):
 class TeamsFavoritesDriver(MockTeamsDriver):
     supports_teams_favorites = True
 
-    def __init__(self, *a, accept: bool = True, **kw):
+    def __init__(self, *a, accept: bool = True, full: bool = False, **kw):
         super().__init__(*a, **kw)
         self.accept, self.calls = accept, []
+        self.full = full
 
     def set_teams_favorite(self, thread_id: str, favorite: bool) -> bool:
         self.calls.append((thread_id, favorite))
+        if favorite and self.full:
+            raise TeamsFavoritesFull()
         if not self.accept:
             self.last_error = "Teams intégré : entrée « Supprimer de la section » introuvable"
         return self.accept
@@ -93,8 +99,42 @@ def test_teams_refusal_changes_nothing(make_client, fresh_home):
     watcher.state.favorites = [SOFIA]
     r = client.post(f"/api/favorite/{SOFIA}", json={"favorite": False})
     assert r.status_code == 502 and "Supprimer de la section" in str(r.json())
+    assert client.post(f"/api/favorite/{LUCAS}", json={"favorite": True}).status_code == 502
     assert watcher.state.favorites == [SOFIA]
 
+
+def test_favorites_beyond_teams_limit_keep_their_order_across_sync_and_restart(make_client):
+    driver = TeamsFavoritesDriver(interval=9999, full=True)
+    client, watcher, _ = make_client(driver=driver)
+    watcher._page_favorites([SOFIA, LUCAS])
+
+    url = f"/api/favorite/{CHIARA}"
+    assert client.post(url, json={"favorite": True}).json()["favorites"] == [SOFIA, LUCAS, CHIARA]
+    assert client.post(url, json={"favorite": True}).json()["favorites"] == [SOFIA, LUCAS, CHIARA]
+    assert driver.calls == [(CHIARA, True)]
+    client.put("/api/favorites", json={"order": [CHIARA, SOFIA, LUCAS]})
+
+    client, watcher, driver = make_client(driver=TeamsFavoritesDriver(interval=9999))
+    assert watcher.state.favorites == [CHIARA, SOFIA, LUCAS]
+    watcher._page_favorites([LUCAS, PROD])
+    assert watcher.state.favorites == [CHIARA, LUCAS, PROD]
+    assert client.post(url, json={"favorite": False}).json()["favorites"] == [LUCAS, PROD]
+    assert driver.calls == []
+
+    assert client.post(url, json={"favorite": True}).json()["favorites"] == [LUCAS, PROD, CHIARA]
+    assert driver.calls == [(CHIARA, True)]
+
+
+def test_local_favorite_joins_sync_when_pinned_from_teams(make_client, fresh_home):
+    driver = TeamsFavoritesDriver(interval=9999, full=True)
+    client, watcher, _ = make_client(driver=driver)
+    client.post(f"/api/favorite/{SOFIA}", json={"favorite": True})
+    watcher._page_favorites([SOFIA])
+    saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
+    assert saved["local_favorites"] == []
+
+    watcher._page_favorites([])
+    assert watcher.state.favorites == []
 
 
 # --- Épingler par le service de chat (WebApiDriver), la page en repli -------------------
@@ -123,6 +163,10 @@ def test_api_pins_with_proof_and_falls_back_to_the_page_only_when_nothing_left()
     d = WebApiDriver(Inner())
     assert d.set_teams_favorite("title-19:a@thread.v2", True) is True
     assert d.routes()["pin"]["via"] == "api" and Inner.page_calls == []
+    Inner.reply = {"ok": False, "attempted": False, "limitReached": True, "error": "limite atteinte"}
+    with pytest.raises(TeamsFavoritesFull, match="limite atteinte"):
+        d.set_teams_favorite("title-19:a@thread.v2", True)
+    assert Inner.page_calls == [] and d.routes()["pin"]["via"] == "api"
     Inner.reply = {"ok": False, "attempted": False, "error": "épinglées illisibles"}
     assert d.set_teams_favorite("title-19:a@thread.v2", True) is True
     assert Inner.page_calls == [("title-19:a@thread.v2", True)] and d.routes()["pin"]["via"] == "page"

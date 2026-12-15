@@ -635,6 +635,36 @@ test("voie B : supprimer (Éléments supprimés) et indicateur de suivi, cible v
   assert.equal(doubt.reason, "uncertain");
 });
 
+test("voie B : le brouillon Dedalus conserve le HTML mis en forme et la citation Outlook", async () => {
+  const p = await signedPage();
+  const writes: string[] = [];
+  let patched = "";
+  p.ctx.fetch = async (url: string, init: any) => {
+    const method = init?.method || "GET";
+    if (method !== "GET") writes.push(method);
+    const json = (body: any) => ({
+      status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => JSON.stringify(body),
+    });
+    if (url.endsWith("/createreplyall"))
+      return json({ Id: "AAMkDRAFT01", Body: { Content: "<html><body><p>Signature</p><blockquote>Origine</blockquote></body></html>" } });
+    if (method === "PATCH") {
+      patched = JSON.parse(init.body).Body.Content;
+      return json({});
+    }
+    if (url.includes("/messages/AAMkDRAFT01?"))
+      return json({ Id: "AAMkDRAFT01", IsDraft: true, BodyPreview: "• Point confirmé Signature Origine" });
+    return json({ Id: "AAMk00001", ConversationId: "AAQkCONV0001" });
+  };
+  const rich = '<ul><li style="color:#1d4f91;">Point confirmé</li></ul>';
+  const result = await p.ctx.window.__trameOutlookOps.mailgesture({
+    action: "draft", id: "AAMk00001", conversationId: "AAQkCONV0001",
+    all: true, text: "Point confirmé", renderedHtml: rich,
+  });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(patched, `<html><body>${rich}<p>Signature</p><blockquote>Origine</blockquote></body></html>`);
+  assert.deepEqual(writes, ["POST", "PATCH"]);
+});
+
 test("voie B : transférer, brouillon adressé aux seules adresses saisies ; un écart n'envoie rien", async () => {
   const p = await signedPage();
   const calls: { url: string; method: string; body: any }[] = [];

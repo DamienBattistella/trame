@@ -56,6 +56,7 @@ const TOOL_GROUPS: { title: string; send?: boolean; tools: [string, string][] }[
       ["catch_up · set_paused", "rattrapage des non-lus, pause"],
       ["set_my_status", "change ton statut Teams ou ton message de statut"],
       ["suggest_mail_reply · draft_mail_reply", "réponse à un mail ; brouillon déposé dans Outlook, rien n'est envoyé"],
+      ["format_mail", "mise en forme du Markdown aux couleurs de Dedalus, en HTML et en texte"],
       ["organize_mail", "mail lu ou non lu, indicateur de suivi, archive"],
       ["set_favorite · set_archived · set_muted", "favori, archive, notifications d'une discussion"],
       ["handle_follow_up", "repousse ou écarte une relance proposée"],

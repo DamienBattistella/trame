@@ -27,7 +27,7 @@ from typing import Any, Callable, Iterable, Optional
 import presence as presencemod
 import transcripts as transcriptsmod
 from drivers import rail_label
-from drivers.base import DeleteUncertain, EditUncertain, Focus, ReactUncertain, SendUncertain, TeamsDriver
+from drivers.base import DeleteUncertain, EditUncertain, Focus, ReactUncertain, SendUncertain, TeamsDriver, TeamsFavoritesFull
 from drivers.web_bridge import _mentions
 from models import IncomingMessage, MessageRef, Surface, WatchEntity
 
@@ -960,6 +960,9 @@ class WebApiDriver:
                 except Exception:
                     pass
                 return True
+            if res.get("limitReached"):
+                self._route("pin", "api", res.get("error"))
+                raise TeamsFavoritesFull(res.get("error"))
             if res.get("attempted"):
                 self._route("pin", "api", res.get("error"))
                 self._inner.last_error = f"Teams : {res.get('error') or 'épinglage non confirmé'}"
@@ -1565,11 +1568,14 @@ class WebApiDriver:
 
     def mail_gesture(self, action: str, message_id: str, conversation_id: str, text: str = "",
                      reply_all: bool = False, read: bool = True, expect: Optional[list] = None,
-                     files: Optional[list] = None) -> dict:
+                     files: Optional[list] = None, reply_html: str = "") -> dict:
         """Lu / non lu, archive, brouillon de réponse ou envoi (pièces jointes comprises), vérifié puis prouvé dans la page."""
+        more = {}
         if files:
-            return self._inner.mail_gesture_api(action, message_id, conversation_id, text, reply_all, read, expect=expect, files=files)
-        return self._inner.mail_gesture_api(action, message_id, conversation_id, text, reply_all, read, expect=expect)
+            more["files"] = files
+        if reply_html:
+            more["reply_html"] = reply_html
+        return self._inner.mail_gesture_api(action, message_id, conversation_id, text, reply_all, read, expect=expect, **more)
 
     @property
     def can_open_mail_attachments(self) -> bool:

@@ -522,6 +522,7 @@ test("chatpin : épingle en dernier comme Teams, réécrit « favorites » entie
   favorites = Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`19:f${i}@thread.v2`, i]));
   const full = (await p.run("chatpin", { thread: "19:z@thread.v2", pinned: true })).result;
   assert.equal(full.attempted, false);
+  assert.equal(full.limitReached, true);
   assert.match(full.error, /15/);
   assert.equal(puts.length, 2);
 });
@@ -3082,6 +3083,19 @@ test("mailgesture draft : le texte en tête du corps préparé, échappé, signa
   assert.match(o.state.draftBody, /<body><div><p>Merci Ana, je valide le lot 2\.<\/p><p>&lt;b&gt;Damien&lt;\/b&gt;<\/p><\/div><p>Signature<\/p><blockquote>origine<\/blockquote>/);
   assert.equal(o.state.sent, false);
   assert.ok(p.fetchCalls.some((c: any) => c.url.endsWith(`/messages/${MAIL_ID}/createReply`)));
+});
+
+test("mailgesture draft : le HTML Dedalus précède le corps préparé par Graph", async () => {
+  const p = await mailPage();
+  const o = outlook({ preview: "Point confirmé Signature origine" });
+  p.setResponse(o.route);
+  const rich = '<h2 style="color:#1d4f91;">Point confirmé</h2>';
+  const r = (await p.run("mailgesture", {
+    action: "draft", id: MAIL_ID, conversationId: MAIL_CONV, text: "Point confirmé", renderedHtml: rich,
+  })).result;
+  assert.equal(r.ok, true, r.error);
+  assert.ok(o.state.draftBody.includes(`<body>${rich}<p>Signature</p><blockquote>origine</blockquote>`));
+  assert.equal(o.state.sendTried, false);
 });
 
 test("mailgesture draft all : répondre à tous passe par createReplyAll", async () => {

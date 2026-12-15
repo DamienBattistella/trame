@@ -37,6 +37,10 @@ class NotSupported(RuntimeError):
     """The active Teams driver cannot do this gesture (reaction, reply to a message)."""
 
 
+class TeamsFavoritesFull(RuntimeError):
+    """Teams has reached its limit of pinned conversations."""
+
+
 @dataclass
 class Focus:
     """Outcome of a temporary focus: whether the target was confirmed active, the
@@ -167,7 +171,8 @@ class TeamsDriver(ABC):
 
     def set_teams_favorite(self, thread_id: str, favorite: bool) -> bool:
         """Ajoute la conversation aux Favoris de Teams ou l'en retire. True une fois fait (ou
-        déjà le cas) ; False avec last_error sinon. Un pilote qui ne sait pas le faire garde
+        déjà le cas), False avec last_error en cas d'échec. Lève TeamsFavoritesFull si la
+        limite est atteinte. Un pilote qui ne sait pas le faire garde
         ce défaut (supports_teams_favorites faux) : Trame gère alors ses favoris seul."""
         self.last_error = "les favoris Teams ne sont pas pris en charge par ce pilote"
         return False
