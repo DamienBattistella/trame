@@ -189,11 +189,14 @@ def full_driver(thread, gesture=None, me=None):
     d.gestures = []
     d.expects = []
     d.reply_html = ""
+    d.files = []
 
-    def mail_gesture(action, message_id, conversation_id, text="", reply_all=False, read=True, expect=None, reply_html=""):
+    def mail_gesture(action, message_id, conversation_id, text="", reply_all=False, read=True,
+                     expect=None, reply_html="", files=None):
         d.gestures.append((action, message_id, conversation_id, text, reply_all, read))
         d.expects.append(expect)
         d.reply_html = reply_html
+        d.files = files or []
         if isinstance(gesture, Exception):
             raise gesture
         return gesture or {"ok": True}
@@ -304,7 +307,7 @@ def test_bridge_gesture_keeps_only_safe_fields():
     page = Page({"mailgesture": {"ok": True, "draft_id": "D", "web_link": "https://evil.test/x",
                                  "to": [{"name": "Ana", "address": "ana@ex.fr"}], "cc": [], "secret": "x"}})
     out = page.mail_gesture_api("draft", MID, CONV, "Bonjour")
-    assert out == {"ok": True, "to": [{"name": "Ana", "address": "ana@ex.fr"}], "cc": [], "web_link": ""}
+    assert out == {"ok": True, "draft_id": "D", "to": [{"name": "Ana", "address": "ana@ex.fr"}], "cc": [], "web_link": ""}
     assert page.calls[0] == ("mailgesture", {"action": "draft", "id": MID, "conversationId": CONV, "text": "Bonjour",
                                              "all": False, "read": True})
 
@@ -353,8 +356,10 @@ def test_mcp_formats_mail_and_uses_same_html_in_outlook_draft(make_client):
     assert out["text"].startswith("Suivi important\nLot 2")
     assert driver.gestures == []
 
-    err, _ = _tool(client, token, "draft_mail_reply", conversation_id=CONV, text=body, format="dedalus", reply_all=True)
+    err, _ = _tool(client, token, "draft_mail_reply", conversation_id=CONV, text=body, format="dedalus", reply_all=True,
+                   attachments=[{"name": "Devis.pdf", "type": "application/pdf", "data": PDF}])
     assert not err and driver.reply_html == html
+    assert [file.name for file in driver.files] == ["Devis.pdf"]
     assert driver.gestures == [("draft", MID, CONV, out["text"], True, True)]
 
     err, _ = _tool(client, token, "draft_mail_reply", conversation_id=CONV, text="---", format="dedalus")
@@ -905,3 +910,49 @@ def test_brain_sees_attachment_names_not_contents():
     text = thread_text([raw(body="Voici le devis", files=[{"id": AID, "name": "Devis v3.pdf", "size": 9}])])
     assert "Pièces jointes (non lues) : Devis v3.pdf" in text
     assert "(pièce jointe, non lue)" in thread_text([raw(body="x")])
+
+
+def test_mcp_draft_attachments_flow_and_guards(make_client):
+    from tests.test_mcp import _call, _enable, _tool
+    driver = attach_driver([raw(id=MID)])
+    draft_ops = []
+
+    def mail_draft_attachment(action, message_id, conversation_id, files=None, attachment_id=""):
+        draft_ops.append((action, message_id, conversation_id, [f.name for f in (files or [])], attachment_id))
+        if action == "add":
+            return {"ok": True, "draft_id": message_id,
+                    "files": [{"id": AID, "name": f.name, "type": f.mime, "size": f.size, "kind": "file"} for f in (files or [])]}
+        return {"ok": True, "draft_id": message_id, "removed": attachment_id, "files": []}
+
+    driver.mail_draft_attachment = mail_draft_attachment
+    client, _w, _d = make_client(driver=driver)
+    token = _enable(client)
+    names = {t["name"] for t in _call(client, token, "tools/list").json()["result"]["tools"]}
+    assert {"draft_mail_reply", "add_mail_draft_attachment", "detach_mail_draft_attachment"} <= names
+
+    # 1. draft_mail_reply avec pièce jointe base64
+    err, out = _tool(client, token, "draft_mail_reply", conversation_id=CONV, text="Voici le devis.",
+                     attachments=[{"name": "Devis.pdf", "type": "application/pdf", "data": PDF}])
+    assert not err, out
+    assert out["files"] == ["Devis.pdf"] and [f.name for f in driver.files[-1]] == ["Devis.pdf"]
+
+    # 2. add_mail_draft_attachment et detach_mail_draft_attachment sur brouillon existant
+    err, out = _tool(client, token, "add_mail_draft_attachment", conversation_id=CONV, message_id="AAMkDRAFT01",
+                     attachments=[{"name": "Annexe.pdf", "type": "application/pdf", "data": PDF}])
+    assert not err and out["draft_id"] == "AAMkDRAFT01" and out["files"][0]["id"] == AID
+    err, out = _tool(client, token, "detach_mail_draft_attachment", conversation_id=CONV,
+                     message_id="AAMkDRAFT01", attachment_id=AID)
+    assert not err and out["removed"] == AID and out["files"] == []
+    assert draft_ops == [
+        ("add", "AAMkDRAFT01", CONV, ["Annexe.pdf"], ""),
+        ("remove", "AAMkDRAFT01", CONV, [], AID),
+    ]
+
+    # 3. Refus sur fil confidentiel
+    secret_driver = attach_driver([raw(id=MID, sensitivity="confidential")])
+    secret_driver.mail_draft_attachment = mail_draft_attachment
+    client2, _w2, _d2 = make_client(driver=secret_driver)
+    token2 = _enable(client2)
+    err, _out = _tool(client2, token2, "add_mail_draft_attachment", conversation_id=CONV, message_id="AAMkDRAFT01",
+                      attachments=[{"name": "Annexe.pdf", "data": PDF}])
+    assert err

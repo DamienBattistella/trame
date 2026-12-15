@@ -49,6 +49,14 @@ const page = async (token: string, opts: { to?: string[]; sentAfter?: boolean; s
     calls.push({ url: u, method, body: init && init.body ? JSON.parse(init.body) : null, hasBody: Boolean(init && "body" in init), auth: init?.headers?.Authorization });
     const json = (o: any, status = 200) => ({ status, ok: status < 300, headers: { get: () => "application/json" }, text: async () => (o == null ? "" : JSON.stringify(o)) });
     if (u.endsWith(`/messages/${MID}?$select=Id,ConversationId,IsRead`)) return json({ Id: MID, ConversationId: CONV, IsRead: true });
+    if (u.endsWith(`/messages/${DRAFT}?$select=Id,ConversationId,IsDraft`)) return json({ Id: DRAFT, ConversationId: CONV, IsDraft: isDraft });
+    if (u.endsWith(`/messages/${MID}?$select=Id,ConversationId,IsDraft`)) return json({ Id: MID, ConversationId: CONV, IsDraft: false });
+    if (method === "DELETE" && u.includes(`/messages/${DRAFT}/attachments/`)) {
+      const aid = u.split("/attachments/")[1];
+      const idx = files.findIndex((f) => f === aid || aid === "ATT000001");
+      if (idx >= 0) files.splice(idx, 1);
+      return json(null, 204);
+    }
     if (/\/messages\/AAMk00001\/createreply(all)?$/.test(u)) return json({ Id: DRAFT, Body: { ContentType: "HTML", Content: "<html><body><div>Signature</div><hr>Citation</body></html>" } }, 201);
     if (method === "PATCH" && u.endsWith(`/messages/${DRAFT}`)) {
       body = JSON.parse(init.body).Body.Content;
@@ -58,7 +66,7 @@ const page = async (token: string, opts: { to?: string[]; sentAfter?: boolean; s
       files.push(JSON.parse(init.body).Name);
       return json({ Id: "ATT1" }, 201);
     }
-    if (u.includes(`/messages/${DRAFT}/attachments?`)) return json({ value: files.map((n) => ({ Name: n, Size: 10, IsInline: false })) });
+    if (u.includes(`/messages/${DRAFT}/attachments?`)) return json({ value: files.map((n, i) => ({ Id: `ATT00000${i + 1}`, Name: n, ContentType: "application/pdf", Size: 10, IsInline: false })) });
     if (u.includes(`/messages/${DRAFT}?$select=Id,IsDraft,BodyPreview`))
       return json({ Id: DRAFT, IsDraft: isDraft, BodyPreview: body.replace(/<[^>]+>/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"), WebLink: "https://outlook.office365.com/owa/?ItemID=X", ToRecipients: to, CcRecipients: [] });
     if (u.includes("/mailFolders/sentitems/messages")) return json({ value: isDraft || !opts.sentAfter ? [{ Id: "OLD" }] : [{ Id: "OLD" }, { Id: "NEW" }] });
@@ -162,5 +170,28 @@ test("voie B : un mail d'une autre conversation n'est pas touché", async () => 
   const p = await page(jwt("Mail.Send"));
   const r = await p.ops.mailgesture({ action: "draft", id: MID, conversationId: "AAQkOTHER001", text: "Ok" });
   assert.equal(r.ok, false);
+  assert.equal(writes(p.calls).length, 0);
+});
+
+test("voie B, maildraftattachment : ajoute puis retire une pièce jointe sur un brouillon vérifié", async () => {
+  const p = await page(jwt("Mail.ReadWrite"));
+  const data = Buffer.from("%PDF-1.4 annexe").toString("base64");
+  const added = await p.ops.maildraftattachment({ action: "add", id: DRAFT, conversationId: CONV, files: [{ name: "Annexe.pdf", type: "application/pdf", data }] });
+  assert.equal(added.ok, true, JSON.stringify(added));
+  assert.equal(added.draft_id, DRAFT);
+  assert.equal(added.files.length, 1);
+  assert.equal(added.files[0].name, "Annexe.pdf");
+  const removed = await p.ops.maildraftattachment({ action: "remove", id: DRAFT, conversationId: CONV, attachmentId: "ATT000001" });
+  assert.equal(removed.ok, true, JSON.stringify(removed));
+  assert.equal(removed.removed, "ATT000001");
+  assert.equal(removed.files.length, 0);
+});
+
+test("voie B, maildraftattachment : refusé si le message n'est pas un brouillon", async () => {
+  const p = await page(jwt("Mail.ReadWrite"));
+  const data = Buffer.from("abc").toString("base64");
+  const res = await p.ops.maildraftattachment({ action: "add", id: MID, conversationId: CONV, files: [{ name: "Note.txt", type: "text/plain", data }] });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /pas un brouillon/);
   assert.equal(writes(p.calls).length, 0);
 });

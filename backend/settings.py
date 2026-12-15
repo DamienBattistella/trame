@@ -173,12 +173,24 @@ class TelemetrySettings(BaseModel):
         return v
 
 
+class RemoteMcpServer(BaseModel):
+    id: str
+    name: str
+    url: str
+    transport: Literal["lan", "tunnel", "direct"] = "lan"
+    last_synced_at: Optional[float] = None
+    last_status: Literal["online", "standby", "offline"] = "standby"
+    teams_authenticated: bool = False
+    outlook_authenticated: bool = False
+
+
 class McpSettings(BaseModel):
     enabled: bool = False
     token: str = ""
     allow_send: bool = False
     # Reachable from the local network (private addresses, /mcp only), not just this machine.
     lan: bool = False
+    remote_servers: list[RemoteMcpServer] = Field(default_factory=list)
 
 
 class TeamsWebSettings(BaseModel):
@@ -303,6 +315,7 @@ class UiSettings(BaseModel):
     # Section Appels : le filtre choisi, et la dernière visite (les manqués d'après comptent sur le rail).
     calls_filter: CallsFilter = "all"
     calls_seen_at: Optional[str] = None
+    mcp_servers_view: Literal["map", "list"] = "map"
 
 
 class Settings(BaseModel):
@@ -395,6 +408,7 @@ class McpPatch(_Patch):
     allow_send: Optional[bool] = None
     lan: Optional[bool] = None
     regenerate_token: Optional[bool] = None
+    remote_servers: Optional[list[RemoteMcpServer]] = None
 
 
 class LabsPatch(_Patch):
@@ -435,6 +449,7 @@ class UiPatch(_Patch):
     notify_quiet_to: Optional[str] = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     calls_filter: Optional[CallsFilter] = None
     calls_seen_at: Optional[str] = Field(default=None, pattern=SEEN_AT)
+    mcp_servers_view: Optional[Literal["map", "list"]] = None
 
 
 class SettingsPatch(_Patch):
@@ -517,7 +532,8 @@ def from_config(cfg: dict) -> Settings:
         teams_web=TeamsWebSettings(enabled=True),
         mcp=McpSettings(enabled=bool(cfg.get("mcp", {}).get("enabled", False)), token=str(cfg.get("mcp", {}).get("token", "") or ""),
                         allow_send=bool(cfg.get("mcp", {}).get("allow_send", False)),
-                        lan=bool(cfg.get("mcp", {}).get("lan", False))),
+                        lan=bool(cfg.get("mcp", {}).get("lan", False)),
+                        remote_servers=_remote_servers(cfg.get("mcp", {}).get("remote_servers"))),
         labs=_labs(cfg.get("labs")),
         ui=_ui(cfg.get("ui", {})),
     )
@@ -623,7 +639,22 @@ def _ui(u: dict) -> UiSettings:
         notify_quiet_to=_hhmm(u.get("notify_quiet_to"), "08:00"),
         calls_filter=cf if (cf := u.get("calls_filter")) in CALLS_FILTERS else "all",
         calls_seen_at=seen if isinstance(seen := u.get("calls_seen_at"), str) and re.fullmatch(SEEN_AT, seen) else None,
+        mcp_servers_view="list" if u.get("mcp_servers_view") == "list" else "map",
     )
+
+
+def _remote_servers(value: object) -> list[RemoteMcpServer]:
+    if not isinstance(value, list):
+        return []
+    out: list[RemoteMcpServer] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        try:
+            out.append(RemoteMcpServer.model_validate(item))
+        except Exception:
+            continue
+    return out
 
 
 def _labs(value: object) -> LabsSettings:

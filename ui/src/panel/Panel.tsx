@@ -882,7 +882,7 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
       state: save.mcp,
       body: (
         <motion.div animate={mcpCtl}>
-          <McpSettings value={settings.mcp} onChange={(mcp) => update("mcp", { mcp })} />
+          <McpSettings value={settings.mcp} view={settings.ui.mcpServersView} onViewChange={(mcpServersView) => update("mcp", { ui: { mcpServersView } })} onChange={(mcp) => update("mcp", { mcp })} />
         </motion.div>
       ),
     },

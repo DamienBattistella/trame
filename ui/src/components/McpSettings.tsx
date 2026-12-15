@@ -8,7 +8,8 @@ import { IconAction } from "@/components/IconAction";
 import { GroupList, SectionLabel, Segment } from "@/components/kit";
 import { cn } from "@/lib/utils";
 import { claudeCommand, lanUrls, masked, mcpStatus, mcpUrl, restartNeeded, vscodeConfig } from "@/lib/mcp";
-import { Settings } from "@/types";
+import { RemoteMcpServer, Settings } from "@/types";
+import { McpEnvironmentsMap } from "@/components/McpEnvironmentsMap";
 import { ENGINE, fetchMcpNetwork, McpNetwork } from "@/api";
 import { restartBackend } from "@/desktop";
 
@@ -57,6 +58,7 @@ const TOOL_GROUPS: { title: string; send?: boolean; tools: [string, string][] }[
       ["set_my_status", "change ton statut Teams ou ton message de statut"],
       ["suggest_mail_reply · draft_mail_reply", "réponse à un mail ; brouillon déposé dans Outlook, rien n'est envoyé"],
       ["format_mail", "mise en forme du Markdown aux couleurs de Dedalus, en HTML et en texte"],
+      ["add_mail_draft_attachment · detach_mail_draft_attachment", "ajoute ou retire une pièce jointe sur un brouillon Outlook"],
       ["organize_mail", "mail lu ou non lu, indicateur de suivi, archive"],
       ["set_favorite · set_archived · set_muted", "favori, archive, notifications d'une discussion"],
       ["handle_follow_up", "repousse ou écarte une relance proposée"],
@@ -95,7 +97,7 @@ const ABILITIES: { label: string; send?: boolean }[] = [
   { label: "Envoyer en ton nom, réagir, répondre aux invitations, passer une discussion en Auto", send: true },
 ];
 
-type McpPatch = { enabled?: boolean; regenerateToken?: boolean; allowSend?: boolean; lan?: boolean };
+type McpPatch = { enabled?: boolean; regenerateToken?: boolean; allowSend?: boolean; lan?: boolean; remoteServers?: RemoteMcpServer[] };
 
 /** Un texte à copier : affiché tel quel (jeton masqué par l'appelant), copié en entier. */
 function CopyBlock({ label, display, value }: { label: string; display: string; value: string }) {
@@ -135,7 +137,7 @@ function Block({ title, hint, children }: { title: string; hint?: ReactNode; chi
 }
 
 /** Réglages › MCP : laisser Claude Code, Copilot ou Jarvis accéder à Trame. */
-export function McpSettings({ value, onChange }: { value: Settings["mcp"]; onChange: (p: McpPatch) => void }) {
+export function McpSettings({ value, view = "map", onViewChange, onChange }: { value: Settings["mcp"]; view?: "map" | "list"; onViewChange?: (v: "map" | "list") => void; onChange: (p: McpPatch) => void }) {
   const [shown, setShown] = useState(false);
   // Les interfaces sont choisies au démarrage du moteur : `network.listening` dit ce qu'il
   // écoute vraiment, à comparer au réglage.
@@ -177,6 +179,12 @@ export function McpSettings({ value, onChange }: { value: Settings["mcp"]; onCha
 
   return (
     <div className="flex flex-col gap-6">
+      <McpEnvironmentsMap
+        servers={value.remoteServers ?? []}
+        view={view}
+        onViewChange={(v) => onViewChange?.(v)}
+        onServersChange={(remoteServers) => onChange({ remoteServers })}
+      />
       <GroupList>
         <div className="flex items-center gap-3 px-4 py-3.5">
           <span

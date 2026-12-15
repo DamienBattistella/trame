@@ -909,6 +909,49 @@
     }
     return { ok: false, reason: "uncertain", error: "envoyé, mais pas encore vu dans Éléments envoyés : vérifie avant de renvoyer", ...recipients };
   };
+  const owaDraftAttachment = async ({ action = "", id = "", conversationId = "", files = null, attachmentId = "" } = {}) => {
+    const mid = String(id || "");
+    const conv = String(conversationId || "");
+    if (!owaMid.test(mid) || !owaConv.test(conv)) return { ok: false, reason: "error", error: "brouillon illisible" };
+    if (action !== "add" && action !== "remove") return { ok: false, reason: "error", error: "geste de pièce jointe inconnu" };
+    const attach = action === "add" ? owaFilesIn(files) : [];
+    if (action === "add") {
+      if (!attach || !attach.length) return { ok: false, reason: "error", error: "pièces jointes absentes ou illisibles : rien n'a été fait" };
+      if (attach.big) return { ok: false, reason: "error", error: `« ${attach.big} » dépasse 3 Mo, la limite d'Outlook web pour Trame : rien n'a été fait, joins-le depuis Outlook` };
+    }
+    const aid = String(attachmentId || "");
+    if (action === "remove" && !owaMid.test(aid)) return { ok: false, reason: "error", error: "pièce jointe illisible" };
+    const target = `${OWA_REST}/messages/${encodeURIComponent(mid)}`;
+    if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
+    const seen = await signedGet(`${target}?$select=Id,ConversationId,IsDraft`, { readBody: true });
+    if (!seen || seen.status !== 200 || !seen.json) return owaFailure(seen, "brouillon introuvable");
+    if (String(seen.json.ConversationId || "") !== conv) return { ok: false, reason: "error", error: "ce brouillon n'est plus dans cette conversation" };
+    if (seen.json.IsDraft !== true) return { ok: false, reason: "error", error: "ce message n'est pas un brouillon : rien n'a été modifié" };
+    if (action === "add") {
+      const addedIds = [];
+      for (const f of attach) {
+        const added = await signedWrite(`${target}/attachments`, "POST", {
+          "@odata.type": "#Microsoft.OutlookServices.FileAttachment",
+          Name: f.name,
+          ContentType: f.type,
+          ContentBytes: f.data,
+        });
+        if (!owaOk(added)) return owaFailure(added, `« ${f.name} » non joint`);
+        const newId = String((added.json && added.json.Id) || "");
+        if (newId) addedIds.push(newId);
+      }
+      if (!(await owaFilesOn(target, attach)))
+        return { ok: false, reason: "uncertain", error: "les pièces jointes n'ont pas pu être relues sur le brouillon" };
+      const list = await owaRawAttachments(mid);
+      return { ok: true, draft_id: mid, added: addedIds, files: Array.isArray(list) ? owaFileList(list) : attach.map((f) => ({ id: "", name: f.name, type: f.type, size: b64Size(f.data), kind: "file" })) };
+    }
+    const del = await signedWrite(`${target}/attachments/${encodeURIComponent(aid)}`, "DELETE", null);
+    if (!owaOk(del)) return owaFailure(del, "pièce jointe non retirée");
+    const list = await owaRawAttachments(mid);
+    if (Array.isArray(list) && list.some((a) => String((a && a.Id) || "") === aid))
+      return { ok: false, reason: "uncertain", error: "Outlook montre encore cette pièce jointe sur le brouillon" };
+    return { ok: true, draft_id: mid, removed: aid, files: Array.isArray(list) ? owaFileList(list) : [] };
+  };
   const owaReady = () => ({ ok: true, ready: Boolean(credsFor(location.origin + OWA_REST)), can_send: owaCanSend() });
 
   // --- Invitations de réunion (voie B) ---------------------------------------------------------
@@ -1901,7 +1944,7 @@
     if (!done && failed) return owaFailure(lastError, how === "move" ? "Indésirables non vidé" : "Éléments supprimés non vidé");
     return { ok: true, done, failed, remaining };
   };
-  window.__trameOutlookOps = { maillist: owaList, mailfolders: owaFolders, mailfiles: owaFiles, mailcount: owaMailCount, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, mailempty: owaEmpty, calendarprepare: owaCalendarPrepare, calendarapply: owaCalendarApply, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarcategories: owaCalendarCategories, calendarmetadata: owaCalendarMetadata, calendareventbody: owaCalendarEventBody, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailanalysisfiles: owaAnalysisFiles, mailmime: owaMime, mailphotos: owaPhotos };
+  window.__trameOutlookOps = { maillist: owaList, mailfolders: owaFolders, mailfiles: owaFiles, mailcount: owaMailCount, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, maildraftattachment: owaDraftAttachment, mailempty: owaEmpty, calendarprepare: owaCalendarPrepare, calendarapply: owaCalendarApply, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarcategories: owaCalendarCategories, calendarmetadata: owaCalendarMetadata, calendareventbody: owaCalendarEventBody, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailanalysisfiles: owaAnalysisFiles, mailmime: owaMime, mailphotos: owaPhotos };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {

@@ -25,6 +25,7 @@ from brain.agent_data import AgentData
 from brain.mail_design import render_dedalus_mail
 from google_calendar import GoogleCalendar, GoogleCalendarClient
 from models import MessageRef
+import attachments as attachmod
 from watcher import ActionError, Watcher
 
 PROTOCOL = "2025-06-18"
@@ -265,14 +266,46 @@ TOOLS: list[dict] = [
           {"text": {"type": "string", "minLength": 1, "maxLength": 20000, "description": "Corps du mail en Markdown"}}, ["text"]),
     _tool("draft_mail_reply", "Déposer un brouillon de réponse",
           "Crée la réponse (ou « répondre à tous ») au dernier mail reçu du fil dans les Brouillons d'Outlook, ton texte en "
-          "tête, citation gardée. Rien n'est envoyé : l'utilisateur relit et envoie depuis Outlook ou Trame. Refusé "
+          "tête, citation gardée, avec pièces jointes optionnelles en base64 (3 fichiers max ; 3 Mo/fichier avec Outlook web). "
+          "Rien n'est envoyé : l'utilisateur relit et envoie depuis Outlook ou Trame. Refusé "
           "pour un fil trop long pour être lu en entier. Une erreur « uncertain » : le brouillon existe peut-être, ne "
           "recommence pas sans que l'utilisateur ait vérifié ses Brouillons. Pour une présentation aux couleurs de "
           "Dedalus, utilise format=dedalus et donne le corps en Markdown.",
           {**MAIL_CONVERSATION, "text": {"type": "string", "minLength": 1, "maxLength": 20000},
            "format": {"type": "string", "enum": ["text", "dedalus"], "default": "text",
                       "description": "text : texte brut ; dedalus : Markdown mis en forme pour Outlook"},
-           "reply_all": {"type": "boolean", "default": False}}, ["conversation_id", "text"], LOCAL),
+           "reply_all": {"type": "boolean", "default": False},
+           "attachments": {"type": "array", "maxItems": 3,
+                           "description": "Pièces jointes facultatives en base64 (3 fichiers max ; 3 Mo/fichier par Outlook web).",
+                           "items": {"type": "object",
+                                     "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 400},
+                                                    "data": {"type": "string", "minLength": 1},
+                                                    "type": {"type": "string", "maxLength": 200}},
+                                     "required": ["name", "data"], "additionalProperties": False}}},
+          ["conversation_id", "text"], LOCAL),
+    _tool("add_mail_draft_attachment", "Joindre un fichier à un brouillon Outlook",
+          "Ajoute une ou plusieurs pièces jointes (contenu base64, 3 fichiers max ; 3 Mo/fichier avec Outlook web) à un "
+          "brouillon Outlook existant (vérifié isDraft dans Outlook). Rien n'est envoyé. Refusé pour un fil confidentiel "
+          "ou privé, ou si le message n'est pas un brouillon.",
+          {**MAIL_CONVERSATION,
+           "message_id": {"type": "string", "minLength": 1, "maxLength": 400,
+                          "description": "Identifiant draft_id du brouillon (rendu par draft_mail_reply ou read_mail)."},
+           "attachments": {"type": "array", "minItems": 1, "maxItems": 3,
+                           "items": {"type": "object",
+                                     "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 400},
+                                                    "data": {"type": "string", "minLength": 1},
+                                                    "type": {"type": "string", "maxLength": 200}},
+                                     "required": ["name", "data"], "additionalProperties": False}}},
+          ["conversation_id", "message_id", "attachments"], LOCAL),
+    _tool("detach_mail_draft_attachment", "Retirer une pièce jointe d'un brouillon Outlook",
+          "Retire une pièce jointe d'un brouillon Outlook existant (vérifié isDraft dans Outlook). L'attachment_id vient "
+          "de read_mail ou d'add_mail_draft_attachment. Refusé si le message n'est pas un brouillon.",
+          {**MAIL_CONVERSATION,
+           "message_id": {"type": "string", "minLength": 1, "maxLength": 400,
+                          "description": "Identifiant draft_id du brouillon."},
+           "attachment_id": {"type": "string", "minLength": 8, "maxLength": 600,
+                             "description": "Identifiant de la pièce jointe à retirer."}},
+          ["conversation_id", "message_id", "attachment_id"], LOCAL),
     # --- réunions : transcriptions (lecture seule dans Teams) ---
     _tool("list_meetings", "Réunions et transcriptions",
           "Réunions Teams terminées des conversations de réunion récentes, et appels transcrits des groupes "
@@ -896,6 +929,26 @@ def make_router(watcher: Watcher, google: GoogleCalendar) -> APIRouter:
     def tool_suggest_mail(args: dict) -> Any:
         return watcher.mail_propose(str(args["conversation_id"]), bool(args.get("reply_all", False)))
 
+    def _parse_mcp_attachments(raw: Any) -> list[attachmod.Attachment]:
+        if not raw:
+            return []
+        if not isinstance(raw, list):
+            raise ActionError(422, "Pièces jointes illisibles.")
+        items = []
+        for entry in raw:
+            if not isinstance(entry, dict):
+                raise ActionError(422, "Pièce jointe illisible.")
+            try:
+                items.append(attachmod.AttachmentIn(name=str(entry.get("name") or ""),
+                                                    type=entry.get("type"),
+                                                    data=str(entry.get("data") or "")))
+            except Exception as e:
+                raise ActionError(422, f"Pièce jointe invalide : {e}") from None
+        try:
+            return attachmod.parse(items)
+        except attachmod.AttachmentError as e:
+            raise ActionError(422, str(e)) from None
+
     def tool_draft_mail(args: dict) -> Any:
         conv = str(args["conversation_id"])
         text = args["text"]
@@ -903,18 +956,45 @@ def make_router(watcher: Watcher, google: GoogleCalendar) -> APIRouter:
         if mail_format not in ("text", "dedalus"):
             raise ValueError("Format de mail inconnu.")
         rendered = render_dedalus_mail(text) if mail_format == "dedalus" else None
+        files = _parse_mcp_attachments(args.get("attachments"))
         # Même règle que la proposition : fil lu en entier, mon adresse connue, dernier mail reçu.
         thread = watcher.mail_whole_thread(conv)
         if any(watcher.mail_secret(m) for m in thread):
             raise ActionError(403, "Mail confidentiel ou privé : l'assistant n'y répond pas. Réponds depuis Outlook.",
                               "confidential")
         last = watcher.mail_reply_target(thread)
-        out = watcher.mail_gesture(
-            "draft", str(last["id"]), conv, rendered["text"] if rendered else str(text),
-            bool(args.get("reply_all", False)), subject=str(last.get("subject") or ""),
-            **({"reply_html": rendered["html"]} if rendered else {}),
-        )
+        kwargs: dict[str, Any] = {"subject": str(last.get("subject") or "")}
+        if files:
+            kwargs["files"] = files
+        if rendered:
+            kwargs["reply_html"] = rendered["html"]
+        out = watcher.mail_gesture("draft", str(last["id"]), conv, rendered["text"] if rendered else str(text),
+                                   bool(args.get("reply_all", False)), **kwargs)
         return {**out, "note": "Brouillon déposé dans Outlook : rien n'est envoyé."}
+
+    def tool_add_mail_draft_attachment(args: dict) -> Any:
+        conv = str(args["conversation_id"])
+        mid = str(args["message_id"])
+        files = _parse_mcp_attachments(args.get("attachments"))
+        if not files:
+            raise ActionError(422, "Aucun fichier à joindre.")
+        thread = watcher.mail_whole_thread(conv)
+        if any(watcher.mail_secret(m) for m in thread):
+            raise ActionError(403, "Mail confidentiel ou privé : l'assistant n'y touche pas. Modifie le brouillon depuis Outlook.",
+                              "confidential")
+        out = watcher.mail_draft_attachment("add", mid, conv, files=files)
+        return {**out, "note": "Pièce jointe ajoutée au brouillon dans Outlook : rien n'est envoyé."}
+
+    def tool_detach_mail_draft_attachment(args: dict) -> Any:
+        conv = str(args["conversation_id"])
+        mid = str(args["message_id"])
+        aid = str(args["attachment_id"])
+        thread = watcher.mail_whole_thread(conv)
+        if any(watcher.mail_secret(m) for m in thread):
+            raise ActionError(403, "Mail confidentiel ou privé : l'assistant n'y touche pas. Modifie le brouillon depuis Outlook.",
+                              "confidential")
+        out = watcher.mail_draft_attachment("remove", mid, conv, attachment_id=aid)
+        return {**out, "note": "Pièce jointe retirée du brouillon dans Outlook."}
 
     def tool_catch_up(_args: dict) -> Any:
         return {"ok": True, "drafts_prepared": watcher.catchup()}
@@ -1123,7 +1203,9 @@ def make_router(watcher: Watcher, google: GoogleCalendar) -> APIRouter:
         "send_draft": tool_send_draft, "send_message": tool_send_message,
         "list_mails": tool_list_mails, "search_mails": tool_search_mails, "read_mail": tool_read_mail, "suggest_mail_reply": tool_suggest_mail,
         "format_mail": lambda args: render_dedalus_mail(args["text"]),
-        "draft_mail_reply": tool_draft_mail, "diagnose_outlook": lambda _a: watcher.outlook_capture(),
+        "draft_mail_reply": tool_draft_mail, "add_mail_draft_attachment": tool_add_mail_draft_attachment,
+        "detach_mail_draft_attachment": tool_detach_mail_draft_attachment,
+        "diagnose_outlook": lambda _a: watcher.outlook_capture(),
         "open_outlook_web": lambda a: watcher.request_outlook_web(True, bool(a.get("visible", False))),
         "probe_outlook": lambda _a: watcher.request_outlook_probe(),
         "shape_outlook": lambda _a: watcher.request_outlook_shape(),

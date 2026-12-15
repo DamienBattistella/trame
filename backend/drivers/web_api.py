@@ -1577,6 +1577,10 @@ class WebApiDriver:
             more["reply_html"] = reply_html
         return self._inner.mail_gesture_api(action, message_id, conversation_id, text, reply_all, read, expect=expect, **more)
 
+    def mail_draft_attachment(self, action: str, message_id: str, conversation_id: str,
+                              files: Optional[list] = None, attachment_id: str = "") -> dict:
+        return self._inner.mail_draft_attachment_api(action, message_id, conversation_id, files=files, attachment_id=attachment_id)
+
     @property
     def can_open_mail_attachments(self) -> bool:
         return callable(getattr(self._inner, "mail_attachment_api", None))

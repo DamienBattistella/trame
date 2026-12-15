@@ -828,6 +828,154 @@ fn teams_bridge_reply(app: AppHandle, payload: serde_json::Value) {
     let _ = app.emit_to("main", "teams-bridge-reply", payload);
 }
 
+#[cfg(windows)]
+fn webview_cdp_call(window: &tauri::WebviewWindow, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use windows::core::HSTRING;
+
+    let (tx, rx) = mpsc::channel::<Result<String, String>>();
+    let method_owned = method.to_string();
+    let params_str = params.to_string();
+    window
+        .with_webview(move |webview| unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                let _ = tx.send(Err("CoreWebView2 indisponible".into()));
+                return;
+            };
+            let tx_cb = tx.clone();
+            let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, json_res| {
+                if let Err(err) = hr {
+                    let _ = tx_cb.send(Err(err.to_string()));
+                } else {
+                    let _ = tx_cb.send(Ok(json_res));
+                }
+                Ok(())
+            }));
+            if let Err(err) = core.CallDevToolsProtocolMethod(&HSTRING::from(method_owned), &HSTRING::from(params_str), &done) {
+                let _ = tx.send(Err(err.to_string()));
+            }
+        })
+        .map_err(|e| e.to_string())?;
+
+    let raw = rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|_| "Délai dépassé lors de la lecture de la session WebView2.".to_string())??;
+    serde_json::from_str(&raw).map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn collect_origin_storage(window: &tauri::WebviewWindow) -> Option<serde_json::Value> {
+    let expr = r#"(() => {
+        const read = (store) => {
+            const out = [];
+            for (let i = 0; i < store.length; i++) {
+                const k = store.key(i);
+                if (k !== null) out.push({ name: k, value: store.getItem(k) || "" });
+            }
+            return out;
+        };
+        return {
+            origin: location.origin,
+            userAgent: navigator.userAgent,
+            localStorage: read(localStorage),
+            sessionStorage: read(sessionStorage)
+        };
+    })()"#;
+    let res = webview_cdp_call(
+        window,
+        "Runtime.evaluate",
+        serde_json::json!({ "expression": expr, "returnByValue": true }),
+    )
+    .ok()?;
+    res.pointer("/result/value").cloned()
+}
+
+/// Exporte explicitement la session Microsoft (cookies + stockage web) des fenêtres
+/// WebView2 de Trame pour synchroniser un serveur Trame Linux MCP après saisie d'un code.
+#[tauri::command]
+async fn export_pairing_session(app: AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(windows)]
+    {
+        let teams_win = app
+            .get_webview_window(TEAMS_WEB)
+            .ok_or_else(|| "La fenêtre Teams intégré doit être ouverte et connectée avant l'appairage.".to_string())?;
+
+        let raw_cookies = webview_cdp_call(&teams_win, "Network.getAllCookies", serde_json::json!({}))?;
+        let cookies_arr = raw_cookies
+            .get("cookies")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let cookies: Vec<serde_json::Value> = cookies_arr
+            .into_iter()
+            .filter_map(|c| {
+                let name = c.get("name")?.as_str()?;
+                let domain = c.get("domain")?.as_str()?;
+                let value = c.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                let path = c.get("path").and_then(|v| v.as_str()).unwrap_or("/");
+                let mut obj = serde_json::json!({
+                    "name": name,
+                    "value": value,
+                    "domain": domain,
+                    "path": path,
+                    "httpOnly": c.get("httpOnly").and_then(|v| v.as_bool()).unwrap_or(false),
+                    "secure": c.get("secure").and_then(|v| v.as_bool()).unwrap_or(true),
+                });
+                if let Some(exp) = c.get("expires").and_then(|v| v.as_f64()) {
+                    if exp > 0.0 {
+                        obj["expires"] = serde_json::json!(exp);
+                    }
+                }
+                if let Some(ss) = c.get("sameSite").and_then(|v| v.as_str()) {
+                    if matches!(ss, "Strict" | "Lax" | "None") {
+                        obj["sameSite"] = serde_json::json!(ss);
+                    }
+                }
+                Some(obj)
+            })
+            .collect();
+
+        let mut origins: Vec<serde_json::Value> = Vec::new();
+        let mut user_agent: Option<String> = None;
+
+        for label in [TEAMS_WEB, OUTLOOK_WEB] {
+            if let Some(win) = app.get_webview_window(label) {
+                if let Some(mut st) = collect_origin_storage(&win) {
+                    if user_agent.is_none() {
+                        user_agent = st.get("userAgent").and_then(|v| v.as_str()).map(|s| s.to_string());
+                    }
+                    if let Some(obj) = st.as_object_mut() {
+                        obj.remove("userAgent");
+                    }
+                    let origin = st.get("origin").and_then(|v| v.as_str()).unwrap_or("");
+                    if origin.starts_with("https://") && !origins.iter().any(|o| o.get("origin").and_then(|v| v.as_str()) == Some(origin)) {
+                        origins.push(st);
+                    }
+                }
+            }
+        }
+
+        let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "windows".into());
+        let mut out = serde_json::json!({
+            "source": format!("trame-windows-{}", host),
+            "cookies": cookies,
+            "origins": origins,
+        });
+        if let Some(ua) = user_agent {
+            out["userAgent"] = serde_json::json!(ua);
+        }
+        Ok(out)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Err("La capture automatique de session WebView2 est disponible uniquement dans Trame sous Windows.".into())
+    }
+}
+
 /// Windows notification requested by Trame.
 /// `sound`: a Windows sound, the Trame update chime, or none for a silent toast.
 #[tauri::command]
@@ -1011,6 +1159,7 @@ fn main() {
             teams_web_close,
             teams_web_eval,
             teams_bridge_reply,
+            export_pairing_session,
             teams_type_trusted,
             teams_call_open,
             teams_call_show,

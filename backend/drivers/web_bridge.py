@@ -294,7 +294,7 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         return err
 
     # Opérations sans geste dans Teams : leur échec ne dit rien des repères.
-    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailgesture", "mailready", "mailattachment", "mailanalysisfiles", "calendarreminderprobe", "calendareventbody"})
+    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailgesture", "maildraftattachment", "mailready", "mailattachment", "mailanalysisfiles", "calendarreminderprobe", "calendareventbody"})
 
     def _page_failed(self) -> None:
         hook = self.on_page_failure
@@ -425,13 +425,16 @@ class WebBridgeDriver(MailOps, TeamsDriver):
 
     def open_thread(self, thread_id: str) -> bool:
         name = self._name(thread_id)
+        chat = self.chat_id(thread_id)
         try:
-            res = self._rpc("open", name=name, id=thread_id if not thread_id.startswith("name:") else "")
+            res = self._rpc("open", name=name, id=chat or "")
         except Exception as e:
             self.last_error = str(e)
             return False
         shown = rail_label.title_conversation((res or {}).get("title") or "") or ""
-        if res and res.get("ok") and rail_label.same_name(shown, name):
+        confirmed = res and (res.get("id") == chat if chat else rail_label.same_name(shown, name))
+        if res and res.get("ok") and shown and confirmed:
+            self._names[thread_id] = shown
             return True
         self.last_error = (f"Teams intégré : « {name} » pas ouverte"
                            f" ({(res or {}).get('error') or 'titre affiché : ' + (shown or 'aucun')})")

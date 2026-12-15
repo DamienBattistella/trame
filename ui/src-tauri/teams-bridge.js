@@ -1337,6 +1337,35 @@
     });
     return exact.sort((a, b) => label(a).length - label(b).length)[0] || null;
   };
+  // >>> find-open-item
+  const findOpenItem = async (name, id) => {
+    const find = () => {
+      if (!id) return findItem(name);
+      const key = CSS.escape(`chat-list-item_${id}`);
+      const title = rail()?.querySelector(`#title-${key}, #${key}`);
+      return title?.closest('[role="treeitem"]') || null;
+    };
+    const item = find();
+    if (item) return item;
+    const box = railScroller();
+    if (!box) return null;
+    const top = box.scrollTop;
+    const end = Date.now() + 4000;
+    box.scrollTop = 0;
+    for (let still = 0; still < 3 && Date.now() < end && !late(); ) {
+      await sleep(250);
+      if (late()) break;
+      const found = find();
+      if (found) return found;
+      const height = box.scrollHeight;
+      const before = box.scrollTop;
+      box.scrollTop += Math.max(100, box.clientHeight * 0.8);
+      still = before === box.scrollTop && height === box.scrollHeight ? still + 1 : 0;
+    }
+    box.scrollTop = top;
+    return null;
+  };
+  // <<< find-open-item
   // Pastille « non lu » d'une ligne de la liste, et entrée lu / non lu de son menu.
   const UNREAD = LM.unread;
   const READ_ENTRY = LM.read_entry;
@@ -4680,6 +4709,41 @@
     }
     return { ok: true, files };
   };
+  const mailDraftAttachment = async ({ action = "", id = "", conversationId = "", files = null, attachmentId = "" } = {}) => {
+    const mid = String(id || "");
+    const conv = String(conversationId || "");
+    if (!MAIL_ID.test(mid) || !MAIL_CONVERSATION.test(conv)) return { ok: false, reason: "error", error: "brouillon illisible" };
+    if (action !== "add" && action !== "remove") return { ok: false, reason: "error", error: "geste de pièce jointe inconnu" };
+    const attach = action === "add" ? mailFilesIn(files) : [];
+    if (action === "add" && (!attach || !attach.length))
+      return { ok: false, reason: "error", error: "pièces jointes absentes ou illisibles : rien n'a été fait" };
+    const aid = String(attachmentId || "");
+    if (action === "remove" && !MAIL_ID.test(aid)) return { ok: false, reason: "error", error: "pièce jointe illisible" };
+    const target = `${GRAPH_ME}/messages/${encodeURIComponent(mid)}`;
+    if (!apiCapture.signable(target)) return NO_GRAPH;
+    const seen = await mailGet(`${target}?$select=id,conversationId,isDraft`);
+    if (!seen || !seen.ok || !seen.json) return mailFailure(seen, "brouillon introuvable");
+    if (String(seen.json.conversationId || "") !== conv) return { ok: false, reason: "error", error: "ce brouillon n'est plus dans cette conversation" };
+    if (seen.json.isDraft !== true) return { ok: false, reason: "error", error: "ce message n'est pas un brouillon : rien n'a été modifié" };
+    if (action === "add") {
+      for (const f of attach) {
+        const added = await mailAddFile(target, f);
+        if (!added.ok) return added;
+      }
+      if (!(await mailFilesOn(target, attach)))
+        return { ok: false, reason: "uncertain", error: "les pièces jointes n'ont pas pu être relues sur le brouillon" };
+      const r = await mailGet(`${target}/attachments?$select=id,name,contentType,size,isInline&$top=50`);
+      const list = r && r.ok && r.json && Array.isArray(r.json.value) ? r.json.value.filter((a) => a && a.isInline !== true).map(mailAttachmentItem) : [];
+      return { ok: true, draft_id: mid, files: list };
+    }
+    const del = await mailSend(`${target}/attachments/${encodeURIComponent(aid)}`, "DELETE", null);
+    if (!del || !del.ok) return mailFailure(del, "pièce jointe non retirée");
+    const r = await mailGet(`${target}/attachments?$select=id,name,contentType,size,isInline&$top=50`);
+    const raw = r && r.ok && r.json && Array.isArray(r.json.value) ? r.json.value : null;
+    if (raw && raw.some((a) => String((a && a.id) || "") === aid))
+      return { ok: false, reason: "uncertain", error: "Outlook montre encore cette pièce jointe sur le brouillon" };
+    return { ok: true, draft_id: mid, removed: aid, files: raw ? raw.filter((a) => a && a.isInline !== true).map(mailAttachmentItem) : [] };
+  };
   const mailAttachment = async ({ id = "", conversationId = "", attachmentId = "", analysis = false } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
@@ -6225,6 +6289,7 @@
     mailsearch: (args) => mailSearch(args || {}),
     // Un geste sur un mail (lu, archive, brouillon de réponse, envoi), vérifié puis prouvé.
     mailgesture: (args) => mailGesture(args || {}),
+    maildraftattachment: (args) => mailDraftAttachment(args || {}),
     mailattachment: (args) => mailAttachment(args || {}),
     mailanalysisfiles: (args) => mailAnalysisFiles(args || {}),
     // La boîte est-elle lisible maintenant (jeton Graph valide posé par Teams) ? Aucun appel
@@ -6375,10 +6440,12 @@
       box.scrollTop = top;
       return Array.from(seen.values());
     },
-    open: async ({ name }) => {
-      if (isOpen(name)) return { ok: true, title: document.title };
-      const item = findItem(name);
+    open: async ({ name, id }) => {
+      if (!id && isOpen(name)) return { ok: true, title: document.title };
+      const item = await findOpenItem(name, id);
       if (!item) return { ok: false, title: document.title, error: `« ${name} » absente de la liste (${items().length} éléments)` };
+      const target = id && item.querySelector(`#${CSS.escape(`title-chat-list-item_${id}`)}`);
+      const expected = flat(target?.textContent) || name;
       item.scrollIntoView({ block: "nearest" });
       // Un simple click() ne suffit pas toujours : Teams écoute parfois les événements
       // pointeur sur l'élément intérieur. On essaie l'un puis l'autre.
@@ -6390,8 +6457,9 @@
         }
       };
       for (const act of [() => item.click(), () => press(inner), () => press(item)]) {
+        if (late()) break;
         act();
-        if (await waitFor(() => isOpen(name), 1800)) return { ok: true, title: document.title };
+        if (await waitFor(() => isOpen(expected), 1800)) return { ok: true, title: document.title, id };
       }
       return {
         ok: false,
@@ -7438,7 +7506,7 @@
         // attendre ni écraser le délai d'un geste de page en cours.
         const graphOnly =
           op === ops.maillist || op === ops.mailfolders || op === ops.mailfiles || op === ops.mailcount ||
-          op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.mailattachment ||
+          op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.maildraftattachment || op === ops.mailattachment ||
           op === ops.mailanalysisfiles || op === ops.chatread || op === ops.chatlist || op === ops.teamspeople ||
           op === ops.chatmeetings || op === ops.graphpins || op === ops.calendarevents ||
           op === ops.calendareventbody || op === ops.chatsvc;

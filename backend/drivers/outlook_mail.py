@@ -21,9 +21,9 @@ class OutlookMailBridge(MailOps):
     can_read_mail = True
     RPC_TIMEOUT = 30.0
     # Toutes les ops mail sont « quiet » : un échec ne dit rien de repères à recontrôler.
-    _QUIET_OPS = frozenset({"maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailready", "mailme", "mailgesture", "mailempty", "mailattachment", "mailanalysisfiles", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel", "calendarcategories", "calendarmetadata", "calendareventbody"})
+    _QUIET_OPS = frozenset({"maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailready", "mailme", "mailgesture", "maildraftattachment", "mailempty", "mailattachment", "mailanalysisfiles", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel", "calendarcategories", "calendarmetadata", "calendareventbody"})
     # Gestes faits en voie B, ouvrir une pièce jointe reçue, transférer et répondre à une invitation compris.
-    GESTURES = ("read", "archive", "delete", "flag", "draft", "send", "forward", "attachment", "mime", "respond", "empty")
+    GESTURES = ("read", "archive", "delete", "flag", "draft", "send", "forward", "attachment", "draft_attachment", "mime", "respond", "empty")
     # L'API REST d'Outlook prend un fichier joint en un seul POST : 3 Mo au plus par fichier.
     MAIL_FILE_MAX = 3 * 1024 * 1024
 
@@ -149,6 +149,10 @@ class OutlookMailBridge(MailOps):
                                      forward_to=more.get("forward_to"), flagged=more.get("flagged", True),
                                      response=more.get("response", ""), send_response=more.get("send_response", True),
                                      reply_html=more.get("reply_html", ""))
+
+    def mail_draft_attachment(self, action: str, message_id: str, conversation_id: str,
+                              files: Optional[list] = None, attachment_id: str = "") -> dict:
+        return self.mail_draft_attachment_api(action, message_id, conversation_id, files=files, attachment_id=attachment_id)
 
     def mail_empty(self, folder: str, limit: int) -> dict:
         return self.mail_empty_api(folder, limit)
