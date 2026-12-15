@@ -8,9 +8,10 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
-from playwright.async_api import BrowserContext, Page, async_playwright
+if TYPE_CHECKING:
+    from playwright.async_api import BrowserContext, Page
 
 TEAMS_URL = "https://teams.cloud.microsoft/"
 OUTLOOK_URL = "https://outlook.office.com/mail/"
@@ -161,6 +162,8 @@ class LinuxHeadlessBridge:
             or DEFAULT_USER_AGENT
         )
         executable = _find_chromium_executable()
+
+        from playwright.async_api import async_playwright
 
         async with async_playwright() as pw:
             launch_kwargs: dict[str, Any] = {
