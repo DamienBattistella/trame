@@ -1591,6 +1591,10 @@ class Watcher:
             more["preview_id"] = preview_id
         if reply_html:
             more["reply_html"] = reply_html
+        if action in ("draft", "preview", "send") and not preview_id:
+            signature = (self.cfg.get("ui") or {}).get("mail_signature")
+            if isinstance(signature, str) and signature.strip():
+                more["signature"] = signature
         if files:
             more["files"] = list(files)
         if forward_to is not None:

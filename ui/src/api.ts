@@ -534,6 +534,7 @@ function mapSettings(s: any): Settings {
       mcpServersView: s?.ui?.mcp_servers_view === "list" ? "list" : "map",
       mailWatch: s?.ui?.mail_watch === true,
       mailKnowledge: s?.ui?.mail_knowledge !== false,
+      mailSignature: typeof s?.ui?.mail_signature === "string" ? s.ui.mail_signature : "",
       notifications: s?.ui?.notifications !== false,
       notifyScope: toScope(s?.ui?.notify_scope),
       notifySilent: s?.ui?.notify_silent === true,
@@ -835,6 +836,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.mailSource !== undefined) u.mail_source = p.ui.mailSource;
     if (p.ui.mailWatch !== undefined) u.mail_watch = p.ui.mailWatch;
     if (p.ui.mailKnowledge !== undefined) u.mail_knowledge = p.ui.mailKnowledge;
+    if (p.ui.mailSignature !== undefined) u.mail_signature = p.ui.mailSignature;
     if (p.ui.activityUnreadOnly !== undefined) u.activity_unread_only = p.ui.activityUnreadOnly;
     if (p.ui.callsFilter !== undefined) u.calls_filter = p.ui.callsFilter;
     if (p.ui.callsSeenAt !== undefined && p.ui.callsSeenAt !== null) u.calls_seen_at = p.ui.callsSeenAt;
@@ -948,7 +950,7 @@ let localSettings: Settings = {
     conversationNotificationSound: "off", mailNotificationSound: "off", updateNotificationSound: DEFAULT_UPDATE_NOTIFICATION_SOUND,
     calendarView: "week", calendarSource: "outlook", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3,
     presenceCalendar: true, presenceIdleMinutes: 5,
-    mailFocus: "focused", mailFolder: "inbox", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,
+    mailFocus: "focused", mailFolder: "inbox", mailSource: "outlook", mailSignature: "", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,
     notifications: true, notifyScope: "all", notifySilent: false, notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00",
     callsFilter: "all", callsSeenAt: null, mcpServersView: "map",
   },

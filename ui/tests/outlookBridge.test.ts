@@ -684,13 +684,14 @@ test("voie B : transférer, brouillon adressé aux seules adresses saisies ; un 
   };
   const ops = p.ctx.window.__trameOutlookOps;
   const draft = await ops.mailgesture({ action: "draft", id: "AAMk00001", conversationId: "AAQkCONV0001", text: "Pour info, voir plus bas",
-    forward: true, to: ["Bob@Ex.fr", "eve@ex.fr"] });
+    forward: true, to: ["Bob@Ex.fr", "eve@ex.fr"], signature: "Camille" });
   assert.equal(draft.ok, true, draft.error);
   assert.ok(calls.some((c) => c.method === "POST" && /\/messages\/AAMk00001\/createforward$/.test(c.url)));
   assert.ok(!calls.some((c) => /createreply/.test(c.url)));
   const patch = calls.find((c) => c.method === "PATCH")!;
   assert.deepEqual(patch.body.ToRecipients.map((r: any) => r.EmailAddress.Address), ["bob@ex.fr", "eve@ex.fr"]);
-  assert.match(patch.body.Body.Content, /^<html><body><div><p>Pour info, voir plus bas<\/p><\/div><p>---- Message transféré/);
+  assert.equal(patch.body.Body.Content,
+    "<html><body><div><p>Pour info, voir plus bas</p></div><div><p>Camille</p></div><p>---- Message transféré ----</p></body></html>");
   // Adresse illisible : rien n'est créé.
   calls.length = 0;
   const bad = await ops.mailgesture({ action: "draft", id: "AAMk00001", conversationId: "AAQkCONV0001", text: "x", forward: true, to: ["pas une adresse"] });

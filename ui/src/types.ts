@@ -169,7 +169,7 @@ export interface Settings {
     calendarView: CalendarView; calendarSource: CalendarSource; calendarPersonal: boolean; emojiTone: SkinTone; entourageView: EntourageView;
     presenceCalendar: boolean; presenceIdleMinutes: PresenceIdleMinutes;
     orgDepth: number; mailFocus: MailFocus; mailFolder: MailFolder; mailSource: MailSource; activityUnreadOnly: boolean;
-    mailWatch: boolean; mailKnowledge: boolean; notifications: boolean; notifyScope: "all" | "direct" | "mentions";
+    mailSignature: string; mailWatch: boolean; mailKnowledge: boolean; notifications: boolean; notifyScope: "all" | "direct" | "mentions";
     notifySilent: boolean;
     notifyQuiet: boolean; notifyQuietFrom: string; notifyQuietTo: string;
     /** Section Appels : le filtre choisi, et la dernière visite (ISO, heure locale). */

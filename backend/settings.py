@@ -299,6 +299,7 @@ class UiSettings(BaseModel):
     # Le dossier ouvert dans Mails (Réception par défaut).
     mail_folder: MailFolder = "inbox"
     mail_source: MailSource = "outlook"
+    mail_signature: str = ""
     # Veille des mails : relire la boîte toutes les 3 min et prévenir des nouveaux Prioritaire.
     mail_watch: bool = False
     # Répondre sur Teams avec les mails : chercher dans la boîte (reçus et envoyés) ce qui répond
@@ -440,6 +441,7 @@ class UiPatch(_Patch):
     mail_focus: Optional[MailFocus] = None
     mail_folder: Optional[MailFolder] = None
     mail_source: Optional[MailSource] = None
+    mail_signature: Optional[str] = None
     mail_watch: Optional[bool] = None
     mail_knowledge: Optional[bool] = None
     activity_unread_only: Optional[bool] = None
@@ -631,6 +633,7 @@ def _ui(u: dict) -> UiSettings:
         mail_focus=focus if (focus := u.get("mail_focus")) in MAIL_FOCUS else "focused",
         mail_folder=folder if valid_mail_folder(folder := u.get("mail_folder")) else "inbox",
         mail_source=src if (src := u.get("mail_source_override")) in MAIL_SOURCES else "outlook",
+        mail_signature=signature if isinstance(signature := u.get("mail_signature"), str) else "",
         mail_watch=u.get("mail_watch") is True,
         mail_knowledge=u.get("mail_knowledge") is not False,
         activity_unread_only=u.get("activity_unread_only") is True,

@@ -135,10 +135,12 @@ test("voie B : le HTML relu avec la signature est celui du seul brouillon envoy√
   const signature = '<div>Signature <img src="cid:logo@ex.fr"></div>';
   const p = await page(jwt("Mail.ReadWrite Mail.Send"), { sentAfter: true, signature });
   const rich = "<p><strong>Bonjour Ana</strong></p>";
-  const preview = await p.ops.mailgesture({ ...previewArgs, action: "preview", text: "Bonjour Ana", renderedHtml: rich });
+  const preview = await p.ops.mailgesture({
+    ...previewArgs, action: "preview", text: "Bonjour Ana", renderedHtml: rich, signature: "Camille\r\nR&D <Support>",
+  });
   assert.equal(preview.ok, true, preview.error);
   assert.equal(preview.body_html, p.draftBody());
-  assert.ok(preview.body_html.includes(`${rich}${signature}<hr>Citation`));
+  assert.ok(preview.body_html.includes(`${rich}<div><p>Camille<br>R&amp;D &lt;Support&gt;</p></div>${signature}<hr>Citation`));
   assert.equal(preview.images["logo@ex.fr"], "data:image/png;base64,aW1hZ2U=");
   assert.ok(!p.calls.some((c) => c.url.endsWith("/send")));
 
