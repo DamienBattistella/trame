@@ -1613,6 +1613,24 @@ function NotificationsRow({ trame }: { trame: Trame }) {
     <div className="flex flex-col gap-3 px-4 py-3">
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 flex-col">
+          <Label htmlFor="notify-silent" className="font-normal">Mode silencieux</Label>
+          <span id="notify-silent-help" className="text-xs text-muted-foreground">
+            Coupe les alertes de messages, de mails et de comptes-rendus. Les appels restent signalés,
+            même aux heures calmes. Choisis « Occupé » dans Teams pour recevoir les appels de tout le monde.
+          </span>
+        </div>
+        <Switch
+          id="notify-silent"
+          className="shrink-0"
+          aria-describedby="notify-silent-help"
+          aria-busy={trame.notifySilentPending || undefined}
+          checked={prefs.silent}
+          disabled={trame.notifySilentPending}
+          onCheckedChange={(on) => void trame.setNotifySilent(on)}
+        />
+      </div>
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-col">
           <Label htmlFor="notifications" className="font-normal">Notifications Windows</Label>
           <span className="text-xs text-muted-foreground">
             Les messages de conversation sont regroupés et signalés quand Trame est en arrière-plan.

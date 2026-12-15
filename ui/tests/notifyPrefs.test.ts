@@ -1,7 +1,7 @@
 // node --test tests/ : Node 24 lit le TypeScript tel quel, sans dépendance de test.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_PREFS, inQuietHours, toasts, type NoticeLike, type NotifyPrefs } from "../src/lib/notifyPrefs.ts";
+import { canNotifyCall, DEFAULT_PREFS, inQuietHours, reportToasts, toasts, type NoticeLike, type NotifyPrefs } from "../src/lib/notifyPrefs.ts";
 
 const at = (h: number, m = 0) => new Date(2026, 10, 26, h, m);
 const n = (over: Partial<NoticeLike>): NoticeLike => ({
@@ -54,13 +54,12 @@ test("présentation en cours : le texte est masqué", () => {
   assert.deepEqual(toasts([n({}), n({})], DEFAULT_PREFS, at(10), true), [{ title: "Lucas Bernard", body: "2 nouveaux messages" }]);
 });
 
-test("comptes-rendus automatiques : heures calmes, regroupement et titres masqués en présentation", async () => {
-  const { reportToasts } = await import("../src/lib/notifyPrefs.ts");
+test("comptes-rendus automatiques : heures calmes, regroupement et titres masqués en présentation", () => {
   const one = { id: "a", title: "Compte-rendu publié", body: "« Point hebdo » : pull request brouillon sur acme/interop, à relire." };
   const noon = new Date(2026, 10, 26, 12, 0);
   assert.deepEqual(reportToasts([one], DEFAULT_PREFS, noon), [{ title: one.title, body: one.body }]);
   assert.equal(reportToasts([one], DEFAULT_PREFS, noon, true)[0].body.includes("Point hebdo"), false);
-  const quiet: NotifyPrefs = { scope: "mentions", quiet: { on: true, from: "19:00", to: "08:00" } };
+  const quiet = prefs({ scope: "mentions", quiet: { on: true, from: "19:00", to: "08:00" } });
   assert.deepEqual(reportToasts([one], quiet, new Date(2026, 10, 26, 22, 0)), []);
   // La portée des messages (mentions seulement) ne coupe pas les comptes-rendus.
   assert.equal(reportToasts([one], quiet, noon).length, 1);
@@ -89,7 +88,18 @@ test("reprise de l'ancien stockage local : seul ce qui avait été choisi part v
   // Illisible : plus rien à reprendre, mais la clé existe (elle sera retirée).
   assert.deepEqual(legacyNotifyPatch(storage({ "trame.notifications.prefs": "{" })), {});
   assert.deepEqual(
-    prefsOfUi({ notifications: false, notifyScope: "mentions", notifyQuiet: true, notifyQuietFrom: "20:30", notifyQuietTo: "07:15" }),
-    { scope: "mentions", quiet: { on: true, from: "20:30", to: "07:15" } },
+    prefsOfUi({ notifications: false, notifyScope: "mentions", notifySilent: true, notifyQuiet: true, notifyQuietFrom: "20:30", notifyQuietTo: "07:15" }),
+    { scope: "mentions", silent: true, quiet: { on: true, from: "20:30", to: "07:15" } },
   );
+});
+
+test("le mode silencieux coupe les messages et comptes-rendus et laisse passer les appels", () => {
+  const quiet = prefs({ quiet: { on: true, from: "19:00", to: "08:00" } });
+  const silent = { ...quiet, silent: true };
+  const report = { id: "a", title: "Compte-rendu publié", body: "Point hebdo" };
+  assert.deepEqual(toasts([n({ mentioned: true })], silent, at(10)), []);
+  assert.deepEqual(reportToasts([report], silent, at(10)), []);
+  assert.equal(canNotifyCall(true, quiet, at(23)), false);
+  assert.equal(canNotifyCall(true, silent, at(23)), true);
+  assert.equal(canNotifyCall(false, silent, at(23)), false);
 });

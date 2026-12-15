@@ -308,6 +308,7 @@ class UiSettings(BaseModel):
     activity_unread_only: bool = False
     # Notifications Windows : interrupteur, portée et heures calmes (avant : localStorage seul).
     notifications: bool = True
+    notify_silent: bool = False
     notify_scope: NotifyScope = "all"
     notify_quiet: bool = False
     notify_quiet_from: str = "19:00"
@@ -443,6 +444,7 @@ class UiPatch(_Patch):
     mail_knowledge: Optional[bool] = None
     activity_unread_only: Optional[bool] = None
     notifications: Optional[bool] = None
+    notify_silent: Optional[bool] = None
     notify_scope: Optional[NotifyScope] = None
     notify_quiet: Optional[bool] = None
     notify_quiet_from: Optional[str] = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -633,6 +635,7 @@ def _ui(u: dict) -> UiSettings:
         mail_knowledge=u.get("mail_knowledge") is not False,
         activity_unread_only=u.get("activity_unread_only") is True,
         notifications=u.get("notifications") is not False,
+        notify_silent=u.get("notify_silent") is True,
         notify_scope=scope if (scope := u.get("notify_scope")) in NOTIFY_SCOPES else "all",
         notify_quiet=u.get("notify_quiet") is True,
         notify_quiet_from=_hhmm(u.get("notify_quiet_from"), "19:00"),

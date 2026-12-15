@@ -92,7 +92,7 @@ import { setRecentReactions, type SkinTone } from "@/lib/emoji";
 import { countReaction, parseReactionUsage, quickReactionsByUsage, REACTION_USAGE_KEY, type ReactionUsage } from "@/lib/reactionUsage";
 import { mockBrief, mockConversations, mockDrafts, mockFavorites, mockFollowUps, mockLogs } from "@/mockData";
 import { isDesktop, notify, setUpdateCheckMinutes as setDesktopUpdateCheckMinutes } from "@/desktop";
-import { clearLegacyNotify, hhmm, inQuietHours, legacyNotify, prefsOfUi, reportToasts, toasts, toScope, type NotifyPrefs, type NotifyUi } from "@/lib/notifyPrefs";
+import { canNotifyCall, clearLegacyNotify, hhmm, legacyNotify, prefsOfUi, reportToasts, toasts, toScope, type NotifyPrefs, type NotifyUi } from "@/lib/notifyPrefs";
 import { toast } from "sonner";
 import { DemoArchive, demoTeamsSearch } from "@/lib/textSearch";
 import type { GithubRef } from "@/lib/linkify";
@@ -536,6 +536,7 @@ function mapSettings(s: any): Settings {
       mailKnowledge: s?.ui?.mail_knowledge !== false,
       notifications: s?.ui?.notifications !== false,
       notifyScope: toScope(s?.ui?.notify_scope),
+      notifySilent: s?.ui?.notify_silent === true,
       notifyQuiet: s?.ui?.notify_quiet === true,
       notifyQuietFrom: hhmm(s?.ui?.notify_quiet_from, "19:00"),
       notifyQuietTo: hhmm(s?.ui?.notify_quiet_to, "08:00"),
@@ -840,6 +841,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.mcpServersView !== undefined) u.mcp_servers_view = p.ui.mcpServersView;
     if (p.ui.notifications !== undefined) u.notifications = p.ui.notifications;
     if (p.ui.notifyScope !== undefined) u.notify_scope = p.ui.notifyScope;
+    if (p.ui.notifySilent !== undefined) u.notify_silent = p.ui.notifySilent;
     if (p.ui.notifyQuiet !== undefined) u.notify_quiet = p.ui.notifyQuiet;
     if (p.ui.notifyQuietFrom !== undefined) u.notify_quiet_from = p.ui.notifyQuietFrom;
     if (p.ui.notifyQuietTo !== undefined) u.notify_quiet_to = p.ui.notifyQuietTo;
@@ -947,7 +949,7 @@ let localSettings: Settings = {
     calendarView: "week", calendarSource: "outlook", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3,
     presenceCalendar: true, presenceIdleMinutes: 5,
     mailFocus: "focused", mailFolder: "inbox", mailSource: "outlook", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,
-    notifications: true, notifyScope: "all", notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00",
+    notifications: true, notifyScope: "all", notifySilent: false, notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00",
     callsFilter: "all", callsSeenAt: null, mcpServersView: "map",
   },
 };
@@ -1788,8 +1790,10 @@ export function useTrame() {
   // Notifications Windows (interrupteur, portée, heures calmes), enregistrées dans config.json.
   // Tant que l'ancien stockage local n'a pas été repris, c'est lui qui vaut au démarrage.
   const [notifyUi, setNotifyUi] = useState(() => ({ ...localSettings.ui, ...legacyNotify() }));
-  const notifyRef = useRef(notifyUi);
-  notifyRef.current = notifyUi;
+  const [pendingNotifySilent, setPendingNotifySilent] = useState<boolean | null>(null);
+  const currentNotifyUi = pendingNotifySilent === null ? notifyUi : { ...notifyUi, notifySilent: pendingNotifySilent };
+  const notifyRef = useRef(currentNotifyUi);
+  notifyRef.current = currentNotifyUi;
   const applyPrefs = (s: Settings) => {
     setBriefPrefs(prefsOf(s));
     setThemeState(s.ui.theme);
@@ -1869,7 +1873,7 @@ export function useTrame() {
       const previous = announcedMissedCalls;
       announcedMissedCalls = new Set(next.missedCallNotices.map((call) => call.id));
       const ui = notifyRef.current;
-      if (!previous || !ui.notifications || inQuietHours(prefsOfUi(ui), new Date())) return;
+      if (!previous || !canNotifyCall(ui.notifications, prefsOfUi(ui), new Date())) return;
       for (const call of [...next.missedCallNotices].reverse()) {
         if (previous.has(call.id)) continue;
         const title = "Appel Teams manqué";
@@ -2194,6 +2198,12 @@ export function useTrame() {
     });
   };
   const setNotifications = (on: boolean) => saveNotify({ notifications: on });
+  const setNotifySilent = async (on: boolean) => {
+    setPendingNotifySilent(on);
+    const res = await updateSettings({ ui: { notifySilent: on } });
+    setPendingNotifySilent(null);
+    if (!res.ok) toast.error("Mode silencieux non enregistré", { description: res.error });
+  };
   const setNotifyPrefs = (next: NotifyPrefs) =>
     saveNotify({
       notifyScope: toScope(next.scope),
@@ -4320,7 +4330,9 @@ export function useTrame() {
     updateNotificationSound: notifyUi.updateNotificationSound,
     notifications: notifyUi.notifications,
     setNotifications,
-    notifyPrefs: prefsOfUi(notifyUi),
+    notifyPrefs: prefsOfUi(currentNotifyUi),
+    setNotifySilent,
+    notifySilentPending: pendingNotifySilent !== null,
     setNotifyPrefs,
     calendarView,
     setCalendarView,
