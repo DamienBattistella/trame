@@ -55,9 +55,11 @@ def test_favorites_survive_restart_and_rediscovery(make_client, fresh_home):
 def test_factory_reset_empties_favorites(make_client, fresh_home):
     client, watcher, _d = make_client()
     client.post(f"/api/favorite/{SOFIA}", json={"favorite": True})
+    assert cfgmod.load()["local_favorites"] == [SOFIA]
     assert client.post("/api/reset", json={"confirm": "RESET"}).json() == {"ok": True}
     assert watcher.state.favorites == [] and _saved(fresh_home) == []
     assert cfgmod.load()["favorites"] == []
+    assert cfgmod.load()["local_favorites"] == []
 
 
 def test_mcp_list_conversations_marks_favorites_first(make_client):

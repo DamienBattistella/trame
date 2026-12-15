@@ -27,7 +27,7 @@ from typing import Any, Callable, Iterable, Optional
 import presence as presencemod
 import transcripts as transcriptsmod
 from drivers import rail_label
-from drivers.base import DeleteUncertain, EditUncertain, Focus, ReactUncertain, SendUncertain, TeamsDriver
+from drivers.base import DeleteUncertain, EditUncertain, Focus, ReactUncertain, SendUncertain, TeamsDriver, TeamsFavoritesFull
 from drivers.web_bridge import _mentions
 from models import IncomingMessage, MessageRef, Surface, WatchEntity
 
@@ -960,6 +960,9 @@ class WebApiDriver:
                 except Exception:
                     pass
                 return True
+            if res.get("limitReached"):
+                self._route("pin", "api", res.get("error"))
+                raise TeamsFavoritesFull(res.get("error"))
             if res.get("attempted"):
                 self._route("pin", "api", res.get("error"))
                 self._inner.last_error = f"Teams : {res.get('error') or 'épinglage non confirmé'}"

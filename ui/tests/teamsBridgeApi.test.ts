@@ -522,6 +522,7 @@ test("chatpin : épingle en dernier comme Teams, réécrit « favorites » entie
   favorites = Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`19:f${i}@thread.v2`, i]));
   const full = (await p.run("chatpin", { thread: "19:z@thread.v2", pinned: true })).result;
   assert.equal(full.attempted, false);
+  assert.equal(full.limitReached, true);
   assert.match(full.error, /15/);
   assert.equal(puts.length, 2);
 });

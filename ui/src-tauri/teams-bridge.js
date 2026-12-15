@@ -3725,7 +3725,9 @@
     if (Boolean(pinned) === has) return { ok: true, already: true };
     const next = { ...before };
     if (pinned) {
-      if (Object.keys(before).length >= MAX_PINNED) return { ok: false, attempted: false, error: `Teams limite à ${MAX_PINNED} conversations épinglées` };
+      if (Object.keys(before).length >= MAX_PINNED) {
+        return { ok: false, attempted: false, limitReached: true, error: `Teams limite à ${MAX_PINNED} conversations épinglées` };
+      }
       const orders = Object.values(before).map(Number).filter(Number.isFinite);
       next[c] = orders.length ? Math.max(...orders) + 1 : 0;
     } else delete next[c];
