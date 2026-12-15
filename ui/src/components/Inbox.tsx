@@ -929,7 +929,7 @@ function SidebarItem({ c, draft, followUp, active, onClick }: { c: WatchEntity; 
         </span>
         <span className="flex items-center gap-1.5">
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-            <MessageText text={preview} interactive={false} />
+            <MessageText text={preview} interactive={false} markdown />
           </span>
           {markers.length > 0 && <RowMarkers markers={markers} forceOpen={keyboard} />}
         </span>
