@@ -139,7 +139,7 @@ export function Calls({ trame, onOpenConversation }: { trame: Trame; onOpenConve
         </div>
 
         {!supported ? (
-          <Empty title="Historique indisponible" body="L'historique des appels se lit dans Teams intégré : active-le dans Réglages › Général." />
+          <Empty title="Historique indisponible" body="L'historique des appels se lit dans Teams intégré : vérifie-le dans Réglages › Connexions & APIs." />
         ) : calls === null ? (
           error ? <Empty title="Historique illisible" body={error} /> : <Empty title="Lecture de l'historique…" body="" />
         ) : (

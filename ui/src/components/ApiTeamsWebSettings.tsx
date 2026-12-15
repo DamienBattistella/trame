@@ -79,7 +79,7 @@ function RouteChip({ label, route }: { label: string; route: ApiRoute }) {
   );
 }
 
-/** Réglages › Général › API Teams web : la session Teams déjà authentifiée, utilisée pour
+/** Réglages › Connexions & APIs › API Teams web : la session Teams déjà authentifiée, utilisée pour
  *  signer des appels API DANS la page (le jeton ne la quitte jamais). Remplace Microsoft Graph. */
 export function ApiTeamsWebSettings({ trame }: { trame: Trame }) {
   const [api, setApi] = useState<TeamsApiStatus | null>(null);

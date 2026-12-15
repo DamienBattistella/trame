@@ -8,8 +8,8 @@ import { TeamsCheckRow } from "@/components/TeamsCheck";
 
 type Status = { enabled: boolean; relay?: boolean; ready?: boolean; title?: string; error?: string };
 
-/** Réglages › Général › Teams : la session Teams web de Trame (lecture et envoi). */
-export function TeamsWebSettings({ trame }: { trame: Trame }) {
+/** Réglages › Connexions & APIs › Teams : la session Teams web de Trame (lecture et envoi). */
+export function TeamsWebSettings({ trame, showPageCheck = true }: { trame: Trame; showPageCheck?: boolean }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [shown, setShown] = useState(false);
 
@@ -64,9 +64,11 @@ export function TeamsWebSettings({ trame }: { trame: Trame }) {
           </label>
         )}
       </div>
-      <div className="border-t">
-        <TeamsCheckRow trame={trame} />
-      </div>
+      {showPageCheck && (
+        <div className="border-t">
+          <TeamsCheckRow trame={trame} />
+        </div>
+      )}
       <div className="border-t px-4 py-2.5 text-xs text-muted-foreground">
         Trame lit et écrit dans sa propre fenêtre Teams, cachée. C'est une session de plus sur ton compte : ouvrir une
         conversation peut la marquer comme lue. L'envoi reste toujours ton clic ou le mode Auto.
