@@ -751,6 +751,17 @@
   };
   const OWA_ADDRESS = /^[^@\s<>"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$/;
   const owaDestFolders = new Map();
+  const owaWellKnownFolder = async (name) => {
+    const path = `${OWA_REST}/mailFolders/${name}?$select=Id`;
+    const anchor = credsFor(location.origin + path)?.anchor || "";
+    const cached = owaDestFolders.get(name);
+    if (cached?.anchor === anchor && Date.now() - cached.at < 10 * 60_000) return cached;
+    const response = await signedGet(path, { readBody: true });
+    const id = String((response?.status === 200 && response.json?.Id) || "");
+    const folder = { id, response, at: Date.now(), anchor };
+    if (id) owaDestFolders.set(name, { id, at: folder.at, anchor });
+    return folder;
+  };
   const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, forward = false, to = null, flagged = true, response = "", sendResponse = true, renderedHtml = "" } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
@@ -798,15 +809,9 @@
     if (action === "archive" || action === "delete") {
       // L'identifiant du dossier (nom bien connu : Archive, Éléments supprimés), gardé en cache court, puis le déplacement.
       const wellKnown = action === "archive" ? "archive" : "deleteditems";
-      const cachedDest = owaDestFolders.get(wellKnown);
-      let dest = cachedDest && Date.now() - cachedDest.at < 10 * 60_000 ? cachedDest.id : "";
-      if (!dest) {
-        const folder = await signedGet(`${OWA_REST}/mailFolders/${wellKnown}?$select=Id`, { readBody: true });
-        dest = String((folder && folder.status === 200 && folder.json && folder.json.Id) || "");
-        if (!dest) return owaFailure(folder, action === "archive" ? "dossier Archive introuvable" : "dossier Éléments supprimés introuvable");
-        owaDestFolders.set(wellKnown, { id: dest, at: Date.now() });
-      }
-      const r = await signedWrite(`${target}/move`, "POST", { DestinationId: dest });
+      const folder = await owaWellKnownFolder(wellKnown);
+      if (!folder.id) return owaFailure(folder.response, action === "archive" ? "dossier Archive introuvable" : "dossier Éléments supprimés introuvable");
+      const r = await signedWrite(`${target}/move`, "POST", { DestinationId: folder.id });
       if (!owaOk(r) || !r.json || !r.json.Id) {
         owaDestFolders.delete(wellKnown);
         return owaFailure(r, action === "archive" ? "mail non archivé" : "mail non supprimé");
@@ -908,6 +913,140 @@
       return { ok: false, reason: "uncertain", error: "pas de réponse nette d'Outlook et le brouillon n'en est plus un : vérifie Éléments envoyés avant de renvoyer", ...recipients };
     }
     return { ok: false, reason: "uncertain", error: "envoyé, mais pas encore vu dans Éléments envoyés : vérifie avant de renvoyer", ...recipients };
+  };
+  const owaDraftWrites = new Set();
+  const owaDraftFields = "Id,ConversationId,ParentFolderId,IsDraft,ChangeKey,Subject,BodyPreview,WebLink,ToRecipients,CcRecipients,BccRecipients,HasAttachments,InternetMessageId";
+  const owaRecipientFields = ["ToRecipients", "CcRecipients", "BccRecipients"];
+  const owaAddress = (person) => String(person?.EmailAddress?.Address || "").trim();
+  const owaDraftRecipients = (m) => ({
+    to: owaPeople(m.ToRecipients), cc: owaPeople(m.CcRecipients), bcc: owaPeople(m.BccRecipients),
+  });
+  const owaDraftVersion = (m) => String(m["@odata.etag"] || m.ChangeKey || "");
+  const owaDraftChanged = { ok: false, reason: "recipients_changed", error: "Le brouillon a changé. Relis-le dans Outlook avant de recommencer." };
+  const owaDraftUncertain = (where) => ({ ok: false, reason: "uncertain", error: `Action non confirmée. Vérifie ${where} dans Outlook avant de recommencer.` });
+  const owaDraftWriteError = (response, label, where) => {
+    if (response?.status === 412) return owaDraftChanged;
+    if (!response?.status || response.status === 408 || response.status >= 500) return owaDraftUncertain(where);
+    return owaFailure(response, label);
+  };
+  const owaDraftEnvelope = (m) => JSON.stringify(owaRecipientFields.map((field) =>
+    (Array.isArray(m[field]) ? m[field] : []).map((p) => owaAddress(p).toLowerCase()).sort()));
+  const owaSendDraft = async (target, m, etag, read) => {
+    const messageId = String(m.InternetMessageId || "");
+    const filter = encodeURIComponent(`ConversationId eq '${m.ConversationId}'`);
+    const fields = "Id,InternetMessageId,Subject,BodyPreview,ToRecipients,CcRecipients,BccRecipients";
+    const sentFolder = `${OWA_REST}/mailFolders/sentitems/messages?$filter=${filter}&$select=${fields}&$top=100`;
+    const proof = () => signedGet(sentFolder, { readBody: true });
+    const prior = await proof();
+    if (prior?.status !== 200 || !Array.isArray(prior.json?.value)) return owaFailure(prior, "Éléments envoyés illisibles");
+    if (prior.json["@odata.nextLink"] || prior.json.value.length >= 100)
+      return { ok: false, reason: "error", error: "Trop de messages dans Éléments envoyés pour vérifier cet envoi. Envoie-le depuis Outlook." };
+    if (prior.json.value.some((item) => item?.Id === m.Id || (messageId && item?.InternetMessageId === messageId)))
+      return { ok: false, reason: "uncertain", error: "Un message portant cet identifiant figure déjà dans Éléments envoyés. Vérifie Outlook avant de renvoyer." };
+    const before = new Set(prior.json.value.map((item) => item?.Id));
+    const last = await read();
+    if (last?.status !== 200 || last.json?.IsDraft !== true || last.json.ParentFolderId !== m.ParentFolderId ||
+        last.json.ConversationId !== m.ConversationId || owaDraftVersion(last.json) !== owaDraftVersion(m))
+      return owaDraftChanged;
+    const sent = await signedWrite(`${target}/send`, "POST", null, etag);
+    const where = "Éléments envoyés et Brouillons";
+    if (sent?.status >= 400 && sent.status < 500 && sent.status !== 408)
+      return owaDraftWriteError(sent, "Brouillon non envoyé", where);
+    for (let i = 0; i < 4; i++) {
+      await sleep(1500);
+      const box = await proof();
+      if (box?.status !== 200 || !Array.isArray(box.json?.value)) continue;
+      const candidates = box.json.value.filter((item) => item?.Id && !before.has(item.Id));
+      if (candidates.some((item) => item.Id === m.Id || (messageId && item.InternetMessageId === messageId)))
+        return { ok: true, draft_id: m.Id, sent: true };
+      // Outlook peut attribuer de nouveaux identifiants à l'envoi. Dans ce cas, il faut
+      // l'accusé de réception, un seul candidat correspondant et la disparition du brouillon.
+      const matching = candidates.filter((item) => item.Subject === m.Subject && item.BodyPreview === m.BodyPreview &&
+        owaDraftEnvelope(item) === owaDraftEnvelope(m));
+      if (owaOk(sent) && matching.length === 1) {
+        const after = await signedGet(`${target}?$select=Id,IsDraft`, { readBody: true });
+        if (after?.status === 404 || (after?.status === 200 && after.json?.IsDraft === false))
+          return { ok: true, draft_id: m.Id, sent: true };
+      }
+    }
+    return owaDraftUncertain(where);
+  };
+  const owaDraft = async ({ action = "", id = "", conversationId = "", cc = null, revision = "" } = {}) => {
+    if (!owaMid.test(id) || !owaConv.test(conversationId) || !["read", "add_cc", "delete", "send"].includes(action))
+      return { ok: false, reason: "error", error: "Brouillon ou action illisible." };
+    if (action === "add_cc" && (!Array.isArray(cc) || !cc.length || cc.length > 30 ||
+        !cc.every((a) => typeof a === "string" && a.length <= 200 && OWA_ADDRESS.test(a))))
+      return { ok: false, reason: "error", error: "Adresses en copie absentes ou illisibles." };
+    const target = `${OWA_REST}/messages/${encodeURIComponent(id)}`;
+    if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
+    if (["read", "send"].includes(action) && !owaCanSend())
+      return { ok: false, reason: "forbidden", error: "Outlook intégré n'a pas le droit Mail.Send. Envoie le brouillon depuis Outlook." };
+    if (owaDraftWrites.has(id)) return { ok: false, reason: "error", error: "Une action est déjà en cours sur ce brouillon." };
+    if (action !== "read") owaDraftWrites.add(id);
+    const read = () => signedGet(`${target}?$select=${owaDraftFields}${OWA_EXPAND}`, { readBody: true });
+    try {
+      const folder = await owaWellKnownFolder("drafts");
+      if (!folder.id) return owaFailure(folder.response, "Dossier Brouillons introuvable");
+      const seen = await read();
+      const m = seen?.json;
+      if (seen?.status !== 200 || !m) return owaFailure(seen, "Brouillon introuvable");
+      const isTarget = (item) => item?.Id === id && item.ConversationId === conversationId &&
+        item.IsDraft === true && item.ParentFolderId === folder.id;
+      if (!isTarget(m)) return { ok: false, reason: "error", error: "Ce message n'est plus dans les Brouillons de ce fil." };
+      if (!["normal", "personal"].includes(owaSensitivity(m)))
+        return { ok: false, reason: "forbidden", error: "Brouillon confidentiel ou privé. Ouvre-le dans Outlook." };
+      const etag = m["@odata.etag"] || "";
+      if (action === "delete") {
+        const trash = await owaWellKnownFolder("deleteditems");
+        if (!trash.id) return owaFailure(trash.response, "Dossier Éléments supprimés introuvable");
+        const moved = await signedWrite(`${target}/move`, "POST", { DestinationId: trash.id }, etag);
+        if (!owaOk(moved)) return owaDraftWriteError(moved, "Brouillon non supprimé", "Brouillons et Éléments supprimés");
+        if (!owaMid.test(String(moved.json?.Id || ""))) return owaDraftUncertain("Brouillons et Éléments supprimés");
+        if (moved.json.ParentFolderId !== trash.id) {
+          const check = await signedGet(`${OWA_REST}/messages/${encodeURIComponent(moved.json.Id)}?$select=ParentFolderId`, { readBody: true });
+          if (check?.status !== 200 || check.json?.ParentFolderId !== trash.id)
+            return owaDraftUncertain("Brouillons et Éléments supprimés");
+        }
+        return { ok: true, draft_id: id, deleted: true };
+      }
+      const readableRecipients = owaRecipientFields.every((field) => Array.isArray(m[field]) &&
+        m[field].length <= 30 && m[field].every((person) => {
+          const address = owaAddress(person);
+          return address.length <= 200 && OWA_ADDRESS.test(address);
+        }));
+      if (!readableRecipients) return { ok: false, reason: "error", error: "La liste des destinataires doit être vérifiée dans Outlook." };
+      const addresses = new Set(owaRecipientFields.flatMap((field) => m[field].map((p) => owaAddress(p).toLowerCase())));
+      if (action === "add_cc") {
+        const additions = [];
+        for (const address of cc) {
+          const key = address.toLowerCase();
+          if (addresses.has(key)) continue;
+          additions.push({ EmailAddress: { Address: address } });
+          addresses.add(key);
+        }
+        if (!additions.length) return { ok: true, draft_id: id, added: 0, to: owaPeople(m.ToRecipients), cc: owaPeople(m.CcRecipients) };
+        if (m.CcRecipients.length + additions.length > 30)
+          return { ok: false, reason: "error", error: "La copie dépasserait 30 destinataires." };
+        const merged = [...m.CcRecipients, ...additions];
+        const patched = await signedWrite(target, "PATCH", { CcRecipients: merged }, etag);
+        if (!owaOk(patched)) return owaDraftWriteError(patched, "Copie non modifiée", "Brouillons");
+        const back = await read();
+        const actual = new Set((Array.isArray(back?.json?.CcRecipients) ? back.json.CcRecipients : []).map((p) => owaAddress(p).toLowerCase()));
+        if (back?.status !== 200 || !isTarget(back.json) || !merged.every((p) => actual.has(owaAddress(p).toLowerCase())))
+          return owaDraftUncertain("Brouillons");
+        return { ok: true, draft_id: id, added: additions.length, to: owaPeople(back.json.ToRecipients), cc: owaPeople(back.json.CcRecipients) };
+      }
+      const version = owaDraftVersion(m);
+      if (!version || !addresses.size) return { ok: false, reason: "error", error: "Version du brouillon ou destinataires indisponibles. Vérifie le brouillon dans Outlook." };
+      if (action === "send") {
+        if (revision !== version) return owaDraftChanged;
+        return await owaSendDraft(target, m, etag, read);
+      }
+      return { ok: true, revision: version, ...owaDraftRecipients(m), subject: owaCut(m.Subject, 300),
+        preview: owaCut(m.BodyPreview, 300), attachments: m.HasAttachments === true };
+    } finally {
+      if (action !== "read") owaDraftWrites.delete(id);
+    }
   };
   const owaDraftAttachment = async ({ action = "", id = "", conversationId = "", files = null, attachmentId = "" } = {}) => {
     const mid = String(id || "");
@@ -1944,7 +2083,7 @@
     if (!done && failed) return owaFailure(lastError, how === "move" ? "Indésirables non vidé" : "Éléments supprimés non vidé");
     return { ok: true, done, failed, remaining };
   };
-  window.__trameOutlookOps = { maillist: owaList, mailfolders: owaFolders, mailfiles: owaFiles, mailcount: owaMailCount, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, maildraftattachment: owaDraftAttachment, mailempty: owaEmpty, calendarprepare: owaCalendarPrepare, calendarapply: owaCalendarApply, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarcategories: owaCalendarCategories, calendarmetadata: owaCalendarMetadata, calendareventbody: owaCalendarEventBody, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailanalysisfiles: owaAnalysisFiles, mailmime: owaMime, mailphotos: owaPhotos };
+  window.__trameOutlookOps = { maillist: owaList, mailfolders: owaFolders, mailfiles: owaFiles, mailcount: owaMailCount, mailthread: owaThread, mailsearch: owaSearch, mailready: owaReady, mailme: owaMe, mailgesture: owaGesture, maildraft: owaDraft, maildraftattachment: owaDraftAttachment, mailempty: owaEmpty, calendarprepare: owaCalendarPrepare, calendarapply: owaCalendarApply, calendarrespond: owaCalendarRespond, calendarcreate: owaCalendarCreate, calendarcategories: owaCalendarCategories, calendarmetadata: owaCalendarMetadata, calendareventbody: owaCalendarEventBody, calendarschedule: owaCalendarSchedule, calendarupdate: owaCalendarUpdate, calendarcancel: owaCalendarCancel, mailattachment: owaAttachment, mailanalysisfiles: owaAnalysisFiles, mailmime: owaMime, mailphotos: owaPhotos };
   // Le moteur envoie une op mail (via l'interface puis outlook_web_run) ; on l'exécute et on
   // rend son résultat. Une op inconnue échoue proprement.
   window.__trameOutlookRun = async (cmd) => {

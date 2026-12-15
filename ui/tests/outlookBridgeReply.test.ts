@@ -14,10 +14,10 @@ const DRAFT = "AAMkDRAFT01";
 const b64url = (o: any) => Buffer.from(JSON.stringify(o)).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const jwt = (scp: string) => `${b64url({ alg: "none" })}.${b64url({ scp, upn: "SECRET-UPN" })}.SIG`;
 
-type Call = { url: string; method: string; body: any; hasBody: boolean; auth: string };
+type Call = { url: string; method: string; body: any; hasBody: boolean; auth: string; etag?: string };
 
 /** Une page Outlook web où Outlook a déjà posé son jeton, et un faux serveur REST. */
-const page = async (token: string, opts: { to?: string[]; sentAfter?: boolean; sendStatus?: number } = {}) => {
+const page = async (token: string, opts: { to?: string[]; sentAfter?: boolean; sendStatus?: number; existing?: Record<string, any> } = {}) => {
   const timers: Function[] = [];
   const ctx: any = {
     location: { hostname: "outlook.cloud.microsoft", origin: "https://outlook.cloud.microsoft", pathname: "/mail/" },
@@ -43,11 +43,35 @@ const page = async (token: string, opts: { to?: string[]; sentAfter?: boolean; s
   let isDraft = true;
   const files: string[] = [];
   const to = (opts.to ?? ["ana@ex.fr"]).map((a) => ({ EmailAddress: { Name: a.split("@")[0], Address: a } }));
+  const existing = opts.existing;
+  let moved = false;
   ctx.fetch = async (url: string, init: any) => {
     const method = (init && init.method) || "GET";
     const u = decodeURIComponent(url);
-    calls.push({ url: u, method, body: init && init.body ? JSON.parse(init.body) : null, hasBody: Boolean(init && "body" in init), auth: init?.headers?.Authorization });
+    calls.push({ url: u, method, body: init && init.body ? JSON.parse(init.body) : null, hasBody: Boolean(init && "body" in init), auth: init?.headers?.Authorization, etag: init?.headers?.["If-Match"] });
     const json = (o: any, status = 200) => ({ status, ok: status < 300, headers: { get: () => "application/json" }, text: async () => (o == null ? "" : JSON.stringify(o)) });
+    if (existing) {
+      if (u.endsWith("/mailFolders/drafts?$select=Id")) return json({ Id: "DraftFolder" });
+      if (u.endsWith("/mailFolders/deleteditems?$select=Id")) return json({ Id: "TrashFolder" });
+      if (u.includes(`/messages/${DRAFT}?$select=Id,ConversationId,ParentFolderId`)) return json(existing);
+      if (u.endsWith(`/messages/${DRAFT}?$select=Id,IsDraft`) && !existing.IsDraft) return json({}, 404);
+      if (method === "PATCH" && u.endsWith(`/messages/${DRAFT}`)) {
+        Object.assign(existing, JSON.parse(init.body));
+        existing["@odata.etag"] = 'W/"v2"';
+        return json(existing);
+      }
+      if (method === "POST" && u.endsWith(`/messages/${DRAFT}/move`)) {
+        moved = true;
+        existing.ParentFolderId = JSON.parse(init.body).DestinationId;
+        return json({ Id: "AAMkMOVED01", ParentFolderId: existing.ParentFolderId });
+      }
+      if (method === "POST" && u.endsWith(`/messages/${DRAFT}/send`)) {
+        if ((opts.sendStatus ?? 202) < 300) existing.IsDraft = false;
+        return json(null, opts.sendStatus ?? 202);
+      }
+      if (u.includes("/mailFolders/sentitems/messages"))
+        return json({ value: existing.IsDraft || moved || !opts.sentAfter ? [] : [{ ...existing, Id: "AAMkSENT01" }] });
+    }
     if (u.endsWith(`/messages/${MID}?$select=Id,ConversationId,IsRead`)) return json({ Id: MID, ConversationId: CONV, IsRead: true });
     if (u.endsWith(`/messages/${DRAFT}?$select=Id,ConversationId,IsDraft`)) return json({ Id: DRAFT, ConversationId: CONV, IsDraft: isDraft });
     if (u.endsWith(`/messages/${MID}?$select=Id,ConversationId,IsDraft`)) return json({ Id: MID, ConversationId: CONV, IsDraft: false });
@@ -194,4 +218,71 @@ test("voie B, maildraftattachment : refusé si le message n'est pas un brouillon
   assert.equal(res.ok, false);
   assert.match(res.error, /pas un brouillon/);
   assert.equal(writes(p.calls).length, 0);
+});
+
+const draftPerson = (address: string) => ({ EmailAddress: { Address: address } });
+const savedDraft = (overrides = {}) => ({
+  Id: DRAFT, ConversationId: CONV, ParentFolderId: "DraftFolder", IsDraft: true, "@odata.etag": 'W/"v1"',
+  Subject: "Devis", BodyPreview: "Merci Ana", ToRecipients: [draftPerson("ana@ex.fr")],
+  CcRecipients: [draftPerson("leo@ex.fr")], BccRecipients: [draftPerson("inconnu@ex.fr")],
+  InternetMessageId: "<draft@ex.fr>", HasAttachments: true, ...overrides,
+});
+const draftTarget = { id: DRAFT, conversationId: CONV };
+
+test("brouillon existant : l’ajout en copie est vérifié et préserve le reste du message", async () => {
+  const p = await page(jwt("Mail.ReadWrite"), { existing: savedDraft() });
+  const result = await p.ops.maildraft({ ...draftTarget, action: "add_cc", cc: ["Gilles@ex.fr", "gilles@ex.fr", "ANA@ex.fr"] });
+  assert.equal(result.added, 1);
+  assert.deepEqual(writes(p.calls).map((w) => [w.method, w.etag, w.body]), [
+    ["PATCH", 'W/"v1"', { CcRecipients: [draftPerson("leo@ex.fr"), draftPerson("Gilles@ex.fr")] }],
+  ]);
+  assert.equal((await p.ops.maildraft({ ...draftTarget, action: "add_cc", cc: ["gilles@ex.fr"] })).added, 0);
+  assert.equal(writes(p.calls).length, 1);
+});
+
+test("suppression : seul un brouillon du fil dans le dossier Brouillons peut être déplacé", async () => {
+  const p = await page(jwt("Mail.ReadWrite"), { existing: savedDraft() });
+  assert.equal((await p.ops.maildraft({ ...draftTarget, conversationId: "autreConv000", action: "delete" })).ok, false);
+  assert.equal(writes(p.calls).length, 0);
+  assert.equal((await p.ops.maildraft({ ...draftTarget, action: "delete" })).deleted, true);
+  assert.deepEqual(writes(p.calls).map((w) => [w.method, w.body]), [["POST", { DestinationId: "TrashFolder" }]]);
+  assert.equal((await p.ops.maildraft({ ...draftTarget, action: "delete" })).ok, false);
+  assert.equal(writes(p.calls).length, 1);
+});
+
+test("un message envoyé ou privé ne peut pas être modifié comme un brouillon", async () => {
+  for (const existing of [
+    savedDraft({ IsDraft: false }),
+    savedDraft({ SingleValueExtendedProperties: [{ PropertyId: "Integer 0x36", Value: "2" }] }),
+  ]) {
+    const p = await page(jwt("Mail.ReadWrite Mail.Send"), { existing });
+    assert.equal((await p.ops.maildraft({ ...draftTarget, action: "delete" })).ok, false);
+    assert.deepEqual(writes(p.calls), []);
+  }
+});
+
+test("envoi du brouillon existant : version vérifiée et une seule tentative pour le bon identifiant", async () => {
+  const existing = savedDraft();
+  const p = await page(jwt("Mail.ReadWrite Mail.Send"), { existing, sentAfter: true });
+  const snapshot = await p.ops.maildraft({ ...draftTarget, action: "read" });
+  assert.equal(snapshot.bcc[0].address, "inconnu@ex.fr");
+  existing["@odata.etag"] = 'W/"v2"';
+  assert.equal((await p.ops.maildraft({ ...draftTarget, action: "send", revision: snapshot.revision })).ok, false);
+  assert.equal(writes(p.calls).length, 0);
+  const updated = await p.ops.maildraft({ ...draftTarget, action: "read" });
+  assert.equal((await p.ops.maildraft({ ...draftTarget, action: "send", revision: updated.revision })).sent, true);
+  assert.deepEqual(writes(p.calls).map((w) => [w.method, w.etag, w.url.split("/").slice(-2)]), [
+    ["POST", 'W/"v2"', [DRAFT, "send"]],
+  ]);
+});
+
+test("envoi du brouillon existant : droit manquant ou preuve d’envoi absente", async () => {
+  const blocked = await page(jwt("Mail.ReadWrite"), { existing: savedDraft() });
+  const send = { ...draftTarget, action: "send", revision: 'W/"v1"' };
+  assert.equal((await blocked.ops.maildraft(send)).reason, "forbidden");
+  assert.deepEqual(writes(blocked.calls), []);
+
+  const unknown = await page(jwt("Mail.ReadWrite Mail.Send"), { existing: savedDraft(), sendStatus: 500 });
+  assert.equal((await unknown.ops.maildraft(send)).reason, "uncertain");
+  assert.equal(writes(unknown.calls).length, 1);
 });
