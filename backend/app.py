@@ -35,6 +35,7 @@ from watcher import ActionError, Watcher
 from models import MessageRef, Reaction
 from brain.base import Brain
 from brain.claude import ClaudeBrain
+from brain.mail_design import render_dedalus_mail
 from brain.copilot import CopilotBrain, list_models as list_copilot_models
 from drivers.base import TeamsDriver
 from github import context as ghctx
@@ -302,6 +303,19 @@ class FollowUpSendBody(BaseModel):
     text: Optional[str] = Field(default=None, max_length=8000)
 
 
+class RemoteServerCheckBody(BaseModel):
+    url: str = Field(min_length=4, max_length=300)
+
+
+class RemoteServerPairBody(BaseModel):
+    id: Optional[str] = None
+    name: str = Field(min_length=1, max_length=80)
+    url: str = Field(min_length=4, max_length=300)
+    transport: Literal["lan", "tunnel", "direct"] = "lan"
+    code: str = Field(min_length=4, max_length=32)
+    session: dict[str, Any]
+
+
 class SnoozeBody(BaseModel):
     hours: float = Field(default=24, gt=0, le=24 * 14)
 
@@ -462,9 +476,10 @@ class CalendarActionConfirmation(BaseModel):
 
 
 class MailGestureBody(BaseModel):
-    action: Literal["read", "archive", "delete", "flag", "draft", "send", "respond"]
+    action: Literal["read", "archive", "delete", "flag", "draft", "preview", "cancel_preview", "send", "respond"]
     message_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
     conversation_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
+    preview_id: str = Field(default="", max_length=400, pattern=r"^[A-Za-z0-9+/=_-]*$")
     text: Optional[str] = Field(default=None, max_length=20000)
     reply_all: bool = False
     read: bool = True
@@ -896,17 +911,6 @@ def create_app(
         the engine listens beyond loopback: a change of `mcp.lan` applies at the next start."""
         return {"ok": True, "listening": bool(app.state.lan_listening), "addresses": lanmod.addresses()}
 
-    class RemoteServerCheckBody(BaseModel):
-        url: str = Field(min_length=4, max_length=300)
-
-    class RemoteServerPairBody(BaseModel):
-        id: Optional[str] = None
-        name: str = Field(min_length=1, max_length=80)
-        url: str = Field(min_length=4, max_length=300)
-        transport: Literal["lan", "tunnel", "direct"] = "lan"
-        code: str = Field(min_length=4, max_length=32)
-        session: dict[str, Any]
-
     def _normalize_remote_url(raw: str) -> str:
         u = raw.strip().rstrip("/")
         if not (u.startswith("http://") or u.startswith("https://")):
@@ -1216,16 +1220,22 @@ def create_app(
     @app.post("/api/mail/gesture")
     def mail_gesture(body: MailGestureBody):
         """Lu / non lu, indicateur, archive, suppression, brouillon ou envoi (réponse, transfert), réponse à une invitation, dans Outlook, vérifié puis prouvé."""
-        if body.attachments and body.action not in ("draft", "send"):
+        if body.attachments and body.action not in ("draft", "preview", "send"):
             raise ActionError(422, "Pièces jointes seulement pour un brouillon ou un envoi.")
         try:
             files = attachmod.parse(body.attachments)
+            rendered = render_dedalus_mail(body.text or "") if body.action == "preview" else None
         except attachmod.AttachmentError as e:
             raise ActionError(422, f"Rien n'a été fait : {e}") from None
-        return watcher.mail_gesture(body.action, body.message_id, body.conversation_id, body.text or "",
+        except ValueError as e:
+            raise ActionError(422, str(e)) from None
+        more = {"preview_id": body.preview_id} if body.preview_id else {}
+        if rendered:
+            more["reply_html"] = rendered["html"]
+        return watcher.mail_gesture(body.action, body.message_id, body.conversation_id, rendered["text"] if rendered else body.text or "",
                                     body.reply_all, body.read, body.subject or "", expect=body.expect,
                                     files=files or None, forward_to=body.forward_to, flagged=body.flagged,
-                                    response=body.response or "", send_response=body.send_response)
+                                    response=body.response or "", send_response=body.send_response, **more)
 
     @app.post("/api/mail/empty")
     def mail_empty(body: MailEmptyBody):
