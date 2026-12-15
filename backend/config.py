@@ -78,6 +78,7 @@ def factory_reset() -> dict:
     cfg["onboarded"] = False
     cfg["watchlist"] = []
     cfg["favorites"] = []
+    cfg["local_favorites"] = []
     cfg["archived"] = {}
     save(cfg)
     source, target = BUNDLE / "SOUL.md", HOME / "SOUL.md"

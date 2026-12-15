@@ -346,7 +346,8 @@ TOOLS: list[dict] = [
           {**TARGET, "follow": {"type": "boolean", "default": True},
            "mode": {"type": "string", "enum": ["draft", "auto"]}}, annotations=LOCAL),
     _tool("set_favorite", "Favori",
-          "Ajoute une discussion aux favoris (en dernier) ou l'en retire ; avec Teams intégré, aussi dans Teams.",
+          "Ajoute une discussion aux favoris (en dernier) ou l'en retire. Quand la limite de Teams est atteinte, "
+          "les nouveaux favoris sont gardés dans Trame seul.",
           {**TARGET, "favorite": {"type": "boolean"}}, ["favorite"], {**LOCAL, "idempotentHint": True}),
     _tool("set_archived", "Archiver une discussion",
           "Archive une discussion dans Trame (ou la ressort). Rien n'est supprimé ; dans Teams, la conversation n'est "
