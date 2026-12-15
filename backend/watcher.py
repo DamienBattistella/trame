@@ -1657,6 +1657,24 @@ class Watcher:
         self._mail_folders_cache = None
         return out
 
+    def mail_draft(self, action: str, message_id: str, conversation_id: str, **args: Any) -> dict:
+        if not self.MAIL_ID.fullmatch(message_id) or not self.MAIL_CONVERSATION.fullmatch(conversation_id):
+            raise ActionError(422, "Brouillon illisible.")
+        if self._mail_source() != "outlook":
+            raise ActionError(501, "Sélectionne Outlook intégré pour gérer les brouillons.", "voie_b_only")
+        try:
+            with telemetry.span(f"outlook.draft.{action}"):
+                out = self.outlook_mail.mail_draft(action, message_id, conversation_id, **args)
+        except Exception as e:
+            if action != "read" and getattr(e, "dispatched", False):
+                where = "Éléments envoyés et Brouillons" if action == "send" else "Brouillons et Éléments supprimés"
+                raise ActionError(409, f"Action non confirmée par Outlook. Vérifie {where} avant de recommencer.",
+                                  "uncertain") from e
+            raise self._mail_failed(e, "Action sur le brouillon refusée") from e
+        if action != "read":
+            self._mail_folders_cache = None
+        return out
+
     def mail_draft_attachment(self, action: str, message_id: str, conversation_id: str,
                               files: Optional[list] = None, attachment_id: str = "") -> dict:
         """Ajoute ou retire une pièce jointe sur un brouillon Outlook existant (vérifié isDraft)."""

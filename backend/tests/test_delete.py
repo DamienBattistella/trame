@@ -115,15 +115,14 @@ def test_windows_uia_driver_says_why_it_cannot_delete():
     assert "Teams intégré" in WindowsUIADriver.delete_unsupported
 
 
-def test_mcp_never_exposes_delete(make_client):
-    # Supprimer n'est qu'un geste de l'utilisateur dans la vue : aucun outil MCP, même
-    # avec l'envoi autorisé.
+def test_mcp_exposes_deletion_only_for_outlook_drafts(make_client):
+    # Supprimer un message Teams reste un geste de l'utilisateur dans la vue.
     client, _w, driver = make_client()
     s = client.put("/api/settings", json={"mcp": {"enabled": True, "allow_send": True}}).json()["settings"]["mcp"]
     res = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
                       headers={"Authorization": f"Bearer {s['token']}"}).json()
     names = {t["name"] for t in res["result"]["tools"]}
-    assert names and not any("delete" in n or "remove" in n or "supprim" in n for n in names)
+    assert {n for n in names if "delete" in n or "remove" in n or "supprim" in n} == {"delete_mail_draft"}
     assert driver.deleted == set()
 
 

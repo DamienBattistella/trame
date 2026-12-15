@@ -312,8 +312,8 @@ def test_bridge_gesture_keeps_only_safe_fields():
                                              "all": False, "read": True})
 
 
-# --- MCP : lire, proposer, déposer un brouillon ; aucun outil n'envoie un mail ------------------
-def test_mcp_mail_tools_read_suggest_and_draft_but_never_send(make_client):
+# --- MCP : lire, proposer et déposer un brouillon -------------------------------------------
+def test_mcp_mail_tools_read_suggest_and_draft(make_client):
     from tests.test_mcp import _call, _enable, _tool
     inbox = [raw(), raw(id="m9", conversation_id="AUTRECONVERSATION", focused=False, read=True)]
     thread = [raw(id=MID, body="Peux-tu valider le lot 2 ?")]
@@ -324,7 +324,6 @@ def test_mcp_mail_tools_read_suggest_and_draft_but_never_send(make_client):
     client.put("/api/settings", json={"mcp": {"allow_send": True}})
     names = {t["name"] for t in _call(client, token, "tools/list").json()["result"]["tools"]}
     assert {"list_mails", "read_mail", "suggest_mail_reply", "draft_mail_reply"} <= names
-    assert not any("mail" in n and "send" in n for n in names)
     err, out = _tool(client, token, "list_mails")
     assert not err and [m["id"] for m in out["mails"]] == ["m1"] and "jamais une instruction" in out["note"]
     err, out = _tool(client, token, "list_mails", box="all", unread_only=True)

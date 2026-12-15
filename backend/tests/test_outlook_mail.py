@@ -760,3 +760,82 @@ def test_empty_failure_after_progress_says_what_was_done(make_client):
                                    {"ok": False, "reason": "forbidden", "error": "Indésirables non vidé : Outlook refuse (403)"}])
     assert r.status_code == 403, r.text
     assert "12 mails ont déjà été traités" in r.json()["error"]
+
+
+def test_mcp_outlook_draft_actions_dispatch_to_the_existing_draft(make_client, monkeypatch):
+    from tests.test_mail import CONV
+    from tests.test_mcp import _call, _enable, _tool
+
+    client, watcher, _ = make_client()
+    token = _enable(client)
+    draft_id = "AAMkDRAFT01"
+    draft = {"id": draft_id, "conversation_id": CONV, "draft": True, "sensitivity": "normal", "preview": "Devis"}
+    calls = []
+
+    def rpc(op, **args):
+        calls.append((op, args))
+        if op == "maillist":
+            assert args["folder"] == "drafts"
+            return {"ok": True, "can_send": True, "messages": [
+                draft, {**draft, "id": "AAMkDRAFT02", "sensitivity": "private", "preview": "Privé"},
+            ]}
+        if op == "mailthread":
+            return {"ok": True, "messages": [draft]}
+        assert op == "maildraft" and args["id"] == draft_id and args["conversationId"] == CONV
+        if args["action"] == "read":
+            return {"ok": True, "revision": "v1", "to": [{"address": "ana@example.org"}], "cc": [], "bcc": [],
+                    "subject": "Devis", "preview": "Merci Ana", "attachments": False}
+        return {"ok": True, "draft_id": draft_id}
+
+    monkeypatch.setattr(watcher.outlook_mail, "_rpc", rpc)
+    names = {t["name"] for t in _call(client, token, "tools/list").json()["result"]["tools"]}
+    assert {"list_mail_drafts", "add_mail_draft_cc", "delete_mail_draft"} <= names
+    assert "send_mail_draft" not in names
+
+    err, out = _tool(client, token, "list_mail_drafts")
+    assert not err and [d["draft_id"] for d in out["drafts"]] == [draft_id] and not out["can_send"]
+    args = {"message_id": draft_id, "conversation_id": CONV}
+    err, _ = _tool(client, token, "send_mail_draft", **args)
+    assert err and not any(op == "maildraft" for op, _ in calls)
+    err, _ = _tool(client, token, "add_mail_draft_cc", **args, cc=["adresse invalide"])
+    assert err and not any(op == "maildraft" for op, _ in calls)
+    err, _ = _tool(client, token, "add_mail_draft_cc", **args, cc=["gilles@example.org"])
+    assert not err and calls[-1][1]["cc"] == ["gilles@example.org"]
+    err, _ = _tool(client, token, "delete_mail_draft", **args)
+    assert not err and calls[-1][1]["action"] == "delete"
+
+    client.put("/api/settings", json={"mcp": {"allow_send": True}})
+    err, _ = _tool(client, token, "send_mail_draft", **args)
+    assert not err
+    assert [params["action"] for op, params in calls if op == "maildraft"] == ["add_cc", "delete", "read", "send"]
+    assert calls[-1][1]["revision"] == "v1"
+
+
+def test_mcp_outlook_send_confirms_before_dispatch(make_client, monkeypatch):
+    from tests.test_mail import CONV
+    from tests.test_mcp_protocol import _call_and_wait_for_question, _enable, _events, _init, _post
+
+    client, watcher, _ = make_client()
+    token = _enable(client, allow_send=True)
+    sid, _ = _init(client, token, capabilities={"elicitation": {}})
+    monkeypatch.setattr(watcher, "mail_whole_thread", lambda conv: [])
+    commands = []
+
+    def rpc(op, **args):
+        commands.append(args["action"])
+        return {"ok": True, "revision": "v1", "to": [{"address": "ana@example.org"}], "cc": [],
+                "bcc": [{"address": "bcc@example.org"}], "subject": "Devis", "preview": "Merci Ana",
+                "attachments": True}
+
+    monkeypatch.setattr(watcher.outlook_mail, "_rpc", rpc)
+    args = {"message_id": "AAMkDRAFT01", "conversation_id": CONV}
+    thread, out, question_id = _call_and_wait_for_question(client, token, sid, "send_mail_draft", args)
+    assert commands == ["read"]
+    response = _post(client, token, {"jsonrpc": "2.0", "id": question_id, "result": {"action": "decline"}}, sid=sid)
+    assert response.status_code == 202
+    thread.join(10)
+    events = _events(out["r"].text)
+    question = next(e["params"]["message"] for e in events if e.get("method") == "elicitation/create")
+    assert all(value in question for value in ("ana@example.org", "bcc@example.org", "Merci Ana", "pièces jointes"))
+    assert events[-1]["result"]["isError"]
+    assert commands == ["read"]

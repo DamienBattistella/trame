@@ -30,6 +30,7 @@ const TOOL_GROUPS: { title: string; send?: boolean; tools: [string, string][] }[
       ["list_saved_messages · list_activity", "messages enregistrés, activité Teams et derniers appels"],
       ["list_meetings · get_meeting_transcript", "réunions transcrites ; peut enregistrer le .vtt sur ce poste"],
       ["list_mails · read_mail", "boîte de réception Outlook et fil d'un mail"],
+      ["list_mail_drafts", "brouillons récents dans Outlook"],
       ["search_mails", "recherche dans toute la boîte Outlook (reçus, envoyés)"],
       ["ask_repos", "réponse tirée des dépôts GitHub de l'équipe"],
       ["search_messages", "recherche dans les messages lus par Trame, ou dans Teams"],
@@ -59,6 +60,7 @@ const TOOL_GROUPS: { title: string; send?: boolean; tools: [string, string][] }[
       ["suggest_mail_reply · draft_mail_reply", "réponse à un mail ; brouillon déposé dans Outlook, rien n'est envoyé"],
       ["format_mail", "mise en forme du Markdown aux couleurs de Dedalus, en HTML et en texte"],
       ["add_mail_draft_attachment · detach_mail_draft_attachment", "ajoute ou retire une pièce jointe sur un brouillon Outlook"],
+      ["add_mail_draft_cc · delete_mail_draft", "ajoute des personnes en copie ou met un brouillon dans Éléments supprimés"],
       ["organize_mail", "mail lu ou non lu, indicateur de suivi, archive"],
       ["set_favorite · set_archived · set_muted", "favori, archive, notifications d'une discussion"],
       ["handle_follow_up", "repousse ou écarte une relance proposée"],
@@ -80,6 +82,7 @@ const TOOL_GROUPS: { title: string; send?: boolean; tools: [string, string][] }[
     send: true,
     tools: [
       ["send_draft", "envoie une réponse à relire"],
+      ["send_mail_draft", "envoie un brouillon Outlook si Outlook autorise l’envoi"],
       ["send_message", "envoie un message dans une discussion"],
       ["react_to_message", "pose ou retire une réaction sur un message"],
       ["respond_to_invitation", "accepte ou refuse une invitation de l'agenda"],
@@ -270,7 +273,7 @@ export function McpSettings({ value, view = "map", onViewChange, onChange }: { v
               </ul>
               <p className="px-4 py-2.5 text-xs text-muted-foreground">
                 {value.allowSend
-                  ? "Un envoi n'est confirmé que s'il apparaît dans Teams. Si ton assistant sait poser une question, Trame te demande de confirmer chaque envoi."
+                  ? "Trame vérifie les envois dans Teams ou dans les Éléments envoyés d’Outlook. Si ton assistant sait poser une question, Trame te demande de confirmer chaque envoi."
                   : "Les assistants préparent, c'est toi qui envoies."}
               </p>
             </GroupList>

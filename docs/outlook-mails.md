@@ -205,8 +205,14 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 - Jamais de mode automatique pour les mails.
 
 **MCP** : `list_mails`, `read_mail` (rend `truncated`, et les noms et tailles des pièces jointes), `suggest_mail_reply` (lecture),
-`draft_mail_reply` (brouillon dans Outlook, avec pièces jointes base64 optionnelles), `add_mail_draft_attachment` et `detach_mail_draft_attachment` (ajout/retrait de pièces jointes sur un brouillon existant vérifié `isDraft`). **Aucun outil n'envoie un mail**, même avec l'envoi
-autorisé pour Teams. Fil secret ou tronqué : suggestion et brouillon refusés.
+`draft_mail_reply` (brouillon dans Outlook, avec pièces jointes base64 optionnelles), `add_mail_draft_attachment` et `detach_mail_draft_attachment` (ajout/retrait de pièces jointes sur un brouillon existant vérifié `isDraft`). Fil secret ou tronqué : suggestion et brouillon refusés.
+
+Avec Outlook intégré, `list_mail_drafts` donne les identifiants des brouillons récents. Passe le
+`draft_id` dans `message_id`, avec le `conversation_id`, à `add_mail_draft_cc` pour ajouter
+des adresses en copie ou à `delete_mail_draft` pour déplacer le brouillon vers Éléments supprimés.
+`send_mail_draft` envoie le brouillon existant si l’envoi est autorisé dans Réglages › MCP et si
+Outlook dispose du droit `Mail.Send`. Trame demande confirmation si le client MCP le permet et
+vérifie l’envoi dans Éléments envoyés. Si le résultat est incertain, vérifie la boîte avant de réessayer.
 
 Depuis l'ADE, `format_mail` transforme le corps Markdown d'un nouveau mail en HTML et fournit
 une version texte. Pour déposer une réponse, passe le Markdown à `draft_mail_reply` avec
