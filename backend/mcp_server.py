@@ -940,6 +940,11 @@ def make_router(
 
     # --- lecture ---
     def tool_list_conversations(args: dict) -> Any:
+        if not watcher.state.watchlist and hasattr(watcher, "_read_conversations"):
+            try:
+                watcher._read_conversations(watcher.driver.list_conversations)
+            except Exception:
+                pass
         status = args.get("status", "all")
         q = str(args.get("query") or "").casefold()
         drafts = {d.thread_id for d in watcher.state.drafts}
