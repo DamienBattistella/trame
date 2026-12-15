@@ -8,9 +8,10 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
-from playwright.async_api import BrowserContext, Page, async_playwright
+if TYPE_CHECKING:
+    from playwright.async_api import BrowserContext, Page
 
 TEAMS_URL = "https://teams.cloud.microsoft/"
 OUTLOOK_URL = "https://outlook.office.com/mail/"
@@ -161,6 +162,8 @@ class LinuxHeadlessBridge:
             or DEFAULT_USER_AGENT
         )
         executable = _find_chromium_executable()
+
+        from playwright.async_api import async_playwright
 
         async with async_playwright() as pw:
             launch_kwargs: dict[str, Any] = {
@@ -333,6 +336,23 @@ class LinuxHeadlessBridge:
             teamsAuthenticated=t_auth,
             outlookAuthenticated=o_auth,
         )
+        if not t_auth:
+            if getattr(self.watcher.state, "selftest_ok", False):
+                self.watcher.teams_ready(False)
+            return
+        if not getattr(self.watcher.state, "selftest_ok", False):
+            asyncio.create_task(asyncio.to_thread(self.watcher.teams_ready, True))
+        elif not self.watcher.state.watchlist and not getattr(self, "_syncing_watchlist", False):
+            self._syncing_watchlist = True
+            asyncio.create_task(self._sync_watchlist_once())
+
+    async def _sync_watchlist_once(self) -> None:
+        try:
+            await asyncio.to_thread(self.watcher._read_conversations, self.watcher.driver.list_conversations)
+        except Exception:
+            pass
+        finally:
+            self._syncing_watchlist = False
 
     async def _monitor_status(self) -> None:
         while self._stop_event and not self._stop_event.is_set():
