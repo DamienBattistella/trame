@@ -35,7 +35,8 @@ from watcher import ActionError, Watcher
 from models import MessageRef, Reaction
 from brain.base import Brain
 from brain.claude import ClaudeBrain
-from brain.copilot import CopilotBrain, list_models as list_copilot_models
+from brain import copilot as copilot_cli
+from brain.copilot import CopilotBrain
 from drivers.base import TeamsDriver
 from github import context as ghctx
 from github.auth import GithubAuth
@@ -879,13 +880,58 @@ def create_app(
             raise ActionError(409, "L'essai « Quand joindre » est désactivé (Réglages › Labs).")
         return {"ok": True, "people": watcher.labs_reach_times()}
 
+    def copilot_command() -> tuple[str, list[str] | None]:
+        config = watcher.cfg.get("brain", {}).get("copilot") or {}
+        return config.get("command", "gh"), config.get("args")
+
+    def copilot_setup_state(command: str, args: list[str] | None, installed: bool) -> dict:
+        signed_in, account = copilot_cli.auth_status(command, args) if installed else (None, None)
+        return {
+            "ok": True,
+            "installed": installed,
+            "can_install": command == "gh" and copilot_cli.windows_installer() is not None,
+            "signed_in": signed_in,
+            "account": account,
+        }
+
+    @app.get("/api/settings/copilot/setup")
+    def copilot_setup():
+        if os.environ.get("TRAME_BRAIN") == "mock":
+            return {"ok": True, "installed": True, "can_install": False, "signed_in": None, "account": None}
+        command, args = copilot_command()
+        return copilot_setup_state(command, args, copilot_cli.cli_installed(command, args))
+
+    @app.post("/api/settings/copilot/install")
+    def copilot_install():
+        command, args = copilot_command()
+        winget = copilot_cli.windows_installer()
+        if not winget or command != "gh" or os.environ.get("TRAME_BRAIN") == "mock":
+            raise ActionError(409, "L’installation de Copilot depuis Trame nécessite WinGet sur Windows.")
+        try:
+            copilot_cli.install_cli(command, args, winget)
+        except (OSError, subprocess.SubprocessError):
+            raise ActionError(502, "WinGet n’a pas pu installer Copilot. Vérifie que le poste autorise l’installation.") from None
+        return copilot_setup_state(command, args, installed=True)
+
+    @app.post("/api/settings/copilot/login")
+    def copilot_login():
+        if os.environ.get("TRAME_BRAIN") == "mock":
+            raise ActionError(409, "La connexion Copilot est indisponible en mode démo.")
+        command, args = copilot_command()
+        try:
+            copilot_cli.login_cli(command, args)
+        except (OSError, subprocess.SubprocessError):
+            raise ActionError(502, "La connexion à Copilot n’a pas abouti. Tu peux réessayer.") from None
+        return copilot_setup_state(command, args, installed=True)
+
     @app.get("/api/settings/copilot/models")
     def copilot_models():
         if os.environ.get("TRAME_BRAIN") == "mock":
             return {"ok": True, "models": []}
-        config = watcher.cfg.get("brain", {}).get("copilot") or {}
         try:
-            models = list_copilot_models(config.get("command", "gh"), config.get("args"))
+            models = copilot_cli.list_models(*copilot_command())
+        except copilot_cli.CopilotAuthRequired as e:
+            raise ActionError(401, str(e), code="copilot_auth_required") from None
         except (OSError, subprocess.SubprocessError, ValueError):
             raise ActionError(503, "Catalogue Copilot indisponible. Vérifie que la CLI Copilot est installée, à jour et connectée.") from None
         return {"ok": True, "models": models}

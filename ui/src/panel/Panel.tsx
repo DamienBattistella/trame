@@ -347,6 +347,7 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
   onBrief: OpenBrief;
 }) {
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [copilotSetupCount, setCopilotSetupCount] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [save, setSave] = useState<Record<Section, SaveState>>({ brain: "idle", github: "idle", safety: "idle", brief: "idle", followUps: "idle", archive: "idle", telemetry: "idle", mcp: "idle", labs: "idle" });
   const seq = useRef<Record<Section, number>>({ brain: 0, github: 0, safety: 0, brief: 0, followUps: 0, archive: 0, telemetry: 0, mcp: 0, labs: 0 });
@@ -528,13 +529,14 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
           trame={trame}
           value={settings.brain}
           onChange={(brain) => brain !== settings.brain && update("brain", { brain })}
+          onCopilotChanged={() => setCopilotSetupCount((count) => count + 1)}
           size="md"
         />
         <div>
           <SectionLabel>Modèle et effort</SectionLabel>
           <ModelPicker
             brain={settings.brain}
-            copilotConnection={`${trame.connected}:${trame.githubStatus?.loggedIn}:${trame.githubStatus?.account ?? ""}`}
+            copilotConnection={`${trame.connected}:${trame.githubStatus?.loggedIn}:${trame.githubStatus?.account ?? ""}:${copilotSetupCount}`}
             value={settings.models}
             onChange={(models) => update("brain", { models: { ...settings.models, ...models } })}
           />

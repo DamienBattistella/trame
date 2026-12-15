@@ -1,6 +1,11 @@
 from __future__ import annotations
+from functools import lru_cache
 import json
+import os
+from pathlib import Path
+import shutil
 import subprocess
+from threading import Lock
 
 import reflection
 
@@ -9,30 +14,117 @@ from brain.base import Brain, build_prompt, clean_reply
 from brain.isolation import sandbox_dir
 
 DEFAULT_ARGS = ["copilot", "--", "-p"]
+_install_lock = Lock()
 
 
-def list_models(command: str = "gh", args: list[str] | None = None) -> list[dict[str, str]]:
-    """Read the CLI's model catalog over its stdio JSON-RPC interface."""
-    args = args if args and "suggest" not in args else DEFAULT_ARGS
-    launcher = ["copilot", "--"] if args[0] == "copilot" else []
-    request = b'{"jsonrpc":"2.0","id":1,"method":"models.list","params":{}}'
-    frame = f"Content-Length: {len(request)}\r\n\r\n".encode("ascii") + request
-    proc = subprocess.run(
-        [command, *launcher, "--headless", "--no-auto-update", "--stdio"],
-        input=frame,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        cwd=sandbox_dir(),
-        creationflags=_creationflags(),
-        timeout=15,
-        check=True,
+class CopilotAuthRequired(ValueError):
+    pass
+
+
+def _invocation(command: str, args: list[str] | None) -> tuple[list[str], list[str]]:
+    args = list(args) if args and "suggest" not in args else list(DEFAULT_ARGS)
+    if args[0] == "copilot":
+        extra = args[2:] if args[1:2] == ["--"] else args[1:]
+        if command == "gh" and (copilot := _standalone_cli()):
+            return [copilot], extra
+        return [command, "copilot", "--"], extra
+    return [command], args
+
+
+def _standalone_cli() -> str | None:
+    if os.name != "nt":
+        return None
+    # A running Trame instance still has its original PATH after WinGet installs Copilot.
+    if local_app_data := os.environ.get("LOCALAPPDATA"):
+        link = Path(local_app_data) / "Microsoft" / "WinGet" / "Links" / "copilot.exe"
+        if link.is_file():
+            return str(link)
+    if candidate := shutil.which("copilot"):
+        if _is_github_copilot(candidate):
+            return candidate
+    return None
+
+
+@lru_cache(maxsize=8)
+def _is_github_copilot(path: str) -> bool:
+    # Other tools (including AWS Copilot) expose a command named "copilot".
+    try:
+        return b"github copilot" in _run_cli([path, "--version"], timeout=8).stdout.lower()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def cli_installed(command: str, args: list[str] | None) -> bool:
+    launcher, _ = _invocation(command, args)
+    try:
+        proc = _run_cli([*launcher, "--version"], timeout=8)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(proc.stdout.strip())
+
+
+def windows_installer() -> str | None:
+    return shutil.which("winget") if os.name == "nt" else None
+
+
+def install_cli(command: str, args: list[str] | None, winget: str) -> None:
+    with _install_lock:
+        if cli_installed(command, args):
+            return
+        _run_cli(
+            [winget, "install", "--id", "GitHub.Copilot", "--exact", "--source", "winget",
+             "--scope", "user", "--accept-package-agreements", "--accept-source-agreements",
+             "--disable-interactivity"],
+            timeout=240,
+        )
+        if not cli_installed(command, args):
+            raise OSError("Copilot executable unavailable after installation")
+
+
+def login_cli(command: str, args: list[str] | None) -> None:
+    launcher, _ = _invocation(command, args)
+    _run_cli([*launcher, "login", "--web-flow"], timeout=300)
+
+
+def _run_cli(command: list[str], *, timeout: float, input: bytes | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        command, input=input, stdin=subprocess.DEVNULL if input is None else None,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=sandbox_dir(),
+        creationflags=_creationflags(), timeout=timeout, check=True,
     )
+
+
+def _rpc(command: str, args: list[str] | None, method: str) -> dict:
+    launcher, _ = _invocation(command, args)
+    request = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}).encode()
+    frame = f"Content-Length: {len(request)}\r\n\r\n".encode("ascii") + request
+    proc = _run_cli([*launcher, "--headless", "--no-auto-update", "--stdio"], input=frame, timeout=15)
     header, _, body = proc.stdout.partition(b"\r\n\r\n")
     if not header.lower().startswith(b"content-length:"):
         raise ValueError("Trame attend une réponse JSON-RPC de Copilot.")
-    response = json.loads(body)
+    length = int(header.split(b":", 1)[1].splitlines()[0])
+    response = json.loads(body[:length])
+    error = response.get("error") if isinstance(response, dict) and response.get("id") == 1 else None
+    if isinstance(error, dict) and "not authenticated" in str(error.get("message", "")).lower():
+        raise CopilotAuthRequired("Connecte ton compte à GitHub Copilot pour charger les modèles.")
     result = response.get("result") if isinstance(response, dict) and response.get("id") == 1 else None
-    models = result.get("models") if isinstance(result, dict) else None
+    if not isinstance(result, dict):
+        raise ValueError(f"Copilot n'a pas répondu à {method}.")
+    return result
+
+
+def auth_status(command: str, args: list[str] | None) -> tuple[bool | None, str | None]:
+    try:
+        result = _rpc(command, args, "auth.getStatus")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None, None
+    signed_in = result.get("isAuthenticated")
+    account = result.get("login")
+    return signed_in if isinstance(signed_in, bool) else None, account if isinstance(account, str) else None
+
+
+def list_models(command: str = "gh", args: list[str] | None = None) -> list[dict[str, str]]:
+    models = _rpc(command, args, "models.list").get("models")
     if not isinstance(models, list):
         raise ValueError("Copilot n'a pas renvoyé de catalogue.")
 
@@ -73,10 +165,12 @@ class CopilotBrain(Brain):
         return clean_reply(self.ask(build_prompt(soul, thread_summary, incoming, github_context, people_context)))
 
     def complete(self, prompt: str, timeout: float | None = None) -> str:
+        launcher, args = _invocation(self.command, self.args)
+        command = [*launcher, *args, prompt]
         if reflection.active():
-            return self._cancellable(prompt, timeout or self.timeout)
+            return self._cancellable(command, timeout or self.timeout)
         proc = subprocess.run(
-            [self.command, *self.args, prompt],
+            command,
             capture_output=True,
             stdin=subprocess.DEVNULL,
             cwd=sandbox_dir(),
@@ -88,11 +182,11 @@ class CopilotBrain(Brain):
             raise RuntimeError(f"gh copilot a échoué: {proc.stderr.strip()[:200]}")
         return proc.stdout.strip()
 
-    def _cancellable(self, prompt: str, timeout: float) -> str:
+    def _cancellable(self, command: list[str], timeout: float) -> str:
         """Copilot gives no reasoning: the panel shows Trame's steps only. The process
         can still be stopped from the panel."""
         proc = subprocess.Popen(
-            [self.command, *self.args, prompt],
+            command,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             cwd=sandbox_dir(), creationflags=_creationflags(),
             text=True, encoding="utf-8", errors="replace",
