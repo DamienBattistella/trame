@@ -81,7 +81,7 @@ Un assistant te guide en quelques écrans, la première fois.
 ## Installer
 
 1. Télécharge l'installeur depuis la [dernière version](https://github.com/DamienBattistella/trame/releases/latest) : `Trame_x.y.z_x64-setup.exe`.
-2. Vérifie que **Claude Code** (commande `claude`) est installé et connecté sur ton poste, ou **GitHub Copilot** (commande `gh`) si tu préfères ce cerveau.
+2. Si tu choisis **Claude**, vérifie que Claude Code (commande `claude`) est installé et connecté. Si tu choisis **Copilot**, Trame propose **Installer Copilot** et **Connecter Copilot** dans le choix du cerveau quand ces étapes sont nécessaires.
 3. Lance Trame et laisse-toi guider. Tu te connectes une fois à Teams dans la fenêtre de Trame.
 
 Trame se met à jour tout seul.

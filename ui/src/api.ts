@@ -1173,6 +1173,19 @@ export async function request<T = {}>(method: string, path: string, body?: unkno
 }
 
 export type CopilotModel = { id: string; name: string };
+export type CopilotSetup = { installed: boolean; can_install: boolean; signed_in: boolean | null; account: string | null };
+
+export function fetchCopilotSetup(): Promise<Result<CopilotSetup>> {
+  return request("GET", "/api/settings/copilot/setup");
+}
+
+export function installCopilot(): Promise<Result<CopilotSetup>> {
+  return request("POST", "/api/settings/copilot/install", {});
+}
+
+export function loginCopilot(): Promise<Result<CopilotSetup>> {
+  return request("POST", "/api/settings/copilot/login", {});
+}
 
 export function fetchCopilotModels(): Promise<Result<{ models: CopilotModel[] }>> {
   return request("GET", "/api/settings/copilot/models");
