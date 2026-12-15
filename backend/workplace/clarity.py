@@ -329,7 +329,6 @@ class ClarityClient:
             headers["Content-Type"] = "application/json"
             payload = json.dumps(body).encode("utf-8")
 
-        # Single-attempt write : aucun retry automatique en écriture.
         res = self.session.transport(
             url,
             method=method,
@@ -784,9 +783,10 @@ class ClarityClient:
             cursor = date.fromisoformat(target["start"])
             end_dt = date.fromisoformat(target["finish"])
             while cursor <= end_dt:
-                iso = cursor.isoformat()
+                day = cursor
+                iso = day.isoformat()
                 cursor += timedelta(days=1)
-                if (cursor - timedelta(days=1)).weekday() >= 5:
+                if day.weekday() >= 5:
                     continue
                 if iso < date_from or iso > date_to:
                     continue

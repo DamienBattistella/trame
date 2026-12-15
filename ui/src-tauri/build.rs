@@ -11,6 +11,7 @@ fn main() {
             "teams_web_close",
             "teams_web_eval",
             "teams_bridge_reply",
+            "export_pairing_session",
             "teams_type_trusted",
             "teams_call_open",
             "teams_call_show",

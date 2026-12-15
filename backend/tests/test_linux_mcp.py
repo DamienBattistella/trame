@@ -50,6 +50,7 @@ def test_linux_mcp_pairing_and_mcp_endpoint(fresh_home: Path):
         r = client.get("/api/pairing/status")
         assert r.status_code == 200
         assert r.json()["pairing"]["paired"] is True
+        assert app.state.workplace.has_session() is True
 
         # MCP endpoint requires bearer token and responds to initialize
         token = cfgmod.load()["mcp"]["token"]
@@ -75,3 +76,29 @@ def test_linux_mcp_pairing_and_mcp_endpoint(fresh_home: Path):
         )
         assert r_ok.status_code == 200
         assert "result" in r_ok.json()
+
+    # Reloading the app picks up the persisted session-bundle.json automatically
+    reloaded = run_linux_mcp.build_linux_app(start_browser=False)
+    assert reloaded.state.workplace.has_session() is True
+
+
+def test_remote_pair_and_check_accept_json_body(fresh_home: Path):
+    import app as appmod
+
+    with TestClient(appmod.create_app()) as client:
+        r_check = client.post("/api/mcp/remotes/check", json={"url": "invalid"})
+        assert r_check.status_code == 422
+        assert "http://" in r_check.json()["error"]
+
+        r_pair = client.post(
+            "/api/mcp/remotes/pair",
+            json={
+                "name": "LS002279",
+                "url": "invalid",
+                "transport": "lan",
+                "code": "ABCD-EFGH",
+                "session": {"cookies": []},
+            },
+        )
+        assert r_pair.status_code == 422
+        assert "http://" in r_pair.json()["error"]

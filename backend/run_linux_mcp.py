@@ -26,6 +26,7 @@ from drivers.web_bridge import WebBridgeDriver
 from google_calendar import GoogleCalendar
 from mcp_server import make_router as make_mcp_router
 from watcher import Watcher
+from workplace import WorkplaceSession
 
 
 class PairingCodeRequest(BaseModel):
@@ -100,8 +101,10 @@ def build_linux_app(start_browser: bool = True) -> FastAPI:
     google = GoogleCalendar()
     state_dir = cfgmod.HOME / "linux-mcp"
     browser_bridge: Optional[Any] = None
+    workplace = WorkplaceSession(session_file=state_dir / "session-bundle.json")
 
     def _on_session(bundle: dict[str, Any]) -> dict[str, Any]:
+        workplace.set_cookies(bundle.get("cookies") or [])
         if browser_bridge is not None:
             return browser_bridge.apply_session_bundle(bundle)
         return {"reloaded": False, "reason": "browser_disabled"}
@@ -132,8 +135,9 @@ def build_linux_app(start_browser: bool = True) -> FastAPI:
     app.state.watcher = watcher
     app.state.pairing = pairing_mgr
     app.state.browser = browser_bridge
+    app.state.workplace = workplace
 
-    mcp_router = make_mcp_router(watcher, google)
+    mcp_router = make_mcp_router(watcher, google, workplace=workplace)
     app.include_router(mcp_router)
 
     @app.get("/health")

@@ -129,7 +129,11 @@ def extract_pdf_text(
     page_from: Optional[int] = None,
     page_to: Optional[int] = None,
 ) -> str:
-    pdftotext = os.environ.get("TRAME_PDFTOTEXT_BIN") or os.environ.get("M365_PDFTOTEXT_BIN") or shutil.which("pdftotext")
+    pdftotext = (
+        os.environ.get("TRAME_PDFTOTEXT_BIN")
+        or os.environ.get("M365_PDFTOTEXT_BIN")
+        or shutil.which("pdftotext")
+    )
     if not pdftotext:
         raise RuntimeError("pdftotext est introuvable sur cette machine pour extraire le PDF.")
     args = [pdftotext, "-layout"]
