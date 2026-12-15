@@ -170,6 +170,7 @@ export interface Settings {
     presenceCalendar: boolean; presenceIdleMinutes: PresenceIdleMinutes;
     orgDepth: number; mailFocus: MailFocus; mailFolder: MailFolder; mailSource: MailSource; activityUnreadOnly: boolean;
     mailWatch: boolean; mailKnowledge: boolean; notifications: boolean; notifyScope: "all" | "direct" | "mentions";
+    notifySilent: boolean;
     notifyQuiet: boolean; notifyQuietFrom: string; notifyQuietTo: string;
     /** Section Appels : le filtre choisi, et la dernière visite (ISO, heure locale). */
     callsFilter: CallsFilter; callsSeenAt: string | null;

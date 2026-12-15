@@ -6,11 +6,12 @@ export interface NotifyPrefs {
   /** all : tout ; direct : conversations privées, mentions et conversations suivies ;
    *  mentions : seulement quand on te mentionne. */
   scope: NotifyScope;
+  silent: boolean;
   /** Heures calmes : aucune notification entre `from` et `to` (« HH:MM », peut passer minuit). */
   quiet: { on: boolean; from: string; to: string };
 }
 
-export const DEFAULT_PREFS: NotifyPrefs = { scope: "all", quiet: { on: false, from: "19:00", to: "08:00" } };
+export const DEFAULT_PREFS: NotifyPrefs = { scope: "all", silent: false, quiet: { on: false, from: "19:00", to: "08:00" } };
 
 /** Ce que la notification a besoin de savoir d'un message reçu. */
 export interface NoticeLike {
@@ -43,6 +44,11 @@ export function inQuietHours(prefs: NotifyPrefs, now: Date): boolean {
   return from < to ? t >= from && t < to : t >= from || t < to;
 }
 
+/** Les appels restent prioritaires pendant le mode silencieux, même aux heures calmes. */
+export function canNotifyCall(enabled: boolean, prefs: NotifyPrefs, now: Date): boolean {
+  return enabled && (prefs.silent || !inQuietHours(prefs, now));
+}
+
 export function wanted(n: NoticeLike, prefs: NotifyPrefs): boolean {
   if (prefs.scope === "mentions") return Boolean(n.mentioned);
   if (prefs.scope === "direct") return n.surface === "dm" || Boolean(n.mentioned);
@@ -55,7 +61,7 @@ export function wanted(n: NoticeLike, prefs: NotifyPrefs): boolean {
  * plus de trois conversations : un seul résumé). `hideText` : texte masqué (présentation).
  */
 export function toasts(fresh: NoticeLike[], prefs: NotifyPrefs, now: Date, hideText = false): Toast[] {
-  if (inQuietHours(prefs, now)) return [];
+  if (prefs.silent || inQuietHours(prefs, now)) return [];
   const kept = fresh.filter((n) => wanted(n, prefs));
   if (!kept.length) return [];
   const byThread = new Map<string, NoticeLike[]>();
@@ -84,7 +90,7 @@ export interface ReportNoticeLike {
  * deux d'un coup : un seul résumé. `hideText` : titres de réunion masqués (présentation).
  */
 export function reportToasts(fresh: ReportNoticeLike[], prefs: NotifyPrefs, now: Date, hideText = false): Toast[] {
-  if (!fresh.length || inQuietHours(prefs, now)) return [];
+  if (!fresh.length || prefs.silent || inQuietHours(prefs, now)) return [];
   if (fresh.length > 2) {
     return [{ title: `${fresh.length} comptes-rendus automatiques`, body: "Le détail est dans Réglages › GitHub." }];
   }
@@ -95,6 +101,7 @@ export function reportToasts(fresh: ReportNoticeLike[], prefs: NotifyPrefs, now:
 export interface NotifyUi {
   notifications: boolean;
   notifyScope: NotifyScope;
+  notifySilent: boolean;
   notifyQuiet: boolean;
   notifyQuietFrom: string;
   notifyQuietTo: string;
@@ -108,6 +115,7 @@ export const toScope = (v: unknown): NotifyScope => (SCOPE_VALUES.includes(v) ? 
 
 export const prefsOfUi = (ui: NotifyUi): NotifyPrefs => ({
   scope: ui.notifyScope,
+  silent: ui.notifySilent,
   quiet: { on: ui.notifyQuiet, from: ui.notifyQuietFrom, to: ui.notifyQuietTo },
 });
 

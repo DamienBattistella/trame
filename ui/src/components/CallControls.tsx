@@ -20,7 +20,7 @@ import {
 } from "@/desktop";
 import { callWindowUrl, inAppMeetingUrl } from "@/lib/calls";
 import { callCommand, callState, dispatchCall, onParkAfterCall, subscribeCalls } from "@/lib/callStore";
-import { inQuietHours } from "@/lib/notifyPrefs";
+import { canNotifyCall } from "@/lib/notifyPrefs";
 import { cn } from "@/lib/utils";
 
 /** L'état d'appel courant (entrant, en cours, en préparation), pour un composant. */
@@ -181,7 +181,7 @@ export function CallOverlay({ trame }: { trame: Trame }) {
   useEffect(() => {
     if (!incoming || announced.current === incoming.id) return;
     announced.current = incoming.id;
-    if (document.hasFocus() || !trame.notifications || inQuietHours(prefs.current, new Date())) return;
+    if (document.hasFocus() || !canNotifyCall(trame.notifications, prefs.current, new Date())) return;
     void notify("Appel Teams entrant", incoming.caller ? `${incoming.caller} t'appelle` : "Quelqu'un t'appelle", sound === "off" ? "Default" : sound);
   }, [incoming, trame.notifications, sound]);
 

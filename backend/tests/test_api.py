@@ -224,7 +224,7 @@ def test_settings_get(make_client):
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
             "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
-            "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None, "mcp_servers_view": "map"},
+            "notifications": True, "notify_silent": False, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None, "mcp_servers_view": "map"},
     }
 
 
@@ -483,7 +483,7 @@ def test_update_check_minutes_defaults_to_15_and_persists(make_client, fresh_hom
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
             "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
-            "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None, "mcp_servers_view": "map"}
+            "notifications": True, "notify_silent": False, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None, "mcp_servers_view": "map"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["update_check_minutes"] == 60
     # 0: at launch only; values outside the offered choices are refused.
@@ -510,7 +510,7 @@ def test_theme_defaults_to_dark_and_persists_without_losing_other_ui_keys(make_c
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
             "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True,
-            "notifications": True, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None, "mcp_servers_view": "map"}
+            "notifications": True, "notify_silent": False, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None, "mcp_servers_view": "map"}
     saved = json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))
     assert saved["ui"]["theme"] == "light"
     assert saved["ui"]["update_check_minutes"] == 60
@@ -1051,24 +1051,32 @@ def test_notification_prefs_persist_and_keep_other_ui_keys(make_client, fresh_ho
     ui = client.get("/api/settings").json()["settings"]["ui"]
     assert (ui["notifications"], ui["notify_scope"], ui["notify_quiet"]) == (True, "all", False)
     assert (ui["notify_quiet_from"], ui["notify_quiet_to"]) == ("19:00", "08:00")
+    assert ui["notify_silent"] is False
     # Ce que la migration de l'interface envoie une fois, depuis l'ancien localStorage.
     legacy = {"notifications": False, "notify_scope": "mentions", "notify_quiet": True,
               "notify_quiet_from": "20:30", "notify_quiet_to": "07:15"}
     r = client.put("/api/settings", json={"ui": legacy})
     assert r.status_code == 200 and {k: r.json()["settings"]["ui"][k] for k in legacy} == legacy
+    assert client.put("/api/settings", json={"ui": {"notify_silent": True}}).status_code == 200
     # Un autre enregistrement (ici le thème) ne remet aucun de ces choix au défaut.
     assert client.put("/api/settings", json={"ui": {"theme": "dark"}}).status_code == 200
     saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
     assert {k: saved[k] for k in legacy} == legacy
+    assert saved["notify_silent"] is True
     assert saved["theme"] == "dark" and saved["future_option"] == 1
     # Et un redémarrage du moteur les relit tels quels.
     client, _watcher, _driver = make_client()
     ui = client.get("/api/settings").json()["settings"]["ui"]
     assert {k: ui[k] for k in legacy} == legacy
+    assert ui["notify_silent"] is True
+    r = client.put("/api/settings", json={"ui": {"notify_silent": False}})
+    assert r.status_code == 200 and r.json()["settings"]["ui"]["notify_silent"] is False
+    assert {k: r.json()["settings"]["ui"][k] for k in legacy} == legacy
     for bad in ({"notify_scope": "none"}, {"notify_quiet_from": "25:00"}, {"notify_quiet_to": "8h"}):
         assert client.put("/api/settings", json={"ui": bad}).status_code == 422
     saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
     assert {k: saved[k] for k in legacy} == legacy
+    assert saved["notify_silent"] is False
 
 
 @pytest.mark.parametrize("ui_value", [None, [], "invalide"] )

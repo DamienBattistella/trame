@@ -56,7 +56,7 @@ export function MailWatch({ trame }: { trame: Trame }) {
       known.current = new Set(res.messages.map((m) => m.id));
       newest.current = Math.max(newest.current, newestReceived(res.messages));
       // Partage d'écran : ni toast ni notification, l'expéditeur et l'objet ne s'affichent à personne.
-      if (!notice || sharing.current) return;
+      if (!notice || sharing.current || notification.current.prefs.silent) return;
       if (document.hasFocus()) toast.info(notice.title, { description: notice.body });
       else {
         const { enabled, sound, prefs } = notification.current;
