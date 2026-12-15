@@ -3,7 +3,7 @@ import type { PaletteCommand } from "@/lib/commandPalette";
 import { startTour } from "@/lib/tour";
 import type { SectionKey } from "@/lib/shortcuts";
 import { AnimatePresence, motion, useAnimationControls } from "motion/react";
-import { Brain, Compass, HeartPulse, AlertTriangle, BellRing, BookOpenText, CalendarDays, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, FlaskConical, Plug, Puzzle, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { Brain, Compass, HeartPulse, AlertTriangle, BellRing, BookOpenText, CalendarDays, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, Network, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, FlaskConical, Plug, Puzzle, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { GithubLogo } from "@/brands";
@@ -36,8 +36,7 @@ import { SkillsSettings } from "@/components/SkillsSettings";
 import { LabsSettings } from "@/components/LabsSettings";
 import { PresencePage } from "@/components/PresencePage";
 import { forgetReachTimes } from "@/components/ThreadPresence";
-import { TeamsWebSettings } from "@/components/TeamsWebSettings";
-import { ApiTeamsWebSettings } from "@/components/ApiTeamsWebSettings";
+import { ConnectionsSettings } from "@/components/ConnectionsSettings";
 import { TeamsCheckBanner } from "@/components/TeamsCheck";
 import { ChangelogRow } from "@/components/Changelog";
 import { ModelPicker } from "@/components/ModelPicker";
@@ -327,7 +326,7 @@ function SaveIndicator({ state }: { state: SaveState }) {
   );
 }
 
-export type SettingsPane = "general" | "health" | "googleCalendar" | "brain" | "persona" | "conversations" | "github" | "brief" | "followUps" | "safety" | "telemetry" | "skills" | "mcp" | "labs" | "advanced";
+export type SettingsPane = "general" | "connections" | "health" | "googleCalendar" | "brain" | "persona" | "conversations" | "github" | "brief" | "followUps" | "safety" | "telemetry" | "skills" | "mcp" | "labs" | "advanced";
 
 type SettingsPaneContent = {
   id: SettingsPane;
@@ -478,8 +477,6 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
       body: (
       <div className="flex flex-col gap-6">
         <TeamsCheckBanner check={trame.state.teamsCheck} />
-        <TeamsWebSettings trame={trame} />
-        <ApiTeamsWebSettings trame={trame} />
         <GroupList>
           <ThemeRow value={trame.theme} onChange={trame.setTheme} />
           <UpdatesRow checkMinutes={trame.updateCheckMinutes} />
@@ -536,6 +533,13 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
         </GroupList>
       </div>
       ),
+    },
+    {
+      id: "connections",
+      label: "Connexions & APIs",
+      icon: Network,
+      desc: "Sessions Microsoft (Teams, Outlook, SharePoint, Clarity), API Teams web et diagnostic.",
+      body: <ConnectionsSettings trame={trame} remoteServers={settings.mcp.remoteServers} onOpenMcp={() => onPaneChange("mcp")} />,
     },
     {
       id: "googleCalendar",
@@ -1073,7 +1077,7 @@ function ArchiveSettingsBody({ trame, value, onChange }: { trame: Trame; value: 
           hint={
             canHide
               ? "Par le service de chat de Teams : la conversation disparaît aussi de ta liste Teams, et y revient quand tu la désarchives ou au prochain message."
-              : "Demande le service de chat de Teams (Réglages › Général › API Teams web). Sans lui, l'archivage reste dans Trame."
+              : "Demande le service de chat de Teams (Réglages › Connexions & APIs › API Teams web). Sans lui, l'archivage reste dans Trame."
           }
           checked={value.hideInTeams && Boolean(canHide)}
           disabled={!canHide}
