@@ -101,7 +101,7 @@ def build_linux_app(start_browser: bool = True) -> FastAPI:
     google = GoogleCalendar()
     state_dir = cfgmod.HOME / "linux-mcp"
     browser_bridge: Optional[Any] = None
-    workplace = WorkplaceSession(session_file=state_dir / "session.json")
+    workplace = WorkplaceSession(session_file=state_dir / "session-bundle.json")
 
     def _on_session(bundle: dict[str, Any]) -> dict[str, Any]:
         workplace.set_cookies(bundle.get("cookies") or [])
