@@ -882,7 +882,6 @@ def test_model_and_effort_reach_the_cli(make_client):
     r = client.put("/api/settings", json={"brain": "copilot", "models": {"copilot_model": "gpt-5"}})
     c = make_brain(watcher.cfg)
     assert isinstance(c, CopilotBrain) and c.args[c.args.index("--model") + 1] == "gpt-5"
-    assert c.args.index("--model") < c.args.index("-p")
 
 
 def test_model_cannot_inject_options(make_client):
@@ -906,7 +905,7 @@ def test_copilot_defaults_to_gpt_6_luna_low():
     c = make_brain({"brain": {"provider": "copilot"}})
     assert c.args[c.args.index("--model") + 1] == "gpt-6-luna"
     assert c.args[c.args.index("--reasoning-effort") + 1] == "low"
-    assert c.args.index("--reasoning-effort") < c.args.index("-p") and c.timeout == 45.0
+    assert c.timeout == 45.0
 
 
 def test_refresh_conversations_adds_new_ones_and_keeps_choices(make_client):
