@@ -72,7 +72,15 @@ function mailStyle(element: HTMLElement, table: TableContext): CSSProperties {
     const width = cssLength(style.width || element.getAttribute("width"));
     if (width) css.inlineSize = width;
     const height = cssLength(style.height || element.getAttribute("height"), 200);
-    if (height && !height.endsWith("%")) css.blockSize = height;
+    if (height && !height.endsWith("%")) {
+      css.blockSize = height;
+      const heightPx = Number.parseFloat(height);
+      if (heightPx > 0 && heightPx <= 12 && !(element.textContent || "").replace(/[\s\u00a0]/g, "")) {
+        css.fontSize = "1px";
+        css.lineHeight = height;
+        css.padding = "0px";
+      }
+    }
     const valign = (style.verticalAlign || element.getAttribute("valign") || "").toLowerCase();
     if (valign === "top" || valign === "middle" || valign === "bottom") css.verticalAlign = valign;
   }

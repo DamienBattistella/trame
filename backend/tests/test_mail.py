@@ -279,6 +279,8 @@ def test_api_mail_previews_rich_html_and_sends_only_the_prepared_draft(make_clie
     args, kwargs = calls[-1]
     assert args[:4] == ("preview", MID, CONV, "Réponse")
     assert "<strong style=" in kwargs["reply_html"]
+    assert "<table " not in kwargs["reply_html"]
+    assert "background-color:#ffffff" not in kwargs["reply_html"]
     assert kwargs["signature"] == "Camille\nSupport"
     assert client.post("/api/mail/gesture", json={
         **target, "action": "send", "preview_id": "draft123", "text": "Autre texte",

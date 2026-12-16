@@ -1270,7 +1270,7 @@ def create_app(
             raise ActionError(422, "Pièces jointes seulement pour un brouillon ou un envoi.")
         try:
             files = attachmod.parse(body.attachments)
-            rendered = render_dedalus_mail(body.text or "") if body.action == "preview" else None
+            rendered = render_dedalus_mail(body.text or "", stripe=False) if body.action == "preview" else None
         except attachmod.AttachmentError as e:
             raise ActionError(422, f"Rien n'a été fait : {e}") from None
         except ValueError as e:

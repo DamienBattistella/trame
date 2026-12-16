@@ -41,26 +41,31 @@ export function lightness(color: string): number | null {
 export function textColor(raw: string | null | undefined): string | undefined {
   const color = cssColor(raw);
   if (!color) return undefined;
-  if (isGrey(color)) {
-    // Noir, presque noir ou blanc écrit par l'éditeur : le texte normal du thème ; un gris moyen
-    // (pied de mail, mentions) : le texte atténué du thème.
+  if (isNeutral(color)) {
+    // Noir, ardoise/anthracite ou blanc écrit par l'éditeur : le texte normal du thème ; un gris
+    // moyen (pied de mail, mentions) : le texte atténué du thème.
     const l = lightness(color);
     return l === null || l < 0.25 || l > 0.92 ? undefined : "var(--muted-foreground)";
   }
   return `color-mix(in oklab, ${color} 65%, var(--foreground))`;
 }
 
-/** Un gris (rouge, vert et bleu presque égaux) : rendu « atténué » plutôt que dans sa teinte exacte. */
-function isGrey(color: string): boolean {
+/** Un gris ou une encre neutre (ardoise, anthracite) : rendu dans les teintes du thème. */
+function isNeutral(color: string): boolean {
   const lower = color.toLowerCase();
-  if (/^(?:gr[ae]y|dimgr[ae]y|darkgr[ae]y|silver|lightgr[ae]y|gainsboro|black|white|whitesmoke)$/.test(lower)) return true;
+  if (/^(?:gr[ae]y|dimgr[ae]y|darkgr[ae]y|silver|lightgr[ae]y|gainsboro|black|white|whitesmoke|slategray|slategrey|darkslategray|darkslategrey)$/.test(lower)) return true;
   const hex = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(lower)?.[1];
   const fn = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/.exec(lower);
   const rgb = hex
     ? hex.length === 3 ? [0, 1, 2].map((i) => parseInt(hex[i] + hex[i], 16)) : [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16))
     : fn ? [fn[1], fn[2], fn[3]].map(Number) : null;
   if (!rgb) return false;
-  return Math.max(...rgb) - Math.min(...rgb) <= 12;
+  const max = Math.max(...rgb);
+  const min = Math.min(...rgb);
+  const spread = max - min;
+  if (spread <= 12) return true;
+  const l = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+  return l < 0.25 && spread <= 32;
 }
 
 /**
@@ -145,7 +150,7 @@ export function cssBorder(width: string, style: string, color: string): string |
   if (!(n > 0)) return undefined;
   const kind = s === "dashed" || s === "dotted" || s === "double" ? s : "solid";
   const c = cssColor(color);
-  const tint = c && !isGrey(c) ? `color-mix(in oklab, ${c} 70%, var(--border))` : "var(--border)";
+  const tint = c && !isNeutral(c) ? `color-mix(in oklab, ${c} 70%, var(--border))` : "var(--border)";
   return `${Math.min(Math.max(Math.round(n), 1), 4)}px ${kind} ${tint}`;
 }
 

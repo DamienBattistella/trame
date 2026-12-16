@@ -79,7 +79,7 @@ _STRIPE = (
 )
 
 
-def render_dedalus_mail(markdown: str) -> dict[str, str]:
+def render_dedalus_mail(markdown: str, *, stripe: bool = True) -> dict[str, str]:
     if not isinstance(markdown, str) or not markdown.strip() or len(markdown) > 20_000:
         raise ValueError("Le corps du mail doit contenir entre 1 et 20 000 caractères.")
     body = _MARKDOWN.render(markdown)
@@ -89,11 +89,12 @@ def render_dedalus_mail(markdown: str) -> dict[str, str]:
     text = "\n".join(line for raw in "".join(plain.parts).splitlines() if (line := " ".join(raw.split())))
     if not text:
         raise ValueError("Le corps du mail doit contenir du texte visible.")
+    inner = f'{_STRIPE}<div style="padding:12px 0 4px;">{body}</div>' if stripe else body
     return {
         "html": (
-            '<div style="max-width:680px;background-color:#ffffff;color:#1f2937;'
+            '<div style="max-width:680px;color:#1f2937;'
             'font-family:Aptos,Calibri,Arial,sans-serif;font-size:15px;line-height:1.55;">'
-            f'{_STRIPE}<div style="padding:12px 0 4px;">{body}</div></div>'
+            f"{inner}</div>"
         ),
         "text": text,
     }
