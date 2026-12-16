@@ -1093,7 +1093,7 @@ class Watcher:
     # Ce que la voie B (Outlook web) ne sait pas encore faire, dit pour ce geste-là.
     _VOIE_B_MISSING: dict[str, str] = {}
     # Ce que seule la voie B sait faire (la voie A, abandonnée, n'en a pas reçu l'équivalent).
-    OUTLOOK_ONLY_GESTURES = ("delete", "flag", "forward", "respond", "mime")
+    OUTLOOK_ONLY_GESTURES = ("delete", "flag", "forward", "respond", "mime", "react")
 
     def _mail_target(self, message_id: str, conversation_id: str, action: str) -> Any:
         """Vérifie le mail visé et rend le pilote qui fera le geste (celui de la source choisie)."""
@@ -1545,7 +1545,8 @@ class Watcher:
                      reply_all: bool = False, read: bool = True, subject: str = "",
                      expect: Optional[list] = None, files: Optional[list] = None,
                      forward_to: Optional[list] = None, flagged: bool = True,
-                     response: str = "", send_response: bool = True, reply_html: str = "", preview_id: str = "") -> dict:
+                     response: str = "", send_response: bool = True, reply_html: str = "", preview_id: str = "",
+                     reaction: str = "", remove: bool = False) -> dict:
         """Lu / non lu, archive, brouillon de réponse ou envoi dans Outlook, vérifié puis prouvé.
         response : pour « respond », accepter, provisoire ou refuser une invitation (send_response :
         prévenir l'organisateur ; text : un mot facultatif). Jamais rejoué : une réponse perdue
@@ -1577,6 +1578,10 @@ class Watcher:
             raise ActionError(422, "Réponse à l'invitation manquante : accepter, provisoire ou refuser.")
         if action != "respond" and response:
             raise ActionError(422, "Une réponse d'invitation se donne avec le geste « respond ».")
+        if action == "react" and reaction not in ("like", "heart", "celebrate", "laugh", "surprised", "sad"):
+            raise ActionError(422, "Réaction manquante ou inconnue : like, heart, celebrate, laugh, surprised ou sad.")
+        if action != "react" and reaction:
+            raise ActionError(422, "Une réaction se donne avec le geste « react ».")
         if files and action not in ("draft", "preview", "send"):
             raise ActionError(422, "Pièces jointes seulement pour un brouillon ou un envoi.")
         # Une fenêtre qui joint moins lourd (Outlook web : 3 Mo par fichier) : refus avant tout geste.
@@ -1604,6 +1609,9 @@ class Watcher:
         if action == "respond":
             more["response"] = response
             more["send_response"] = bool(send_response)
+        if action == "react":
+            more["reaction"] = reaction
+            more["remove"] = bool(remove)
         if action in ("preview", "send"):
             wanted = sorted({str(a or "").strip().lower() for a in (expect or [])} - {""})
             if not wanted or len(wanted) > self.MAIL_EXPECT_MAX or any(len(a) > 200 for a in wanted):
@@ -1633,7 +1641,7 @@ class Watcher:
             what = {"read": "Mail non marqué", "archive": "Mail non archivé", "delete": "Mail non supprimé",
                     "flag": "Indicateur non changé", "draft": "Brouillon non déposé",
                     "preview": "Aperçu indisponible", "cancel_preview": "Brouillon non supprimé",
-                    "send": "Mail non envoyé", "respond": "Invitation sans réponse"}.get(action, "Geste refusé")
+                    "send": "Mail non envoyé", "respond": "Invitation sans réponse", "react": "Réaction refusée"}.get(action, "Geste refusé")
             # La page dit « incertain » : le mail est peut-être parti, le brouillon peut-être déposé.
             # Jamais « non envoyé » ni « non déposé » dans ce cas (sauf brouillon resté : /send n'a pas abouti).
             if getattr(e, "reason", None) == "uncertain":
@@ -1660,6 +1668,9 @@ class Watcher:
             self.log("info", f"Mail archivé : {label}")
         elif action == "delete":
             self.log("info", f"Mail mis dans Éléments supprimés : {label}")
+        elif action == "react":
+            emoji = {"like": "👍", "heart": "❤️", "celebrate": "🎉", "laugh": "😆", "surprised": "😮", "sad": "😢"}.get(reaction, reaction)
+            self.log("info", f"Réaction {emoji} {'retirée de' if remove else 'posée sur'} {label}")
         elif action == "respond":
             said = {"accept": "acceptée", "tentative": "acceptée provisoirement", "decline": "refusée"}[response]
             notify = send_response and out.get("response_requested") is not False

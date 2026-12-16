@@ -841,3 +841,76 @@ def test_mcp_outlook_send_confirms_before_dispatch(make_client, monkeypatch):
     assert all(value in question for value in ("ana@example.org", "bcc@example.org", "Merci Ana", "pièces jointes"))
     assert events[-1]["result"]["isError"]
     assert commands == ["read"]
+
+
+def test_mail_react_gesture_and_thread_reactions(make_client, monkeypatch):
+    from tests.test_mail import CONV, MID
+
+    client, watcher, _ = make_client()
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    seen = []
+
+    def rpc(op, **args):
+        seen.append((op, args))
+        if op == "mailthread":
+            return {
+                "ok": True,
+                "truncated": False,
+                "messages": [{
+                    "id": MID, "conversation_id": CONV, "subject": "Sujet",
+                    "from": {"name": "Ana", "address": "ana@example.org"},
+                    "received": "2026-12-10T09:00:00Z", "read": True, "sensitivity": "normal",
+                    "body": "Bonjour",
+                    "reaction_counts": [
+                        {"key": "celebrate", "emoji": "🎉", "count": 2, "mine": True, "people": ["Ana"]},
+                        {"key": "invalid", "emoji": "?", "count": 1, "mine": False},
+                    ],
+                }],
+            }
+        if op == "mailgesture":
+            return {
+                "ok": True,
+                "reaction": args["reaction"],
+                "removed": args["remove"],
+                "reaction_counts": [] if args["remove"] else [
+                    {"key": args["reaction"], "emoji": "👍", "count": 1, "mine": True, "people": []}
+                ],
+            }
+        return {"ok": True}
+
+    monkeypatch.setattr(watcher.outlook_mail, "_rpc", rpc)
+
+    thread_res = client.get(f"/api/mail/thread?id={CONV}")
+    assert thread_res.status_code == 200
+    assert thread_res.json()["messages"][0]["reaction_counts"] == [
+        {"key": "celebrate", "emoji": "🎉", "count": 2, "mine": True, "people": ["Ana"]},
+    ]
+
+    add = client.post("/api/mail/gesture", json={
+        "action": "react", "message_id": MID, "conversation_id": CONV, "reaction": "like", "remove": False,
+    })
+    assert add.status_code == 200
+    body = add.json()
+    assert body["reaction"] == "like" and body["removed"] is False
+    assert body["reaction_counts"] == [{"key": "like", "emoji": "👍", "count": 1, "mine": True, "people": []}]
+
+    rem = client.post("/api/mail/gesture", json={
+        "action": "react", "message_id": MID, "conversation_id": CONV, "reaction": "like", "remove": True,
+    })
+    assert rem.status_code == 200
+    assert rem.json()["removed"] is True and rem.json()["reaction_counts"] == []
+
+    # Réaction manquante ou inconnue -> 422
+    assert client.post("/api/mail/gesture", json={
+        "action": "react", "message_id": MID, "conversation_id": CONV,
+    }).status_code == 422
+    assert client.post("/api/mail/gesture", json={
+        "action": "react", "message_id": MID, "conversation_id": CONV, "reaction": "nope",
+    }).status_code == 422
+
+    # Source Teams (voie A) -> 501 voie_b_only
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
+    voie_a = client.post("/api/mail/gesture", json={
+        "action": "react", "message_id": MID, "conversation_id": CONV, "reaction": "like",
+    })
+    assert voie_a.status_code == 501 and voie_a.json()["code"] == "voie_b_only"

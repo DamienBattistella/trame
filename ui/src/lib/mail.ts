@@ -1,4 +1,4 @@
-import type { MailFocus, MailFolder, MailFolderCounts, MailMessage, MailPerson, MailSource } from "../types.ts";
+import { MAIL_REACTIONS, type MailFocus, type MailFolder, type MailFolderCounts, type MailMessage, type MailPerson, type MailReactionKey, type MailSource, type ReactionCount } from "../types.ts";
 import type { TextLink } from "./linkify.ts";
 
 export const mailNeedsOutlookSignIn = (code?: string) => code === "no_graph_token" || code === "expired";
@@ -405,4 +405,43 @@ export function emptyOutcome(
   const rest = res.remaining === null ? "Le dossier n'a pas pu être relu." : left ? `Il en reste ${left} (arrivés depuis la confirmation ou refusés).` : "";
   const refused = res.failed ? ` Outlook en a refusé ${res.failed}.` : "";
   return { complete: false, title: res.done ? `${name} vidé${folder === "deleteditems" ? "e" : "s"} en partie` : `${name} non vidé${folder === "deleteditems" ? "e" : "s"}`, description: `${what}.${refused} ${rest}`.trim() };
+}
+
+/** Applique (ou retire) ta réaction emoji sur un mail du fil, de façon pure et réversible. */
+export function withOwnMailReaction(message: MailMessage, key: MailReactionKey, remove: boolean): MailMessage {
+  const emoji = MAIL_REACTIONS.find((r) => r.key === key)?.emoji ?? "";
+  const prev = message.reaction_counts ?? [];
+  const next: ReactionCount[] = prev
+    .map((r) => {
+      if (r.key !== key) return r;
+      if (remove) return { ...r, mine: false, count: r.mine ? Math.max(0, r.count - 1) : r.count };
+      return { ...r, mine: true, count: r.mine ? r.count : r.count + 1 };
+    })
+    .filter((r) => r.count > 0);
+  if (!remove && !next.some((r) => r.key === key)) {
+    next.push({ key, emoji, count: 1, mine: true, people: [] });
+  }
+  return { ...message, reaction_counts: next.length ? next : undefined };
+}
+
+/** Met à jour un seul mail d'un fil par son identifiant avec ta réaction (ou un retour arrière). */
+export function reactOnMail(messages: MailMessage[], messageId: string, key: MailReactionKey, remove: boolean): MailMessage[] {
+  let touched = false;
+  const out = messages.map((m) => {
+    if (touched || m.id !== messageId) return m;
+    touched = true;
+    return withOwnMailReaction(m, key, remove);
+  });
+  return touched ? out : messages;
+}
+
+/** Remplace les réactions d'un mail par celles confirmées par Outlook. */
+export function applyConfirmedMailReactions(messages: MailMessage[], messageId: string, counts: ReactionCount[]): MailMessage[] {
+  let touched = false;
+  const out = messages.map((m) => {
+    if (touched || m.id !== messageId) return m;
+    touched = true;
+    return { ...m, reaction_counts: counts.length ? counts : undefined };
+  });
+  return touched ? out : messages;
 }

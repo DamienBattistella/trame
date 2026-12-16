@@ -19,6 +19,7 @@ import {
   GithubStatus,
   ClaudeStatus,
   ThreadActivity,
+  ReactionCount,
   ThreadMessage,
   MeetingLink,
   PeopleSearch,
@@ -76,7 +77,7 @@ import {
   CALLS_FILTERS,
   type CallsFilter,
   type MailSource,
-  type MailMessage,
+  type MailMessage, MailReactionKey,
   type MailMeeting,
   type MeetingAnswer,
   type MailPerson,
@@ -1492,6 +1493,19 @@ const mapMail = (m: any): MailMessage => {
     ...((images) => (images ? { inlineImages: images } : {}))(mapInlineImages(m.images)),
     ...(Array.isArray(m.files) ? { files: m.files.map(mapMailAttachment).filter((a: MailAttachment) => a.id) } : {}),
     ...((meeting) => (meeting ? { meeting } : {}))(mapMailMeeting(m.meeting)),
+    ...(Array.isArray(m.reaction_counts) && m.reaction_counts.length
+      ? {
+          reaction_counts: m.reaction_counts
+            .filter((r: any) => r && typeof r === "object" && typeof r.key === "string" && typeof r.count === "number" && r.count > 0)
+            .map((r: any): ReactionCount => ({
+              key: String(r.key),
+              emoji: String(r.emoji || ""),
+              count: Math.floor(r.count),
+              mine: r.mine === true,
+              people: Array.isArray(r.people) ? r.people.map(String) : [],
+            })),
+        }
+      : {}),
   };
 };
 /** La boîte de démo : quelques mails plausibles, Prioritaire et Autres, sur les dernières heures. */
@@ -1531,7 +1545,7 @@ const DEMO_MAIL: { conv: string; from: MailPerson; subject: string; body: string
 const DEMO_ME: MailPerson = { name: "Damien", address: "damien@exemple.fr" };
 /** Un geste sur un mail, côté interface. */
 export type MailGesture = {
-  action: "read" | "archive" | "delete" | "flag" | "draft" | "preview" | "cancel_preview" | "send" | "respond";
+  action: "read" | "archive" | "delete" | "flag" | "draft" | "preview" | "cancel_preview" | "send" | "respond" | "react";
   previewId?: string;
   messageId: string;
   conversationId: string;
@@ -1550,6 +1564,9 @@ export type MailGesture = {
   /** Invitation : la réponse, et prévenir (ou non) l'organisateur ; `text` porte le mot facultatif. */
   response?: MeetingAnswer;
   sendResponse?: boolean;
+  /** Réaction emoji Outlook : clé de réaction et retrait éventuel. */
+  reaction?: MailReactionKey;
+  remove?: boolean;
 };
 /** Les pièces jointes de démo, sur le mail du devis. */
 const DEMO_MAIL_FILES: MailAttachment[] = [
@@ -3210,7 +3227,7 @@ export function useTrame() {
     });
   };
   /** Un geste sur un mail dans Outlook (lu / non lu, archive, brouillon de réponse, envoi), vérifié puis prouvé. */
-  const mailGesture = async (g: MailGesture): Promise<Result<{ previewId?: string; bodyHtml?: string; images?: Record<string, string>; webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string; responseRequested?: boolean }>> => {
+  const mailGesture = async (g: MailGesture): Promise<Result<{ previewId?: string; bodyHtml?: string; images?: Record<string, string>; webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string; responseRequested?: boolean; reaction?: MailReactionKey; removed?: boolean; reactionCounts?: ReactionCount[] }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       await wait(700);
@@ -3221,7 +3238,7 @@ export function useTrame() {
       }
       return { ok: true };
     }
-    const res = await request<{ draft_id?: string; body_html?: string; images?: Record<string, string>; web_link?: string; to?: any[]; cc?: any[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string; response_requested?: boolean }>("POST", "/api/mail/gesture", {
+    const res = await request<{ draft_id?: string; body_html?: string; images?: Record<string, string>; web_link?: string; to?: any[]; cc?: any[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string; response_requested?: boolean; reaction?: MailReactionKey; removed?: boolean; reaction_counts?: any[] }>("POST", "/api/mail/gesture", {
       action: g.action, message_id: g.messageId, conversation_id: g.conversationId, text: g.text ?? null,
       reply_all: Boolean(g.replyAll), read: g.read ?? true, subject: g.subject ?? null,
       ...(g.previewId ? { preview_id: g.previewId } : {}),
@@ -3230,11 +3247,25 @@ export function useTrame() {
       ...(g.forwardTo ? { forward_to: g.forwardTo } : {}),
       ...(g.action === "flag" ? { flagged: g.flagged !== false } : {}),
       ...(g.action === "respond" ? { response: g.response, send_response: g.sendResponse !== false } : {}),
+      ...(g.action === "react" ? { reaction: g.reaction, remove: Boolean(g.remove) } : {}),
     });
     return res.ok
       ? { ok: true, previewId: res.draft_id, bodyHtml: res.body_html, images: res.images, webLink: res.web_link || undefined, to: (res.to || []).map(mailPerson), cc: (res.cc || []).map(mailPerson), sent: res.sent,
           files: Array.isArray(res.files) ? res.files.map(String) : [], flagged: res.flagged === true, response: typeof res.response === "string" ? res.response : undefined,
-          responseRequested: res.response_requested }
+          responseRequested: res.response_requested,
+          reaction: res.reaction,
+          removed: res.removed,
+          reactionCounts: Array.isArray(res.reaction_counts)
+            ? res.reaction_counts
+                .filter((r: any) => r && typeof r === "object" && typeof r.key === "string" && typeof r.count === "number" && r.count > 0)
+                .map((r: any): ReactionCount => ({
+                  key: String(r.key),
+                  emoji: String(r.emoji || ""),
+                  count: Math.floor(r.count),
+                  mine: r.mine === true,
+                  people: Array.isArray(r.people) ? r.people.map(String) : [],
+                }))
+            : undefined }
       : lostAnswer(g.action, res);
   };
   /**

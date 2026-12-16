@@ -23,7 +23,7 @@ class OutlookMailBridge(MailOps):
     # Toutes les ops mail sont « quiet » : un échec ne dit rien de repères à recontrôler.
     _QUIET_OPS = frozenset({"maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailready", "mailme", "mailgesture", "maildraft", "maildraftattachment", "mailempty", "mailattachment", "mailanalysisfiles", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel", "calendarcategories", "calendarmetadata", "calendareventbody"})
     # Gestes faits en voie B, ouvrir une pièce jointe reçue, transférer et répondre à une invitation compris.
-    GESTURES = ("read", "archive", "delete", "flag", "draft", "preview", "cancel_preview", "send", "forward", "attachment", "draft_attachment", "mime", "respond", "empty")
+    GESTURES = ("read", "archive", "delete", "flag", "draft", "preview", "cancel_preview", "send", "forward", "attachment", "draft_attachment", "mime", "respond", "empty", "react")
     # L'API REST d'Outlook prend un fichier joint en un seul POST : 3 Mo au plus par fichier.
     MAIL_FILE_MAX = 3 * 1024 * 1024
 
@@ -149,7 +149,8 @@ class OutlookMailBridge(MailOps):
                                      forward_to=more.get("forward_to"), flagged=more.get("flagged", True),
                                      response=more.get("response", ""), send_response=more.get("send_response", True),
                                      reply_html=more.get("reply_html", ""), preview_id=more.get("preview_id", ""),
-                                     signature=more.get("signature", ""))
+                                     signature=more.get("signature", ""), reaction=more.get("reaction", ""),
+                                     remove=bool(more.get("remove", False)))
 
     def mail_draft(self, action: str, message_id: str, conversation_id: str, **args: Any) -> dict:
         return self._mail_call("maildraft", timeout=60, action=action, id=message_id,

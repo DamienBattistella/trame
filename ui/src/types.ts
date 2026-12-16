@@ -828,7 +828,20 @@ export interface MailMessage {
   files?: MailAttachment[];
   /** Une invitation de réunion (ou son annulation, ou une réponse reçue) : absent pour un mail ordinaire. */
   meeting?: MailMeeting;
+  /** Les réactions emoji posées sur ce mail dans Outlook (seulement dans un fil). */
+  reaction_counts?: ReactionCount[];
 }
+
+/** Les 6 réactions emoji prises en charge par Outlook sur un mail. */
+export type MailReactionKey = "like" | "heart" | "celebrate" | "laugh" | "surprised" | "sad";
+export const MAIL_REACTIONS: { key: MailReactionKey; emoji: string; label: string }[] = [
+  { key: "like", emoji: "👍", label: "J'aime" },
+  { key: "heart", emoji: "❤️", label: "Cœur" },
+  { key: "celebrate", emoji: "🎉", label: "Bravo" },
+  { key: "laugh", emoji: "😆", label: "Rigole" },
+  { key: "surprised", emoji: "😮", label: "Surpris" },
+  { key: "sad", emoji: "😢", label: "Triste" },
+];
 
 /** Ma réponse à une invitation. `organizer` : c'est moi qui l'organise. */
 export type MeetingResponse = "none" | "organizer" | "accepted" | "tentative" | "declined";

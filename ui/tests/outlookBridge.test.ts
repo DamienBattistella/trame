@@ -990,3 +990,101 @@ test("voie B : mailfolders renvoie les sous-dossiers de la réception et maillis
   const badRes = await p.ctx.window.__trameOutlookOps.maillist({ folder: "id:bad id" });
   assert.equal(badRes.ok, false);
 });
+
+test("voie B : réactions emoji lues dans le fil, posées et retirées avec vérification", async () => {
+  const p = outlookPage("outlook.office.com");
+  await p.ctx.window.fetch("https://outlook.office.com/api/beta/me/messages", {
+    method: "GET",
+    headers: { authorization: "Bearer tok-react", "x-anchormailbox": "SMTP:moi@dedalus.eu" },
+  });
+  let mineLike = false;
+  const writes: { url: string; method: string; body: any }[] = [];
+  p.ctx.fetch = async (rawUrl: string, init?: any) => {
+    const url = String(rawUrl);
+    const method = String(init?.method || "GET").toUpperCase();
+    if (url.includes("/api/beta/me?$select=DisplayName")) {
+      return {
+        status: 200, ok: true, headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({ DisplayName: "Moi", EmailAddress: "moi@dedalus.eu" }),
+      };
+    }
+    if (url.includes("/messages?$filter=ConversationId")) {
+      return {
+        status: 200, ok: true, headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({
+          value: [{
+            Id: "AAMkMSG00001",
+            ConversationId: "AAQkCONV0001",
+            Subject: "Bonjour",
+            ReceivedDateTime: "2026-12-10T09:00:00Z",
+            IsRead: true,
+            IsDraft: false,
+            From: { EmailAddress: { Name: "Ana", Address: "ana@dedalus.eu" } },
+            UniqueBody: { ContentType: "Text", Content: "Merci !" },
+          }],
+        }),
+      };
+    }
+    if (url.includes("/messages/AAMkMSG00001?$select=Id,ConversationId,IsRead")) {
+      return {
+        status: 200, ok: true, headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({ Id: "AAMkMSG00001", ConversationId: "AAQkCONV0001", IsRead: true }),
+      };
+    }
+    if (url.includes("/messages/AAMkMSG00001/SetReaction") && method === "POST") {
+      const parsed = JSON.parse(String(init?.body || "{}"));
+      writes.push({ url, method, body: parsed });
+      mineLike = Boolean(parsed.IsAdded);
+      return { status: 200, ok: true, headers: { get: () => "application/json" }, text: async () => "{}" };
+    }
+    if (url.includes("/messages/AAMkMSG00001/Reactions")) {
+      const rows: any[] = [
+        { ReactionType: "Heart", Count: 1, IsCurrentUserReacted: false, Reactors: [{ Name: "Ana", Address: "ana@dedalus.eu" }] },
+      ];
+      if (mineLike) {
+        rows.push({ ReactionType: "Like", Count: 1, IsCurrentUserReacted: true, Reactors: [{ Name: "Moi", Address: "moi@dedalus.eu" }] });
+      }
+      return {
+        status: 200, ok: true, headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({ value: rows }),
+      };
+    }
+    return { status: 404, ok: false, headers: { get: () => "application/json" }, text: async () => "{}" };
+  };
+
+  await p.ctx.fetch("https://outlook.office.com/api/beta/me/messages", {
+    headers: { Authorization: "Bearer tok-react", "X-AnchorMailbox": "SMTP:moi@dedalus.eu" },
+  });
+  // Lecture du fil : expose reaction_counts
+  const thread = await p.ctx.window.__trameOutlookOps.mailthread({ conversationId: "AAQkCONV0001" });
+  assert.equal(thread.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(thread.messages[0].reaction_counts)), [
+    { key: "heart", emoji: "❤️", count: 1, mine: false, people: ["Ana"] },
+  ]);
+
+  // Pose d'une réaction like
+  const add = await p.ctx.window.__trameOutlookOps.mailgesture({
+    action: "react", id: "AAMkMSG00001", conversationId: "AAQkCONV0001", reaction: "like", remove: false,
+  });
+  assert.equal(add.ok, true);
+  assert.equal(add.reaction, "like");
+  assert.equal(add.removed, false);
+  assert.equal(writes[0].body.ReactionType, "Like");
+  assert.equal(writes[0].body.IsAdded, true);
+  assert.ok(add.reaction_counts.some((r: any) => r.key === "like" && r.mine === true));
+
+  // Retrait de la réaction like
+  const rem = await p.ctx.window.__trameOutlookOps.mailgesture({
+    action: "react", id: "AAMkMSG00001", conversationId: "AAQkCONV0001", reaction: "like", remove: true,
+  });
+  assert.equal(rem.ok, true);
+  assert.equal(rem.removed, true);
+  assert.equal(writes[1].body.IsAdded, false);
+  assert.ok(!rem.reaction_counts.some((r: any) => r.key === "like"));
+
+  // Réaction inconnue refusée avant tout appel
+  const bad = await p.ctx.window.__trameOutlookOps.mailgesture({
+    action: "react", id: "AAMkMSG00001", conversationId: "AAQkCONV0001", reaction: "unknown", remove: false,
+  });
+  assert.equal(bad.ok, false);
+});
