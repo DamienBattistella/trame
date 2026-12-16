@@ -484,6 +484,7 @@ export function Meetings({ trame }: { trame: Trame }) {
           cr={crOf(selected)}
           crRepos={crIndex?.repos}
           crReason={crIndex?.reason}
+          onAsk={agent ? () => { setSelectedId(selected.meetingId); agent.open(); } : undefined}
         />
       )}
       </div>
@@ -650,9 +651,10 @@ function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, bat
     : "";
   const tone = state === "denied" || state === "error" ? "text-destructive" : "text-muted-foreground";
   const path = got?.path ?? saved?.path ?? "";
-  // Ce qui reste visible au repos : la reprise d'une erreur et une génération de compte-rendu en cours ;
-  // le reste paraît au survol ou au focus.
-  const reveal = "sm:opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 has-[[data-state=open]]:opacity-100 has-[[data-report-running]]:opacity-100";
+  // Ce qui reste visible au repos : la reprise d'une erreur, une génération en cours ou une erreur de CR ;
+  // le reste paraît au survol ou au focus, sans réserver de largeur au repos pour éviter les décalages.
+  const reveal = "sm:hidden group-hover:inline-flex group-focus-within:inline-flex data-[state=open]:inline-flex has-[[data-state=open]]:inline-flex has-[[data-report-running]]:inline-flex has-[[data-report-notice]]:inline-flex";
+  const revealInline = "sm:hidden group-hover:flex group-focus-within:flex has-[[data-state=open]]:flex has-[[data-report-running]]:flex has-[[data-report-notice]]:flex";
 
   return (
     <div
@@ -715,35 +717,9 @@ function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, bat
         )}
       </div>
 
-      <div className="relative flex w-full flex-wrap items-center gap-1 pl-11 empty:hidden sm:w-auto sm:max-w-[60%] sm:shrink-0 sm:justify-end sm:pl-0">
-        {onAsk && (
-          <Button variant="ghost" size="icon-sm" className="rounded-full" onClick={onAsk}
-            aria-label={`Discuter de la réunion ${m.title}`} title="Discuter de cette réunion">
-            <Sparkles className="size-4" aria-hidden />
-          </Button>
-        )}
+      <div className="relative flex w-full flex-wrap items-center gap-1 pl-11 empty:hidden sm:w-auto sm:max-w-[55%] sm:shrink-0 sm:justify-end sm:pl-0">
         {reportAction && (
-          <div className={cn("min-w-0", !selected && reveal)}>{reportAction}</div>
-        )}
-        {(state === "available" || state === "saved") && (
-          <Button variant="ghost" size="sm" className={cn("rounded-full", reveal)} onClick={onDesign} disabled={batching || designing}
-            aria-label={`Concevoir le compte-rendu de ${m.title} avec le skill, en plein écran`}>
-            {designing ? <Loader2 className="size-4 animate-spin" /> : <MessagesSquare className="size-4" />} Concevoir
-          </Button>
-        )}
-        {state === "available" && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon-sm" className={cn("rounded-full", reveal)} aria-label={`Autres actions pour ${m.title}`}>
-                <MoreHorizontal className="size-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={onFetch} disabled={batching}>
-                <Download className="size-4" /> Récupérer la transcription seule
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <div className={cn("min-w-0 items-center", selected ? "flex" : revealInline)}>{reportAction}</div>
         )}
         {state === "error" && (
           <Button variant="ghost" size="sm" className="rounded-full" onClick={onFetch} disabled={batching}>
@@ -751,30 +727,51 @@ function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, bat
           </Button>
         )}
         {(state === "saved" || state === "partial") && path && (
-          <>
-            <Button variant="ghost" size="sm" className={cn("rounded-full", reveal)} onClick={() => onOpen(path)} aria-label={`Ouvrir la transcription de ${m.title}`}>
-              <FileText className="size-4" /> Ouvrir
-            </Button>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon-sm" className={cn("rounded-full", state !== "partial" && reveal)} aria-label={`Autres actions pour ${m.title}`}>
-                  <MoreHorizontal className="size-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => onReveal(path)}>
-                  <FolderSearch className="size-4" /> Afficher dans le dossier
+          <Button variant="ghost" size="sm" className={cn("rounded-full", reveal)} onClick={() => onOpen(path)} aria-label={`Ouvrir la transcription de ${m.title}`}>
+            <FileText className="size-4" /> Ouvrir
+          </Button>
+        )}
+        {(state === "available" || ((state === "saved" || state === "partial") && path) || onAsk) && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon-sm" className={cn("rounded-full", state !== "partial" && reveal)} aria-label={`Autres actions pour ${m.title}`}>
+                <MoreHorizontal className="size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {(state === "available" || state === "saved") && (
+                <DropdownMenuItem onSelect={onDesign} disabled={batching || designing}>
+                  {designing ? <Loader2 className="size-4 animate-spin" /> : <MessagesSquare className="size-4" />} Concevoir le compte-rendu
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onCopy(path)}>
-                  <Copy className="size-4" /> Copier le chemin
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
+              )}
+              {state === "available" && (
                 <DropdownMenuItem onSelect={onFetch} disabled={batching}>
-                  <RefreshCw className="size-4" /> Récupérer à nouveau
+                  <Download className="size-4" /> Récupérer la transcription seule
                 </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </>
+              )}
+              {(state === "saved" || state === "partial") && path && (
+                <>
+                  <DropdownMenuItem onSelect={() => onReveal(path)}>
+                    <FolderSearch className="size-4" /> Afficher dans le dossier
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => onCopy(path)}>
+                    <Copy className="size-4" /> Copier le chemin
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={onFetch} disabled={batching}>
+                    <RefreshCw className="size-4" /> Récupérer à nouveau
+                  </DropdownMenuItem>
+                </>
+              )}
+              {onAsk && (
+                <>
+                  {(state === "available" || ((state === "saved" || state === "partial") && path)) && <DropdownMenuSeparator />}
+                  <DropdownMenuItem onSelect={onAsk}>
+                    <Sparkles className="size-4" /> Discuter avec Trame
+                  </DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
       </div>
     </div>
@@ -787,7 +784,7 @@ const longDate = (m: Meeting) => {
 };
 
 /** Fenêtre moyenne ou large : la réunion choisie en entier, titre non tronqué, et ses actions à découvert. */
-function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, onFetch, onDesign, designing, onOpen, onReveal, onCopy, onSeries, reportAction, published, cr, crRepos, crReason }: Omit<RowProps, "relative" | "selected" | "onSelect">) {
+function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, onFetch, onDesign, designing, onOpen, onReveal, onCopy, onSeries, reportAction, published, cr, crRepos, crReason, onAsk }: Omit<RowProps, "relative" | "selected" | "onSelect">) {
   const state = rowState(m, fetch, saved);
   const { start, end } = slotOf(m);
   const duration = durationLabel(durationMinutes(start, end));
@@ -924,6 +921,14 @@ function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, 
           <p className="text-sm text-pretty text-muted-foreground">Teams n'a pas de transcription pour cette réunion.</p>
         )}
       </div>
+
+      {onAsk && (
+        <div className="border-t pt-3">
+          <Button variant="ghost" size="sm" className="-ml-2.5 rounded-full text-muted-foreground hover:text-foreground" onClick={onAsk}>
+            <Sparkles className="size-4" /> Discuter avec Trame
+          </Button>
+        </div>
+      )}
     </aside>
   );
 }
