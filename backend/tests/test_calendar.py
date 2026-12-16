@@ -318,3 +318,70 @@ def test_api_calendar_completes_outlook_categories_when_teams_omits_them(make_cl
     assert res.status_code == 200, res.text
     event = res.json()["events"][0]
     assert event["private"] is True and event["categories"] == ["Projet R&D"]
+
+
+def test_regular_meeting_transcript_uses_graph_first_without_touching_page(make_client, transcripts_dir):
+    driver = calendar_driver([ev()], [{
+        "thread_id": "title-" + MEET, "chat": "Weekly Hexaflux", "mid": "1795003480000",
+        "title": "Weekly Hexaflux", "when": "mercredi 25 novembre 2026 09:00 - 10:00",
+        "transcript": True, "join_url": JOIN,
+    }])
+    driver.graph_asked = []
+    driver.page_asked = []
+
+    def meeting_transcript(thread_id, mid, probe=False):
+        driver.page_asked.append((thread_id, mid))
+        return {"ok": True, "entries": [{"speaker": "Page", "time": "00:00:01", "text": "Fallback"}], "complete": True}
+
+    def meeting_transcript_graph(join_url, at=0):
+        driver.graph_asked.append((join_url, at))
+        return {"ok": True, "entries": [{"speaker": "Ana Martin", "time": "00:00:01", "text": "Bonjour"}],
+                "complete": True}
+
+    driver.meeting_transcript = meeting_transcript
+    driver.meeting_transcript_graph = meeting_transcript_graph
+    client, _w, _d = make_client(driver=driver)
+    client.get("/api/calendar", params={"start": "2026-11-23", "end": "2026-11-29"})
+    saved = client.post("/api/meetings/transcript", json={"thread_id": "title-" + MEET, "mid": "1795003480000"}).json()
+    assert saved["ok"] and saved["name"] == "2026-11-25 Weekly Hexaflux.vtt", saved
+    assert driver.graph_asked == [(JOIN, 1795003480000)]
+    assert driver.page_asked == []
+
+
+def test_regular_meeting_transcript_falls_back_to_page_when_graph_fails(make_client, transcripts_dir):
+    driver = calendar_driver([ev()], [{
+        "thread_id": "title-" + MEET, "chat": "Weekly Hexaflux", "mid": "1795003480000",
+        "title": "Weekly Hexaflux", "when": "mercredi 25 novembre 2026 09:00 - 10:00",
+        "transcript": True, "join_url": JOIN,
+    }])
+    driver.graph_asked = []
+    driver.page_asked = []
+
+    def meeting_transcript(thread_id, mid, probe=False):
+        driver.page_asked.append((thread_id, mid))
+        return {"ok": True, "title": "Weekly Hexaflux", "when": "mercredi 25 novembre 2026 09:00 - 10:00",
+                "entries": [{"speaker": "Page", "time": "00:00:01", "text": "Fallback"}], "complete": True}
+
+    def meeting_transcript_graph(join_url, at=0):
+        driver.graph_asked.append((join_url, at))
+        return {"ok": False, "reason": "graph_denied", "error": "HTTP 403"}
+
+    driver.meeting_transcript = meeting_transcript
+    driver.meeting_transcript_graph = meeting_transcript_graph
+    client, _w, _d = make_client(driver=driver)
+    client.get("/api/calendar", params={"start": "2026-11-23", "end": "2026-11-29"})
+    saved = client.post("/api/meetings/transcript", json={"thread_id": "title-" + MEET, "mid": "1795003480000"}).json()
+    assert saved["ok"] and saved["name"] == "2026-11-25 Weekly Hexaflux.vtt", saved
+    assert driver.graph_asked == [(JOIN, 1795003480000)]
+    assert driver.page_asked == [("title-" + MEET, "1795003480000")]
+
+
+def test_not_found_transcript_error_exposes_detail(make_client, transcripts_dir):
+    driver = calendar_driver([], [])
+    driver.meeting_transcript = lambda thread_id, mid, probe=False: {
+        "ok": False, "reason": "not_found", "error": "carte de la réunion absente de la conversation",
+    }
+    client, _w, _d = make_client(driver=driver)
+    res = client.post("/api/meetings/transcript", json={"thread_id": "title-" + MEET, "mid": "1795003480000"})
+    assert res.status_code == 404
+    assert "carte de la réunion absente" in res.json()["error"]

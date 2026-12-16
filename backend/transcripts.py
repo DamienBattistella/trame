@@ -436,7 +436,10 @@ def merge_meetings(known: Iterable[dict], found: Iterable[dict]) -> list[dict]:
     by_id: dict[str, dict] = {m["meeting_id"]: dict(m) for m in known}
     for m in found:
         old = by_id.get(m["meeting_id"], {})
-        by_id[m["meeting_id"]] = {**old, **m, "organizer": m.get("organizer") or old.get("organizer", "")}
+        merged_item = {**old, **m, "organizer": m.get("organizer") or old.get("organizer", "")}
+        if not merged_item.get("join_url") and old.get("join_url"):
+            merged_item["join_url"] = old["join_url"]
+        by_id[m["meeting_id"]] = merged_item
     out = list(by_id.values())
     out.sort(key=lambda m: (m.get("date") is not None, m.get("date") or "", m.get("start") or ""), reverse=True)
     return out[:MEETINGS_KEPT]

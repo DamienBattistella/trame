@@ -1492,8 +1492,9 @@ class WebApiDriver:
             for r in c["recaps"]:
                 item = {"thread_id": tid, "chat": name, "mid": r["mid"], "title": name,
                         "when": r["when"], "transcript": r["transcript"]}
-                if links and links.get(c["thread"]):
-                    item["join_url"] = links[c["thread"]]
+                join = (links and links.get(c["thread"])) or r.get("join_url")
+                if join:
+                    item["join_url"] = join
                 out.append(item)
         return out
 
@@ -1635,6 +1636,8 @@ class WebApiDriver:
                 names.setdefault(tid, name)
             if isinstance(kinds, dict):
                 kinds.setdefault(tid, Surface.group)
+            if join:
+                links[cid] = join
             picked.append((cid, tid, name))
         return self._recaps_of(picked, links) if picked else []
 
@@ -1653,6 +1656,7 @@ class WebApiDriver:
             return {"ok": False, "reason": "empty", "error": f"transcription illisible : {e}"}
         entries = [{"speaker": c.speaker, "time": transcriptsmod.format_timestamp(c.start).split(".")[0], "text": c.text}
                    for c in cues]
+        self._route("transcript", "api")
         return {"ok": True, "entries": entries, "complete": True}
 
     def meeting_transcript(self, thread_id: str, mid: str, probe: bool = False) -> dict:
@@ -1671,6 +1675,7 @@ class WebApiDriver:
                                                               if row.get("kind") == "dm" else "")
                 if name:
                     names[thread_id] = name
+        self._route("transcript", "page", "repli sur la page Teams")
         return self._inner.meeting_transcript(thread_id, mid, probe)
 
     # --- Nouvelle conversation : un tête-à-tête qui existe sur le service --------------
