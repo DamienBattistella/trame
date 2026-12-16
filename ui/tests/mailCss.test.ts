@@ -23,6 +23,8 @@ test("textColor : une teinte gardée mais lisible dans les deux thèmes, le gris
   assert.equal(textColor("#0055a5"), "color-mix(in oklab, #0055a5 65%, var(--foreground))");
   assert.equal(textColor("#777777"), "var(--muted-foreground)");
   assert.equal(textColor("#000000"), undefined);
+  assert.equal(textColor("#1f2937"), undefined);
+  assert.equal(textColor("rgb(31, 41, 55)"), undefined);
   assert.equal(textColor("black"), undefined);
   assert.equal(textColor("#ffffff"), undefined);
   assert.equal(textColor("windowtext"), undefined);
