@@ -22,9 +22,12 @@ class MailOps:
             self.status = status
 
     MAIL_REASONS = ("no_graph_token", "forbidden", "expired", "uncertain", "recipients_changed")
-    MAIL_ACTIONS = ("read", "archive", "delete", "flag", "draft", "preview", "cancel_preview", "send", "respond")
+    MAIL_ACTIONS = ("read", "archive", "delete", "flag", "draft", "preview", "cancel_preview", "send", "respond", "react")
     # Réponse à une invitation : accepter, provisoire, refuser.
     MAIL_RESPONSES = ("accept", "tentative", "decline")
+    # Réactions emoji d'Outlook sur un mail.
+    MAIL_REACTIONS = ("like", "heart", "celebrate", "laugh", "surprised", "sad")
+    MAIL_REACTION_EMOJI = {"like": "👍", "heart": "❤️", "celebrate": "🎉", "laugh": "😆", "surprised": "😮", "sad": "😢"}
     # Une adresse de destinataire saisie (transfert) : même règle que la page.
     MAIL_ADDRESS = re.compile(r"[^@\s<>\"(),;:]{1,100}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+")
     MAIL_PHOTO = re.compile(r"data:image/(png|jpeg);base64,[A-Za-z0-9+/]+={0,2}")
@@ -298,7 +301,7 @@ class MailOps:
                          reply_all: bool = False, read: bool = True, expect: Optional[list] = None,
                          files: Optional[list] = None, forward_to: Optional[list] = None, flagged: bool = True,
                          response: str = "", send_response: bool = True, reply_html: str = "", preview_id: str = "",
-                         signature: str = "") -> dict:
+                         signature: str = "", reaction: str = "", remove: bool = False) -> dict:
         """Un geste sur un mail, fait DANS la page : le mail est vérifié (même conversation) avant,
         le résultat relu après. Lève ApiError (`reason` « uncertain » quand on ne peut pas prouver).
         expect : pour un envoi, les adresses que l'utilisateur a confirmées ; la page n'envoie
@@ -319,6 +322,11 @@ class MailOps:
             args["signature"] = signature
         if action == "flag":
             args["flagged"] = bool(flagged)
+        if action == "react":
+            if reaction not in self.MAIL_REACTIONS:
+                raise ValueError("réaction inconnue : rien n'est fait")
+            args["reaction"] = reaction
+            args["remove"] = bool(remove)
         if action == "respond":
             if response not in self.MAIL_RESPONSES:
                 raise ValueError("réponse à l'invitation inconnue : rien n'est fait")
@@ -347,6 +355,11 @@ class MailOps:
             out["read"] = res.get("read") is True
         if action == "flag":
             out["flagged"] = res.get("flagged") is True
+        if action == "react":
+            out["reaction"] = r if (r := _one_line(res.get("reaction"), 20).lower()) in self.MAIL_REACTIONS else reaction
+            out["removed"] = res.get("removed") is True
+            if (counts := self._mail_reactions(res.get("reaction_counts"))) is not None:
+                out["reaction_counts"] = counts
         if action == "respond":
             out["response"] = r if (r := _one_line(res.get("response"), 20)) in ("accepted", "tentative", "declined") else ""
             if isinstance(res.get("response_requested"), bool):
@@ -427,6 +440,33 @@ class MailOps:
 
     MAIL_ATTACHMENT_KINDS = ("file", "item", "reference")
     MAIL_ATTACHMENT_MAX = 10 * 1024 * 1024
+
+    def _mail_reactions(self, v: Any) -> Optional[list[dict]]:
+        """Les réactions emoji d'un mail telles que la page les résume (key, emoji, count, mine, people)."""
+        if not isinstance(v, list):
+            return None
+        out = []
+        seen: set[str] = set()
+        for r in v[:12]:
+            if not isinstance(r, dict):
+                continue
+            key = _one_line(r.get("key"), 20).lower()
+            if key not in self.MAIL_REACTIONS or key in seen:
+                continue
+            count = r.get("count")
+            if not isinstance(count, int) or isinstance(count, bool) or not 0 < count < 1000:
+                continue
+            seen.add(key)
+            people = [_one_line(x, 120) for x in (r.get("people") if isinstance(r.get("people"), list) else [])[:30]]
+            people = [x for x in people if x]
+            out.append({
+                "key": key,
+                "emoji": self.MAIL_REACTION_EMOJI[key],
+                "count": count,
+                "mine": r.get("mine") is True,
+                "people": people,
+            })
+        return out
 
     def _mail_files(self, v: Any) -> Optional[list[dict]]:
         """Les pièces jointes d'un mail telles que la page les liste (jamais leur contenu) ;
@@ -637,5 +677,8 @@ class MailOps:
             files = self._mail_files(m.get("files"))
             if files is not None:
                 item["files"] = files
+            reactions = self._mail_reactions(m.get("reaction_counts"))
+            if reactions:
+                item["reaction_counts"] = reactions
             out.append(item)
         return out

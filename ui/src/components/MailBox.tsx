@@ -32,13 +32,14 @@ import {
   Search,
   Send,
   SendHorizontal,
+  SmilePlus,
   Trash2,
   Video,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { CANCELLED, type Result, type Trame } from "@/api";
-import type { MailAttachment, MailFocus, MailFolder, MailFolderCounts, MailMessage, MailPerson, MailSubFolder, MeetingAnswer, PendingFile } from "@/types";
+import { MAIL_REACTIONS, reactionPeople, type MailAttachment, type MailFocus, type MailFolder, type MailFolderCounts, type MailMessage, type MailPerson, type MailReactionKey, type MailSubFolder, type MeetingAnswer, type PendingFile, type ReactionCount } from "@/types";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { MeetingCard, MeetingStrip, type Answer } from "@/components/MailMeeting";
 import { AGENT_PANEL_ID } from "@/components/AgentPanel";
@@ -49,6 +50,7 @@ import { joinMeeting } from "@/components/CallControls";
 import { Button } from "@/components/ui/button";
 import { IconAction } from "@/components/IconAction";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ComposerTextarea } from "@/components/ComposerTextarea";
@@ -71,7 +73,7 @@ import { useMedia } from "@/lib/useMedia";
 import { clearMailRequest, pendingMail } from "@/lib/shortcuts";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailWatch, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
-import { announcesAttachment, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, mailWaiting, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
+import { announcesAttachment, applyConfirmedMailReactions, reactOnMail, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, mailWaiting, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
 import { MAIL_TEXT, MailLegal, MailRichBody, renderMailMarkdown, TeamsDetails } from "@/components/MailRichBody";
@@ -754,6 +756,46 @@ export function MailBox({ trame }: { trame: Trame }) {
       setAnswering(null);
     }
   };
+  // Réactions emoji Outlook : optimiste (pastille immédiate en opacité réduite), prouvée ou annulée au refus.
+  const [pendingReactions, setPendingReactions] = useState<Set<string>>(() => new Set());
+  const reactToMail = async (conv: string, m: MailMessage, key: MailReactionKey) => {
+    const token = `${m.id}:${key}`;
+    if (pendingReactions.has(token)) return;
+    const remove = Boolean(m.reaction_counts?.some((r) => r.key === key && r.mine));
+    const applyThread = (fn: (msgs: MailMessage[]) => MailMessage[]) => {
+      const known = memory.threads.get(conv);
+      if (known) {
+        const next = { ...known, messages: fn(known.messages) };
+        memory.threads.set(conv, next);
+        if (wanted.current === conv) setLoaded(next);
+      } else {
+        setLoaded((cur) => (cur && cur.id === conv ? { ...cur, messages: fn(cur.messages) } : cur));
+      }
+    };
+    setPendingReactions((prev) => new Set(prev).add(token));
+    applyThread((msgs) => reactOnMail(msgs, m.id, key, remove));
+    try {
+      const res = await trame.mailGesture({ action: "react", messageId: m.id, conversationId: conv, reaction: key, remove, subject: m.subject });
+      if (!res.ok) {
+        applyThread((msgs) => reactOnMail(msgs, m.id, key, !remove));
+        reportMailFailure(res);
+        toast.error(remove ? "Réaction non retirée" : "Réaction non posée", {
+          description: `${res.error} ${mailHint(res, trame.mailSource)}`.trim(),
+        });
+        return;
+      }
+      if (res.reactionCounts) {
+        applyThread((msgs) => applyConfirmedMailReactions(msgs, m.id, res.reactionCounts!));
+      }
+    } finally {
+      setPendingReactions((prev) => {
+        if (!prev.has(token)) return prev;
+        const next = new Set(prev);
+        next.delete(token);
+        return next;
+      });
+    }
+  };
   // L'invitation d'un fil dans la boîte (la plus récente), pour la ligne et le menu contextuel.
   const inviteInInbox = (conv: string) => inboxOf(conv).find((x) => x.meeting?.kind === "request" || x.meeting?.kind === "cancelled") ?? null;
   // Répondre, répondre à tous ou transférer depuis la liste : le fil s'ouvre, la zone de réponse aussi.
@@ -1162,6 +1204,12 @@ export function MailBox({ trame }: { trame: Trame }) {
                         {m.cc.length > 0 && <MailPeopleLine label="Cc" persons={m.cc} me={me} myPhoto={myPhoto} people={peopleIndex} />}
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
+                        {voieB && !m.draft && (
+                          <MailReactionPicker
+                            reactions={m.reaction_counts}
+                            onPick={(key) => void reactToMail(open, m, key)}
+                          />
+                        )}
                         {voieB && !m.draft && <MailEmlButton trame={trame} message={m} conversationId={open} />}
                         {!m.draft && (
                           <Button
@@ -1199,6 +1247,14 @@ export function MailBox({ trame }: { trame: Trame }) {
                       {m.bodyHtml
                         ? <MailRichBody html={m.bodyHtml} images={m.inlineImages} meeting={Boolean(m.meeting)} fallback={<MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />} />
                         : <MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />}
+                      {Boolean(m.reaction_counts?.length) && (
+                        <MailReactionBar
+                          reactions={m.reaction_counts!}
+                          canReact={voieB && !m.draft}
+                          isPending={(key) => pendingReactions.has(`${m.id}:${key}`)}
+                          onToggle={(key) => void reactToMail(open, m, key)}
+                        />
+                      )}
                     </div>
                     {(Boolean(m.files?.length) || m.attachments) && (
                       <footer className="rounded-b-xl border-t bg-muted/25 px-3 py-2.5 @sm/reader:px-4">
@@ -1260,6 +1316,127 @@ export function MailBox({ trame }: { trame: Trame }) {
           </SheetContent>
         </Sheet>
       </div>
+    </div>
+  );
+}
+
+/** Sélecteur des 6 réactions emoji Outlook sur un mail. */
+function MailReactionPicker({
+  reactions,
+  onPick,
+}: {
+  reactions?: ReactionCount[];
+  onPick: (key: MailReactionKey) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Réagir à ce mail"
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <SmilePlus className="size-4" aria-hidden />
+            </Button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent>Réagir</TooltipContent>
+      </Tooltip>
+      <PopoverContent align="end" sideOffset={6} className="w-auto rounded-full p-1">
+        <div role="group" aria-label="Choisir une réaction" className="flex items-center gap-0.5">
+          {MAIL_REACTIONS.map((item) => {
+            const mine = Boolean(reactions?.some((r) => r.key === item.key && r.mine));
+            return (
+              <Tooltip key={item.key}>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={mine ? `Retirer la réaction : ${item.label}` : `Réagir : ${item.label}`}
+                    aria-pressed={mine}
+                    onClick={() => {
+                      setOpen(false);
+                      onPick(item.key);
+                    }}
+                    className={cn(
+                      "inline-flex size-8 items-center justify-center rounded-full text-base transition-transform hover:scale-110 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring",
+                      mine && "bg-primary/15 ring-1 ring-primary/40",
+                    )}
+                  >
+                    <span aria-hidden>{item.emoji}</span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent sideOffset={6}>{item.label}</TooltipContent>
+              </Tooltip>
+            );
+          })}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Pastilles de réactions emoji posées sur un mail, fidèles aux pastilles de DiscussionView. */
+function MailReactionBar({
+  reactions,
+  canReact,
+  isPending,
+  onToggle,
+}: {
+  reactions: ReactionCount[];
+  canReact: boolean;
+  isPending: (key: MailReactionKey) => boolean;
+  onToggle: (key: MailReactionKey) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 pt-1" role="group" aria-label="Réactions">
+      {reactions.map((tally) => {
+        const meta = MAIL_REACTIONS.find((r) => r.key === tally.key);
+        if (!meta) return null;
+        const pending = isPending(meta.key);
+        const people = reactionPeople(tally);
+        const action = tally.mine ? "Retirer la réaction" : "Réagir aussi";
+        const disabled = !canReact || pending;
+        return (
+          <Tooltip key={tally.key}>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label={canReact ? `${action} : ${meta.label}` : `Réaction : ${meta.label}`}
+                aria-pressed={tally.mine}
+                aria-disabled={disabled || undefined}
+                aria-busy={pending || undefined}
+                onClick={disabled ? undefined : () => onToggle(meta.key)}
+                className={cn(
+                  "inline-flex h-7 items-center gap-1 rounded-full border bg-popover px-2 text-xs shadow-xs focus-visible:outline-2 focus-visible:outline-ring",
+                  disabled ? "cursor-default" : "hover:bg-muted",
+                  tally.mine ? "border-primary/60" : "border-border",
+                  pending && "opacity-60",
+                )}
+              >
+                <span aria-hidden className="text-sm leading-none">{tally.emoji || meta.emoji}</span>
+                {tally.count > 1 && <span className="tabular-nums text-muted-foreground">{tally.count}</span>}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent sideOffset={6} collisionPadding={8} aria-label={people.join(", ")} className="max-w-60 text-left text-wrap wrap-anywhere">
+              <div aria-hidden className="grid gap-1.5">
+                <div className="flex items-center gap-1.5 font-medium">
+                  <span>{tally.emoji || meta.emoji}</span>
+                  {meta.label}
+                </div>
+                <ul>
+                  {people.map((person, index) => <li key={index}>{person}</li>)}
+                </ul>
+                {canReact && <p className="font-medium">{action}</p>}
+              </div>
+            </TooltipContent>
+          </Tooltip>
+        );
+      })}
     </div>
   );
 }

@@ -567,6 +567,94 @@
     }
     return { ok: true, count: ids.size, complete: false };
   };
+  // --- Réactions emoji sur les mails (voie B, API REST d'Outlook) -------------------------------
+  // Les 6 réactions d'Outlook : like (👍), heart (❤️), celebrate (🎉), laugh (😆), surprised (😮), sad (😢).
+  const OWA_REACTIONS = {
+    like: { api: "Like", emoji: "👍" },
+    heart: { api: "Heart", emoji: "❤️" },
+    celebrate: { api: "Celebrate", emoji: "🎉" },
+    laugh: { api: "Laugh", emoji: "😆" },
+    surprised: { api: "Surprised", emoji: "😮" },
+    sad: { api: "Sad", emoji: "😢" },
+  };
+  const OWA_REACTION_BY_API = {
+    like: "like",
+    thumbsup: "like",
+    heart: "heart",
+    celebrate: "celebrate",
+    tada: "celebrate",
+    laugh: "laugh",
+    surprised: "surprised",
+    sad: "sad",
+  };
+  const owaReactionKey = (raw) => OWA_REACTION_BY_API[String(raw || "").trim().toLowerCase()] || "";
+  const owaNormalizeReactions = (raw, myAddress = "") => {
+    const mineAddr = String(myAddress || "").trim().toLowerCase();
+    const list = Array.isArray(raw) ? raw : [];
+    const byKey = new Map();
+    const ensure = (key) => {
+      if (!byKey.has(key)) byKey.set(key, { key, emoji: OWA_REACTIONS[key].emoji, count: 0, mine: false, people: [] });
+      return byKey.get(key);
+    };
+    for (const item of list.slice(0, 200)) {
+      if (!item || typeof item !== "object") continue;
+      const key = owaReactionKey(item.ReactionType ?? item.reactionType ?? item.Type ?? item.type ?? item.Key ?? item.key);
+      if (!key) continue;
+      const slot = ensure(key);
+      // Format 1 : résumé agrégé (ReactionSummary / ReactionCounts) : { ReactionType, Count, IsCurrentUserReacted, Reactors }
+      const rawCount = item.Count ?? item.count ?? item.TotalCount ?? item.totalCount;
+      if (typeof rawCount === "number" && Number.isFinite(rawCount) && rawCount > 0) {
+        slot.count = Math.max(slot.count, Math.min(999, Math.floor(rawCount)));
+        if (item.IsCurrentUserReacted === true || item.isCurrentUserReacted === true || item.HasCurrentUserReacted === true || item.mine === true) {
+          slot.mine = true;
+        }
+        const reactors = Array.isArray(item.Reactors || item.reactors || item.Users || item.users)
+          ? (item.Reactors || item.reactors || item.Users || item.users)
+          : [];
+        for (const u of reactors.slice(0, 30)) {
+          const who = u && typeof u === "object"
+            ? owaWho(u.EmailAddress ? u : { EmailAddress: { Name: u.Name || u.DisplayName || u.name, Address: u.Address || u.Email || u.email || u.address } })
+            : { name: owaCut(u, 120), address: "" };
+          const label = who.name || who.address;
+          if (mineAddr && who.address && who.address.toLowerCase() === mineAddr) slot.mine = true;
+          if (label && slot.people.length < 30 && !slot.people.includes(label)) slot.people.push(label);
+        }
+        continue;
+      }
+      // Format 2 : liste d'événements individuels ({ ReactionType, Email / User / Reactor })
+      const u = item.Reactor || item.User || item.EmailAddress || item.From || item;
+      const name = owaCut(u.Name || u.DisplayName || u.name || item.Name || item.DisplayName, 120);
+      const addr = owaCut(u.Address || u.Email || u.EmailAddress?.Address || u.email || u.address || item.Email, 200);
+      slot.count = Math.min(999, slot.count + 1);
+      if (item.IsCurrentUser === true || item.isCurrentUser === true || (mineAddr && addr && addr.toLowerCase() === mineAddr)) {
+        slot.mine = true;
+      }
+      const label = name || addr;
+      if (label && slot.people.length < 30 && !slot.people.includes(label)) slot.people.push(label);
+    }
+    return Array.from(byKey.values()).filter((r) => r.count > 0);
+  };
+  let owaNoReactionsRead = false;
+  const owaReadReactions = async (mid, myAddress = "") => {
+    if (owaNoReactionsRead || !owaMid.test(String(mid || ""))) return null;
+    const base = `${OWA_REST}/messages/${encodeURIComponent(mid)}`;
+    const r = await signedGet(`${base}/Reactions`, { readBody: true });
+    if (r && r.status === 200 && r.json) {
+      const rows = Array.isArray(r.json.value) ? r.json.value : Array.isArray(r.json.Reactions) ? r.json.Reactions : Array.isArray(r.json) ? r.json : [];
+      return owaNormalizeReactions(rows, myAddress);
+    }
+    if (r && (r.status === 400 || r.status === 404 || r.status === 501)) {
+      const fallback = await signedGet(`${base}?$select=ReactionSummary,Reactions`, { readBody: true });
+      if (fallback && fallback.status === 200 && fallback.json) {
+        const rows = fallback.json.ReactionSummary || fallback.json.Reactions || [];
+        return owaNormalizeReactions(rows, myAddress);
+      }
+      if (fallback && (fallback.status === 400 || fallback.status === 404 || fallback.status === 501)) {
+        owaNoReactionsRead = true;
+      }
+    }
+    return null;
+  };
   // Le volet de lecture affiche le corps complet, citations comprises. Les autres
   // lecteurs du fil utilisent le texte propre à chaque mail.
   const owaThread = async ({ conversationId = "", rich = false } = {}) => {
@@ -658,8 +746,22 @@
         if (Object.keys(images).length) m.images = images;
       }
     };
-    // Pièces jointes/images, invitations/agenda et identité en parallèle.
+    const readReactions = async (meObj) => {
+      const targets = all.filter((m) => !m.draft && owaMid.test(m.id)).slice(-20);
+      const myAddr = (meObj && meObj.address) || "";
+      for (let i = 0; i < targets.length; i += 6) {
+        if (owaNoReactionsRead) break;
+        await Promise.all(
+          targets.slice(i, i + 6).map(async (m) => {
+            const counts = await owaReadReactions(m.id, myAddr);
+            if (counts && counts.length) m.reaction_counts = counts;
+          })
+        );
+      }
+    };
+    // Pièces jointes/images, invitations/agenda et identité en parallèle, puis réactions.
     const [, , me] = await Promise.all([readFilesAndInline(), owaMeetings(all, { agenda: true }), owaMe()]);
+    await readReactions(me);
     return { ok: true, messages: all, me, truncated };
   };
   // --- Gestes sur un mail (voie B) --------------------------------------------------------------
@@ -766,11 +868,11 @@
     return folder;
   };
   const owaSendPreviews = new Map();
-  const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, forward = false, to = null, flagged = true, response = "", sendResponse = true, renderedHtml = "", previewId = "", signature = "" } = {}) => {
+  const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, forward = false, to = null, flagged = true, response = "", sendResponse = true, renderedHtml = "", previewId = "", signature = "", reaction = "", remove = false } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     if (!owaMid.test(mid) || !owaConv.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
-    if (!["read", "archive", "delete", "flag", "draft", "preview", "cancel_preview", "send", "respond"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
+    if (!["read", "archive", "delete", "flag", "draft", "preview", "cancel_preview", "send", "respond", "react"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
     const reply = action === "draft" || action === "preview" || (action === "send" && !previewId);
     if (reply && !String(text || "").trim()) return { ok: false, reason: "error", error: forward ? "message de transfert vide" : "réponse vide" };
     // Un transfert vise les adresses saisies, et seulement elles : illisibles, rien n'est fait.
@@ -815,6 +917,29 @@
       return { ok: true, read: want };
     }
     if (action === "respond") return owaRespond(mid, { response: String(response || ""), send: sendResponse !== false, comment: text });
+    if (action === "react") {
+      const key = owaReactionKey(reaction);
+      if (!key) return { ok: false, reason: "error", error: "réaction inconnue" };
+      const removing = remove === true;
+      const spec = OWA_REACTIONS[key];
+      let r = await signedWrite(`${target}/SetReaction`, "POST", { ReactionType: spec.api, IsAdded: !removing });
+      if (r && (r.status === 404 || r.status === 400 || r.status === 405)) {
+        const alt = removing ? "RemoveReaction" : "AddReaction";
+        r = await signedWrite(`${target}/${alt}`, "POST", { ReactionType: spec.api });
+      }
+      if (!owaOk(r)) return owaFailure(r, removing ? "réaction non retirée" : "réaction non posée");
+      const me = await owaMe();
+      owaNoReactionsRead = false;
+      const counts = await owaReadReactions(mid, me?.address || "");
+      if (counts !== null) {
+        const hasMine = counts.some((c) => c.key === key && c.mine);
+        if (hasMine === removing) {
+          return { ok: false, reason: "uncertain", error: "Outlook ne montre pas encore la réaction" };
+        }
+        return { ok: true, reaction: key, removed: removing, reaction_counts: counts };
+      }
+      return { ok: true, reaction: key, removed: removing };
+    }
     if (action === "flag") {
       const want = flagged !== false;
       const r = await signedWrite(target, "PATCH", { Flag: { FlagStatus: want ? "Flagged" : "NotFlagged" } });

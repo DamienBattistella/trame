@@ -92,6 +92,7 @@ const TOOL_GROUPS: { title: string; send?: boolean; tools: [string, string][] }[
       ["send_draft", "envoie une réponse à relire"],
       ["send_mail_draft", "envoie un brouillon Outlook si Outlook autorise l’envoi"],
       ["send_message", "envoie un message dans une discussion"],
+      ["react_to_mail", "pose ou retire une réaction emoji sur un mail Outlook"],
       ["react_to_message", "pose ou retire une réaction sur un message"],
       ["respond_to_invitation", "accepte ou refuse une invitation de l'agenda"],
     ],

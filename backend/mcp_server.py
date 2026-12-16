@@ -450,6 +450,14 @@ TOOLS: list[dict] = [
     _tool("send_draft", "Envoyer une réponse à relire",
           "Envoie une réponse de « À relire » (texte modifiable). Confirmé seulement si le message apparaît dans Teams.",
           {"draft_id": {"type": "string"}, "text": {"type": "string", "maxLength": 4000}}, ["draft_id"], OUTWARD, send=True),
+    _tool("react_to_mail", "Réagir à un mail",
+          "Pose (ou retire, remove=true) une réaction emoji sur un mail Outlook (source Outlook intégré), visible par "
+          "l'expéditeur et les destinataires. reaction : like, heart, celebrate, laugh, surprised ou sad.",
+          {"message_id": {"type": "string", "maxLength": 400, "description": "id du mail donné par read_mail ou list_mails"},
+           "conversation_id": {"type": "string", "maxLength": 400, "description": "conversation_id du mail"},
+           "reaction": {"type": "string", "enum": ["like", "heart", "celebrate", "laugh", "surprised", "sad"], "default": "like"},
+           "remove": {"type": "boolean", "default": False}},
+          ["message_id", "conversation_id"], OUTWARD, send=True),
     _tool("react_to_message", "Réagir à un message",
           "Pose (ou retire, remove=true) une réaction sur un message précis, visible des participants. Confirmé "
           "seulement quand Teams montre la réaction. reaction : like, heart, laugh, surprised, sad, angry ou une clé "
@@ -1428,6 +1436,13 @@ def make_router(
         if answer.get("action") != "accept" or not (answer.get("content") or {}).get("confirm"):
             raise ActionError(409, "Annulé : l'utilisateur ne l'a pas confirmé.")
 
+    def tool_react_mail(args: dict) -> Any:
+        reaction = str(args.get("reaction") or "like")
+        remove = bool(args.get("remove"))
+        out = watcher.mail_gesture("react", str(args["message_id"]), str(args["conversation_id"]),
+                                   reaction=reaction, remove=remove)
+        return {"ok": True, **(out if isinstance(out, dict) else {}), "reaction": reaction, "removed": remove}
+
     def tool_react(args: dict) -> Any:
         tid = resolve(args)
         reaction = str(args.get("reaction") or "like")
@@ -1480,7 +1495,7 @@ def make_router(
         "connect_google_calendar": lambda _a: google.connect(),
         "sync_google_calendar": tool_google_sync,
         "disconnect_google_calendar": tool_google_disconnect,
-        "set_muted": tool_muted, "organize_mail": tool_organize_mail, "react_to_message": tool_react,
+        "set_muted": tool_muted, "organize_mail": tool_organize_mail, "react_to_mail": tool_react_mail, "react_to_message": tool_react,
         "respond_to_invitation": tool_respond_invitation,
         "sharepoint_search": lambda a: sp_client.search(
             str(a["query"]), kind=str(a.get("kind") or "all"), site_url=a.get("site_url"),

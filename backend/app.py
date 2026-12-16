@@ -477,7 +477,7 @@ class CalendarActionConfirmation(BaseModel):
 
 
 class MailGestureBody(BaseModel):
-    action: Literal["read", "archive", "delete", "flag", "draft", "preview", "cancel_preview", "send", "respond"]
+    action: Literal["read", "archive", "delete", "flag", "draft", "preview", "cancel_preview", "send", "respond", "react"]
     message_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
     conversation_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
     preview_id: str = Field(default="", max_length=400, pattern=r"^[A-Za-z0-9+/=_-]*$")
@@ -496,6 +496,9 @@ class MailGestureBody(BaseModel):
     # Invitation : accepter, provisoire ou refuser, et prévenir (ou non) l'organisateur. `text` : un mot facultatif.
     response: Optional[Literal["accept", "tentative", "decline"]] = None
     send_response: bool = True
+    # Réaction emoji Outlook sur un mail : poser ou retirer.
+    reaction: Optional[Literal["like", "heart", "celebrate", "laugh", "surprised", "sad"]] = None
+    remove: bool = False
 
 
 class MailEmptyBody(BaseModel):
@@ -1281,7 +1284,8 @@ def create_app(
         return watcher.mail_gesture(body.action, body.message_id, body.conversation_id, rendered["text"] if rendered else body.text or "",
                                     body.reply_all, body.read, body.subject or "", expect=body.expect,
                                     files=files or None, forward_to=body.forward_to, flagged=body.flagged,
-                                    response=body.response or "", send_response=body.send_response, **more)
+                                    response=body.response or "", send_response=body.send_response,
+                                    reaction=body.reaction or "", remove=body.remove, **more)
 
     @app.post("/api/mail/empty")
     def mail_empty(body: MailEmptyBody):

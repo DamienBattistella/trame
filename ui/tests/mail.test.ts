@@ -2,7 +2,7 @@
 // annoncée, mail secret, cible d'une proposition, issue d'un brouillon ou d'un envoi.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailConversationAfterMove, mailMatches, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, unwrapSafeLink, mailHint, mailNeedsOutlookSignIn, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome } from "../src/lib/mail.ts";
+import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailConversationAfterMove, mailMatches, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, unwrapSafeLink, mailHint, mailNeedsOutlookSignIn, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, reactOnMail, applyConfirmedMailReactions, withOwnMailReaction } from "../src/lib/mail.ts";
 import type { MailFolder, MailMessage } from "../src/types.ts";
 
 const me = { name: "Damien", address: "damien@dedalus.fr" };
@@ -317,4 +317,29 @@ test("mailThreadNewestFirst affiche le dernier mail en haut sans muter le fil", 
   const thread = [mail({ id: "ancien" }), mail({ id: "milieu" }), mail({ id: "dernier" })];
   assert.deepEqual(mailThreadNewestFirst(thread).map((m) => m.id), ["dernier", "milieu", "ancien"]);
   assert.deepEqual(thread.map((m) => m.id), ["ancien", "milieu", "dernier"]);
+});
+
+test("réactions sur un mail : ajout optimiste, retrait, retour arrière et confirmation Outlook", () => {
+  const m1 = mail({ id: "m1", conversationId: "c1" });
+  const m2 = mail({ id: "m2", conversationId: "c1", reaction_counts: [{ key: "heart", emoji: "❤️", count: 2, mine: false, people: ["Ana", "Marc"] }] });
+
+  // Ajout optimiste sur un mail sans réaction
+  const added = reactOnMail([m1, m2], "m1", "like", false);
+  assert.deepEqual(added[0].reaction_counts, [{ key: "like", emoji: "👍", count: 1, mine: true, people: [] }]);
+  assert.equal(added[1], m2);
+
+  // Ajout optimiste sur une réaction déjà présente d'autres personnes
+  const joined = withOwnMailReaction(m2, "heart", false);
+  assert.deepEqual(joined.reaction_counts, [{ key: "heart", emoji: "❤️", count: 3, mine: true, people: ["Ana", "Marc"] }]);
+
+  // Retrait (ou retour arrière après refus)
+  const reverted = withOwnMailReaction(joined, "heart", true);
+  assert.deepEqual(reverted.reaction_counts, [{ key: "heart", emoji: "❤️", count: 2, mine: false, people: ["Ana", "Marc"] }]);
+
+  const cleared = reactOnMail(added, "m1", "like", true);
+  assert.equal(cleared[0].reaction_counts, undefined);
+
+  // Confirmation serveur remplace les comptes
+  const confirmed = applyConfirmedMailReactions(added, "m1", [{ key: "like", emoji: "👍", count: 2, mine: true, people: ["Ana"] }]);
+  assert.deepEqual(confirmed[0].reaction_counts, [{ key: "like", emoji: "👍", count: 2, mine: true, people: ["Ana"] }]);
 });
