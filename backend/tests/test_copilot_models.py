@@ -82,7 +82,8 @@ def test_install_enables_copilot_without_recreating_the_brain(make_client, monke
     assert client.get("/api/settings/copilot/setup").json()["installed"] is True
 
     def complete(command, **kwargs):
-        assert command == ["copilot.exe", "--model", "gpt-6-luna", "-p", "Bonjour"]
+        assert command == ["copilot.exe", "--model", "gpt-6-luna"]
+        assert kwargs["input"] == "Bonjour"
         return subprocess.CompletedProcess(command, 0, stdout="Réponse", stderr="")
 
     monkeypatch.setattr(copilot.subprocess, "run", complete)
