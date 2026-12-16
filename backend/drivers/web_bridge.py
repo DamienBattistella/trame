@@ -926,7 +926,11 @@ class WebBridgeDriver(MailOps, TeamsDriver):
             for r in c.get("recaps") or []:
                 mid = str((r or {}).get("mid") or "")
                 if mid.isdigit():
-                    recaps.append({"mid": mid, "when": _one_line(r.get("when"), 80), "transcript": bool(r.get("transcript"))})
+                    recap = {"mid": mid, "when": _one_line(r.get("when"), 80), "transcript": bool(r.get("transcript"))}
+                    join = str(r.get("join_url") or "")[:2000]
+                    if join.startswith("https://teams.microsoft.com/l/meetup-join/"):
+                        recap["join_url"] = join
+                    recaps.append(recap)
             out.append({"thread": str(c["thread"]), "recaps": recaps})
         return out
 

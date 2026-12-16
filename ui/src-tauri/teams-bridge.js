@@ -1350,7 +1350,7 @@
     const box = railScroller();
     if (!box) return null;
     const top = box.scrollTop;
-    const end = Date.now() + 4000;
+    const end = Date.now() + 10000;
     box.scrollTop = 0;
     for (let still = 0; still < 3 && Date.now() < end && !late(); ) {
       await sleep(250);
@@ -4122,6 +4122,7 @@
               subject: norm(e && e.subject),
               thread: meetingThreadOf(e && e.onlineMeeting && e.onlineMeeting.joinUrl),
               root: meetingLinkOf(e && e.onlineMeeting && e.onlineMeeting.joinUrl).root,
+              joinUrl: String((e && e.onlineMeeting && e.onlineMeeting.joinUrl) || "").slice(0, 2000),
               start: new Date(`${String((e && e.start && e.start.dateTime) || "").replace(/Z$/, "")}Z`),
               end: new Date(`${String((e && e.end && e.end.dateTime) || "").replace(/Z$/, "")}Z`),
             }))
@@ -4215,7 +4216,7 @@
         // L'agenda dit le créneau de CETTE occurrence (déplacée ou non) quand il le dit sans doute.
         const ev = await fromCalendar(topic, actual, thread);
         const slot = ev ? [ev.start, ev.end] : [a, b];
-        recaps.push({ mid: String(m.id), when: when(slot[0], slot[1]), transcript, ts: endId, calendar: Boolean(ev) });
+        recaps.push({ mid: String(m.id), when: when(slot[0], slot[1]), transcript, ts: endId, calendar: Boolean(ev), ...(ev && ev.joinUrl ? { join_url: ev.joinUrl } : {}) });
       }
       return { thread, ok: true, recaps: oneAppointment(recaps).reverse() };
     };
@@ -7419,7 +7420,31 @@
     // « Transcript », puis l'iframe SharePoint relit la liste (agent de frame plus haut).
     // On revient ensuite sur l'onglet Conversation. Rien n'est écrit ni démarré.
     transcript: async ({ mid, probe }) => {
-      const card = Array.from(document.querySelectorAll(RECAP_CARD)).find((c) => recapInfo(c).mid === String(mid));
+      const want = String(mid);
+      const findCard = () => Array.from(document.querySelectorAll(RECAP_CARD)).find((c) => recapInfo(c).mid === want) || null;
+      let card = findCard() || (await waitFor(findCard, 6000));
+      if (!card) {
+        const box = msgScroller();
+        if (box) {
+          const end = Date.now() + 15000;
+          for (let stalls = 0; Date.now() < end && !late(); ) {
+            const height = box.scrollHeight;
+            const count = document.querySelectorAll(MSGS).length;
+            box.scrollTop = Math.min(200, height);
+            await sleep(50);
+            box.scrollTop = 0;
+            const grew = await waitFor(
+              () => Boolean(findCard()) || box.scrollHeight !== height || document.querySelectorAll(MSGS).length !== count,
+              1500,
+            );
+            card = findCard();
+            if (card) break;
+            if (grew) stalls = 0;
+            else if (++stalls >= 3) break;
+          }
+          if (!card) toBottom();
+        }
+      }
       if (!card) return { ok: false, reason: "not_found", error: "carte de la réunion absente de la conversation" };
       const info = recapInfo(card);
       if (!info.transcript && !probe) return { ok: false, reason: "none", ...info };

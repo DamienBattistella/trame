@@ -2128,7 +2128,7 @@ class Watcher:
         title = str(res.get("title") or "Réunion")
         if not res.get("ok"):
             status, message = self._TRANSCRIPT_REASONS.get(str(res.get("reason")), (502, "Transcription non lue."))
-            detail = f" ({res['error']})" if res.get("error") and status >= 500 else ""
+            detail = f" ({res['error']})" if res.get("error") and (status >= 500 or res.get("reason") == "not_found") else ""
             self.log("warn", f"Transcription de « {title} » non récupérée : {message}{detail}")
             raise ActionError(status, message + detail)
         cues = transcriptsmod.cues_from_entries(res.get("entries") or [])
@@ -2169,12 +2169,23 @@ class Watcher:
         return out
 
     def _read_transcript(self, home, thread_id: str, mid: str) -> dict:
-        """La transcription d'une réunion : dans la page (récapitulatif de la conversation), ou,
-        pour une réunion de canal (« chan:… », pas dans la liste de Chat), sur Graph par le lien
-        de la réunion, l'occurrence étant celle de la fin d'appel `mid`."""
-        if not thread_id.startswith("chan:"):
-            return self.driver.meeting_transcript(thread_id, mid) or {}
+        """La transcription d'une réunion : sur Graph d'abord dès que le lien de la réunion est
+        connu (API-first, sans toucher à la page Teams), puis repli sur la page (récapitulatif
+        de la conversation) pour les réunions hors canal si Graph échoue ou refuse."""
         read = getattr(self.driver, "meeting_transcript_graph", None)
+        if not thread_id.startswith("chan:"):
+            if callable(read):
+                known, _ = transcriptsmod.load_meetings(home)
+                meeting = next((k for k in known if k.get("thread_id") == thread_id and str(k.get("mid")) == mid), None)
+                join = (meeting or {}).get("join_url") or next(
+                    (k.get("join_url") for k in known if k.get("thread_id") == thread_id and k.get("join_url")), ""
+                )
+                if join:
+                    graph_res = read(str(join), int(mid) if mid.isdigit() else 0) or {}
+                    if graph_res.get("ok"):
+                        return {"title": (meeting or {}).get("title"),
+                                "when": (meeting or {}).get("when"), **graph_res}
+            return self.driver.meeting_transcript(thread_id, mid) or {}
         if not callable(read):
             raise NotSupported("transcription des réunions de canal indisponible avec ce pilote Teams")
         known, _ = transcriptsmod.load_meetings(home)
