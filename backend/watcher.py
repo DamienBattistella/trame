@@ -1174,8 +1174,8 @@ class Watcher:
                 return build_mail_prompt(self.soul, subject, thread_context, me, people, teams, reply_all, last,
                                          knowledge_context=sources)
 
-            # Un cerveau borné (Copilot : la demande passe en argument de commande) : on retire
-            # d'abord le contexte Teams, puis les mails les plus anciens.
+            # Si le cerveau impose une limite, on retire d'abord le contexte Teams,
+            # puis les mails les plus anciens.
             budget = getattr(self.brain, "max_prompt_chars", None)
             if budget:
                 if teams and len(prompt_for(text)) > budget:

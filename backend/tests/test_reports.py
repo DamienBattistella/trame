@@ -225,7 +225,44 @@ def test_path_must_be_a_vtt_of_the_transcripts_folder(make_client, fresh_home, t
     assert ok.status_code == 200
 
 
-def test_no_script_run_and_copilot_budget(make_client, fresh_home, transcripts_dir, monkeypatch):
+@pytest.mark.parametrize("standalone", [None, "copilot.exe"])
+def test_long_report_reaches_copilot_stdin(make_client, fresh_home, transcripts_dir, monkeypatch, standalone):
+    import subprocess
+    import sys
+
+    from brain.copilot import CopilotBrain
+
+    # Replace the CLI with a process that verifies the complete UTF-8 prompt.
+    # Keep CopilotBrain's normal command construction, timeout and pipe handling.
+    script = (
+        "import sys\n"
+        "assert sys.argv[1:] == ['--model', 'fictif', '--reasoning-effort', 'low']\n"
+        "prompt = sys.stdin.buffer.read().decode('utf-8')\n"
+        "assert prompt.count('Décision : livraison vendredi.') == 1100\n"
+        "assert 'Dernière décision : recette validée.' in prompt\n"
+        "sys.stdout.buffer.write(b'<compte-rendu>Compte rendu complet</compte-rendu>')\n"
+    )
+    popen = subprocess.Popen
+    launcher = [standalone] if standalone else ["gh", "copilot", "--"]
+
+    def launch(command, **kwargs):
+        assert command[:len(launcher)] == launcher
+        return popen([sys.executable, "-c", script, *command[len(launcher):]], **kwargs)
+
+    monkeypatch.setattr("brain.copilot._standalone_cli", lambda: standalone)
+    client, _w, _d = setup(make_client, fresh_home, transcripts_dir,
+                           CopilotBrain(model="fictif", effort="low"))
+    transcript = VTT + "\n".join(["Décision : livraison vendredi."] * 1100) + "\nDernière décision : recette validée."
+    (transcripts_dir / "2026-11-24 Point interop HL7.vtt").write_text(transcript, encoding="utf-8")
+    monkeypatch.setattr(subprocess, "Popen", launch)
+
+    rid = client.post("/api/reports", json=START).json()["report"]["id"]
+    report = wait_for(client, rid)
+    assert report["status"] == "done", report.get("error")
+    assert report["report"] == "Compte rendu complet"
+
+
+def test_no_script_run_when_brain_budget_is_exceeded(make_client, fresh_home, transcripts_dir, monkeypatch):
     import subprocess
     calls = []
     brain = Scripted([])

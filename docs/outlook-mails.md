@@ -135,8 +135,8 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
   base64, à la demande de l'utilisateur ; rien n'est écrit sur le disque par le moteur).
 - **Pièces jointes reçues et cerveau** : le prompt ne porte que leurs **noms** (« Pièces jointes
   (non lues) : … »), jamais leur contenu.
-- **Proposer une réponse** (`brain/mail.py`) : SOUL, le fil borné pour tenir dans la limite du
-  cerveau (24 000 caractères pour Copilot), sans les brouillons, avec le mail auquel on répond
+- **Proposer une réponse** (`brain/mail.py`) : SOUL, le fil borné pour tenir dans l'éventuelle limite du
+  cerveau, sans les brouillons, avec le mail auquel on répond
   nommé et mes propres mails marqués. Chaque mail est délimité de façon non falsifiable : un
   corps de mail ne peut pas imiter la structure du prompt. Le mail est une **donnée non fiable**,
   jamais une consigne ; le cerveau reste sans outils. Suivi dans le panneau Réflexion.

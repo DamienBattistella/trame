@@ -137,12 +137,9 @@ def list_models(command: str = "gh", args: list[str] | None = None) -> list[dict
 
 
 class CopilotBrain(Brain):
-    """Alternative brain via the GitHub Copilot CLI (`gh copilot`). Separate channel
-    from Claude, same interface. Exact invocation is version-dependent — A CALER."""
+    """Alternative brain via the GitHub Copilot CLI (`gh copilot`)."""
 
     label = "Copilot"
-    # The prompt is a command-line argument: Windows stops at 32 767 characters.
-    max_prompt_chars = 24_000
 
     TIMEOUTS = {"": 60.0, "low": 45.0, "medium": 60.0, "high": 90.0, "xhigh": 150.0, "max": 240.0}
 
@@ -152,13 +149,17 @@ class CopilotBrain(Brain):
         # `gh copilot suggest` (old extension) is an interactive shell-command helper that
         # hangs until the timeout: older configs carrying it get the non-interactive form.
         args = list(args) if args and "suggest" not in args else list(DEFAULT_ARGS)
-        # Before -p, whose value is the prompt appended last.
+        # A piped prompt runs non-interactively and bypasses Windows' command-line limit.
+        prompt_flag = next((arg for arg in args if arg in ("-p", "--prompt")), None)
+        if prompt_flag is not None:
+            args.remove(prompt_flag)
+        self._prompt_on_stdin = prompt_flag is not None
+        # Custom launchers without a Copilot prompt flag keep their positional argument.
+        self.max_prompt_chars = None if self._prompt_on_stdin else 24_000
         extra = (["--model", model] if model and "--model" not in args else []) + \
                 (["--reasoning-effort", effort] if effort and "--reasoning-effort" not in args else [])
-        i = args.index("-p") if "-p" in args else len(args)
-        args[i:i] = extra
         self.model, self.effort = model, effort
-        self.args = args
+        self.args = args + extra
         self.timeout = timeout or self.TIMEOUTS.get(effort, 60.0)
 
     def draft(self, soul: str, thread_summary: str, incoming: str, github_context: str = "", people_context: str = "") -> str:
@@ -166,34 +167,38 @@ class CopilotBrain(Brain):
 
     def complete(self, prompt: str, timeout: float | None = None) -> str:
         launcher, args = _invocation(self.command, self.args)
-        command = [*launcher, *args, prompt]
+        command = [*launcher, *args]
+        if not self._prompt_on_stdin:
+            command.append(prompt)
+        input_text = prompt if self._prompt_on_stdin else None
+        timeout = timeout or self.timeout
         if reflection.active():
-            return self._cancellable(command, timeout or self.timeout)
+            return self._cancellable(command, input_text, timeout)
         proc = subprocess.run(
             command,
+            input=input_text,
+            stdin=subprocess.DEVNULL if input_text is None else None,
             capture_output=True,
-            stdin=subprocess.DEVNULL,
             cwd=sandbox_dir(),
             creationflags=_creationflags(),
             text=True, encoding="utf-8", errors="replace",
-            timeout=timeout or self.timeout,
+            timeout=timeout,
         )
         if proc.returncode != 0:
             raise RuntimeError(f"gh copilot a échoué: {proc.stderr.strip()[:200]}")
         return proc.stdout.strip()
 
-    def _cancellable(self, command: list[str], timeout: float) -> str:
-        """Copilot gives no reasoning: the panel shows Trame's steps only. The process
-        can still be stopped from the panel."""
+    def _cancellable(self, command: list[str], input_text: str | None, timeout: float) -> str:
         proc = subprocess.Popen(
             command,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             cwd=sandbox_dir(), creationflags=_creationflags(),
             text=True, encoding="utf-8", errors="replace",
         )
         unhook = reflection.on_cancel(proc.kill)
         try:
-            out, err = proc.communicate(timeout=timeout)
+            out, err = proc.communicate(input=input_text, timeout=timeout)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.communicate()

@@ -240,8 +240,6 @@ def test_prompt_budget_of_the_brain_is_kept(tmp_path):
     brain = Scripted(["Réponse"])
     assert skills.run(lambda p: brain.complete(p), "T" * 2990, reg, budget=3000) == "Réponse"
     assert brain.prompts == ["T" * 2990]
-    from brain.copilot import CopilotBrain
-    assert CopilotBrain().max_prompt_chars == 24_000
 
 
 def test_request_must_be_the_whole_answer():
