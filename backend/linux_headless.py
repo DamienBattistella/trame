@@ -62,6 +62,18 @@ def _tauri_shim_js() -> str:
 """
 
 
+# Relance d'une page dont le processus de rendu est mort (souvent tué par manque de mémoire) :
+# l'attente double à chaque plantage rapproché, pour ne pas relancer en boucle.
+REVIVE_FIRST_S = 2.0
+REVIVE_MAX_S = 300.0
+REVIVE_WINDOW_S = 900.0
+
+
+def _is_crash(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return any(mark in text for mark in ("target crashed", "page crashed", "target closed", "has been closed"))
+
+
 class LinuxHeadlessBridge:
     """Pilote Chromium headless persistant pour faire tourner teams-bridge.js et
     outlook-bridge.js sur un serveur Linux sans interface graphique."""
@@ -83,6 +95,11 @@ class LinuxHeadlessBridge:
         self._context: Optional[BrowserContext] = None
         self._teams_page: Optional[Page] = None
         self._outlook_page: Optional[Page] = None
+        self._bridge_scripts: dict[str, tuple[str, ...]] = {}
+        # Pages plantées ("teams", "outlook"), jusqu'à leur relance, et dates des plantages récents.
+        self._down: set[str] = set()
+        self._crashes: dict[str, list[float]] = {"teams": [], "outlook": []}
+        self._revivals: set[asyncio.Task] = set()
         self._ready = threading.Event()
         self._status_lock = threading.Lock()
         self._status: dict[str, Any] = {
@@ -93,6 +110,9 @@ class LinuxHeadlessBridge:
             "outlookAuthenticated": False,
             "lastError": None,
             "lastSessionImport": None,
+            "teamsCrashed": False,
+            "outlookCrashed": False,
+            "crashes": 0,
         }
 
     def _teams_bridge_driver(self) -> Any:
@@ -187,8 +207,9 @@ class LinuxHeadlessBridge:
             self._teams_page = self._context.pages[0] if self._context.pages else await self._context.new_page()
             self._outlook_page = await self._context.new_page()
 
-            await self._wire_teams_page(self._teams_page, teams_js, fp)
-            await self._wire_outlook_page(self._outlook_page, outlook_js)
+            self._bridge_scripts = {"teams": (teams_js, fp), "outlook": (outlook_js,)}
+            await self._wire("teams", self._teams_page)
+            await self._wire("outlook", self._outlook_page)
 
             if self._initial_session:
                 await self._apply_session_async(self._initial_session)
@@ -204,11 +225,67 @@ class LinuxHeadlessBridge:
                 asyncio.create_task(self._monitor_status()),
             ]
             await self._stop_event.wait()
+            tasks += list(self._revivals)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             await self._context.close()
             self._set_status(running=False)
+
+    async def _wire(self, kind: str, page: Page) -> None:
+        page.on("crash", lambda _page=None: self._page_crashed(kind, page))
+        wire = self._wire_teams_page if kind == "teams" else self._wire_outlook_page
+        await wire(page, *self._bridge_scripts[kind])
+
+    def _page_crashed(self, kind: str, page: Any) -> None:
+        """Le processus de rendu d'une page est mort : elle ne répondra plus jamais. Teams
+        n'est plus annoncé prêt (les envois attendent dans la file) et la page est relancée."""
+        if kind in self._down or page is not getattr(self, f"_{kind}_page"):
+            return
+        now = time.monotonic()
+        recent = [at for at in self._crashes[kind] if now - at < REVIVE_WINDOW_S]
+        self._crashes[kind] = [*recent, now]
+        self._down.add(kind)
+        self._set_status(**{f"{kind}Crashed": True, f"{kind}Authenticated": False},
+                         crashes=self.status()["crashes"] + 1, lastError=f"{kind} : la page a planté, relance en cours")
+        print(f"[trame-linux] la page {kind} a planté, relance", file=sys.stderr)
+        task = asyncio.get_running_loop().create_task(self._revive(kind, len(recent)))
+        self._revivals.add(task)
+        task.add_done_callback(self._revivals.discard)
+
+    async def _revive(self, kind: str, attempt: int) -> None:
+        """Remplace la page plantée par une neuve : le profil persistant garde la session."""
+        if kind == "teams":
+            await asyncio.to_thread(self.watcher.teams_ready, False)
+        while True:
+            await asyncio.sleep(min(REVIVE_MAX_S, REVIVE_FIRST_S * 2 ** min(attempt, 10)))
+            attempt += 1
+            fresh: Any = None
+            try:
+                fresh = await self._context.new_page()
+                await self._wire(kind, fresh)
+                await fresh.goto(TEAMS_URL if kind == "teams" else OUTLOOK_URL,
+                                 wait_until="domcontentloaded", timeout=30000)
+            except Exception as exc:
+                self._set_status(lastError=f"{kind} : relance échouée ({exc})")
+                await self._close_quietly(fresh)
+                continue
+            old = getattr(self, f"_{kind}_page")
+            setattr(self, f"_{kind}_page", fresh)
+            self._down.discard(kind)
+            self._set_status(**{f"{kind}Crashed": False}, lastError=None)
+            await self._close_quietly(old)
+            await self._refresh_page_status()
+            return
+
+    @staticmethod
+    async def _close_quietly(page: Any) -> None:
+        if page is None:
+            return
+        try:
+            await asyncio.wait_for(page.close(), timeout=5.0)
+        except Exception:
+            pass
 
     async def _wire_teams_page(self, page: Page, teams_js: str, fp: str) -> None:
         bridge_driver = self._teams_bridge_driver()
@@ -325,9 +402,11 @@ class LinuxHeadlessBridge:
     async def _refresh_page_status(self) -> None:
         t_url = self._teams_page.url if self._teams_page else ""
         o_url = self._outlook_page.url if self._outlook_page else ""
-        t_auth = bool(t_url.startswith("https://teams.") and "login.microsoftonline.com" not in t_url)
+        # Une page plantée garde son adresse : elle n'est pas connectée pour autant.
+        t_auth = bool("teams" not in self._down and t_url.startswith("https://teams.") and "login.microsoftonline.com" not in t_url)
         o_auth = bool(
-            ("outlook.office" in o_url or "outlook.cloud.microsoft" in o_url)
+            "outlook" not in self._down
+            and ("outlook.office" in o_url or "outlook.cloud.microsoft" in o_url)
             and "login.microsoftonline.com" not in o_url
         )
         self._set_status(
@@ -362,28 +441,42 @@ class LinuxHeadlessBridge:
     async def _pump_teams(self) -> None:
         bridge_driver = self._teams_bridge_driver()
         while self._stop_event and not self._stop_event.is_set():
+            if "teams" in self._down:
+                # Rien n'est pris tant que la page est morte : le relais passe pour coupé et les envois attendent.
+                await asyncio.sleep(0.5)
+                continue
             cmds = await asyncio.to_thread(bridge_driver.next_commands, 1.0, 4)
             if not cmds or not self._teams_page:
                 continue
+            page = self._teams_page
             for cmd in cmds:
                 try:
-                    await self._teams_page.evaluate(
+                    await page.evaluate(
                         "(cmd) => { if (window.__trame && window.__trame.run) window.__trame.run(cmd); }",
                         cmd,
                     )
                 except Exception as exc:
                     bridge_driver.deliver(cmd.get("id"), False, None, str(exc))
+                    if _is_crash(exc):
+                        self._page_crashed("teams", page)
 
     async def _pump_outlook(self) -> None:
         while self._stop_event and not self._stop_event.is_set():
+            if "outlook" in self._down:
+                # Rien n'est pris tant que la page est morte : le relais passe pour coupé et les envois attendent.
+                await asyncio.sleep(0.5)
+                continue
             cmds = await asyncio.to_thread(self.watcher.outlook_mail.next_commands, 1.0, 4)
             if not cmds or not self._outlook_page:
                 continue
+            page = self._outlook_page
             for cmd in cmds:
                 try:
-                    await self._outlook_page.evaluate(
+                    await page.evaluate(
                         "(cmd) => { if (window.__trameOutlookRun) window.__trameOutlookRun(cmd); }",
                         cmd,
                     )
                 except Exception as exc:
                     self.watcher.outlook_mail.deliver(cmd.get("id"), False, None, str(exc))
+                    if _is_crash(exc):
+                        self._page_crashed("outlook", page)

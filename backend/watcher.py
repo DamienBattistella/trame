@@ -348,7 +348,7 @@ class Watcher:
         threading.Thread(target=self._readiness_loop, daemon=True).start()
         if getattr(self.driver, "can_read_activity", False):
             threading.Thread(target=self._missed_calls_loop, daemon=True).start()
-        threading.Thread(target=self._outbox_loop, daemon=True).start()
+        self.start_outbox()
         if self.state.selftest_ok:
             self._check_wake.set()
         threading.Thread(target=self._check_loop, daemon=True).start()
@@ -358,6 +358,11 @@ class Watcher:
         threading.Thread(target=self._pinned_loop, daemon=True).start()
         threading.Thread(target=self._skill_repos_loop, daemon=True).start()
         threading.Thread(target=self._auto_report_loop, daemon=True).start()
+
+    def start_outbox(self) -> None:
+        """La file d'envoi seule. Le serveur Linux MCP n'appelle pas start() : sans cette
+        boucle, un message « en file d'envoi » n'y partirait jamais."""
+        threading.Thread(target=self._outbox_loop, daemon=True).start()
 
     def stop(self) -> None:
         self._stop.set()

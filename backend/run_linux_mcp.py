@@ -125,10 +125,12 @@ def build_linux_app(start_browser: bool = True) -> FastAPI:
     async def lifespan(_app: FastAPI):
         if browser_bridge is not None:
             browser_bridge.start()
+            watcher.start_outbox()
         try:
             yield
         finally:
             if browser_bridge is not None:
+                watcher.stop()
                 browser_bridge.stop()
 
     app = FastAPI(title="Trame Linux MCP", lifespan=lifespan)
