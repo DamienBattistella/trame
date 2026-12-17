@@ -434,8 +434,14 @@ deux en parallèle et rend :
   Vu en direct depuis (noms de champs seulement) : le contexte d'une réaction n'a pas de champ
   `reactionKey`, la clé de la réaction EST un nom de champ (`like`, `heart`, `yes-tone1`), tout
   en minuscules quand les autres sont en casse mixte ; elle est lue ainsi à défaut des noms essayés.
-  **Lu / non lu** : la notification porte la propriété `isread` une fois lue dans Teams ; absente
-  (ou autre que `true`), l'entrée sort `unread`. Lecture seule : Trame ne marque rien comme lu.
+  **Lu / non lu** : la règle de Teams (`isActivityRead`, § 23). Une notification est lue quand
+  elle porte la propriété `isread` (`true`), **ou** quand le repère « tout marquer comme lu » de
+  la conversation du flux (`consumptionHorizonBookmark`, lu sur `…/conversations/48:notifications`)
+  est à sa version (`version` du message) ou après. Avant, seul `isread` comptait : après un
+  « Tout marquer comme lu » fait dans Teams, les notifications restaient non lues dans Trame.
+  Repère ou version illisible : `isread` seul décide, comme avant. Chaque entrée porte aussi
+  l'`id` de la notification elle-même. Trame **marque lu** (§ 23) : ouvrir une ligne la marque
+  lue dans Teams, et « Tout marquer comme lu » pose le repère.
   La forme rend `activity_unread` (un nombre) pour comparer avec le compteur de Teams.
 - **appels** : sens (`callDirection`, ou l'appelant comparé à l'utilisateur), état (`callState` :
   `missed`, `accepted`…), type, début, durée connectée, nom de l'autre participant, son id Teams
@@ -762,8 +768,9 @@ de Trame.
 - **« En train d'écrire ».** La page ne le montre que pour les lignes qu'elle a dessinées
   (`paneTyping`, pastille de la liste). `WebApiDriver.activity` y ajoute les indices `typing`
   des conversations reliées (8 s, éteint par la fin de saisie ou par le message), sans rien
-  changer à l'interface. Les accusés de lecture (`read_receipt`) font relire la liste ; ils
-  n'alimentent pas le « Vu » du fil, qui reste lu sur la page.
+  changer à l'interface. Les accusés de lecture (`read_receipt`) font relire la liste et, depuis
+  le § 23, font relire les horizons de la conversation ouverte (« Vu par … ») ; sans eux, le
+  « Vu » lu sur la page reste la référence.
 
 **Diagnostic** : états et comptes seulement, revérifiés par le moteur (`clean_trouter_diag`) ;
 ni jeton, ni identifiant de point de terminaison, ni adresse de rappel, ni hôte, ni id de
@@ -1410,6 +1417,201 @@ et `/* msgactions:fin */`), sans aucun geste dans la page :
    conversation avec soi-même, programmer puis annuler : chaque geste doit finir « prouvé » ;
    lire `diagnose` → `msgactions` et `GET /api/teams-web` (voies).
 
+### 23. Lecture enrichie — ops `chatfeedread`, `chatreceipts`, `chattyping`, `chatwindow`
+
+**Non vérifié en direct.** Les quatre requêtes ci-dessous, leurs corps et la lecture de leurs
+réponses sont portés d'un autre client et testés ici sur des réponses fabriquées d'après ses
+relevés. Aucune n'a été essayée sur le locataire de l'utilisateur. Chacune est faite pour échouer
+sans dégât : une lecture refusée n'affiche rien de plus qu'avant, une écriture non prouvée n'est
+jamais montrée comme faite ni rejouée. La marche à suivre pour vérifier est en fin de section.
+
+Tout se fait **dans la page**, avec la session du service de chat (§ 3), dans le module `readside`
+de `teams-bridge.js` (entre `/* readside:début */` et `/* readside:fin */`). Le module ne touche
+ni au DOM, ni à `fetch`, ni aux jetons : il passe par `chatsvc.get` et `chatsvc.write`, dont les
+tables fermées sont étendues à ces seuls chemins :
+
+| Appel | Rôle |
+|---|---|
+| `GET /v1/users/ME/conversations/48:notifications` | les deux repères du flux d'activité (chemin déjà permis) |
+| `PUT /v1/users/ME/conversations/48:notifications/messages/{id}/properties?name=isread` `{"isread": "true"}` | une notification marquée lue (`markReadStatus` de Teams) |
+| `PUT /v1/users/ME/conversations/48:notifications/properties?name=consumptionHorizonBookmark` `{"consumptionHorizonBookmark": "0;{maintenant ms};0"}` | tout marquer comme lu (`setConsumptionHorizonBookmark`) |
+| `GET /v1/threads/{id}/consumptionhorizons` | horizons de lecture des membres d'un fil (accusés de lecture) |
+| `POST /v1/users/ME/conversations/{id}/messages` `{"content": "", "messagetype": "Control/Typing" \| "Control/ClearTyping", "contenttype": "Application/Message"}` | « en train d'écrire », et sa fin |
+| `GET /v1/users/ME/conversations/{id}/messages/epochTimeStamp/{repère}?pageSize=&direction=BIDIRECTIONAL\|BACKWARD\|FORWARD&includeMetadata=true&locationType=Primary` | fenêtre de messages autour d'un repère |
+
+- **Chemins** : `…/threads/{id}/consumptionhorizons` (rien après) et
+  `…/messages/epochTimeStamp/{chiffres}` (rien après) ; un id ne peut être ni « . » ni « .. », ni
+  porter un « / » ou « \ » encodé. La fenêtre a **ses** paramètres (`pageSize`, `direction`,
+  `includeMetadata`, `locationType`) et eux seuls ; les autres chemins ne les acceptent pas, et
+  elle n'accepte pas les leurs. Un sens hors des trois valeurs est refusé avant l'appel.
+- **Écritures** (table `WRITES`) : `feedread` et `feedreadall` ne peuvent viser **que**
+  `48:notifications`, et aucune autre écriture ne peut viser cette conversation ; `typing` n'est
+  demandé par le module que pour un tête-à-tête ou un groupe (`19:…@unq.gbl.spaces`,
+  `@thread.v2`), jamais un canal ni la conversation avec soi-même. Un seul essai, sur une seule
+  adresse du service, jamais rejoué.
+- **Pendant un appel ou un partage d'écran** : les quatre ops sont dans la liste des opérations
+  API pures de `api.run`, hors de `CALL_BLOCKS`. Côté moteur elles sont dans `_QUIET_OPS` (un
+  refus du service ne déclenche pas de contrôle des repères) et hors du verrou de l'interface.
+
+**1. Flux d'activité : lu dans Trame, lu dans Teams** (op `chatfeedread`, `{id}` ou `{all: true}`).
+
+- **Règle de lecture** (appliquée par `chatactivity`, § 12) : `isActivityRead` de Teams. Lue si
+  la notification porte `isread`, ou si le repère `consumptionHorizonBookmark` (« arrivée ;
+  horodatage ; message » : l'arrivée, ou l'horodatage quand l'arrivée vaut 0, forme écrite par
+  Teams) est à sa `version` ou après. Écart assumé avec la référence : un repère ou une version
+  **absents** ne prouvent rien ici (le doute reste « non lu ») ; la référence lirait « lu ». Le
+  repère de la cloche (`consumptionhorizon`, `getUnreadMetadataInfo`) est lu et porté dans le code
+  (`countsForBell`) mais ne sert pas encore : Trame n'affiche pas de compteur de cloche.
+- **Une notification** : avant d'écrire, elle est retrouvée par son id dans le flux (même lecture
+  que `chatactivity`, 200 messages) et c'est bien une notification d'activité ; déjà lue : rien ne
+  part (`already`). Après, le flux est relu : prouvé quand elle porte `isread`.
+- **Tout** : le repère passe à maintenant ; prouvé quand le repère relu est à cette heure ou après.
+- Réponses, comme au § 6 : `ok` prouvé ; `attempted: false` rien n'est parti ; `refused` (statut
+  d'erreur net) ; `uncertain` parti sans preuve, jamais refait. **Pas de repli sur la page** : le
+  volet Activité de Teams n'est pas piloté.
+- Ces écritures ne touchent que le compte de l'utilisateur : personne d'autre ne les voit.
+- Moteur : `WebBridgeDriver.activity_read_api`, `WebApiDriver.mark_activity_read` /
+  `mark_all_activity_read`, `Watcher.mark_activity_read`, `POST /api/teams/activity/read`
+  (`{"id": …}` ou `{"all": true}` ; 409 rien n'est parti, 502 refusé ou non confirmé, 501 pilote
+  sans cette action). `GET /api/teams/activity` rend `id` par entrée et `can_mark_read`.
+- Interface (volet « Activité Teams ») : ouvrir une ligne la marque lue, réactions regroupées
+  comprises ; « Tout marquer comme lu » (`MailCheck`, en-tête du volet, avant « Relire ») n'est
+  montré que si le moteur sait le faire. Affichage immédiat, point estompé tant que Teams n'a pas
+  confirmé, retour à « non lu » avec un message sur un refus (`ui/src/lib/teamsActivity.ts`).
+
+**2. Accusés de lecture : « Vu », « Vu par … »** (op `chatreceipts`, `{thread}`).
+
+- Réglage de l'utilisateur d'abord : `readReceiptsEnabled` des propriétés de l'utilisateur
+  (§ 14, gardé 5 min). Coupé : aucun horizon n'est demandé (`reason: "own_setting"`).
+- `GET …/consumptionhorizons` : **403 ou 404 = accusés coupés** (`reason: "disabled"`), rien
+  n'est montré. Canal, conversation avec soi-même : `unsupported`, sans appel.
+- Réponse lue : `consumptionhorizons[]` → `{id (membre), consumptionhorizon}` ; l'horizon est
+  « lu jusqu'à (ms) ; lu à (ms) ; id du message ». Une entrée illisible est écartée. Un membre a
+  vu un message quand son « lu jusqu'à » est à l'heure d'arrivée du message ou après (règle de la
+  référence). L'heure d'arrivée vient d'une page des 30 derniers messages du fil, lue en même
+  temps (`originalarrivaltime`, celle que Teams met dans l'horizon), pour les 10 derniers
+  messages de l'utilisateur.
+- Ce qui sort de la page : par message, son id, le nombre de lecteurs et leurs **noms**
+  (`fetchShortProfile`, du premier lecteur au dernier ; un inconnu compte sans être nommé).
+  Jamais un identifiant de personne. Le moteur ne garde que cette forme (`clean_receipts`).
+- **Relu sur un indice, pas à intervalle fixe** : un indice temps réel `read_receipt` (§ 18)
+  augmente un compteur par conversation (`receipts_rev`, rendu par `GET
+  /api/threads/{id}/activity`, que l'interface interroge déjà). L'interface relit les accusés à
+  l'ouverture, quand ce compteur change et quand le dernier message de l'utilisateur change. Sans
+  temps réel, les accusés ne se rafraîchissent donc qu'à ces deux derniers moments.
+- Moteur : `WebBridgeDriver.receipts_api`, `WebApiDriver.read_receipts` / `receipts_rev`,
+  `Watcher.thread_receipts`, `GET /api/threads/{id}/receipts` (jamais une erreur : `enabled:
+  false` avec `reason`).
+- Interface : la ligne sous le dernier message de l'utilisateur (`ThreadActivity`, là où « Vu »
+  s'affichait déjà). Tête-à-tête : « Vu ». Groupe : « Vu par Ana et Marc », « Vu par Ana, Marc et
+  2 autres ». Accusés coupés dans Teams : rien, même si la page disait « Vu ». Accusés illisibles
+  ou pilote sans accusés : ce que la page montrait, comme avant (`ui/src/lib/receipts.ts`).
+
+**3. « En train d'écrire », sortant** (op `chattyping`, `{thread, active}`).
+
+- **Cadence de Teams** : un signal `Control/Typing` au début de la saisie, répété au plus toutes
+  les **20 s** tant que l'utilisateur écrit (la référence : `SEND_INTERVAL` ; un client qui reçoit
+  le signal l'éteint après 22 s) ; `Control/ClearTyping` quand la zone se vide ou que
+  l'utilisateur quitte la conversation, seulement si un signal de début est parti. Un message
+  envoyé n'efface rien : Teams éteint l'indicateur à l'arrivée du message. La cadence est tenue
+  deux fois : par l'interface (`ui/src/lib/typingSignal.ts`) et par la page, par conversation.
+- **Seulement une vraie frappe** : le signal part du gestionnaire de saisie de la zone de texte de
+  la discussion (`onValueChange`), jamais d'un texte posé par Trame (proposition acceptée,
+  correction, saisie restaurée). Aucun autre appelant : ni les brouillons du cerveau, ni la file
+  d'envoi, ni les outils MCP (`type_in_teams`, `propose_reply`, `send_message`) ; un test le
+  vérifie dans le code du moteur.
+- **Correspondance forte**, comme pour écrire (§ 6) : sans elle, rien ne part. Jamais dans un
+  canal ni dans la conversation avec soi-même.
+- **Sans preuve** : la réponse n'est pas attendue (fil démon côté moteur), l'échec est silencieux,
+  rien n'est rejoué.
+- **Réglage** : `teams_web.typing` dans `config.json`, **activé par défaut** parce que Teams
+  montre toujours la saisie et n'offre pas d'interrupteur : Trame se comporte comme le client que
+  l'utilisateur remplace. Coupé : aucun signal. Interrupteur « Montrer que j'écris » dans
+  *Réglages › Connexions & APIs › Teams* ; une valeur enregistrée survit à une mise à jour.
+- Moteur : `WebBridgeDriver.typing_api`, `WebApiDriver.send_typing`, `Watcher.send_typing`,
+  `POST /api/threads/{id}/typing` `{"active": true|false}` → `{sent, reason}`.
+
+**4. Ouvrir un fil sur un message** (op `chatwindow`, `{thread, anchor, direction, size}`).
+
+- `anchor` : l'id du message (dans Teams, c'est son heure d'arrivée en ms). `direction` :
+  `around` (`BIDIRECTIONAL`), puis `older` (`BACKWARD`) ou `newer` (`FORWARD`) à partir du repère
+  rendu par l'appel précédent. `size` : 10 à 100 (40 par défaut).
+- Réponse lue : `messages[]`, convertis **comme un fil** (même code que `chatread` : texte,
+  réactions et leurs auteurs, fichiers, miniatures, citation), événements du fil écartés ;
+  `_metadata.backwardLink` / `forwardLink` → le repère est le nombre qui suit `epochTimeStamp/`.
+  Lien absent ou sans nombre : plus rien de ce côté. **Le lien ne sort pas de la page**, seul ce
+  nombre sort (`older`, `newer`), avec `anchored` (le message demandé est dans la fenêtre).
+- Moteur : `WebBridgeDriver.message_window_api`, `WebApiDriver.message_window`,
+  `Watcher.thread_window`, `GET /api/threads/{id}/window?anchor=&direction=&size=`
+  (`supported: false` quand le pilote ne sait pas ; 503 quand Teams refuse).
+- D'où vient l'id : un résultat de recherche Substrate (§ 19, `message_id` sort maintenant avec
+  le résultat), une ligne d'activité (`sourceMessageId`), un message enregistré (§ 15), un message
+  épinglé. La recherche dans les fils récents (`chatsearch`) ne rend pas encore l'id : son
+  résultat s'ouvre comme avant (retrouvé par son texte dans le fil chargé).
+- Interface (`DiscussionView`, logique dans `ui/src/lib/threadWindow.ts`) : quand le message n'est
+  pas dans le fil chargé, le fil s'ouvre sur lui, surligné, avec ce qui l'entoure. « Messages plus
+  anciens » (en haut, comme avant) et « Messages plus récents » (en bas, aussi en y arrivant en
+  défilant) prolongent la fenêtre ; « Revenir aux derniers messages » ramène au fil vivant, comme
+  un envoi ou « Relire ». Tant que la fenêtre est ouverte, les relectures du fil vivant ne la
+  remplacent pas ; le bouton flottant de retour en bas et la ligne « Vu » sont masqués. Fenêtre
+  impossible : le bandeau « plus ancien que ceux affichés » reste, comme avant.
+
+**Voies suivies.** Actions `activity_read`, `receipts`, `typing` et `jump` dans `routes()`
+(`GET /api/teams-web`, `diagnose` → `teams_web.routes`) : « api » quand le service a répondu ;
+« page » avec la raison quand rien n'est parti ou que le service refuse (aucune de ces actions
+n'a de geste de page en repli). La carte « API Teams web » des réglages ne les affiche pas encore
+(elle ne montre que les actions qu'elle sait nommer).
+
+**Sonde de structure.** `diagnose` → `page.readside`, `teams_web.readside` et `GET
+/api/teams-web` → `api.readside`, revérifiés par le moteur (`clean_readside_diag`) : des comptes,
+des statuts HTTP et des **noms de champs**, jamais une valeur ni un identifiant.
+
+- `feed` : `reads`, `writes`, `proven`, `uncertain`, `status`, `keys` (noms des propriétés de la
+  conversation du flux), `bookmark` / `seen` (un repère est présent) ;
+- `receipts` : `reads`, `status`, `disabled`, `members`, `parsed` (entrées comprises), `keys`,
+  `entry_keys` (noms des champs d'une entrée), `own_setting` (`on`, `off`, `unknown`) ;
+- `typing` : `sent`, `cleared`, `throttled`, `failed`, `status` ;
+- `window` : `reads`, `status`, `messages`, `anchored`, `keys`, `metadata_keys`, `older` /
+  `newer` (un repère a été lu dans le lien).
+
+**À vérifier en direct après la mise en production**, avec `diagnose_teams` → `teams_web.readside` :
+
+1. Ouvrir le volet « Activité Teams » : `feed.status` 200, `feed.keys` contient
+   `consumptionhorizon` (et `consumptionHorizonBookmark` après un « Tout marquer comme lu »), et
+   le nombre de non-lus est celui de Teams. S'il diffère : la `version` des notifications n'a pas
+   la forme attendue (chiffres ou date).
+2. Ouvrir une ligne non lue : `feed.proven` augmente, la ligne est lue dans Teams (autre
+   appareil). `feed.uncertain` qui augmente : l'écriture part mais `isread` ne se relit pas (nom
+   de propriété, ou délai) ; un 400 / 404 : le chemin `…/messages/{id}/properties` est à revoir.
+3. « Tout marquer comme lu » : `feed.bookmark` vrai, Teams n'affiche plus de non-lus.
+4. Ouvrir une conversation où ton dernier message a été lu : `receipts.status` 200, `parsed` =
+   `members`, `entry_keys` contient `id` et `consumptionhorizon` ; « Vu » ou « Vu par … »
+   apparaît. 403 / 404 partout : accusés coupés, ou chemin `/v1/threads/…/consumptionhorizons`
+   refusé à ce jeton. `own_setting` doit refléter le réglage de Teams.
+5. Faire lire un message par un collègue, conversation ouverte : `teams_web.realtime.hints`
+   compte un `read_receipt` et la ligne « Vu » arrive sans rien toucher. Sinon elle n'arrive
+   qu'à la réouverture (§ 18 non vérifié).
+6. Écrire dans une conversation, un collègue regardant Teams : il voit « en train d'écrire » ;
+   `typing.sent` augmente, `typing.status` 200 ou 201. Vider la zone : l'indicateur s'éteint.
+   Couper « Montrer que j'écris » : plus rien ne part.
+7. Chercher un vieux message par « Chercher dans tout l'historique de Teams » et l'ouvrir :
+   `window.status` 200, `window.anchored` augmente, `metadata_keys` contient `backwardLink` et
+   `forwardLink`, `older` / `newer` vrais ; la conversation s'ouvre sur le message et les deux
+   boutons prolongent le fil. `anchored` à 0 : l'id du résultat n'est pas un repère valable
+   (§ 19, forme de `InternetMessageId`). À regarder aussi : ce que rend `BIDIRECTIONAL` autour
+   d'un message d'un fil de canal.
+
+**Non repris de la référence** : le compteur de la cloche, les fenêtres par id de réponse dans un
+canal, l'état « envoyé » des conversations de réunion sans horizons, la date de lecture par
+personne, le signal de saisie dans une réponse de canal.
+
+**Origine.** Logique portée du projet [rusty-teams](https://github.com/danieldaeschle/rusty-teams)
+(licence MIT, © 2026 Daniel Däschle) : `crates/chatsvc/src/activity_feed.rs`, `receipts.rs`,
+`window.rs`, `messages.rs` (`typing_body`), `crates/core/src/receipts.rs` (qui a vu un message)
+et `crates/app-state/src/typing.rs` (cadence). Propres à Trame : la vérification de la cible et
+la preuve par relecture, les tables fermées, les codes de raison, le compteur d'indices et la
+sonde.
+
 ### Anciennes conversations, à la demande
 
 La liste ne montre que les conversations récentes (celles de la page, complétées par les groupes et
@@ -1449,3 +1651,6 @@ ouverte : l'id Teams vient du service, jamais de l'interface.
 12. Actions sur un message (§ 22) : à vérifier en direct avec la sonde `msgactionshape`
    (liste des enregistrés, brouillons programmés, barre d'épinglés), puis traduction dans un canal,
    transfert de plusieurs messages depuis l'interface, modification d'un message programmé.
+13. Lecture enrichie (§ 23) : à vérifier en direct avec `teams_web.readside` ; ensuite, id de
+   message dans les résultats de `chatsearch`, compteur de la cloche, pastilles dans la carte
+   « API Teams web », fenêtre dans un fil de canal, outils MCP (lire autour d'un message).

@@ -23,6 +23,8 @@ import { MessageAttachments } from "@/components/MessageAttachments";
 import { ScrollTimeline, type TimelineItem } from "@/components/ScrollTimeline";
 import { JumpToBottom } from "@/components/JumpToBottom";
 import { arrivals, unseenCount } from "@/lib/threadScroll";
+import { atPresent, foundIndex as indexOfFound, liveSpan, mergeNewer, mergeOlder, needsWindow, openWindow, type ThreadWindow } from "@/lib/threadWindow";
+import { OutgoingTyping, typingAllowed } from "@/lib/typingSignal";
 import { GifPicker } from "@/components/GifPicker";
 import { FactCheckPanel } from "@/components/FactCheckPanel";
 import { ThreadActivity } from "@/components/ThreadActivity";
@@ -86,12 +88,8 @@ function keysOf(messages: ThreadMessage[]): string[] {
 
 /** Position du message trouvé dans le fil affiché (le plus récent s'il revient), -1 sinon. */
 function foundAt(shown: ThreadMessage[], found: MessageHit | null): number {
-  if (!found) return -1;
-  const text = fold(found.text);
-  for (let i = shown.length - 1; i >= 0; i--) {
-    if (fold(shown[i].text) === text && (shown[i].sender === found.sender || shown[i].mine === found.mine)) return i;
-  }
-  return -1;
+  // Par son id quand le résultat en porte un (fenêtre autour du message), sinon par son texte.
+  return indexOfFound(shown, found, fold);
 }
 
 /** Les réactions d'un message à afficher : toutes celles que Teams donne (avec leur nombre),
@@ -727,6 +725,23 @@ export function DiscussionView({
   const [older, setOlder] = useState(false);
   const want = useRef(cached?.last ?? PAGE);
   const loading = useRef(false);
+  // Fil ouvert SUR un message plus ancien que ceux chargés (résultat de recherche, enregistré,
+  // épinglé, activité) : une fenêtre autour de lui, qui se prolonge dans les deux sens. Tant
+  // qu'elle est ouverte, les relectures du fil vivant ne la remplacent pas.
+  const [windowed, setWindowed] = useState<ThreadWindow | null>(null);
+  const windowedNow = useRef<ThreadWindow | null>(null);
+  const [jumping, setJumping] = useState(false);
+  const [newer, setNewer] = useState(false);
+  const triedJump = useRef("");
+  const jumpWhenShown = useRef<string | null>(null);
+  const messagesNow = useRef(messages);
+  messagesNow.current = messages;
+  const dropWindow = () => {
+    windowedNow.current = null;
+    setWindowed(null);
+  };
+  // « En train d'écrire » : signalé à Teams pour tes frappes seulement, au rythme de Teams.
+  const typing = useRef(new OutgoingTyping());
   // Réponse à un message précis (citation Teams), et réaction en cours d'envoi.
   const [replyTo, setReplyTo] = useState<MessageRef | null>(null);
   // Vérification des faits : à part de `busy`, elle ne bloque jamais l'envoi.
@@ -872,6 +887,8 @@ export function DiscussionView({
   }, []);
 
   const showHistory = (history: DiscussionHistory, limited = want.current >= MAX) => {
+    // Une fenêtre autour d'un message est affichée : le fil vivant ne la remplace pas.
+    if (windowedNow.current) return;
     setMessages(withMine(history.messages));
     setMeeting(history.meeting);
     setEdge(history.top ? "start" : limited ? "limit" : null);
@@ -886,6 +903,8 @@ export function DiscussionView({
   };
 
   const load = async (fresh = false) => {
+    // Relire depuis Teams ramène au fil vivant.
+    if (fresh) dropWindow();
     setError(null);
     const res = await readHistory(fresh);
     if (!res) return false;
@@ -905,8 +924,59 @@ export function DiscussionView({
     if (document.hasFocus()) void trame.markRead(c.threadId);
   };
 
+  // La suite d'une fenêtre, plus ancienne ou plus récente, à partir du repère rendu par Teams.
+  const loadWindow = async (direction: "older" | "newer") => {
+    const win = windowedNow.current;
+    const cursor = win && (direction === "older" ? win.older : win.newer);
+    if (!win || !cursor || loading.current) return;
+    loading.current = true;
+    (direction === "older" ? setOlder : setNewer)(true);
+    const threadId = c.threadId;
+    const res = await trame.threadWindow(threadId, cursor, direction);
+    loading.current = false;
+    if (!mounted.current) return;
+    setOlder(false);
+    setNewer(false);
+    if (windowedNow.current !== win) return;
+    if (!res.ok) return void toast.error("Historique indisponible", { description: res.error });
+    const merged = (direction === "older" ? mergeOlder : mergeNewer)(messagesNow.current ?? [], win, res);
+    windowedNow.current = merged.window;
+    setWindowed(merged.window);
+    setMessages(merged.messages);
+    if (direction === "older") setEdge(merged.window.older ? null : "start");
+    // Le présent est rejoint : le fil redevient vivant, le message ouvert toujours dedans.
+    else if (atPresent(merged.window)) void backToPresent(merged.messages.length);
+  };
+  // Retour au fil vivant. `shownCount` : garder autant de messages (le message ouvert reste
+  // affiché) ; sans lui : les derniers messages, comme à l'ouverture.
+  const backToPresent = async (shownCount?: number) => {
+    dropWindow();
+    want.current = shownCount === undefined ? PAGE : liveSpan(shownCount, PAGE, MAX);
+    const ok = await load();
+    if (ok && shownCount === undefined) toBottom();
+  };
+  // Ouvre le fil sur ce message : la fenêtre autour de lui, lue sur le service de chat. false :
+  // pas possible (pilote, refus de Teams), le fil reste tel quel.
+  const openOn = async (id: string): Promise<boolean> => {
+    const threadId = c.threadId;
+    setJumping(true);
+    const res = await trame.threadWindow(threadId, id);
+    if (!mounted.current || threadNow.current !== threadId) return false;
+    setJumping(false);
+    const opened = res.ok && res.supported ? openWindow(id, res) : null;
+    if (!opened) return false;
+    scroller.current?.stopScroll();
+    jumpWhenShown.current = id;
+    windowedNow.current = opened.window;
+    setWindowed(opened.window);
+    setMessages(opened.messages);
+    setEdge(opened.window.older ? null : "start");
+    return true;
+  };
+
   const loadOlder = async () => {
     if (loading.current || edge || messages === null) return;
+    if (windowedNow.current) return void loadWindow("older");
     loading.current = true;
     setOlder(true);
     want.current = Math.min(MAX, want.current + PAGE);
@@ -1291,6 +1361,10 @@ export function DiscussionView({
   const send = () => {
     const body = expandFinalEmoticon(text.trim());
     if ((!body && !files.length) || busy !== "idle" || review) return;
+    // Le message part : Teams efface « en train d'écrire » à son arrivée, rien à signaler.
+    typing.current.reset();
+    // Envoyé depuis une fenêtre autour d'un ancien message : retour au fil vivant, où il s'affiche.
+    if (windowedNow.current) void backToPresent();
     const job: SendJob = { text: body, files, replyTo, mentions: caps.mentions ? mentionsUsed(body, chosen) : [], draftId: draft?.id ?? null };
     // Le dernier message relu avant l'envoi : ce qui arrive après lui est ce message-ci.
     const after = lastRead(messages);
@@ -1320,6 +1394,8 @@ export function DiscussionView({
   const scheduleSend = (at: Date) => {
     const body = expandFinalEmoticon(text.trim());
     if (!body || files.length || replyTo || busy !== "idle" || review) return;
+    // La zone se vide sans qu'aucun message n'arrive dans Teams : la fin de la saisie est signalée.
+    if (typing.current.stop()) trame.sendTyping(c.threadId, false);
     actions.schedule(body, at, (threadId, refused) => {
       if (threadNow.current === threadId && mounted.current) return setText((now) => (now.trim() ? `${refused}\n${now}` : refused));
       const kept = composeOf(threadId);
@@ -1685,6 +1761,46 @@ export function DiscussionView({
     if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) el.animate([{ backgroundColor: "color-mix(in oklab, var(--link) 14%, transparent)" }, { backgroundColor: "transparent" }], { duration: 1200, easing: "cubic-bezier(0.16, 1, 0.3, 1)" });
   }, []);
 
+  // Le résultat porte l'id de son message et il n'est pas dans le fil chargé : le fil s'ouvre
+  // sur lui (fenêtre autour du message), une seule fois par résultat.
+  const jumpId = found?.messageId ?? null;
+  useEffect(() => {
+    const key = `${c.threadId}|${jumpId ?? ""}`;
+    if (!needsWindow({ messageId: jumpId, messages, historyReady, windowed: windowed !== null, tried: triedJump.current === key })) return;
+    triedJump.current = key;
+    void openOn(jumpId!);
+  }, [jumpId, historyReady, messages]);
+  // Message épinglé ouvert par une fenêtre : amené au centre dès qu'il est affiché.
+  useEffect(() => {
+    const id = jumpWhenShown.current;
+    const i = id ? shown.findIndex((m) => m.id === id) : -1;
+    if (i < 0) return;
+    jumpWhenShown.current = null;
+    if (foundIndex !== i) jump(keys[i]);
+  }, [messages]);
+  // Bas d'une fenêtre : y ARRIVER en défilant charge les messages plus récents, jusqu'au présent.
+  // Un bas déjà visible (fenêtre courte, message ouvert au centre) ne charge rien tout seul :
+  // le message ouvert reste sous les yeux, le bouton « Messages plus récents » fait la suite.
+  const newerSentinel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = newerSentinel.current;
+    if (!el || !windowed?.newer) return;
+    let wasAway = false;
+    const io = new IntersectionObserver(([e]) => {
+      if (!e.isIntersecting) wasAway = true;
+      else if (wasAway) void loadWindow("newer");
+    }, { rootMargin: "0px 0px 120px 0px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [windowed?.newer, c.threadId]);
+  // Tu quittes la conversation en cours de saisie : Teams efface « en train d'écrire ».
+  useEffect(() => {
+    const threadId = c.threadId;
+    return () => {
+      if (typing.current.stop()) trame.sendTyping(threadId, false);
+    };
+  }, [c.threadId]);
+
   // Une seule fois par résultat : le refaire à chaque relecture du fil bloquait le suivi
   // des nouveaux messages pour toute la conversation.
   const shownHit = useRef("");
@@ -1783,7 +1899,12 @@ export function DiscussionView({
         </div>
       </header>
 
-      {found && historyReady && foundIndex < 0 && (
+      {jumping && (
+        <div role="status" className="flex items-center justify-center gap-2 border-b bg-muted/40 px-5 py-2 text-center text-xs text-muted-foreground">
+          <Loader2 className="size-3.5 shrink-0 animate-spin" /> Ouverture de la conversation sur ce message…
+        </div>
+      )}
+      {found && historyReady && foundIndex < 0 && !jumping && !windowed && Boolean(found.excerpt) && (
         <div className="flex items-center justify-center gap-2 border-b bg-muted/40 px-5 py-2 text-center text-xs text-muted-foreground">
           <SearchX className="size-3.5 shrink-0" />
           <span className="min-w-0">
@@ -1796,13 +1917,14 @@ export function DiscussionView({
         </div>
       )}
 
-      {/* Message épinglé dans Teams : un clic l'amène au centre quand il est dans le fil chargé. */}
+      {/* Message épinglé dans Teams : un clic l'amène au centre ; plus ancien que le fil chargé, le fil s'ouvre sur lui. */}
       <PinnedBar
         pinned={actions.pinned}
         threadId={c.threadId}
         onJump={(id) => {
           const i = shown.findIndex((m) => m.id === id);
-          if (i < 0) return false;
+          // Plus ancien que le fil chargé : le fil s'ouvre sur lui (fenêtre autour du message).
+          if (i < 0) return openOn(id);
           jump(keys[i]);
           return true;
         }}
@@ -2053,17 +2175,36 @@ export function DiscussionView({
                   </Fragment>
                 );
               })}
+              {windowed && (
+                <div ref={newerSentinel} className="flex items-center justify-center gap-1 pt-3 text-xs text-muted-foreground">
+                  {newer ? (
+                    <span className="flex items-center gap-2 px-3 py-1"><Loader2 className="size-3.5 animate-spin" /> Messages plus récents…</span>
+                  ) : (
+                    windowed.newer && (
+                      <button type="button" className="rounded-full px-3 py-1 hover:bg-muted hover:text-foreground" onClick={() => void loadWindow("newer")}>
+                        Messages plus récents
+                      </button>
+                    )
+                  )}
+                  <button type="button" className="rounded-full px-3 py-1 hover:bg-muted hover:text-foreground" onClick={() => void backToPresent()}>
+                    Revenir aux derniers messages
+                  </button>
+                </div>
+              )}
               <div className="mt-4 flex flex-col gap-2 empty:hidden">
               <ScheduledItems actions={actions} />
               <OutboxItems trame={trame} threadId={c.threadId} />
               <UndoAutoBar trame={trame} threadId={c.threadId} />
               <FollowUpCards trame={trame} threadId={c.threadId} />
-              {messages !== null && <ThreadActivity trame={trame} conversation={c} last={shown[shown.length - 1]} />}
+              {/* Dans une fenêtre autour d'un ancien message, le dernier affiché n'est pas le dernier du fil. */}
+              {messages !== null && !windowed && <ThreadActivity trame={trame} conversation={c} last={shown[shown.length - 1]} />}
               </div>
             </>
           )}
         </StickToBottom.Content>
-        {messages !== null && <JumpToBottom unseen={unseen} onSeen={() => setUnseen(0)} />}
+        {/* Dans une fenêtre autour d'un ancien message, le bas affiché n'est pas le dernier message :
+            « Revenir aux derniers messages » (en bas de la fenêtre) y mène, un seul bouton pour cela. */}
+        {messages !== null && !windowed && <JumpToBottom unseen={unseen} onSeen={() => setUnseen(0)} />}
       </StickToBottom>
 
       <motion.div
@@ -2263,6 +2404,12 @@ export function DiscussionView({
               emojiTone={trame.emojiTone}
               onValueChange={(value, caret) => {
                 setText(value);
+                // Une vraie frappe (jamais un texte posé par Trame, une proposition ou un agent) :
+                // Teams montre « en train d'écrire », si le réglage le permet.
+                if (typingAllowed({ enabled: trame.typingIndicator, connected: trame.connected, userInput: true })) {
+                  const signal = typing.current.onText(value.trim().length > 0, Date.now());
+                  if (signal !== null) trame.sendTyping(c.threadId, signal);
+                }
                 setGhostHidden(false);
                 // Le texte a changé : la correction affichée ne lui correspond plus.
                 setReview(null);

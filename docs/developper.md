@@ -38,6 +38,8 @@ TRAME_DRIVER=mock TRAME_BRAIN=mock python run.py   # démo hors ligne, sans appe
 
 `TRAME_BRAIN=mock` remplace le cerveau choisi (Claude ou Copilot, y compris après un changement dans les réglages) par un cerveau simulé et déterministe : brouillons plausibles et résumés de conversation (`POST /api/threads/{id}/brief`) construits à partir des conversations d'exemple, sans consommer d'abonnement. La recherche GitHub du résumé reste réelle (lecture seule, via `gh`) tant qu'elle est activée dans les réglages.
 
+`TRAME_MOCK_ECHO_SENT=1` (pilote simulé seulement) fait apparaître dans le fil ce que tu envoies depuis Trame, comme Teams le rend : utile pour voir « Vu par … » sous ton dernier message. Coupé par défaut, le fil d'exemple ne change pas.
+
 Interface :
 
 ```bash

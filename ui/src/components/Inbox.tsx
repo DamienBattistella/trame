@@ -681,11 +681,12 @@ export function Inbox({
             trame={trame}
             open={browsingActivity}
             onOpenChange={setBrowsingActivity}
-            onOpened={(threadId) => {
+            onOpened={(threadId, hit) => {
               setQuery("");
               setCollapsed(OPEN_ALL);
               setFilter("all");
-              setSelected(threadId);
+              // Sur le message concerné quand la ligne en désigne un (mention, réaction, enregistré).
+              select(threadId, hit ?? null);
             }}
           />
           <NewConversation

@@ -15,6 +15,7 @@ from drivers import rail_label
 from drivers.base import DeleteUncertain, EditUncertain, NeedsView, ReactUncertain, SendUncertain, TeamsDriver
 from drivers.mail_ops import MailOps
 from drivers.preview_watch import PreviewWatcher
+from drivers import readside as readsidemod
 from models import (DELETED_TEXT, REACTION_KEY, CardRef, ReactionCount, reaction_emoji, FileRef, ImageRef, IncomingMessage, LinkRef, MessageRef, QuoteRef, ForwardRef, Surface,
                     WatchEntity)
 
@@ -947,6 +948,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
 
     # Actions sur un message par les services de Teams et leur sonde (API seule) : sur leur propre ligne.
     _QUIET_OPS = _QUIET_OPS | {"msgaction", "msgactionshape"}
+    # Lecture enrichie (§ 23, API seule) : un refus du service ne dit rien des repères de la page.
+    _QUIET_OPS = _QUIET_OPS | {"chatfeedread", "chatreceipts", "chattyping", "chatwindow"}
 
     def _page_failed(self) -> None:
         hook = self.on_page_failure
@@ -1458,6 +1461,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                              "app": _one_line(a.get("app"), 80), "team": _one_line(a.get("team"), 200),
                              "members": members(a.get("members")), "private": a.get("private") is True,
                              "unread": a.get("unread") is True})
+            # Id de la notification elle-même (§ 23) : de quoi la marquer lue dans Teams.
+            activity[-1]["id"] = readsidemod.message_id(a.get("id"))
         call_list = []
         for c in res.get("calls") or []:
             if not isinstance(c, dict):
@@ -1479,6 +1484,66 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         return {"activity": activity, "calls": call_list,
                 "errors": {k: (_one_line(v, 200) if v else None) for k, v in errors.items() if k in ("activity", "calls")},
                 "shape": {k: v for k, v in shape.items() if k in ("activity_messages", "activity_unread", "activity_keys", "context_keys", "call_messages", "call_keys", "property_names")}}
+
+    # --- Lecture enrichie par le service de chat (docs/teams-web-api.md, § 23) ---------------
+    def activity_read_api(self, item_id: Optional[str] = None, everything: bool = False) -> dict:
+        """Marque lue UNE notification du flux d'activité (son id), ou toutes (`everything`), par
+        le service de chat, DANS la page : vérifié avant, un seul essai, prouvé par relecture.
+        {ok} ; {attempted: False} rien n'est parti ; {uncertain: True} parti sans preuve."""
+        if not everything and not readsidemod.message_id(item_id):
+            return {"ok": False, "attempted": False, "error": "notification sans identifiant Teams"}
+        if not self.relay_connected():
+            return {"ok": False, "attempted": False, "error": "la fenêtre Teams de Trame n'est pas prête"}
+        args: dict[str, Any] = {"all": True} if everything else {"id": str(item_id)}
+        try:
+            res = self._rpc("chatfeedread", timeout=25, **args)
+        except Exception as e:
+            if isinstance(e, BridgeUnavailable) and any(s in str(e) for s in self._GESTURE_NOT_RUN):
+                return {"ok": False, "attempted": False, "error": str(e)}
+            return {"ok": False, "attempted": True, "uncertain": True, "error": str(e)}
+        return readsidemod.clean_feed_read(res)
+
+    def receipts_api(self, thread_id: str) -> dict:
+        """Accusés de lecture d'une conversation (horizons de lecture de ses membres), lus DANS la
+        page : {enabled, reason, others, messages: [{id, count, readers}]} pour les derniers
+        messages de l'utilisateur. Lève ApiError sans id Teams ou sur un refus."""
+        chat = self.chat_aliases.get(thread_id) or self.chat_id(thread_id)
+        if not chat:
+            raise self.ApiError("conversation sans identifiant Teams")
+        try:
+            return readsidemod.clean_receipts(self._rpc("chatreceipts", thread=chat, timeout=20))
+        except ValueError as e:
+            raise self.ApiError(str(e))
+
+    def typing_api(self, thread_id: str, active: bool) -> bool:
+        """« En train d'écrire » (ou sa fin) signalé par le service de chat, DANS la page, au
+        rythme de Teams. Sans preuve, jamais rejoué ; ne lève jamais (échec silencieux)."""
+        chat = self.chat_aliases.get(thread_id) or self.chat_id(thread_id)
+        if not chat or chat == "48:notes" or not self.relay_connected():
+            return False
+        try:
+            res = self._rpc("chattyping", thread=chat, active=bool(active), timeout=8)
+        except Exception:
+            return False
+        return isinstance(res, dict) and res.get("ok") is True
+
+    def message_window_api(self, thread_id: str, anchor: str, direction: str = "around", size: int = 40) -> dict:
+        """Fenêtre de messages autour du message `anchor` (ou la suite, plus ancienne ou plus
+        récente, à partir d'un repère rendu par un appel précédent), lue DANS la page sur le
+        service de chat, sans ouvrir la conversation. {messages, older, newer, anchored} ; même
+        forme de messages que read_history. Lève ApiError sans id Teams ou sur un refus."""
+        chat = self.chat_aliases.get(thread_id) or self.chat_id(thread_id)
+        if not chat:
+            raise self.ApiError("conversation sans identifiant Teams")
+        if not readsidemod.message_id(anchor) or direction not in readsidemod.WINDOW_DIRECTIONS:
+            raise self.ApiError("repère ou sens de la fenêtre invalide")
+        res = self._rpc("chatwindow", thread=chat, anchor=str(anchor), direction=direction,
+                        size=max(10, min(100, int(size))), timeout=40)
+        try:
+            out = readsidemod.clean_window(res)
+        except ValueError as e:
+            raise self.ApiError(str(e), status=res.get("status") if isinstance(res, dict) else None)
+        return {**out, "messages": self._messages(thread_id, out["messages"])}
 
     def search_messages_api(self, query: str, limit: int = 25, chats: int = 40) -> list[dict]:
         """Recherche faite DANS la page sur le service de chat : les derniers messages des
@@ -2185,6 +2250,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                 page = {**page, "substrate": clean_substrate_state(page["substrate"])}
             if isinstance(page, dict) and "attach" in page:
                 page = {**page, "attach": clean_attach_diag(page["attach"])}
+            if isinstance(page, dict) and "readside" in page:
+                page = {**page, "readside": readsidemod.clean_readside_diag(page["readside"])}
             report["diagnose"] = page
         except Exception as e:
             report["diagnose"] = repr(e)

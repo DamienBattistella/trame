@@ -9,6 +9,7 @@ import {
   Hash,
   Loader2,
   Lock,
+  MailCheck,
   MessageCircle,
   Phone,
   PhoneIncoming,
@@ -24,10 +25,12 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { IconAction } from "@/components/IconAction";
 import { InitialsAvatar } from "@/components/kit";
 import { cn } from "@/lib/utils";
 import { SavedMessage, Trame, TeamsActivityItem, TeamsActivityPlace, TeamsCall } from "@/api";
-import { teamsEmoticonUrl } from "@/types";
+import { MessageHit, teamsEmoticonUrl } from "@/types";
+import { jumpHit } from "@/lib/threadWindow";
 import {
   ActionTone,
   ActivityRow,
@@ -35,13 +38,18 @@ import {
   dayLabel,
   describeAction,
   groupReactions,
+  markActivityRead,
+  markAllActivityRead,
   peopleLabel,
   placeLabel,
   relativeTime,
+  restoreActivityUnread,
   rowMatches,
+  rowPending,
   rowUnread,
   sourceWarnings,
   topPeople,
+  unreadIdsOf,
   whereOf,
 } from "@/lib/teamsActivity";
 
@@ -94,7 +102,8 @@ const TONE: Record<ActionTone, string> = {
  *  dans toutes les conversations, notifications d'applications et derniers appels. Chaque ligne
  *  dit l'action précise, le lieu (canal, réunion, groupe…) et l'application qui notifie. Comme
  *  dans Teams, ce qui n'est pas lu ressort (point, gras) et « Non lus » ne garde que ça. Un clic
- *  ouvre la conversation dans la liste (ajoutée si elle n’y était pas). */
+ *  ouvre la conversation dans la liste (ajoutée si elle n’y était pas), sur le message concerné,
+ *  et marque la ligne lue dans Teams, comme Teams le fait. */
 export function TeamsActivity({
   trame,
   open,
@@ -104,7 +113,8 @@ export function TeamsActivity({
   trame: Trame;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onOpened: (threadId: string) => void;
+  /** hit : le message concerné, pour ouvrir la conversation sur lui (null : rien de précis). */
+  onOpened: (threadId: string, hit?: MessageHit | null) => void;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
@@ -112,6 +122,10 @@ export function TeamsActivity({
   const [calls, setCalls] = useState<TeamsCall[]>([]);
   const [saved, setSaved] = useState<SavedMessage[]>([]);
   const [supported, setSupported] = useState(true);
+  // Marquer lu dans Teams : montré seulement quand le moteur sait le faire.
+  const [canMarkRead, setCanMarkRead] = useState(false);
+  // Notifications marquées lues ici que Teams n'a pas encore confirmées (« en cours »).
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
   const [sourceErrors, setSourceErrors] = useState<{ activity: string | null; calls: string | null }>({ activity: null, calls: null });
   const [loading, setLoading] = useState(false);
   const [opening, setOpening] = useState<string | null>(null);
@@ -132,6 +146,7 @@ export function TeamsActivity({
         return;
       }
       setSupported(res.supported);
+      setCanMarkRead(res.canMarkRead);
       setActivity(res.activity);
       setCalls(res.calls);
       setSourceErrors(res.errors);
@@ -194,7 +209,26 @@ export function TeamsActivity({
     return out;
   }, [rows]);
 
-  const choose = async (threadId: string | null) => {
+  // Lu dans Trame, lu dans Teams : la ligne passe à « lu » tout de suite (« en cours » tant que
+  // Teams n'a pas confirmé) ; un refus la remet non lue, en le disant. Jamais bloquant.
+  const markRead = (mark: (items: TeamsActivityItem[]) => { items: TeamsActivityItem[]; changed: string[] }, target: { id: string }[] | { all: true }) => {
+    if (!canMarkRead) return;
+    const { items, changed } = mark(activity);
+    if (!changed.length) return;
+    setActivity(items);
+    setPending((p) => new Set([...p, ...changed]));
+    const calls = Array.isArray(target) ? changed.map((id) => trame.markActivityRead({ id })) : [trame.markActivityRead(target)];
+    void Promise.all(calls).then((results) => {
+      const failed = Array.isArray(target) ? changed.filter((_, i) => !results[i].ok) : results[0].ok ? [] : changed;
+      setPending((p) => new Set([...p].filter((id) => !changed.includes(id))));
+      if (!failed.length) return;
+      setActivity((list) => restoreActivityUnread(list, failed));
+      const why = results.find((r) => !r.ok);
+      toast.error("Marquer comme lu impossible", { description: why && !why.ok ? why.error : undefined });
+    });
+  };
+
+  const choose = async (threadId: string | null, row?: ActivityRow) => {
     if (!threadId || opening) return;
     if (!trame.state.watchlist.some((w) => w.threadId === threadId)) {
       setOpening(threadId);
@@ -205,7 +239,18 @@ export function TeamsActivity({
         return;
       }
     }
-    onOpened(threadId);
+    if (row) {
+      const ids = unreadIdsOf(row);
+      markRead((items) => markActivityRead(items, ids), ids.map((id) => ({ id })));
+    }
+    // La conversation s'ouvre sur le message concerné (mention, réponse, message auquel on a réagi, enregistré).
+    const hit =
+      row?.type === "activity"
+        ? jumpHit({ threadId, messageId: row.item.messageId, conversation: row.item.conversation, sender: row.item.kind === "reaction" ? "" : row.item.from, text: row.item.preview, mine: row.item.kind === "reaction" })
+        : row?.type === "saved"
+          ? jumpHit({ threadId, messageId: row.item.messageId, conversation: row.item.conversation, sender: row.item.sender, text: row.item.text })
+          : null;
+    onOpened(threadId, hit);
     onOpenChange(false);
   };
 
@@ -215,6 +260,16 @@ export function TeamsActivity({
         <DialogHeader className="space-y-1 px-5 pt-5 pb-3">
           <div className="flex items-center gap-2 pr-8">
             <DialogTitle className="flex-1">Activité Teams</DialogTitle>
+            {canMarkRead && (
+              <IconAction
+                label="Tout marquer comme lu"
+                hint={unreadCount ? "Tout marquer comme lu dans Teams" : "Tout est lu"}
+                disabled={!unreadCount}
+                onClick={() => markRead(markAllActivityRead, { all: true })}
+              >
+                <MailCheck />
+              </IconAction>
+            )}
             <button
               type="button"
               onClick={() => setRound((n) => n + 1)}
@@ -344,11 +399,12 @@ export function TeamsActivity({
                   const threadId = r.item.threadId;
                   const busy = opening !== null && opening === threadId;
                   const unread = rowUnread(r);
+                  const marking = !unread && rowPending(r, pending);
                   return (
                     <div role="listitem" key={`${r.type}-${r.at}-${i}`}>
                       <button
                         type="button"
-                        onClick={() => void choose(threadId)}
+                        onClick={() => void choose(threadId, r)}
                         disabled={!threadId || Boolean(opening)}
                         title={threadId ? "Ouvrir la conversation" : "Cette conversation ne s'ouvre pas dans Trame"}
                         className="group relative flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent"
@@ -356,6 +412,11 @@ export function TeamsActivity({
                         {unread && (
                           <span className="absolute top-6 left-0.5 size-1.5 rounded-full bg-primary">
                             <span className="sr-only">Non lu</span>
+                          </span>
+                        )}
+                        {marking && (
+                          <span className="absolute top-6 left-0.5 size-1.5 rounded-full bg-primary opacity-40">
+                            <span className="sr-only">Marquage comme lu en cours…</span>
                           </span>
                         )}
                         {r.type === "activity" ? <ActivityRowView item={r.item} others={r.others} busy={busy} unread={unread} /> : r.type === "call" ? <CallRowView call={r.item} busy={busy} /> : <SavedRowView item={r.item} busy={busy} />}

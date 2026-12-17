@@ -421,6 +421,16 @@ class StartBody(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 
 
+class ActivityReadBody(BaseModel):
+    # Une notification du flux d'activité de Teams (son id), ou tout le flux.
+    id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,40}$")
+    all: bool = False
+
+
+class TypingBody(BaseModel):
+    active: bool = True
+
+
 class OpenOlderBody(BaseModel):
     thread_id: str = Field(min_length=1, max_length=300)
 
@@ -845,6 +855,14 @@ def create_app(
             raise ActionError(400, "kind : mention, reply, reaction ou other.")
         return {"ok": True, **watcher.teams_activity(max(1, min(200, limit)), calls, kind)}
 
+    @app.post("/api/teams/activity/read")
+    def teams_activity_read(body: ActivityReadBody):
+        """Marque lue dans Teams une notification du flux d'activité (`id`), ou toutes (`all`)."""
+        if body.all == bool(body.id):
+            raise ActionError(400, "id d'une notification, ou all : l'un ou l'autre.")
+        watcher.mark_activity_read(body.id, body.all)
+        return {"ok": True}
+
     @app.get("/api/conversations/older")
     def older_conversations(q: str = "", offset: int = 0, limit: int = 50):
         """Conversations que Teams connaît et que la liste ne montre pas (les plus anciennes)."""
@@ -1106,6 +1124,22 @@ def create_app(
         messages, top = watcher.thread_history(thread_id, max(5, min(500, last)), fresh)
         # meeting: a meeting chat's join link and whether it is in progress (else null).
         return {"ok": True, "messages": messages, "top": top, "meeting": watcher.thread_meeting(thread_id)}
+
+    @app.get("/api/threads/{thread_id:path}/window")
+    def thread_window(thread_id: str, anchor: str, direction: str = "around", size: int = 40):
+        """Messages autour d'un message (résultat de recherche, enregistré, épinglé, activité),
+        ou la suite plus ancienne / plus récente à partir d'un repère (`older`, `newer`)."""
+        return {"ok": True, **watcher.thread_window(thread_id, anchor, direction, size)}
+
+    @app.get("/api/threads/{thread_id:path}/receipts")
+    def thread_receipts(thread_id: str):
+        """Accusés de lecture : qui a vu tes derniers messages (rien si Teams les a coupés)."""
+        return {"ok": True, **watcher.thread_receipts(thread_id)}
+
+    @app.post("/api/threads/{thread_id:path}/typing")
+    def thread_typing(thread_id: str, body: TypingBody):
+        """« En train d'écrire » signalé à Teams depuis la zone de saisie (sans preuve ni réessai)."""
+        return {"ok": True, **watcher.send_typing(thread_id, body.active)}
 
     @app.get("/api/threads/{thread_id:path}/pinned")
     def thread_pinned(thread_id: str):
@@ -1879,6 +1913,8 @@ def create_app(
             "chatsvc": h.get("chatsvc"),
             # Source de jetons MSAL de la page (noms, états, comptes) ; None si pas mesurée.
             "msal": h.get("msal"),
+            # Lecture enrichie (§ 23) : comptes, statuts et noms de champs des dernières réponses.
+            "readside": rs() if callable(rs := getattr(d, "readside_health", None)) else None,
             # Temps réel (Trouter) : états et comptes de la page, et ce qu'en fait le moteur.
             **(rt() if callable(rt := getattr(d, "realtime_health", None)) else {"trouter": None, "realtime": None}),
             # Pièces jointes par les services (§ 21) : interrupteurs et dernier essai ; None sans page Teams.
