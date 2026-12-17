@@ -257,6 +257,74 @@ def clean_trouter_diag(res: Any) -> Optional[dict]:
         "poll": {"calls": _msal_count(poll.get("calls"), 10 ** 9), "last_age_s": age(poll.get("last_age_s")),
                  "waiting": poll.get("waiting") is True},
     }
+# --- Sonde de forme de la recherche Substrate (op `substrateshape`, § 19) ---
+# La page décrit la réponse par des noms de champs et des types ; le moteur ne garde que cela :
+# un nom de champ court, un type connu (« str(34;date) », « number », « array(3) »…), un nombre
+# d'éléments. Une chaîne qui n'est pas un type est écartée : aucune valeur ne passe.
+_SHAPE_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,80}|<id>|<clé>")
+_SHAPE_TYPE = re.compile(r"null|number|boolean|bigint|undefined|str\(\d{1,9}(;(conv|mri|guid|digits|date|marks))?\)"
+                         r"|array\(\d{1,9}\)|object\(\d{1,9}\)")
+_SHAPE_COUNTS = ("entity_sets", "results", "parsed", "with_message", "with_root", "with_sender", "with_time",
+                 "with_marks", "mine", "total")
+SEARCH_STAGES = frozenset({"token", "identity", "throttled", "http", "network", "shape", "query"})
+
+
+def _clean_shape(value: Any, depth: int = 0, budget: Optional[list] = None) -> Any:
+    budget = budget if budget is not None else [3000]
+    budget[0] -= 1
+    if budget[0] < 0 or depth > 30:
+        return None
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if 0 <= value < 10 ** 9 else None
+    if isinstance(value, str):
+        return value if _SHAPE_TYPE.fullmatch(value) else None
+    if isinstance(value, dict):
+        out = {}
+        for k, v in list(value.items())[:90]:
+            if isinstance(k, str) and _SHAPE_KEY.fullmatch(k):
+                out[k] = _clean_shape(v, depth + 1, budget)
+        return out
+    return None
+
+
+def _count(value: Any, limit: int = 10 ** 9) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= limit else 0
+
+
+def clean_substrate_shape(res: Any) -> dict:
+    """La sonde `substrateshape` réduite à sa forme permise : statuts, comptes, noms de champs
+    et types. Rien d'autre ne sort (ni texte, ni id, ni jeton)."""
+    if not isinstance(res, dict):
+        return {"ok": False, "error": "réponse illisible de la page"}
+    out: dict = {"ok": res.get("ok") is True, "status": _count(res.get("status"), 999), "init": _count(res.get("init"), 999)}
+    if not out["ok"]:
+        stage = str(res.get("stage") or "")
+        out["stage"] = stage if stage in SEARCH_STAGES else ""
+        out["error"] = _one_line(res.get("error"), 200)
+        return out
+    counts = res.get("counts") if isinstance(res.get("counts"), dict) else {}
+    out["counts"] = {**{k: _count(counts.get(k)) for k in _SHAPE_COUNTS}, "more": counts.get("more") is True}
+    out["understood"] = res.get("understood") is True
+    out["shape"] = _clean_shape(res.get("shape"))
+    return out
+
+
+def clean_substrate_state(res: Any) -> Optional[dict]:
+    """État de la recherche Substrate dans `diagnose` : dernier essai (étape, statut, comptes) et
+    pause en cours. Des nombres et des noms d'étape seulement."""
+    if not isinstance(res, dict):
+        return None
+    last = res.get("last") if isinstance(res.get("last"), dict) else None
+    out: dict = {"throttled_s": _count(res.get("throttled_s"), 600), "searches": _count(res.get("searches")),
+                 "throttled": _count(res.get("throttled")), "refused": _count(res.get("refused")), "last": None}
+    if last:
+        stage = str(last.get("stage") or "")
+        out["last"] = {"ok": last.get("ok") is True, "stage": stage if stage in SEARCH_STAGES or stage == "ok" else "",
+                       "status": _count(last.get("status"), 999), "pages": _count(last.get("pages"), 100),
+                       "results": _count(last.get("results"), 1000), "at": _count(last.get("at"), 10 ** 14)}
+    return out
 
 
 def _one_line(value: Any, limit: int) -> str:
@@ -475,6 +543,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
 
     # Indices temps réel : une attente longue, sans geste dans Teams.
     _QUIET_OPS = _QUIET_OPS | {"chatevents"}
+    # Recherche Substrate et sa sonde (API seule) : sur leur propre ligne.
+    _QUIET_OPS = _QUIET_OPS | {"substratesearch", "substrateshape"}
 
     def _page_failed(self) -> None:
         hook = self.on_page_failure
@@ -1025,6 +1095,74 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                             "teams_id": thread if CHAT_ID.fullmatch(thread) else None})
         return out[:limit]
 
+    # --- Recherche dans tout l'historique par Substrate (docs/teams-web-api.md, § 19) ---
+    MESSAGE_ID = re.compile(r"\d{1,20}")
+    SEARCH_TYPE = re.compile(r"[a-z]{1,20}")
+    SEARCH_SENDER = re.compile(r"8:orgid:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+    def search_messages_substrate(self, query: str, limit: int = 25, conversation: Optional[str] = None,
+                                  sender: Optional[str] = None) -> list[dict]:
+        """La recherche de Teams elle-même (tout l'historique), faite DANS la page sur Substrate
+        avec un jeton qui n'en sort pas ; rien n'est ouvert ni affiché dans la page. Même forme
+        que search_messages_api, avec en plus l'id du message (`message_id`), celui de la
+        publication d'origine pour une réponse dans un canal (`root_id`) et les mots trouvés
+        (`marks`, positions dans `text`). `conversation` (id Teams) et `sender` (id Teams d'une
+        personne) restreignent la recherche. Lève ApiError si Substrate ne répond pas comme prévu."""
+        args: dict[str, Any] = {"query": " ".join((query or "").split())[:200], "limit": max(1, min(100, int(limit or 25)))}
+        if conversation:
+            if not CHAT_ID.fullmatch(str(conversation)):
+                raise self.ApiError("conversation invalide")
+            args["conversation"] = str(conversation)
+        if sender:
+            if not self.SEARCH_SENDER.fullmatch(str(sender)):
+                raise self.ApiError("auteur invalide")
+            args["sender"] = str(sender)
+        res = self._rpc("substratesearch", timeout=40, **args)
+        if not isinstance(res, dict) or res.get("ok") is not True:
+            raise self.ApiError(_one_line((res or {}).get("error"), 200) or "Substrate indisponible" if isinstance(res, dict)
+                                else "réponse illisible de la page", status=res.get("status") if isinstance(res, dict) else None)
+        results = res.get("results")
+        if not isinstance(results, list):
+            raise self.ApiError("réponse de Substrate de forme inattendue")
+        out, seen = [], set()
+        for r in results[:200]:
+            if not isinstance(r, dict):
+                continue
+            # Le texte est déjà sur une ligne côté page ; on le refait ici, et les positions des
+            # mots trouvés ne sont gardées que si le texte n'a pas bougé.
+            raw = str(r.get("text") or "")[:8000]
+            text = " ".join(raw.split())[:4000]
+            thread = str(r.get("thread") or "")
+            if not text or not CHAT_ID.fullmatch(thread):
+                continue
+            mid, root = str(r.get("message") or ""), str(r.get("root") or "")
+            mid = mid if self.MESSAGE_ID.fullmatch(mid) else ""
+            root = root if self.MESSAGE_ID.fullmatch(root) and root != mid else ""
+            key = (thread, mid or text)
+            if key in seen:
+                continue
+            seen.add(key)
+            marks = []
+            if text == raw:
+                for m in (r.get("marks") if isinstance(r.get("marks"), list) else [])[:20]:
+                    if (isinstance(m, (list, tuple)) and len(m) == 2 and all(isinstance(x, int) and not isinstance(x, bool) for x in m)
+                            and 0 <= m[0] < m[1] <= len(text)):
+                        marks.append([m[0], m[1]])
+            kind = str(r.get("type") or "")
+            out.append({"conversation": "", "sender": _one_line(r.get("sender"), 200), "mine": r.get("mine") is True,
+                        "at": _one_line(r.get("at"), 40), "text": text, "teams_id": thread,
+                        "message_id": mid or None, "root_id": root or None,
+                        "kind": kind if self.SEARCH_TYPE.fullmatch(kind) else None, "marks": marks})
+        return out[:args["limit"]]
+
+    def substrate_shape(self, query: str) -> dict:
+        """Sonde de forme de la recherche Substrate pour `query` : statuts, comptes, noms de
+        champs et types de la réponse, jamais une valeur. Lecture seule. Diagnostic."""
+        q = " ".join((query or "").split())[:200]
+        if len(q.replace(" ", "")) < 2:
+            return {"ok": False, "status": 0, "init": 0, "stage": "query", "error": "requête trop courte"}
+        return clean_substrate_shape(self._rpc("substrateshape", query=q, timeout=40))
+
     def read_context(self, thread_id: str, last_n: int) -> list[IncomingMessage]:
         return self.read_history(thread_id, last_n)[0]
 
@@ -1519,6 +1657,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                 page = {**page, "msal": clean_msal_probe(page["msal"])}
             if isinstance(page, dict) and "trouter" in page:
                 page = {**page, "trouter": clean_trouter_diag(page["trouter"])}
+            if isinstance(page, dict) and page.get("substrate") is not None:
+                page = {**page, "substrate": clean_substrate_state(page["substrate"])}
             report["diagnose"] = page
         except Exception as e:
             report["diagnose"] = repr(e)

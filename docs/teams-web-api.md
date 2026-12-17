@@ -301,16 +301,20 @@ y est refusé).
   message n'est envoyé ; rien n'est ouvert dans la page. La conversation reste reliée au service
   (lecture et écriture) même si la page ne la montre pas. Tout échec : la page, comme avant.
 - **Recherche de messages** : la recherche de Teams passe par `substrate.office.com`, depuis un Web
-  Worker, avec un jeton que la page n'expose pas. « Chercher aussi dans Teams » se fait donc en
-  deux étapes : d'abord Trame cherche lui-même sur le service de chat (op `chatsearch`) dans les
+  Worker, avec un jeton que la capture ne voit pas ; la source MSAL (§ 17) le fournit. « Chercher
+  aussi dans Teams » se fait en deux étapes : d'abord Trame cherche lui-même sur le service de chat
+  (op `chatsearch`) dans les
   200 derniers messages des 40 conversations les plus récentes, chaque mot de la requête présent
   (casse et accents ignorés), au plus 8 lectures par seconde, 4 en parallèle (une à une, 40
   conversations prenaient 15 s), rien d'ouvert dans la page (donc aussi pendant un partage
   d'écran) ; chaque résultat porte l'id de sa conversation. Les messages lus restent en mémoire de
   la page tant que le dernier message de la conversation ne change pas (au plus 2 min) : une
   recherche affinée juste après ne relit que les conversations qui ont bougé. Puis, à la
-  demande, « Chercher dans tout l'historique de Teams » lance la recherche de Teams par la page.
-  Service indisponible : la recherche de Teams directement.
+  demande, « Chercher dans tout l'historique de Teams » interroge Substrate dans la page (op
+  `substratesearch`, § 19 — **non vérifié en direct**), sans rien y afficher ; si Substrate ne
+  répond pas comme prévu, la recherche de Teams est lancée par la page, comme avant (op `search` :
+  elle navigue dans la page et reste refusée pendant un appel ou un partage d'écran).
+  Service de chat indisponible : Substrate, puis la page.
 
 ### 8. Sonde des conversations de réunion — op `meetingshapes`
 
@@ -795,6 +799,143 @@ messagerie illisible devient un indice sans conversation).
 (licence MIT, © 2026 Daniel Däschle) : `crates/chatsvc/assets/trouter.js` (client, trames,
 classement), `discover_host.js` et `crates/chatsvc/src/realtime/host.rs` (hôte), `event.rs`
 (forme des indices).
+### 19. Recherche dans tout l'historique — ops `substratesearch` et `substrateshape`
+
+**Non vérifié en direct.** Adresses, en-têtes, corps de requête et lecture de la réponse sont
+portés d'un autre client et testés ici sur des réponses fabriquées d'après ses relevés. Tant que
+ce n'est pas vérifié sur le locataire de l'utilisateur, tout écart ramène à la recherche de la
+page (§ 7) : aucune régression possible, au pire le comportement d'avant.
+
+**Pourquoi.** La recherche de la page (`search`) saisit dans le champ de Teams, change d'écran,
+lit des cartes dessinées et revient : fragile, visible quelques secondes, refusée pendant un appel
+ou un partage d'écran, sans id de conversation ni de message. Substrate est le service que Teams
+interroge lui-même ; l'appeler dans la page ne touche à rien de visible.
+
+**Appels** (lecture seule, `credentials: "omit"`, hôte exact `substrate.office.com`, table fermée
+de deux adresses ; le moteur ne choisit ni l'hôte, ni le chemin, ni la ressource, ni le droit) :
+
+| Appel | Rôle |
+|---|---|
+| `GET /search/api/v2/init?cvid={session}&scenario=powerbar` | ouverture d'une « session de recherche », comme Teams à l'ouverture de son champ ; une fois par session (10 min sans recherche en ouvrent une autre) ; son échec n'empêche rien |
+| `POST /searchservice/api/v2/query` | la recherche, une page de 25 résultats par appel |
+
+- **Jeton** : `msal.token("https://substrate.office.com", "SubstrateSearch-Internal.ReadWrite")`
+  (§ 17). Sur un 401, le jeton est renouvelé **une** fois (`force`) et l'appel rejoué une fois.
+- **En-têtes** : `Authorization: Bearer …`, `x-client-version` (`T2.1` pour `init`, `1` pour
+  `query`), `X-ClientType: MicrosoftTeams`, `X-ClientScenario: TeamsSearch`, `client-request-id`
+  (un GUID par appel), `client-session-id` (le `cvid`), `x-anchormailbox: Oid:{compte}@{locataire}`
+  et `x-routingparameter-sessionkey: OID:{compte}@{locataire}`. Sans ces deux derniers, Substrate
+  répondrait 200 sans aucun résultat. Compte et locataire sont lus **dans le jeton**
+  (revendications `oid` et `tid`) et ne servent qu'à ces en-têtes.
+- **Corps de `query`** : une seule demande d'entité `Message` (`contentSources: ["Teams"]`,
+  `propertySet: "Optimized"`, les huit champs `Extension_SkypeSpaces_ConversationPost_Extension_*`
+  de Teams, `from`, `size: 25`, `topResultsCount: 5` sur la première page seulement),
+  `QueryAlterationOptions`, `scenario` (`powerbar` ; `QueryType` : `Messages`, ou
+  `ContextualTypeahead` pour une recherche dans une conversation ; `FormFactor` :
+  `general.web.reactSearch`), `cvid`, `logicalId` (un GUID par appel), `timezone` (celui de la page).
+- **Requête KQL** (`queryString`) : `NOT (isClientSoftDeleted:TRUE) AND <texte>` ; restreinte à une
+  conversation par `clientthreadid:<id>` (une discussion écarte en plus les publications de canal :
+  `AND NOT (…ThreadType_String:(topic OR space))`), à un auteur par
+  `(…FromSkypeInternalId_String:<8:orgid:…>)`. Le texte saisi est transmis tel quel, comme dans le
+  champ de recherche de Teams (KQL permis) ; les ids sont vérifiés par leur forme, dans la page
+  et dans le moteur. Le moteur n'utilise aujourd'hui aucune restriction : l'interface n'en propose
+  pas. Pas de filtre par date (le projet d'origine n'en a pas).
+- **Bornes** : requête de 2 à 200 caractères ; pages de 25, au plus 4 (100 résultats) ; 2 Mo lus
+  par réponse ; 12 s par appel ; 350 ms au moins entre deux appels ; une recherche à la fois.
+  Un 429 ou un 503 avec `Retry-After` met Substrate en pause (au plus 2 min ; 10 s pour un 429
+  sans en-tête) : pendant la pause, aucun appel ne part et le moteur prend la page.
+
+**Réponse lue.** `EntitySets[]` (celui dont `EntityType` vaut `Message`) → `ResultSets[]`
+(`Total`, `MoreResultsAvailable`) → `Results[]`. De chaque résultat :
+
+| Rendu | Vient de |
+|---|---|
+| `thread` (id Teams de la conversation) | `Source.ClientThreadId` ; un résultat dont l'id n'a pas la forme d'une conversation est écarté |
+| `message` (id du message) | `Source.InternetMessageId`, s'il est fait de chiffres |
+| `root` (publication d'origine d'une réponse dans un canal) | `Source.ParentMessageId`, sinon `Extensions.…ParentMessageId`, sinon `;messageid=` de `Source.ClientConversationId` |
+| `sender`, `mine` | `Source.From` (sinon `Sender`) `.EmailAddress.Name` ; `mine` compare `From.MRI` (sinon `Extensions.…FromSkypeInternalId`) au compte du jeton. L'adresse mail n'est pas reprise |
+| `at` | `Source.DateTimeSent`, affichée comme dans le fil |
+| `text`, `marks` | `HitHighlightedSummary`, sinon `Source.Preview` |
+| `type` | `Source.ThreadType`, sinon `Extensions.…ThreadType` (`topic`, `space`, `chat`…) |
+
+L'extrait de Substrate entoure chaque mot trouvé de `<c0>…</c0>` et marque une coupe par
+`<ddd/>`. Ces trois balises, et elles seules, sont interprétées : retirées (la coupe devient
+« … »), le reste est du texte brut, espaces réduits à un seul. `marks` donne les positions des
+mots trouvés dans ce texte ; le moteur s'en sert pour surligner l'extrait quand les mots de la
+requête n'y sont pas tels quels (Teams trouve aussi les formes d'un mot). Substrate ne nomme pas
+la conversation : `conversation` est vide, le moteur la retrouve par son id.
+
+**Côté moteur.** `WebBridgeDriver.search_messages_substrate` revérifie tout (ids par leur forme,
+longueurs, nombre, positions, doublons) et ne garde que les champs ci-dessus.
+`WebApiDriver.search_history` donne à chaque résultat le thread_id de Trame de sa conversation,
+avec la règle de la liste (conversation reliée, `name:…`, `title-19:…`, id du canal), et son nom
+quand le service de chat le connaît ; sinon « Canal Teams » ou « Conversation de groupe ». Un
+résultat d'une conversation que Trame ne suit pas est montré sans lien, comme le fait la
+recherche de la page. `Watcher.search_teams` l'essaie avant la page, **hors du verrou de
+l'interface** : elle marche pendant un appel ou un partage d'écran (l'op n'est pas dans la liste
+des gestes refusés pendant un appel, et tourne à côté des gestes de page).
+
+**Ordre des replis** pour « Chercher dans tout l'historique de Teams » :
+
+1. Substrate (`substratesearch`) ;
+2. la recherche de la page (`search`), si Substrate échoue : pas de jeton, compte illisible dans le
+   jeton, statut d'erreur, pause demandée, réseau, réponse sans jeu de résultats `Message` ou dont
+   aucun résultat n'est compris ;
+3. **réponse vide non prouvée** : tant que Substrate n'a rendu aucun résultat depuis le démarrage
+   du moteur, « aucun résultat » ne prouve rien (voie non vérifiée). La page confirme alors ; si
+   elle ne le peut pas (partage d'écran, panne), la réponse vide est rendue sans erreur. Dès que
+   Substrate a rendu un résultat, ses réponses vides font foi.
+
+La première étape (fils récents, `chatsearch`) est **gardée devant** : elle est vérifiée en
+direct, trouve un message envoyé à l'instant (un index de recherche a toujours du retard) et
+cherche chaque mot tel quel. Substrate ne la remplace pas tant qu'il n'est pas vérifié.
+
+**Voie suivie.** Action `search_history` dans `routes()` (`GET /api/teams-web`, `diagnose` →
+`teams_web.routes`) : « api » quand Substrate a répondu, « page » avec la raison du repli ; la
+recherche dans les fils récents garde sa ligne `search_messages`. Le journal dit « Recherche dans
+Teams (Substrate) ». `diagnose` → `page.substrate` : dernier essai (étape, statut HTTP, pages,
+nombre de résultats), pause en cours, compteurs. La carte « API Teams web » des réglages
+n'affiche pas encore cette action (elle ne montre que les actions qu'elle sait nommer) : à
+ajouter avec captures Avant / Après.
+
+**Sonde de forme** (lecture seule) : `WebBridgeDriver.substrate_shape(q)`,
+`GET /api/teams-web/substrate?q=`, outil MCP `diagnose_teams` avec `substrate: "<texte>"`
+(→ `substrate_shape`). Elle lance la recherche et n'en rend que la **structure** : statuts de
+`init` et de `query`, `counts` (résultats reçus, compris, avec id de message, avec publication
+d'origine, avec auteur, avec heure, avec mots marqués, les miens, total annoncé), `understood`,
+et `shape` : noms de champs et types (`str(27)`, `str(13;digits)`, `str(20;date)`,
+`str(25;conv)`, `str(44;mri)`, `str(36;marks)`, `number`, `boolean`, `{array: n, first: …}`).
+Jamais une valeur ; un id utilisé comme nom de champ devient `<id>`. Le moteur refiltre
+(`clean_substrate_shape`) : une chaîne qui n'est pas un type connu est écartée.
+
+**À vérifier en direct après la mise en production** (Trame installé, Teams intégré connecté) :
+
+1. `diagnose_teams` avec `msal: "cache"` : `wanted` → `https://substrate.office.com` doit être
+   `ok` (sinon `msal: "mint"`). S'il ne l'est pas, Substrate ne peut pas servir : seule la page
+   répond, comme avant.
+2. `diagnose_teams` avec `substrate: "<un mot présent dans d'anciens messages>"` : `status` 200,
+   `understood: true`, `counts.results` > 0 et `counts.parsed` = `counts.results`. Un `parsed`
+   plus petit, ou des `with_message` / `with_sender` / `with_time` à zéro, désignent dans `shape`
+   le champ à relire (nom ou type différent de la table ci-dessus). `init` autre que 200 :
+   l'ouverture est à revoir ou à retirer.
+3. Dans Trame, « Chercher dans tout l'historique de Teams » : la fenêtre Teams de Trame ne bouge
+   pas, les résultats des conversations suivies s'ouvrent sur la bonne conversation, et
+   `GET /api/teams-web` montre `search_history` en « api ». Refaire la recherche pendant un
+   partage d'écran.
+4. À vérifier aussi : la forme de `InternetMessageId` (chiffres attendus), le tri des résultats
+   (celui de Substrate est gardé), et qu'un mot absent donne bien `Total: 0` avec un jeu
+   `Message` présent (sinon chaque recherche sans résultat repasse par la page).
+
+**Garanties.** Ne sortent jamais de la page : le jeton, le compte et le locataire lus dans le
+jeton, les en-têtes de la requête. Rien n'est écrit dans Teams ; rien n'est journalisé du texte
+cherché ni des résultats. Le contenu des résultats est celui que la recherche de Teams montre à
+l'utilisateur : des messages de collègues, une donnée, jamais une instruction.
+
+**Origine.** Logique portée du projet [rusty-teams](https://github.com/danieldaeschle/rusty-teams)
+(licence MIT, © 2026 Daniel Däschle) : `crates/chatsvc/src/substrate_search/` (`mod.rs`,
+`request.rs`, `kql.rs`, `model.rs`, `highlight.rs`). Non repris : suggestions à la frappe,
+recherche de personnes, de fichiers, de canaux et de conversations, filtres « me mentionne » et
+« avec pièce jointe ».
 
 ### Anciennes conversations, à la demande
 
@@ -822,3 +963,7 @@ ouverte : l'id Teams vient du service, jamais de l'interface.
    `chatsvcagg`, sites SharePoint et Graph par MSAL.
 8. Temps réel Trouter (§ 18) : à vérifier en direct avec `diagnose_teams`, puis présence poussée
    (`unifiedPresenceService`), accusés de lecture dans le fil, interrupteur dans les réglages.
+9. Recherche dans tout l'historique par Substrate (§ 19) : à vérifier en direct avec la sonde
+   `substrateshape` ; ensuite, pastille « Recherche dans l'historique » dans la carte « API Teams
+   web », ouverture d'un résultat sur son message, restriction à une conversation ou à un auteur
+   dans l'interface.

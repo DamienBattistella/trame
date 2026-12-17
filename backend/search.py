@@ -77,11 +77,19 @@ def locate(flat: str, query: str) -> Optional[tuple[int, int]]:
 
 
 def hit(thread_id: Optional[str], conversation: str, sender: str, at: str, mine: bool, text: str,
-        query: str, links: Optional[list[dict]] = None, cards: Optional[list[dict]] = None) -> dict:
+        query: str, links: Optional[list[dict]] = None, cards: Optional[list[dict]] = None,
+        marks: Optional[list] = None) -> dict:
     """One search result. `match` is None when the text contains none of the query's words
-    (Teams' search also matches word forms): the excerpt is then its beginning."""
+    (Teams' search also matches word forms): the excerpt is then its beginning. `marks`: the
+    words Teams' search itself highlighted ([start, end) in `text`); the first one is used when
+    the query's own words are not in the text."""
     flat = " ".join((text or "").split())
     where = locate(flat, query)
+    if where is None and marks and flat == text:
+        first = marks[0]
+        if (isinstance(first, (list, tuple)) and len(first) == 2 and all(type(x) is int for x in first)
+                and 0 <= first[0] < first[1] <= len(flat)):
+            where = (first[0], first[1])
     if where is None:
         snippet = excerpt(flat, 0, 0)[0]
         match = None

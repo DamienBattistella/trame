@@ -263,6 +263,23 @@ def test_diagnose_msal_adds_the_token_cache_probe_only_when_asked(make_client):
     assert calls == [False, True]
 
 
+def test_diagnose_substrate_adds_the_search_shape_probe_only_when_asked(make_client):
+    client, _watcher, driver = make_client()
+    token = _enable(client)
+    calls = []
+    driver.substrate_shape = lambda q: calls.append(q) or {"ok": True, "status": 200, "counts": {"parsed": 2}, "shape": {}}
+
+    def diag(args):
+        r = _call(client, token, "tools/call", {"name": "diagnose_teams", "arguments": args}).json()
+        return json.loads(r["result"]["content"][0]["text"])
+
+    assert "substrate_shape" not in diag({}) and "substrate_shape" not in diag({"substrate": "  "})
+    assert diag({"substrate": "budget 2025"})["substrate_shape"]["counts"] == {"parsed": 2}
+    assert calls == ["budget 2025"]
+    del driver.substrate_shape
+    assert diag({"substrate": "budget"})["substrate_shape"] == {"ok": False, "error": "pilote sans page Teams"}
+
+
 def test_diagnose_calendar_date_selects_only_the_reminder_probe(make_client):
     client, _watcher, driver = make_client()
     token = _enable(client)

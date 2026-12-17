@@ -4594,6 +4594,449 @@
   // Cache de la recherche, PRIVÉ À LA PAGE (comme ce que Teams affiche) : jamais sérialisé.
   const searchCache = new Map(); // id de conversation -> { last, at, msgs }
 
+  /* substrate:début */
+  // --- Recherche dans tout l'historique de Teams, par Substrate (substrate.office.com) ---
+  // La recherche de Teams elle-même : le service que Teams interroge depuis son Web Worker,
+  // appelé ici DANS la page avec un jeton de la source MSAL (`msal.token`). Lecture seule, deux
+  // adresses exactes et rien d'autre, sans cookies. Le jeton, l'identifiant du compte et celui
+  // du locataire (lus dans le jeton pour les en-têtes d'acheminement, comme Teams) ne sortent
+  // jamais de la page : le moteur ne reçoit que des résultats (conversation, message, auteur,
+  // heure, extrait) ou, pour la sonde, des noms de champs et des types.
+  // NON VÉRIFIÉ EN DIRECT : corps de requête, en-têtes et lecture de la réponse sont portés du
+  // projet rusty-teams (licence MIT, © 2026 Daniel Däschle), crates/chatsvc/src/substrate_search
+  // (mod.rs, request.rs, kql.rs, model.rs, highlight.rs). Toute panne rend { ok: false } : le
+  // moteur retombe sur la recherche de la page.
+  const substrate = (() => {
+    const HOST = "substrate.office.com";
+    const RESOURCE = "https://substrate.office.com";
+    const SCOPE = "SubstrateSearch-Internal.ReadWrite";
+    // Table fermée : les seules adresses appelées, avec la version de client que Teams y annonce.
+    const ENDPOINTS = {
+      init: { method: "GET", path: "/search/api/v2/init", version: "T2.1" },
+      query: { method: "POST", path: "/searchservice/api/v2/query", version: "1" },
+    };
+    const SCENARIO = "powerbar";
+    const FORM_FACTOR = "general.web.reactSearch";
+    const PAGE = 25; // taille de page de l'onglet Messages de Teams
+    const TOP_RESULTS = 5; // « meilleurs résultats », demandés sur la première page seulement
+    const MAX_PAGES = 4; // au plus 100 résultats par recherche
+    const MAX_BODY = 2_000_000; // octets de réponse lus par page
+    const GAP_MS = 350; // écart minimal entre deux appels
+    const TIMEOUT_MS = 12000;
+    const SESSION_MS = 10 * 60 * 1000; // une « session de recherche » (cvid) par série de recherches
+    const MESSAGE_FIELDS = [
+      "Extension_SkypeSpaces_ConversationPost_Extension_FromSkypeInternalId_String",
+      "Extension_SkypeSpaces_ConversationPost_Extension_FileData_String",
+      "Extension_SkypeSpaces_ConversationPost_Extension_ThreadType_String",
+      "Extension_SkypeSpaces_ConversationPost_Extension_SkypeGroupId_String",
+      "Extension_SkypeSpaces_ConversationPost_Extension_SenderTenantId_String",
+      "Extension_SkypeSpaces_ConversationPost_Extension_ParentMessageId_String",
+      "Extension_SkypeSpaces_ConversationPost_Extension_ImageSrc_String",
+      "Extension_SkypeSpaces_ConversationPost_Extension_AmsReferences_StringArray",
+    ];
+    const EXT = "SkypeSpaces_ConversationPost_Extension_";
+    const CONV = /^(19:[A-Za-z0-9_.:=-]{1,200}@(thread\.(v2|skype|tacv2)|unq\.gbl\.spaces)|48:notes)$/;
+    const MID = /^\d{1,20}$/;
+    const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const MRI = /^8:orgid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    const newId = () => {
+      if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+      const b = crypto.getRandomValues(new Uint8Array(16));
+      b[6] = (b[6] & 0x0f) | 0x40;
+      b[8] = (b[8] & 0x3f) | 0x80;
+      const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+    };
+    // Compte et locataire, lus DANS le jeton (revendications `oid` et `tid`) : Substrate répond
+    // 200 sans aucun résultat quand les en-têtes d'acheminement manquent. Restent dans la page.
+    const identityOf = (token) => {
+      try {
+        const part = String(token || "").split(".")[1] || "";
+        const claims = JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "=")));
+        const oid = String(claims.oid || "");
+        const tid = String(claims.tid || "");
+        return GUID.test(oid) && GUID.test(tid) ? { oid: oid.toLowerCase(), tid: tid.toLowerCase() } : null;
+      } catch {
+        return null;
+      }
+    };
+    const timeZone = () => {
+      try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Paris";
+      } catch {
+        return "Europe/Paris";
+      }
+    };
+
+    // --- Requête (request.rs, kql.rs) ---
+    // Filtres KQL : jamais les messages supprimés ; une conversation (un canal garde ses
+    // publications, une discussion écarte celles des canaux) ; un auteur par son id Teams.
+    const kql = (text, { conversation, sender }) => {
+      const clauses = ["NOT (isClientSoftDeleted:TRUE)"];
+      if (conversation) {
+        clauses.push(
+          /@thread\.tacv2$/.test(conversation)
+            ? `clientthreadid:${conversation}`
+            : `clientthreadid:${conversation} AND NOT (Extension_${EXT}ThreadType_String:(topic OR space))`,
+        );
+      }
+      if (sender) clauses.push(`(Extension_${EXT}FromSkypeInternalId_String:${sender})`);
+      if (text) clauses.push(text);
+      return clauses.join(" AND ");
+    };
+    const queryBody = ({ text, conversation = "", sender = "", from = 0, size = PAGE, cvid, logicalId, timezone }) => {
+      const entity = {
+        entityType: "Message",
+        contentSources: ["Teams"],
+        propertySet: "Optimized",
+        fields: MESSAGE_FIELDS,
+        query: { queryString: kql(text, { conversation, sender }), displayQueryString: text },
+        from,
+        size,
+      };
+      if (from === 0) entity.topResultsCount = TOP_RESULTS;
+      return {
+        EntityRequests: [entity],
+        QueryAlterationOptions: { EnableAlteration: true, EnableSuggestion: true, SupportedRecourseDisplayTypes: ["Suggestion"] },
+        scenario: {
+          Name: SCENARIO,
+          Dimensions: [
+            { DimensionName: "QueryType", DimensionValue: conversation ? "ContextualTypeahead" : "Messages" },
+            { DimensionName: "FormFactor", DimensionValue: FORM_FACTOR },
+          ],
+        },
+        cvid,
+        logicalId,
+        timezone,
+      };
+    };
+
+    // --- Réponse (model.rs, highlight.rs) ---
+    // Extrait de Substrate en texte brut : <c0>…</c0> entoure un mot trouvé, <ddd/> une coupe.
+    // Seules ces trois balises sont interprétées ; tout le reste est du texte. Espaces réduits
+    // à un seul ; `marks` : positions [début, fin[ des mots trouvés, en caractères (points de
+    // code) du texte rendu. Une balise jamais refermée ne marque rien.
+    const plain = (raw, limit = 4000) => {
+      const s = String(raw || "");
+      const out = [];
+      const marks = [];
+      let open = -1;
+      const push = (ch) => {
+        if (/\s/.test(ch)) {
+          if (out.length && out[out.length - 1] !== " ") out.push(" ");
+        } else out.push(ch);
+      };
+      let i = 0;
+      while (i < s.length && out.length <= limit) {
+        if (s.startsWith("<c0>", i)) {
+          if (open < 0) open = out.length;
+          i += 4;
+        } else if (s.startsWith("</c0>", i)) {
+          if (open >= 0 && open < out.length) marks.push([open, out.length]);
+          open = -1;
+          i += 5;
+        } else if (s.startsWith("<ddd/>", i)) {
+          push("…");
+          i += 6;
+        } else {
+          const ch = String.fromCodePoint(s.codePointAt(i));
+          push(ch);
+          i += ch.length;
+        }
+      }
+      // Texte coupé au milieu d'un mot trouvé : la marque s'arrête à la coupe.
+      if (open >= 0 && i < s.length && open < out.length) marks.push([open, out.length]);
+      out.length = Math.min(out.length, limit);
+      while (out.length && out[out.length - 1] === " ") out.pop();
+      const kept = [];
+      for (const [a, b0] of marks) {
+        let b = Math.min(b0, out.length);
+        let start = a;
+        while (b > start && out[b - 1] === " ") b--;
+        while (start < b && out[start] === " ") start++;
+        if (b > start && kept.length < 20) kept.push([start, b]);
+      }
+      return { text: out.join(""), marks: kept };
+    };
+    const str = (o, k) => {
+      const v = o && typeof o === "object" ? o[k] : null;
+      return typeof v === "string" ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : "";
+    };
+    // Un résultat : conversation et message par leurs ids Teams, auteur, heure, extrait. Une
+    // réponse dans un canal porte aussi l'id de la publication d'origine (`root`).
+    const hitOf = (result, me) => {
+      const src = result && typeof result === "object" ? result.Source : null;
+      if (!src || typeof src !== "object") return null;
+      const thread = str(src, "ClientThreadId");
+      if (!CONV.test(thread)) return null;
+      const ext = src.Extensions && typeof src.Extensions === "object" ? src.Extensions : {};
+      const mid = str(src, "InternetMessageId");
+      const message = MID.test(mid) ? mid : "";
+      const linked = /;messageid=(\d{1,20})/.exec(str(src, "ClientConversationId"));
+      const root = [str(src, "ParentMessageId"), str(ext, `${EXT}ParentMessageId`), linked ? linked[1] : ""].find((v) => MID.test(v)) || "";
+      const from = (src.From && typeof src.From === "object" ? src.From : null) || (src.Sender && typeof src.Sender === "object" ? src.Sender : null) || {};
+      const mri = str(from, "MRI") || str(ext, `${EXT}FromSkypeInternalId`);
+      const type = str(src, "ThreadType") || str(ext, `${EXT}ThreadType`);
+      const ts = Date.parse(str(src, "DateTimeSent"));
+      const shown = plain(result.HitHighlightedSummary);
+      const body = shown.text ? shown : plain(str(src, "Preview"));
+      if (!body.text) return null;
+      return {
+        conversation: "", // Substrate ne nomme pas la conversation : le moteur la retrouve par son id
+        thread,
+        message,
+        root: root && root !== message ? root : "",
+        type: /^[A-Za-z]{1,20}$/.test(type) ? type.toLowerCase() : "",
+        self: thread === "48:notes",
+        sender: str(from.EmailAddress, "Name").replace(/\s+/g, " ").trim().slice(0, 200),
+        mine: Boolean(me) && mri.toLowerCase() === me,
+        at: Number.isFinite(ts) ? chatMessage.shown(ts) : "",
+        text: body.text,
+        marks: body.marks,
+      };
+    };
+    // { total, more, raw, hits } ; null quand la réponse n'a pas la forme attendue (pas de jeu
+    // de résultats « Message ») : l'appelant le signale, le moteur prend la page.
+    const parse = (json, me) => {
+      const sets = json && typeof json === "object" && Array.isArray(json.EntitySets) ? json.EntitySets : null;
+      if (!sets) return null;
+      const mine = sets.filter((s) => s && typeof s === "object" && s.EntityType === "Message" && Array.isArray(s.ResultSets));
+      if (!mine.length) return null;
+      const out = { total: 0, more: false, raw: 0, hits: [] };
+      for (const set of mine) {
+        for (const rs of set.ResultSets) {
+          if (!rs || typeof rs !== "object") continue;
+          if (typeof rs.Total === "number" && Number.isFinite(rs.Total)) out.total = Math.max(out.total, Math.floor(rs.Total));
+          out.more = out.more || rs.MoreResultsAvailable === true;
+          for (const r of Array.isArray(rs.Results) ? rs.Results.slice(0, 200) : []) {
+            out.raw++;
+            const h = hitOf(r, me);
+            if (h) out.hits.push(h);
+          }
+        }
+      }
+      return out;
+    };
+
+    // --- Appels : cadence, pause demandée par le service, un seul renouvellement de jeton ---
+    let session = null; // { cvid, at, opened } ; opened : l'ouverture (`init`) a été tentée
+    let nextAt = 0;
+    let throttledUntil = 0;
+    let chain = Promise.resolve();
+    let last = null; // dernier essai : états et comptes seulement
+    const events = { searches: 0, throttled: 0, refused: 0 };
+    const retryAfterMs = (res) => {
+      const raw = String((res.headers && res.headers.get && res.headers.get("retry-after")) || "").trim();
+      if (!raw) return res.status === 429 ? 10 * 1000 : 0;
+      const secs = /^\d+$/.test(raw) ? Number(raw) : (Date.parse(raw) - Date.now()) / 1000;
+      return Math.max(1000, Math.min(120 * 1000, (Number.isFinite(secs) ? secs : 10) * 1000));
+    };
+    const fail = (stage, error, extra = {}) => ({ ok: false, stage, error, ...extra });
+    // Un appel à l'une des deux adresses de la table. Rend { ok, status, json } ou un échec ;
+    // jamais un en-tête, jamais le jeton.
+    const send = async (kind, auth, { search = "", body = null } = {}) => {
+      const ep = ENDPOINTS[kind];
+      if (!ep) return fail("query", "appel inconnu");
+      const left = throttledUntil - Date.now();
+      if (left > 0) return fail("throttled", `Substrate demande d'attendre encore ${Math.ceil(left / 1000)} s`, { status: 429, retry_in_s: Math.ceil(left / 1000) });
+      const wait = nextAt - Date.now();
+      nextAt = Math.max(nextAt, Date.now()) + GAP_MS;
+      if (wait > 0) await sleep(wait);
+      const who = `${auth.oid}@${auth.tid}`;
+      const headers = {
+        Authorization: `Bearer ${auth.token}`,
+        Accept: "application/json",
+        "x-client-version": ep.version,
+        "X-ClientType": "MicrosoftTeams",
+        "X-ClientScenario": "TeamsSearch",
+        "client-request-id": newId(),
+        "client-session-id": auth.cvid,
+        "x-anchormailbox": `Oid:${who}`,
+        "x-routingparameter-sessionkey": `OID:${who}`,
+      };
+      if (body) headers["Content-Type"] = "application/json";
+      const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctl ? setTimeout(() => ctl.abort(), TIMEOUT_MS) : null;
+      try {
+        const res = await fetch(`https://${HOST}${ep.path}${search}`, {
+          method: ep.method,
+          credentials: "omit",
+          headers,
+          ...(body ? { body: JSON.stringify(body) } : {}),
+          ...(ctl ? { signal: ctl.signal } : {}),
+        });
+        if (res.status === 429 || res.status === 503) {
+          const pause = retryAfterMs(res);
+          if (pause) throttledUntil = Math.max(throttledUntil, Date.now() + pause);
+          events.throttled++;
+          return fail("http", `Substrate saturé (HTTP ${res.status})`, { status: res.status, retry_in_s: Math.ceil(pause / 1000) });
+        }
+        if (!res.ok) return fail("http", `Substrate a refusé (HTTP ${res.status})`, { status: res.status });
+        const text = await res.text();
+        if (text.length > MAX_BODY) return fail("shape", "réponse de Substrate trop volumineuse", { status: res.status });
+        let json = null;
+        try {
+          json = text ? JSON.parse(text) : null;
+        } catch {
+          return fail("shape", "réponse de Substrate illisible", { status: res.status });
+        }
+        return { ok: true, status: res.status, json };
+      } catch {
+        return fail("network", "échec réseau vers Substrate");
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+    // Jeton (MSAL de la page), identité d'acheminement et session de recherche.
+    const authorize = async (force) => {
+      const { token } = await msal.token(RESOURCE, SCOPE, { force: Boolean(force) });
+      if (!token) return fail("token", "aucun jeton pour la recherche de Teams (source MSAL)");
+      const id = identityOf(token);
+      if (!id) return fail("identity", "compte illisible dans le jeton de recherche");
+      if (!session || Date.now() - session.at > SESSION_MS) session = { cvid: newId(), at: Date.now(), opened: false };
+      session.at = Date.now();
+      return { ok: true, auth: { token, oid: id.oid, tid: id.tid, cvid: session.cvid } };
+    };
+    // Une page de résultats, précédée une fois par session de l'ouverture que fait Teams
+    // (`init`, dont l'échec n'empêche rien). Un 401 : le jeton est renouvelé UNE fois.
+    const page = async (args) => {
+      let a = await authorize(false);
+      if (!a.ok) return a;
+      let init = 0;
+      if (!session.opened) {
+        const r = await send("init", a.auth, { search: `?cvid=${encodeURIComponent(a.auth.cvid)}&scenario=${SCENARIO}` });
+        init = r.status || 0;
+        if (r.stage === "throttled" || r.status === 429 || r.status === 503) return { ...r, init };
+        session.opened = true; // essayée une fois par session, réussie ou non
+      }
+      const post = (auth) => send("query", auth, { body: queryBody({ ...args, cvid: auth.cvid, logicalId: newId(), timezone: timeZone() }) });
+      let r = await post(a.auth);
+      if (!r.ok && r.status === 401) {
+        events.refused++;
+        a = await authorize(true);
+        if (!a.ok) return { ...a, status: 401, init };
+        r = await post(a.auth);
+      }
+      return { ...r, init, me: `8:orgid:${a.auth.oid}` };
+    };
+    const clean = ({ query, conversation, sender }) => {
+      const text = String(query || "").replace(/\s+/g, " ").trim().slice(0, 200);
+      if (text.replace(/\s/g, "").length < 2) return fail("query", "requête trop courte");
+      const conv = conversation ? String(conversation) : "";
+      if (conv && !CONV.test(conv)) return fail("query", "conversation invalide");
+      const from = sender ? String(sender) : "";
+      if (from && !MRI.test(from)) return fail("query", "auteur invalide");
+      return { ok: true, text, conversation: conv, sender: from };
+    };
+    const note = (r, status = 0) => {
+      last = { ok: Boolean(r.ok), stage: r.ok ? "ok" : r.stage || "", status: r.status || status || 0, pages: r.pages || 0, results: r.ok ? r.results.length : 0, at: Date.now() };
+      return r;
+    };
+    // L'une après l'autre : deux recherches ne se chevauchent pas.
+    const queued = (fn) => {
+      const run = chain.then(fn, fn);
+      chain = run.then(() => {}, () => {});
+      return run;
+    };
+    const search = (args = {}) =>
+      queued(async () => {
+        const q = clean(args);
+        if (!q.ok) return q;
+        events.searches++;
+        const want = Math.max(1, Math.min(PAGE * MAX_PAGES, Number(args.limit) || PAGE));
+        const hits = [];
+        const seen = new Set();
+        let total = 0;
+        let more = false;
+        let pages = 0;
+        let status = 0;
+        for (let from = 0; pages < MAX_PAGES && hits.length < want; from += PAGE) {
+          const r = await page({ text: q.text, conversation: q.conversation, sender: q.sender, from, size: PAGE });
+          // Une page suivante refusée : on garde ce qui est déjà lu.
+          if (!r.ok && pages > 0) break;
+          if (!r.ok) return note({ ok: false, stage: r.stage, status: r.status || 0, error: r.error, ...(r.retry_in_s ? { retry_in_s: r.retry_in_s } : {}) });
+          const got = parse(r.json, r.me);
+          if (!got || (got.raw > 0 && !got.hits.length)) {
+            if (pages > 0) break;
+            return note(fail("shape", "réponse de Substrate de forme inattendue", { status: r.status }));
+          }
+          pages++;
+          status = r.status;
+          total = Math.max(total, got.total);
+          more = got.more;
+          for (const h of got.hits) {
+            const key = `${h.thread}|${h.message || h.text}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            hits.push(h);
+          }
+          if (!got.more || !got.raw) break;
+        }
+        return note({ ok: true, total, more: more || hits.length > want, pages, results: hits.slice(0, want) }, status);
+      });
+
+    // --- Sonde de forme : la STRUCTURE de la réponse à une recherche, jamais une valeur ---
+    // Noms de champs, types, longueurs et nombres d'éléments ; une chaîne est décrite par sa
+    // longueur et sa nature (date, chiffres, id de conversation, balises d'extrait présentes).
+    const keyOf = (k) => (/^(19:|8:|28:|48:)|@/.test(k) || /^[0-9a-f-]{20,}$/i.test(k) ? "<id>" : /^[A-Za-z][A-Za-z0-9_.:-]{0,80}$/.test(k) ? k : "<clé>");
+    const shapeOf = (v, depth) => {
+      if (v === null || v === undefined) return "null";
+      if (Array.isArray(v)) return depth > 12 ? `array(${v.length})` : { array: v.length, first: v.length ? shapeOf(v[0], depth + 1) : null };
+      if (typeof v === "object") {
+        if (depth > 12) return `object(${Object.keys(v).length})`;
+        const out = {};
+        for (const [k, x] of Object.entries(v).slice(0, 80)) {
+          const key = keyOf(k);
+          if (key !== k && out[key]) continue;
+          out[key] = shapeOf(x, depth + 1);
+        }
+        return out;
+      }
+      if (typeof v === "string") {
+        const t = v.trim();
+        const kind = CONV.test(t) ? "conv" : MRI.test(t) ? "mri" : GUID.test(t) ? "guid" : /^\d{10,20}$/.test(t) ? "digits"
+          : /^\d{4}-\d{2}-\d{2}T[\d:.]+(Z|[+-]\d{2}:?\d{2})?$/.test(t) ? "date" : /<c0>|<ddd\/>/.test(t) ? "marks" : "";
+        return kind ? `str(${v.length};${kind})` : `str(${v.length})`;
+      }
+      return typeof v;
+    };
+    const shape = (args = {}) =>
+      queued(async () => {
+        const q = clean(args);
+        if (!q.ok) return q;
+        const r = await page({ text: q.text, conversation: q.conversation, sender: q.sender, from: 0, size: PAGE });
+        if (!r.ok) return { ok: false, stage: r.stage || "", status: r.status || 0, init: r.init || 0, error: r.error };
+        const got = parse(r.json, r.me);
+        const sets = r.json && typeof r.json === "object" && Array.isArray(r.json.EntitySets) ? r.json.EntitySets : [];
+        return {
+          ok: true,
+          status: r.status,
+          init: r.init || 0,
+          // Ce que la lecture en a tiré : résultats reçus, résultats compris, ids de message lus.
+          counts: {
+            entity_sets: sets.length,
+            results: got ? got.raw : 0,
+            parsed: got ? got.hits.length : 0,
+            with_message: got ? got.hits.filter((h) => h.message).length : 0,
+            with_root: got ? got.hits.filter((h) => h.root).length : 0,
+            with_sender: got ? got.hits.filter((h) => h.sender).length : 0,
+            with_time: got ? got.hits.filter((h) => h.at).length : 0,
+            with_marks: got ? got.hits.filter((h) => h.marks.length).length : 0,
+            mine: got ? got.hits.filter((h) => h.mine).length : 0,
+            total: got ? got.total : 0,
+            more: Boolean(got && got.more),
+          },
+          understood: Boolean(got),
+          shape: shapeOf(r.json, 0),
+        };
+      });
+    // Dernier essai et pause en cours : états et comptes, pour le diagnostic.
+    const state = () => ({ last, throttled_s: Math.max(0, Math.ceil((throttledUntil - Date.now()) / 1000)), ...events });
+    return { search, shape, state, plain, queryBody, parse };
+  })();
+  /* substrate:fin */
+
   // Les options de Teams qui décident des brouillons itinérants, relues dans SA configuration
   // (config.teams.microsoft.com, sans authentification) : la même adresse que Teams a chargée,
   // retrouvée dans les ressources de la page. Rend ces deux options seulement.
@@ -7447,6 +7890,9 @@
     // réseau : un booléen lu dans la page, pour attendre le jeton sans rien journaliser.
     mailready: () => ({ ok: true, ready: apiCapture.signable(MAIL_PROBE), can_send: mailCanSend() }),
     chatsearch: (args) => chatSearch(args || {}),
+    // Recherche dans tout l'historique par Substrate (API seule, lecture) et sa sonde de forme.
+    substratesearch: (args) => substrate.search(args || {}),
+    substrateshape: (args) => substrate.shape(args || {}),
     chatactivity: (args) => chatActivity(args || {}),
     chatmembers: (args) => chatMembers(args || {}),
     chatroster: (args) => chatRoster(args || {}),
@@ -8617,6 +9063,8 @@
       chatsvc_routing: chatsvc.routing(),
       // Temps réel (Trouter) : états et comptes par source et par sorte ; ni jeton ni identifiant.
       trouter: trouter.diag(),
+      // Recherche Substrate : dernier essai (étape, statut, comptes) et pause en cours ; ni jeton ni contenu.
+      substrate: substrate.state(),
       // Appel entrant ou en cours dans cette page : phase et boutons repérés, jamais un nom.
       call: callWatch.diag(),
       };
@@ -8698,6 +9146,7 @@
         // ne touchent jamais au DOM et ne lisent jamais `late()` : elles tournent en parallèle sans
         // attendre ni écraser le délai d'un geste de page en cours.
         const graphOnly =
+          op === ops.substratesearch || op === ops.substrateshape ||
           op === ops.maillist || op === ops.mailfolders || op === ops.mailfiles || op === ops.mailcount ||
           op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.maildraftattachment || op === ops.mailattachment ||
           op === ops.mailanalysisfiles || op === ops.chatread || op === ops.chatlist || op === ops.teamspeople ||
