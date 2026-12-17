@@ -1796,6 +1796,8 @@ def create_app(
             "chatsvc": h.get("chatsvc"),
             # Source de jetons MSAL de la page (noms, états, comptes) ; None si pas mesurée.
             "msal": h.get("msal"),
+            # Temps réel (Trouter) : états et comptes de la page, et ce qu'en fait le moteur.
+            **(rt() if callable(rt := getattr(d, "realtime_health", None)) else {"trouter": None, "realtime": None}),
         }}
 
     def _feedback_gh() -> Optional[feedbackmod.FeedbackGithub]:

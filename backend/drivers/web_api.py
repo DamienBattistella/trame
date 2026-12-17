@@ -29,10 +29,15 @@ import transcripts as transcriptsmod
 from drivers import rail_label
 from drivers.base import DeleteUncertain, EditUncertain, Focus, ReactUncertain, SendUncertain, TeamsDriver, TeamsFavoritesFull
 from drivers.web_bridge import _mentions, clean_msal_probe
+from drivers.web_bridge import clean_trouter_diag
 from models import IncomingMessage, MessageRef, Surface, WatchEntity
 
 # Attributs propres au wrapper (les autres sont lus/écrits sur le pilote de la page).
 _OWN = {"_inner", "_routes", "_routes_lock", "_chat", "_health_cache", "_watch_wake", "_page_items_at", "_page_items_cache", "_page_entities_cache", "_more_loader"}
+
+
+# Temps réel (Trouter) : état propre au pilote « API Teams web ».
+_OWN |= {"_realtime", "_realtime_thread", "realtime_enabled"}
 
 
 def _live_note(note: object, now: Optional[datetime] = None) -> str:
@@ -197,6 +202,53 @@ class _ChatState:
         # que le service ait rendu ce message (jamais un message perdu).
         self.held: dict[str, IncomingMessage] = {}
 
+class _Realtime:
+    """Ce que le moteur sait du canal temps réel de Teams (Trouter, docs/teams-web-api.md § 18).
+    Des INDICES seulement : ils déclenchent la relecture habituelle de la liste, jamais un
+    message. Tant qu'une source est prouvée vivante, la relecture périodique s'espace ; au
+    moindre doute (pas de réponse de la page, socket perdue, perte signalée, message trouvé sans
+    indice), elle reprend son rythme d'avant. Fil-sûr."""
+
+    # Sortes d'indices qui font relire la liste tout de suite.
+    SYNC_KINDS = frozenset({"new_message", "message_update", "thread_update", "thread_activity", "read_receipt", "other"})
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.alive_until = 0.0      # une source est prouvée vivante jusque-là (horloge monotone)
+        self.distrust_until = 0.0   # après une perte ou un message sans indice : rythme d'avant
+        self.reads_due = 0          # relectures de la liste demandées par des indices
+        self.read_at = 0.0          # dernière relecture de la liste
+        self.woke_at = 0.0          # dernier réveil de la boucle de surveillance
+        self.hinted: dict[str, float] = {}   # id Teams -> dernier indice de message
+        self.hinted_any = 0.0                # dernier indice sans conversation
+        self.pending: dict[str, float] = {}  # id Teams -> message signalé, indice pas encore vu
+        self.typing: dict[str, tuple[float, str, str]] = {}  # id Teams -> (heure, mri, nom)
+        self.counts: dict[str, int] = {}
+        self.by_source = {"own": 0, "tap": 0}
+        self.polls = self.errors = self.syncs = self.stretched = self.missed = self.lost = 0
+        self.polled_at = 0.0
+        self.last_error = ""
+        self.sources = {"own": False, "tap": False}
+        self.enabled = True
+
+    def trusted(self, now: float) -> bool:
+        return now < self.alive_until and now >= self.distrust_until
+
+    def distrust(self, now: float, seconds: float) -> None:
+        self.distrust_until = max(self.distrust_until, now + seconds)
+
+    def summary(self, now: float) -> dict:
+        """Diagnostic : états et comptes ; ni id de conversation ni nom."""
+        with self.lock:
+            return {"enabled": self.enabled, "alive": now < self.alive_until, "stretched": self.trusted(now),
+                    "sources": dict(self.sources), "polls": self.polls, "errors": self.errors,
+                    "last_error": self.last_error,
+                    "last_poll_age_s": round(now - self.polled_at) if self.polled_at else None,
+                    "hints": dict(self.counts), "hints_by_source": dict(self.by_source),
+                    "syncs": self.syncs, "stretched_ticks": self.stretched, "missed": self.missed, "lost": self.lost,
+                    "distrust_s": max(0, round(self.distrust_until - now))}
+
+
 # Actions suivies, dans l'ordre d'affichage. Libellés côté UI (ApiTeamsWebSettings).
 ACTIONS = ("list", "read", "watch", "unread", "presence", "my_status", "search_people",
            "search_messages", "mark_read", "react", "delete", "edit", "set_status", "set_note",
@@ -220,6 +272,9 @@ class WebApiDriver:
     PAGE_REASON = "via la page Teams (pas encore câblé sur l'API Teams web)"
 
     PAGE_LIST_EVERY = 6.0
+    # Interrupteur du client Trouter de Trame, posé par le moteur (`teams_web.realtime`) ; sans
+    # lui : activé.
+    realtime_enabled: Optional[Callable[[], bool]] = None
 
     def __init__(self, inner: TeamsDriver) -> None:
         object.__setattr__(self, "_inner", inner)
@@ -230,6 +285,8 @@ class WebApiDriver:
         object.__setattr__(self, "_page_items_at", 0.0)
         object.__setattr__(self, "_page_items_cache", None)
         object.__setattr__(self, "_page_entities_cache", None)
+        object.__setattr__(self, "_realtime", _Realtime())
+        object.__setattr__(self, "_realtime_thread", None)
 
     def wake_watch(self) -> None:
         self._watch_wake.set()
@@ -740,7 +797,7 @@ class WebApiDriver:
         chat (non-lus, nouveaux messages). Sans le service, exactement comme la page seule."""
         inner = self._inner
         items, entities = self._page_snapshot()
-        api = self._refresh_chat()
+        api = self._refresh_chat_paced()
         previews = {it["thread_id"]: (getattr(it.get("parsed"), "preview", None), getattr(it.get("parsed"), "last_time", None))
                     for it in items}
         graced = frozenset(self._chat.grace)
@@ -834,6 +891,7 @@ class WebApiDriver:
                                        received_at=str(last.get("at") or ""), id=lid,
                                        surface=surface, mentions=_mentions(last.get("mentions")),
                                        from_me=False if st.me else None))
+            self._realtime_saw_message(cid)
         if st.primed_at is None:
             st.primed_at = now
         self._route("watch", "api")
@@ -868,7 +926,200 @@ class WebApiDriver:
                 out.append(m if self._chat.me else m.model_copy(update={"from_me": None}))
         return sorted(out, key=lambda m: int(m.id or 0))
 
+    # --- Temps réel : indices Trouter (docs/teams-web-api.md, § 18) -------------------------
+    # La page remet des indices (op `chatevents`, attente longue). Un indice de message fait
+    # relire la liste tout de suite, par la voie habituelle ; rien d'autre ne change dans la
+    # façon dont un message est converti, dédoublonné ou signalé.
+    # Relecture périodique de la liste tant qu'une source temps réel est prouvée vivante.
+    REALTIME_LIST_EVERY = 30.0
+    # Une source est « prouvée vivante » : connectée, et une trame reçue depuis moins que ça.
+    REALTIME_FRAME_MAX_AGE = 75.0
+    # La preuve vaut ce délai après la dernière réponse de la page (attente longue + marge).
+    REALTIME_ALIVE_GRACE = 35.0
+    # Après une perte signalée ou un message trouvé sans indice : rythme d'avant pendant ce délai.
+    REALTIME_DISTRUST = 600.0
+    # Un message trouvé par la relecture doit avoir eu son indice dans cette fenêtre.
+    REALTIME_HINT_WINDOW = 120.0
+    REALTIME_HINT_SETTLE = 3.0
+    # Au plus un réveil de la surveillance par seconde, même sous une rafale d'indices.
+    REALTIME_WAKE_GAP = 1.0
+    # Au moins ce délai entre deux attentes quand la page répond tout de suite sans rien à relire.
+    REALTIME_POLL_GAP = 0.3
+    REALTIME_TYPING_TTL = 8.0
+    REALTIME_RETRY = (5.0, 60.0)
+
+    def _realtime_on(self) -> bool:
+        """Interrupteur du client Trouter de Trame (`teams_web.realtime`, activé par défaut)."""
+        flag = self.realtime_enabled
+        if flag is None:
+            return True
+        try:
+            return bool(flag())
+        except Exception:
+            return True
+
+    def _refresh_chat_paced(self) -> bool:
+        """La relecture de la liste, à chaque coup d'œil comme avant ; espacée seulement quand une
+        source temps réel est prouvée vivante et qu'aucun indice n'attend."""
+        rt, st = self._realtime, self._chat
+        now = time.monotonic()
+        with rt.lock:
+            self._realtime_settle(now)
+            due = True
+            if st.ok and st.primed_at is not None:
+                if rt.reads_due > 0:
+                    rt.reads_due -= 1
+                    rt.syncs += 1
+                elif rt.trusted(now) and now - rt.read_at < self.REALTIME_LIST_EVERY:
+                    due = False
+                    rt.stretched += 1
+            else:
+                rt.reads_due = 0
+            if due:
+                rt.read_at = now
+        if not due:
+            return True
+        return self._refresh_chat()
+
+    def _realtime_settle(self, now: float) -> None:
+        """Un message signalé par la relecture alors que le temps réel était cru vivant : son indice
+        doit être arrivé (avant, ou juste après). Sinon le canal ne livre pas : rythme d'avant."""
+        rt = self._realtime
+        for cid, at in list(rt.pending.items()):
+            if now - at < self.REALTIME_HINT_SETTLE:
+                continue
+            del rt.pending[cid]
+            if max(rt.hinted.get(cid, 0.0), rt.hinted_any) < at - self.REALTIME_HINT_WINDOW:
+                rt.missed += 1
+                rt.distrust(now, self.REALTIME_DISTRUST)
+
+    def _realtime_saw_message(self, cid: str) -> None:
+        rt = self._realtime
+        now = time.monotonic()
+        with rt.lock:
+            rt.typing.pop(cid, None)
+            if rt.trusted(now) and len(rt.pending) < 200:
+                rt.pending.setdefault(cid, now)
+
+    def _realtime_note(self, res: dict, now: Optional[float] = None) -> bool:
+        """Une réponse de `chatevents` : note les indices et la preuve de vie. Vrai quand la liste
+        doit être relue tout de suite."""
+        rt = self._realtime
+        now = time.monotonic() if now is None else now
+        max_age = self.REALTIME_FRAME_MAX_AGE * 1000
+        sync = False
+        with rt.lock:
+            rt.polls += 1
+            rt.polled_at = now
+            rt.last_error = ""
+            for name in ("own", "tap"):
+                src = res.get(name) or {}
+                age = src.get("age_ms")
+                rt.sources[name] = bool(src.get("ready")) and age is not None and age <= max_age
+            rt.alive_until = now + self.REALTIME_ALIVE_GRACE if any(rt.sources.values()) else 0.0
+            if res.get("lost"):
+                # Des indices ont été perdus (Trouter le dit, ou la file de la page a débordé) :
+                # tout relire, et ne plus se fier au canal pendant un moment.
+                rt.lost += int(res["lost"])
+                rt.distrust(now, self.REALTIME_DISTRUST)
+                sync = True
+            for ev in res.get("events") or []:
+                kind, cid = ev["kind"], ev.get("conv") or ""
+                rt.counts[kind] = rt.counts.get(kind, 0) + int(ev.get("n") or 1)
+                for name in ("own", "tap"):
+                    if ev.get("source") in (name, "both"):
+                        rt.by_source[name] += 1
+                if kind == "typing":
+                    if ev.get("typing") == "start" and ev.get("mri") != (self._chat.me or None):
+                        rt.typing[cid] = (now, ev.get("mri") or "", ev.get("name") or "")
+                    elif ev.get("typing") == "clear":
+                        rt.typing.pop(cid, None)
+                    continue
+                if kind not in rt.SYNC_KINDS:
+                    continue
+                sync = True
+                if cid:
+                    rt.hinted[cid] = now
+                    if len(rt.hinted) > 500:
+                        for old in sorted(rt.hinted, key=rt.hinted.get)[:100]:
+                            del rt.hinted[old]
+                else:
+                    rt.hinted_any = now
+            if sync:
+                # Deux relectures : tout de suite, puis au coup d'œil suivant (le service de chat
+                # peut rendre le message un instant après l'indice).
+                rt.reads_due = 2
+        return sync
+
+    def _realtime_failed(self, error: Exception) -> None:
+        """La page n'a pas répondu : plus rien n'est prouvé, la relecture reprend son rythme d'avant."""
+        rt = self._realtime
+        with rt.lock:
+            rt.errors += 1
+            rt.last_error = (str(error).splitlines() or [""])[0][:160]
+            rt.alive_until = 0.0
+            rt.sources = {"own": False, "tap": False}
+
+    def _realtime_loop(self, should_stop: Callable[[], bool], sleep: Callable[[float], None] = time.sleep) -> None:
+        """Attente longue des indices, dans son propre fil : elle n'occupe ni la boucle de
+        surveillance ni la file des gestes (la page y répond hors file). Toute erreur ramène au
+        rythme d'avant ; le fil est un démon, il ne retient jamais l'arrêt de Trame."""
+        read = getattr(self._inner, "chat_events", None)
+        if not callable(read):
+            return
+        rt = self._realtime
+        wait = float(getattr(self._inner, "EVENTS_WAIT", 20.0))
+        retry = self.REALTIME_RETRY[0]
+        while not should_stop():
+            rt.enabled = self._realtime_on()
+            asked = time.monotonic()
+            try:
+                res = read(wait, rt.enabled)
+            except Exception as e:
+                self._realtime_failed(e)
+                sleep(retry)
+                retry = min(self.REALTIME_RETRY[1], retry * 2)
+                continue
+            retry = self.REALTIME_RETRY[0]
+            if self._realtime_note(res):
+                gap = self.REALTIME_WAKE_GAP - (time.monotonic() - rt.woke_at)
+                if gap > 0:
+                    sleep(gap)
+                rt.woke_at = time.monotonic()
+                self.wake_watch()
+            elif time.monotonic() - asked < self.REALTIME_POLL_GAP:
+                # Réponse immédiate sans rien à relire (saisies en rafale, état qui change) : pas de
+                # boucle serrée sur la page.
+                sleep(self.REALTIME_POLL_GAP)
+
+    def _start_realtime(self, should_stop: Callable[[], bool]) -> None:
+        thread = self._realtime_thread
+        if (thread is not None and thread.is_alive()) or not callable(getattr(self._inner, "chat_events", None)):
+            return
+        thread = threading.Thread(target=self._realtime_loop, args=(should_stop,), name="trame-realtime", daemon=True)
+        object.__setattr__(self, "_realtime_thread", thread)
+        thread.start()
+
+    def realtime(self) -> dict:
+        """État du temps réel vu du moteur (comptes et états seulement)."""
+        return self._realtime.summary(time.monotonic())
+
+    def activity(self, thread_id: str) -> dict:
+        """« En train d'écrire » : ce que la page montre, complété par les indices temps réel
+        (la page ne le montre que pour les lignes qu'elle a dessinées)."""
+        out = self._inner.activity(thread_id)
+        if out.get("typing"):
+            return out
+        cid = self._chat.mapped.get(thread_id)
+        rt = self._realtime
+        with rt.lock:
+            hit = rt.typing.get(cid) if cid else None
+        if hit is None or time.monotonic() - hit[0] > self.REALTIME_TYPING_TTL:
+            return out
+        return {**out, "typing": True, "typing_text": out.get("typing_text") or (f"{hit[2]} est en train d'écrire" if hit[2] else None)}
+
     def watch(self, on_message: Callable[[IncomingMessage], None], should_stop: Callable[[], bool]) -> None:
+        self._start_realtime(should_stop)
         while not should_stop():
             try:
                 self.watch_tick(on_message)
@@ -1976,8 +2227,16 @@ class WebApiDriver:
         msal = clean_msal_probe(page["msal"]) if isinstance(page.get("msal"), dict) else None
         out = {"signing": sign if isinstance(sign, dict) else None, "chatsvc": chat if isinstance(chat, dict) else None,
                "msal": msal}
+        # Temps réel (Trouter) : états et comptes de la page, revérifiés ici (voir realtime_health).
+        object.__setattr__(self, "_health_trouter", clean_trouter_diag(page.get("trouter")))
         object.__setattr__(self, "_health_cache", (now, out))
         return out
+
+    def realtime_health(self) -> dict:
+        """Temps réel (Trouter) : ce que dit la page (`trouter` : états et comptes par source et par
+        sorte) et ce qu'en fait le moteur (`realtime`). Même diagnostic de la page que `health`."""
+        self.health()
+        return {"trouter": getattr(self, "_health_trouter", None), "realtime": self.realtime()}
 
     def signing(self) -> Optional[dict]:
         """Santé de la signature des appels API, telle que mesurée par l'auto-test du pont
@@ -2009,4 +2268,6 @@ class WebApiDriver:
         return {**out, "teams_web": {"routes": self.routes(), "chat_map": self.chat_map(),
                                      "signing": signing if isinstance(signing, dict) else None,
                                      "chatsvc": chat if isinstance(chat, dict) else None,
-                                     "msal": clean_msal_probe(msal) if isinstance(msal, dict) else None}}
+                                     "msal": clean_msal_probe(msal) if isinstance(msal, dict) else None,
+                                     "trouter": clean_trouter_diag(page.get("trouter")) if isinstance(page, dict) else None,
+                                     "realtime": self.realtime()}}

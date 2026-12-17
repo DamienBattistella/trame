@@ -1025,6 +1025,662 @@
     };
   })();
 
+  // --- Temps réel : Trouter, le canal de push de Teams ----------------------------------
+  // Teams prévient ses clients par un WebSocket (« Trouter ») : un message est arrivé, quelqu'un
+  // écrit, un fil a changé. Trame s'en sert comme d'un INDICE, jamais comme d'une source : un
+  // indice ne porte que { sorte, id de conversation, id de message, début / fin de saisie et qui,
+  // heure }. Le moteur relit ensuite par sa voie habituelle (`chatlist`, lecture d'un fil) ; la
+  // relecture périodique reste le filet de sécurité.
+  // Deux sources, comptées séparément (`diagnose` → `trouter`) :
+  //   - « tap » : écoute PASSIVE des sockets Trouter que Teams ouvre lui-même dans la fenêtre.
+  //     Rien n'est envoyé, acquitté ni modifié : un écouteur de plus sur la socket de Teams ;
+  //   - « own » : un client Trouter propre à Trame, ouvert dans la page seulement quand le moteur
+  //     le demande (op `chatevents`, `own`), avec un jeton `ic3.teams.office.com` de la source
+  //     MSAL et l'hôte donné par `authz`. Il s'enregistre comme le Web Worker de Teams
+  //     (`TeamsCDLWebWorker`) : jamais joignable pour un appel, aucun rappel transmis.
+  // Garanties du client « own » : il n'envoie JAMAIS `user.activity` (Trame n'influence pas la
+  // présence de l'utilisateur) ; seuls partent `user.authenticate`, `ping`, l'accusé de
+  // `trouter.message_loss`, la réponse 200 à chaque notification et le battement `2::`.
+  // RÈGLE ABSOLUE : ni jeton, ni identifiant de point de terminaison (`epid`), ni adresse de
+  // rappel (`surl`), ni contenu de message ne sort de la page. `diag()` ne rend que des états
+  // et des comptes ; interdiction d'y ajouter une valeur lue dans une frame.
+  // Logique portée du projet rusty-teams (licence MIT, © 2026 Daniel Däschle) :
+  // crates/chatsvc/assets/trouter.js (client, trames, classement), discover_host.js et
+  // crates/chatsvc/src/realtime/host.rs (hôte), event.rs (forme des indices).
+  // NON VÉRIFIÉ EN DIRECT : voir docs/teams-web-api.md, § 18.
+  /* trouter:début */
+  const trouter = (() => {
+    const REGISTRAR = "https://teams.cloud.microsoft/registrar/prod/V2/registrations";
+    const AUTHZ = "https://teams.microsoft.com/api/authsvc/v1.0/authz";
+    const IC3 = "https://ic3.teams.office.com";
+    const IC3_SCOPE = "Teams.AccessAsUser.All";
+    const UI_VERSION = "1415/26091712213";
+    // Enregistrement du Web Worker de Teams : messagerie seulement. Jamais celui des appels
+    // (`SkypeSpacesWeb`), qui ferait sonner cette page.
+    const REGISTRATION = { appId: "TeamsCDLWebWorker", templateKey: "TeamsCDLWebWorker_2.6" };
+    const EPID_KEY = "trame.trouterEpid";
+    const PING_MS = 30000;
+    const SILENCE_LIMIT_MS = 100000;
+    const REREGISTER_MS = 40 * 60 * 1000;
+    const CONNECT_TIMEOUT_MS = 20000;
+    const MAX_BACKOFF_MS = 30000;
+    // Avant la connexion (pas de jeton, pas d'hôte) : réessais plus espacés, 30 s à 10 min.
+    const START_BACKOFF_MS = 30000;
+    const MAX_START_BACKOFF_MS = 10 * 60 * 1000;
+    // Le moteur ne demande plus rien depuis ce délai : le client « own » se désenregistre.
+    const IDLE_STOP_MS = 3 * 60 * 1000;
+    const MAX_QUEUE = 200;
+    const MAX_WAIT_S = 25;
+    const MAX_FRAME = 1000000;
+    // Le jeton part vers cet hôte : seuls les noms Trouter de Microsoft passent (minuscules,
+    // sans port, sans chemin).
+    const HOST = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.trouter\.teams\.microsoft\.com$/;
+    const CONV = /^(19:[A-Za-z0-9_.:=-]{1,200}@(thread\.(v2|skype|tacv2)|unq\.gbl\.spaces)|48:notes)$/;
+    const KINDS = ["new_message", "message_update", "thread_update", "thread_activity", "typing", "read_receipt", "pins_changed", "control", "presence", "other"];
+    // Sortes remises au moteur. `presence` et `control` ne sont que comptées.
+    const FORWARDED = new Set(["new_message", "message_update", "thread_update", "thread_activity", "typing", "read_receipt", "pins_changed"]);
+    // Pris AVANT que le pont n'enveloppe `fetch` et `WebSocket` (capture réseau, plus bas) : les
+    // appels de ce module ne sont ni retenus comme jetons de Teams ni vus par l'écoute passive.
+    const NativeWS = typeof WebSocket === "function" ? WebSocket : null;
+    const nativeFetch = typeof fetch === "function" ? fetch : null;
+    const call = (url, init) => (nativeFetch ? nativeFetch.call(globalThis, url, init) : fetch(url, init));
+    const later = (fn, ms) => {
+      const h = setTimeout(fn, ms);
+      if (h && typeof h.unref === "function") h.unref();
+      return h;
+    };
+    const isHost = (host) => typeof host === "string" && host.length <= 120 && HOST.test(host);
+    // L'hôte d'une adresse https Trouter, sinon « ».
+    const hostOfUrl = (raw, { port = false } = {}) => {
+      try {
+        const u = new URL(String(raw || ""));
+        return u.protocol === "https:" && (port || !u.port) && !u.username && !u.password && isHost(u.hostname) ? u.hostname : "";
+      } catch {
+        return "";
+      }
+    };
+
+    // --- Trames (même cadrage que socket.io 0.9 : « type:id:point:données ») ---------------
+    const parseFrame = (data) => {
+      if (typeof data !== "string" || data.length > MAX_FRAME) return null;
+      const m = /^(\d):([^:]*):([^:]*)(?::([\s\S]*))?$/.exec(data);
+      return m ? { type: m[1], data: m[4] || "" } : null;
+    };
+    const conversationOf = (resource) => {
+      const link = (resource && (resource.conversationLink || resource.to || resource.id)) || "";
+      const m = /conversations\/([^;\/?]+)/.exec(String(link));
+      let raw = m ? m[1] : String(link).split(";")[0];
+      try {
+        raw = decodeURIComponent(raw);
+      } catch {}
+      // Les notes à soi-même arrivent sous l'id de leur flux : c'est la conversation « 48:notes ».
+      if (raw.startsWith("19:teamsstream_notes_")) raw = "48:notes";
+      return CONV.test(raw) ? raw : "";
+    };
+    const classify = (resourceType, messageType) => {
+      if (resourceType === "NewMessage") {
+        if (/^Control\/(Clear)?Typing/.test(messageType)) return "typing";
+        if (messageType === "ThreadActivity/MemberConsumptionHorizonUpdate") return "read_receipt";
+        if (messageType === "ThreadActivity/PinnedItemsUpdate") return "pins_changed";
+        if (/^ThreadActivity\//.test(messageType)) return "thread_activity";
+        return /^Control\//.test(messageType) ? "control" : "new_message";
+      }
+      if (resourceType === "MessageUpdate") return "message_update";
+      if (resourceType === "ThreadUpdate") return "thread_update";
+      return "other";
+    };
+    const pathOf = (request) =>
+      String((request && request.url) || "")
+        .replace(/^\/v4\/f\/[^/]+\//, "")
+        .split("?")[0]
+        .replace(/\/+$/, "");
+    const bodyOf = (request) => {
+      const raw = request && request.body;
+      if (raw && typeof raw === "object") return raw;
+      try {
+        return JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    };
+    // Une notification réduite à un indice : { kind, messaging, conv, mid?, typing?, mri?, name? }.
+    // Rien d'autre n'est lu du corps (jamais `content`).
+    const interpret = (path, body) => {
+      if (path === "unifiedPresenceService") return { kind: "presence", messaging: false, conv: "" };
+      if (path !== "messaging") return { kind: "other", messaging: false, conv: "" };
+      const resource = body && typeof body === "object" && body.resource && typeof body.resource === "object" ? body.resource : null;
+      // Notification de messagerie illisible (autre forme, corps compressé) : un indice sans
+      // conversation, pour que le moteur relise quand même la liste.
+      if (!resource) return { kind: "other", messaging: true, conv: "" };
+      const messageType = String(resource.messagetype || "");
+      const kind = classify(String(body.resourceType || ""), messageType);
+      const out = { kind, messaging: true, conv: conversationOf(resource) };
+      if ((kind === "new_message" || kind === "message_update") && /^\d{1,20}$/.test(String(resource.id || ""))) out.mid = String(resource.id);
+      if (kind === "typing") {
+        const sender = /\/contacts\/(8:orgid:[0-9a-f-]{1,64})\/?$/i.exec(String(resource.from || ""));
+        out.typing = /^Control\/ClearTyping/.test(messageType) ? "clear" : "start";
+        if (sender) out.mri = sender[1].toLowerCase();
+        if (typeof resource.imdisplayname === "string") out.name = resource.imdisplayname.replace(/\s+/g, " ").trim().slice(0, 80);
+      }
+      return out;
+    };
+
+    // --- File des indices, remise au moteur par l'op `chatevents` ---------------------------
+    // Bornée, et regroupée par conversation et par sorte : dix messages dans une conversation
+    // entre deux relevés font un seul indice (`n` = 10), le plus récent.
+    const sources = () => ({ own: 0, tap: 0 });
+    const counts = { own: {}, tap: {} };
+    const lastEventAt = sources();
+    const losses = sources();
+    const queue = new Map();
+    const poll = { calls: 0, at: 0, delivered: 0 };
+    let dropped = 0;
+    let lost = 0;
+    let waiter = null;
+    // Les deux sources voient la même notification : la seconde est comptée, pas remise.
+    const recent = new Map(); // « conversation, sorte, message » -> { source, at }
+    const wake = () => {
+      const w = waiter;
+      if (!w) return;
+      waiter = null;
+      clearTimeout(w.timer);
+      w.resolve();
+    };
+    const duplicate = (source, hint, at) => {
+      if (!hint.mid) return false;
+      const key = `${hint.conv}\n${hint.kind}\n${hint.mid}`;
+      const prev = recent.get(key);
+      if (prev && prev.source !== source && at - prev.at < 5000) return true;
+      recent.delete(key);
+      recent.set(key, { source, at });
+      if (recent.size > 100) recent.delete(recent.keys().next().value);
+      return false;
+    };
+    const notify = (source, path, body) => {
+      const hint = interpret(path, body);
+      const at = Date.now();
+      counts[source][hint.kind] = (counts[source][hint.kind] || 0) + 1;
+      lastEventAt[source] = at;
+      if (!(FORWARDED.has(hint.kind) || (hint.kind === "other" && hint.messaging))) return;
+      // Sans conversation reconnue, seul l'indice « relis la liste » a un sens, et seulement
+      // pour ce qui change la liste.
+      if (!hint.conv && hint.kind !== "other") {
+        if (hint.kind === "typing" || hint.kind === "read_receipt" || hint.kind === "pins_changed") return;
+        hint.kind = "other";
+        delete hint.mid;
+      }
+      if (duplicate(source, hint, at)) return;
+      const key = `${hint.conv}\n${hint.kind}\n${hint.kind === "typing" ? hint.mri || "" : ""}`;
+      const prev = queue.get(key);
+      if (prev) queue.delete(key);
+      else if (queue.size >= MAX_QUEUE) {
+        // File pleine : le plus ancien indice tombe, et le moteur est prévenu (`lost`).
+        queue.delete(queue.keys().next().value);
+        dropped++;
+        lost++;
+      }
+      const row = { kind: hint.kind, conv: hint.conv, at, n: (prev ? prev.n : 0) + 1, source: prev && prev.source !== source ? "both" : source };
+      if (hint.mid) row.mid = hint.mid;
+      if (hint.kind === "typing") {
+        row.typing = hint.typing;
+        if (hint.mri) row.mri = hint.mri;
+        if (hint.name) row.name = hint.name;
+      }
+      queue.set(key, row);
+      wake();
+    };
+    const loss = (source) => {
+      losses[source]++;
+      lost++;
+      wake();
+    };
+
+    // --- Source « tap » : les sockets Trouter que Teams ouvre lui-même ----------------------
+    const tapState = { seen: 0, open: 0, frames: 0, lastFrameAt: 0, host: "" };
+    let creating = false; // une socket du client « own » n'est jamais écoutée comme celle de Teams
+    const onTapFrame = (data) => {
+      const packet = parseFrame(data);
+      if (!packet) return;
+      tapState.frames++;
+      tapState.lastFrameAt = Date.now();
+      if (packet.type === "3") {
+        let request;
+        try {
+          request = JSON.parse(packet.data);
+        } catch {
+          return;
+        }
+        notify("tap", pathOf(request), bodyOf(request));
+      } else if (packet.type === "5") {
+        let event;
+        try {
+          event = JSON.parse(packet.data);
+        } catch {
+          return;
+        }
+        if (event && event.name === "trouter.message_loss") loss("tap");
+      }
+    };
+    const tap = (sock, rawUrl) => {
+      if (creating || !sock || typeof sock.addEventListener !== "function") return false;
+      let host = "";
+      try {
+        const u = new URL(String(rawUrl || ""));
+        host = u.protocol === "wss:" ? u.hostname : "";
+      } catch {}
+      if (!isHost(host)) return false;
+      tapState.seen++;
+      tapState.open++;
+      tapState.host = host;
+      let closed = false;
+      sock.addEventListener("message", (ev) => {
+        try {
+          onTapFrame(ev && ev.data);
+        } catch {}
+      });
+      sock.addEventListener("close", () => {
+        if (closed) return;
+        closed = true;
+        tapState.open = Math.max(0, tapState.open - 1);
+        wake(); // le moteur apprend tout de suite que cette source n'est plus prouvée
+      });
+      return true;
+    };
+
+    // --- Source « own » : le client Trouter de Trame -----------------------------------------
+    const client = {
+      wanted: false, socket: null, ready: false, phase: "off", error: "", retry: 0, startFailures: 0, reconnects: 0, connects: 0,
+      frames: 0, lastFrameAt: 0, openedAt: 0, registered: false, registeredAt: 0, registrar: 0, unregistered: 0, ack: 0,
+      host: "", hostSource: "", surl: "", epid: "", token: "", starting: false, timer: null, maintain: null,
+    };
+    const uuid = () => {
+      try {
+        return crypto.randomUUID();
+      } catch {
+        return "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) => ((Number(c) ^ (Math.random() * 16)) >> (Number(c) / 4)).toString(16));
+      }
+    };
+    // Identifiant de ce point de terminaison, gardé le temps de l'onglet (`sessionStorage`) pour
+    // qu'un rechargement de la page réutilise le même enregistrement. Jamais rendu au moteur.
+    const epid = () => {
+      if (client.epid) return client.epid;
+      try {
+        const stored = sessionStorage.getItem(EPID_KEY);
+        if (stored && /^[0-9a-f-]{36}$/i.test(stored)) return (client.epid = stored);
+      } catch {}
+      client.epid = uuid();
+      try {
+        sessionStorage.setItem(EPID_KEY, client.epid);
+      } catch {}
+      return client.epid;
+    };
+    // Jeton ic3 de la source MSAL, redemandé à chaque usage (MSAL le garde et le renouvelle).
+    // PRIVÉ À LA PAGE : gardé ici seulement pour désenregistrer quand la page se ferme.
+    const ic3 = async () => {
+      try {
+        const r = await msal.token(IC3, IC3_SCOPE);
+        client.token = (r && r.token) || "";
+      } catch {
+        client.token = "";
+      }
+      return client.token;
+    };
+    const authHeaders = (token) => ({ Authorization: "Bearer " + token, "X-MS-Migration": "True" });
+    // L'hôte Trouter du locataire : `regionGtms.calling_trouterUrl` de `authz` (bearer
+    // middletier), sinon celui de la socket que Teams a ouverte lui-même. Jamais un hôte par défaut.
+    const discover = async () => {
+      if (client.host) return client.host;
+      let found = "";
+      try {
+        const bearer = await bearers.mt();
+        if (bearer) {
+          const res = await call(AUTHZ, { method: "POST", credentials: "omit", headers: { Authorization: bearer } });
+          if (res.ok) {
+            const body = JSON.parse(await res.text());
+            found = hostOfUrl(body && body.regionGtms && body.regionGtms.calling_trouterUrl);
+            if (found) client.hostSource = "authz";
+          }
+        }
+      } catch {}
+      if (!found && tapState.host) {
+        found = tapState.host;
+        client.hostSource = "tap";
+      }
+      client.host = found;
+      return found;
+    };
+    const send = (socket, text) => {
+      if (socket && socket.readyState === 1) socket.send(text);
+    };
+    // Les seuls événements que ce client émet après l'authentification. `user.activity` n'en
+    // fait pas partie et ne doit jamais y entrer.
+    const EMITS = new Set(["ping", "trouter.processed_message_loss"]);
+    const sendEvent = (socket, name, args) => {
+      if (EMITS.has(name)) send(socket, `5:${++client.ack}+::` + JSON.stringify({ name, args }));
+    };
+    const register = async (surl) => {
+      // L'adresse de rappel donnée par Trouter (elle peut porter un port) : jamais hors de Trouter.
+      if (surl !== undefined) client.surl = hostOfUrl(surl, { port: true }) ? String(surl) : "";
+      if (!client.surl) return 0;
+      const token = await ic3();
+      if (!token) return 0;
+      const body = {
+        clientDescription: { appId: REGISTRATION.appId, aesKey: "", languageId: "en-US", platform: "chrome", templateKey: REGISTRATION.templateKey, platformUIVersion: UI_VERSION },
+        registrationId: epid(),
+        nodeId: "",
+        transports: { TROUTER: [{ context: "", path: client.surl, ttl: 3600 }] },
+      };
+      try {
+        const res = await call(REGISTRAR, {
+          method: "POST",
+          body: JSON.stringify(body),
+          headers: { ...authHeaders(token), "Content-Type": "application/json", Accept: "application/json, text/javascript" },
+        });
+        client.registrar = Number(res.status) || 0;
+        if (res.ok) {
+          client.registered = true;
+          client.registeredAt = Date.now();
+        }
+        return client.registrar;
+      } catch {
+        client.registrar = 0;
+        return 0;
+      }
+    };
+    const socketUrl = (host) => {
+      const info = JSON.stringify({ cv: "2026.36.01.1", ua: "TeamsCDL", hr: "", v: UI_VERSION });
+      return `wss://${host}/v4/c?tc=${encodeURIComponent(info)}&timeout=40&epid=${epid()}&ccid=&cor_id=${uuid()}&con_num=${Date.now()}_0`;
+    };
+    const schedule = (delay) => {
+      if (!client.wanted || client.timer) return;
+      client.timer = later(() => {
+        client.timer = null;
+        start().catch(() => {});
+      }, delay);
+    };
+    const scheduleReconnect = () => {
+      if (!client.wanted || client.timer) return;
+      client.retry++;
+      client.reconnects++;
+      schedule(Math.min(MAX_BACKOFF_MS, 1000 * 2 ** client.retry));
+    };
+    const startFailed = (error) => {
+      client.error = error;
+      client.phase = "waiting";
+      client.startFailures++;
+      schedule(Math.min(MAX_START_BACKOFF_MS, START_BACKOFF_MS * 2 ** (client.startFailures - 1)));
+    };
+    const onFrame = async (socket, message) => {
+      client.lastFrameAt = Date.now();
+      client.frames++;
+      const packet = parseFrame(message && message.data);
+      if (!packet) return;
+      if (packet.type === "1") {
+        client.phase = "authenticating";
+        const token = await ic3();
+        if (client.socket !== socket) return;
+        if (!token) {
+          client.error = "no_token";
+          socket.close();
+          return;
+        }
+        send(socket, "5:::" + JSON.stringify({ name: "user.authenticate", args: [{ headers: { "X-Ms-Test-User": "False", ...authHeaders(token) } }] }));
+      } else if (packet.type === "2") {
+        send(socket, "2::");
+      } else if (packet.type === "5") {
+        let event;
+        try {
+          event = JSON.parse(packet.data);
+        } catch {
+          return;
+        }
+        if (!event) return;
+        if (event.name === "trouter.connected") {
+          client.phase = "registering";
+          const status = await register((event.args && event.args[0] && event.args[0].surl) || "");
+          if (client.socket !== socket) return;
+          if (status >= 200 && status < 300) {
+            client.ready = true;
+            client.retry = 0;
+            client.startFailures = 0;
+            client.error = "";
+            client.phase = "ready";
+            wake();
+          } else {
+            client.error = client.surl ? "registrar" : "surl";
+            socket.close();
+          }
+        } else if (event.name === "trouter.message_loss") {
+          sendEvent(socket, "trouter.processed_message_loss", event.args);
+          loss("own");
+        }
+      } else if (packet.type === "3") {
+        let request;
+        try {
+          request = JSON.parse(packet.data);
+        } catch {
+          return;
+        }
+        if (!request) return;
+        // Toujours 200, comme le client de référence : aucune notification n'est refusée ni
+        // transmise ailleurs (pas de rappel d'appel).
+        send(socket, "3:::" + JSON.stringify({ id: request.id, status: 200, headers: {}, body: "" }));
+        notify("own", pathOf(request), bodyOf(request));
+      }
+    };
+    const maintain = () => {
+      if (!client.wanted) return;
+      if (Date.now() - poll.at > IDLE_STOP_MS) {
+        stop().catch(() => {});
+        return;
+      }
+      const socket = client.socket;
+      if (!socket || socket.readyState !== 1) return;
+      if (Date.now() - Math.max(client.lastFrameAt, client.openedAt) > SILENCE_LIMIT_MS) {
+        client.error = "silence";
+        socket.close();
+        return;
+      }
+      sendEvent(socket, "ping", []);
+      if (client.ready && Date.now() - client.registeredAt > REREGISTER_MS) {
+        client.registeredAt = Date.now(); // un seul essai par tour, même s'il traîne
+        register().then((status) => {
+          if (!(status >= 200 && status < 300)) client.error = "registrar";
+        }, () => {});
+      }
+    };
+    const connect = (host) => {
+      let socket;
+      creating = true;
+      try {
+        socket = new NativeWS(socketUrl(host));
+      } catch {
+        socket = null;
+      } finally {
+        creating = false;
+      }
+      if (!socket) {
+        client.error = "socket";
+        scheduleReconnect();
+        return;
+      }
+      client.socket = socket;
+      client.ready = false;
+      client.phase = "connecting";
+      client.openedAt = Date.now();
+      client.connects++;
+      const timer = later(() => {
+        if (client.socket === socket && !client.ready) {
+          client.error = "connect_timeout";
+          socket.close();
+        }
+      }, CONNECT_TIMEOUT_MS);
+      socket.onmessage = (message) => {
+        onFrame(socket, message).catch(() => {});
+      };
+      socket.onerror = () => {};
+      socket.onclose = () => {
+        clearTimeout(timer);
+        if (client.socket !== socket) return;
+        client.socket = null;
+        client.ready = false;
+        client.phase = "waiting";
+        if (!client.error) client.error = "closed";
+        wake(); // le moteur apprend tout de suite que cette source n'est plus prouvée
+        scheduleReconnect();
+      };
+      if (!client.maintain) {
+        client.maintain = setInterval(maintain, PING_MS);
+        if (client.maintain && typeof client.maintain.unref === "function") client.maintain.unref();
+      }
+    };
+    const start = async () => {
+      if (!client.wanted || client.socket || client.starting) return;
+      if (!NativeWS) {
+        client.error = "socket";
+        return;
+      }
+      client.starting = true;
+      try {
+        client.phase = "waiting";
+        if (!(await ic3())) return startFailed("no_token");
+        const host = await discover();
+        if (!host) return startFailed("no_host");
+        if (client.wanted && !client.socket) connect(host);
+      } finally {
+        client.starting = false;
+      }
+    };
+    const unregisterUrl = () => `${REGISTRAR}/${encodeURIComponent(client.epid)}`;
+    // Arrêt : la socket est fermée et l'enregistrement retiré du registraire quand c'est possible.
+    const stop = async () => {
+      client.wanted = false;
+      clearTimeout(client.timer);
+      client.timer = null;
+      if (client.maintain) clearInterval(client.maintain);
+      client.maintain = null;
+      const socket = client.socket;
+      const registered = client.registered;
+      client.socket = null;
+      client.ready = false;
+      client.registered = false;
+      client.phase = "off";
+      client.retry = 0;
+      if (socket) {
+        try {
+          socket.close();
+        } catch {}
+      }
+      wake();
+      if (!registered || !client.epid) return { unregistered: 0 };
+      const token = await ic3();
+      if (token) {
+        try {
+          const res = await call(unregisterUrl(), { method: "DELETE", headers: authHeaders(token) });
+          client.unregistered = Number(res.status) || 0;
+        } catch {}
+      }
+      try {
+        sessionStorage.removeItem(EPID_KEY);
+      } catch {}
+      client.epid = "";
+      return { unregistered: client.unregistered };
+    };
+    // La page se ferme ou se recharge : dernier essai de désenregistrement, sans attendre.
+    try {
+      if (typeof addEventListener === "function") {
+        addEventListener("pagehide", () => {
+          try {
+            if (client.registered && client.token && client.epid) call(unregisterUrl(), { method: "DELETE", keepalive: true, headers: authHeaders(client.token) }).catch(() => {});
+          } catch {}
+        });
+      }
+    } catch {}
+    // Interrupteur du client « own », donné par le moteur à chaque `chatevents`.
+    const setOwn = (on) => {
+      if (on) {
+        if (!client.wanted) {
+          client.wanted = true;
+          client.retry = 0;
+          client.startFailures = 0;
+          client.error = "";
+        }
+        if (!client.socket && !client.timer && !client.starting) start().catch(() => {});
+      } else if (client.wanted || client.socket) {
+        stop().catch(() => {});
+      }
+    };
+
+    // --- Remise au moteur ---------------------------------------------------------------------
+    const age = (at) => (at ? Math.max(0, Date.now() - at) : null);
+    // De quoi dire si une source est PROUVÉE vivante : connectée, et une trame vue récemment.
+    const liveness = () => ({
+      own: { on: client.wanted, ready: client.ready, age_ms: client.ready ? age(client.lastFrameAt) : null },
+      tap: { open: tapState.open, age_ms: tapState.open ? age(tapState.lastFrameAt) : null },
+    });
+    // Op `chatevents` : les indices en attente tout de suite, sinon l'attente du prochain (au
+    // plus `wait` secondes). Un seul appel attend à la fois : un nouvel appel libère le précédent.
+    const events = async ({ wait = 0, own } = {}) => {
+      poll.calls++;
+      poll.at = Date.now();
+      if (typeof own === "boolean") setOwn(own);
+      wake();
+      const seconds = Math.max(0, Math.min(MAX_WAIT_S, Number(wait) || 0));
+      if (!queue.size && !lost && seconds > 0) {
+        await new Promise((resolve) => {
+          const w = { resolve, timer: null };
+          w.timer = later(() => {
+            if (waiter === w) waiter = null;
+            resolve();
+          }, seconds * 1000);
+          waiter = w;
+        });
+      }
+      const rows = Array.from(queue.values());
+      queue.clear();
+      const missed = lost;
+      lost = 0;
+      poll.delivered += rows.length;
+      return { ok: true, events: rows, lost: missed, state: liveness() };
+    };
+    const seconds = (at) => (at ? Math.max(0, Math.round((Date.now() - at) / 1000)) : null);
+    const kinds = (table) => Object.fromEntries(KINDS.filter((k) => table[k]).map((k) => [k, table[k]]));
+    // Diagnostic : états et comptes seulement. Ni jeton, ni `epid`, ni `surl`, ni hôte, ni id de
+    // conversation, ni contenu.
+    const diag = () => ({
+      own: {
+        enabled: client.wanted,
+        state: client.phase,
+        ready: client.ready,
+        error: client.error,
+        host_source: client.hostSource,
+        connects: client.connects,
+        reconnects: client.reconnects,
+        registrar_status: client.registrar,
+        unregister_status: client.unregistered,
+        registered_age_s: client.registered ? seconds(client.registeredAt) : null,
+        frames: client.frames,
+        last_frame_age_s: seconds(client.lastFrameAt),
+        last_event_age_s: seconds(lastEventAt.own),
+        events: kinds(counts.own),
+        losses: losses.own,
+      },
+      tap: {
+        sockets_seen: tapState.seen,
+        sockets_open: tapState.open,
+        frames: tapState.frames,
+        last_frame_age_s: seconds(tapState.lastFrameAt),
+        last_event_age_s: seconds(lastEventAt.tap),
+        events: kinds(counts.tap),
+        losses: losses.tap,
+      },
+      queue: { size: queue.size, dropped, delivered: poll.delivered },
+      poll: { calls: poll.calls, last_age_s: seconds(poll.at), waiting: Boolean(waiter) },
+    });
+    return { events, diag, tap, stop, parseFrame, classify, interpret, isHost };
+  })();
+  /* trouter:fin */
+
   // --- Service de chat de Teams (chatsvc), appelé DANS la page --------------------------
   // Teams v2 lit et écrit les messages par l'API REST du service de chat
   // (`/v1/users/ME/conversations…`), depuis un Web Worker : le hook fetch/XHR de la fenêtre ne
@@ -1511,6 +2167,10 @@
             host = hostOf(String(url));
           } catch {}
           const sock = protocols === undefined ? new OWS(url) : new OWS(url, protocols);
+          // Temps réel : écoute passive d'une socket Trouter de Teams (voir `trouter`) ; rien n'est envoyé.
+          try {
+            trouter.tap(sock, String(url));
+          } catch {}
           try {
             const origSend = sock.send;
             sock.send = function (data) {
@@ -6747,6 +7407,9 @@
     // Sonde du cache MSAL de la page (lecture seule) : noms d'audiences et de droits, états,
     // comptes. Jamais un jeton. `mint` : demander aussi un jeton pour chaque audience utile.
     msalprobe: ({ mint } = {}) => msal.probe({ mint: mint === true }),
+    // Indices temps réel (Trouter) : ceux en attente, sinon l'attente du prochain (`wait` secondes
+    // au plus). `own` : interrupteur du client Trouter de Trame. Jamais un contenu de message.
+    chatevents: (args) => trouter.events(args || {}),
     // Un fil lu sur le service de chat, sans ouvrir la conversation : même forme que `read`.
     chatread: (args) => chatThread(args || {}),
     // La liste des conversations sur le service de chat (complète, puis ce qui a changé).
@@ -7952,6 +8615,8 @@
       chatsvc_selftest: chatTest,
       // Acheminement du service de chat : adresse en service, pause sur 429/503 (Retry-After).
       chatsvc_routing: chatsvc.routing(),
+      // Temps réel (Trouter) : états et comptes par source et par sorte ; ni jeton ni identifiant.
+      trouter: trouter.diag(),
       // Appel entrant ou en cours dans cette page : phase et boutons repérés, jamais un nom.
       call: callWatch.diag(),
       };
@@ -8015,6 +8680,13 @@
         const op = ops[cmd.op];
         if (!op) throw new Error(`opération inconnue : ${cmd.op}`);
         if (cmd.deadline_ms && Date.now() > cmd.deadline_ms) throw new Error("commande expirée");
+        // `chatevents` (indices temps réel) attend jusqu'à 25 s sans rien faire : opération API pure,
+        // hors file, en parallèle de tout le reste, et qui ne compte pas comme activité de la page
+        // (sinon elle repousserait sans fin le rechargement au repos).
+        if (op === ops.chatevents) {
+          reply({ id: cmd.id, ok: true, result: await op(cmd.args || {}) });
+          return;
+        }
         // Le contrôle tourne à côté des autres opérations : il ne touche pas à leur délai.
         // `mailready` non plus : un booléen relu en boucle, qui ne compte pas comme activité
         // (sinon il repousserait sans fin le rechargement au repos).

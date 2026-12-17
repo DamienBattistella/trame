@@ -152,6 +152,113 @@ def clean_msal_probe(res: Any) -> dict:
     return out
 
 
+# --- Temps réel (Trouter) : indices rendus par l'op `chatevents` (docs/teams-web-api.md, § 18) ---
+# Un indice ne porte jamais de contenu : une sorte prise dans une liste fermée, un id de
+# conversation et un id de message vérifiés, le début ou la fin d'une saisie et qui écrit. Le
+# moteur revérifie chaque champ ; tout le reste est écarté.
+EVENT_KINDS = frozenset({"new_message", "message_update", "thread_update", "thread_activity", "typing",
+                         "read_receipt", "pins_changed", "other"})
+# Sortes comptées par la page (diagnostic), en plus de celles remises au moteur.
+_TROUTER_KINDS = tuple(sorted(EVENT_KINDS | {"control", "presence"}))
+_EVENT_MID = re.compile(r"\d{1,20}")
+_EVENT_MRI = re.compile(r"8:orgid:[0-9a-f-]{1,64}")
+_EVENT_SOURCES = ("own", "tap", "both")
+_TROUTER_STATES = ("off", "waiting", "connecting", "authenticating", "registering", "ready")
+_TROUTER_ERRORS = ("", "no_token", "no_host", "socket", "connect_timeout", "registrar", "surl", "silence", "closed")
+EVENTS_MAX = 200
+
+
+def _age_ms(value: Any) -> Optional[int]:
+    ok = isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 10 ** 10
+    return int(value) if ok else None
+
+
+def clean_chat_events(res: Any) -> dict:
+    """La réponse de `chatevents`, réduite à sa forme permise : {events, lost, own, tap}.
+    `own` / `tap` : la source est connectée (booléen) et l'âge de sa dernière trame (ms, ou None)."""
+    if not isinstance(res, dict) or res.get("ok") is not True:
+        raise ValueError("réponse illisible de la page")
+    events: list[dict] = []
+    for raw in (res.get("events") if isinstance(res.get("events"), list) else [])[:EVENTS_MAX]:
+        if not isinstance(raw, dict) or raw.get("kind") not in EVENT_KINDS:
+            continue
+        conv = raw.get("conv")
+        conv = conv if isinstance(conv, str) and CHAT_ID.fullmatch(conv) else ""
+        if not conv and raw["kind"] != "other":
+            continue
+        row: dict = {"kind": raw["kind"], "conv": conv, "n": max(1, _msal_count(raw.get("n"), 10 ** 6)),
+                     "at": _msal_count(raw.get("at"), 10 ** 14),
+                     "source": raw.get("source") if raw.get("source") in _EVENT_SOURCES else ""}
+        mid = raw.get("mid")
+        if isinstance(mid, str) and _EVENT_MID.fullmatch(mid) and raw["kind"] in ("new_message", "message_update"):
+            row["mid"] = mid
+        if raw["kind"] == "typing":
+            if raw.get("typing") not in ("start", "clear"):
+                continue
+            row["typing"] = raw["typing"]
+            mri = raw.get("mri")
+            if isinstance(mri, str) and _EVENT_MRI.fullmatch(mri):
+                row["mri"] = mri
+            if isinstance(raw.get("name"), str):
+                row["name"] = _one_line(raw["name"], 80)
+        events.append(row)
+    state = res.get("state") if isinstance(res.get("state"), dict) else {}
+    own = state.get("own") if isinstance(state.get("own"), dict) else {}
+    tap = state.get("tap") if isinstance(state.get("tap"), dict) else {}
+    return {"events": events, "lost": _msal_count(res.get("lost"), 10 ** 6),
+            "own": {"ready": own.get("ready") is True, "age_ms": _age_ms(own.get("age_ms"))},
+            "tap": {"ready": _msal_count(tap.get("open"), 1000) > 0, "age_ms": _age_ms(tap.get("age_ms"))}}
+
+
+def clean_trouter_diag(res: Any) -> Optional[dict]:
+    """`diagnose.page.trouter`, réduit à sa forme permise : des états pris dans des listes
+    fermées, des comptes et des âges en secondes. Rien qui puisse porter un jeton, un identifiant
+    de point de terminaison, un hôte ou un id de conversation."""
+    if not isinstance(res, dict):
+        return None
+
+    def part(key: str) -> dict:
+        return res[key] if isinstance(res.get(key), dict) else {}
+
+    def age(value: Any) -> Optional[int]:
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 10 ** 8
+        return int(value) if ok else None
+
+    def kinds(value: Any) -> dict:
+        table = value if isinstance(value, dict) else {}
+        return {k: n for k in _TROUTER_KINDS if (n := _msal_count(table.get(k), 10 ** 9))}
+
+    own, tap, queue, poll = part("own"), part("tap"), part("queue"), part("poll")
+    return {
+        "own": {
+            "enabled": own.get("enabled") is True,
+            "state": own.get("state") if own.get("state") in _TROUTER_STATES else "",
+            "ready": own.get("ready") is True,
+            "error": own.get("error") if own.get("error") in _TROUTER_ERRORS else "other",
+            "host_source": own.get("host_source") if own.get("host_source") in ("authz", "tap") else "",
+            "connects": _msal_count(own.get("connects")), "reconnects": _msal_count(own.get("reconnects")),
+            "registrar_status": _msal_count(own.get("registrar_status"), 999),
+            "unregister_status": _msal_count(own.get("unregister_status"), 999),
+            "registered_age_s": age(own.get("registered_age_s")),
+            "frames": _msal_count(own.get("frames"), 10 ** 9),
+            "last_frame_age_s": age(own.get("last_frame_age_s")),
+            "last_event_age_s": age(own.get("last_event_age_s")),
+            "events": kinds(own.get("events")), "losses": _msal_count(own.get("losses")),
+        },
+        "tap": {
+            "sockets_seen": _msal_count(tap.get("sockets_seen")), "sockets_open": _msal_count(tap.get("sockets_open")),
+            "frames": _msal_count(tap.get("frames"), 10 ** 9),
+            "last_frame_age_s": age(tap.get("last_frame_age_s")),
+            "last_event_age_s": age(tap.get("last_event_age_s")),
+            "events": kinds(tap.get("events")), "losses": _msal_count(tap.get("losses")),
+        },
+        "queue": {"size": _msal_count(queue.get("size")), "dropped": _msal_count(queue.get("dropped"), 10 ** 9),
+                  "delivered": _msal_count(queue.get("delivered"), 10 ** 9)},
+        "poll": {"calls": _msal_count(poll.get("calls"), 10 ** 9), "last_age_s": age(poll.get("last_age_s")),
+                 "waiting": poll.get("waiting") is True},
+    }
+
+
 def _one_line(value: Any, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
@@ -365,6 +472,9 @@ class WebBridgeDriver(MailOps, TeamsDriver):
 
     # Opérations sans geste dans Teams : leur échec ne dit rien des repères.
     _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "msalprobe", "webfetch", "filelink", "maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailgesture", "maildraftattachment", "mailready", "mailattachment", "mailanalysisfiles", "calendarreminderprobe", "calendareventbody"})
+
+    # Indices temps réel : une attente longue, sans geste dans Teams.
+    _QUIET_OPS = _QUIET_OPS | {"chatevents"}
 
     def _page_failed(self) -> None:
         hook = self.on_page_failure
@@ -1378,6 +1488,22 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         identifiant de compte ou de locataire : la réponse est réduite à sa forme permise."""
         return clean_msal_probe(self._rpc("msalprobe", mint=bool(mint), timeout=30 if mint else 10))
 
+    # Attente la plus longue d'un `chatevents` (la page borne à 25 s).
+    EVENTS_WAIT = 20.0
+
+    def chat_events(self, wait: float = EVENTS_WAIT, own: bool = True) -> dict:
+        """Indices temps réel de Teams (Trouter, docs/teams-web-api.md § 18) : ceux que la page a
+        en attente, sinon l'attente du prochain pendant `wait` secondes au plus. `own` : la page
+        tient aussi son propre client Trouter (interrupteur `teams_web.realtime`). Jamais un
+        contenu : {events: [{kind, conv, mid?, typing?, mri?, name?, n, at, source}], lost, own, tap}.
+        Lève ApiError quand la page ne répond pas dans cette forme."""
+        wait = max(0.0, min(25.0, float(wait)))
+        res = self._rpc("chatevents", wait=wait, own=bool(own), timeout=wait + 6.0)
+        try:
+            return clean_chat_events(res)
+        except ValueError as e:
+            raise self.ApiError(str(e))
+
     def api_capture(self) -> dict:
         """Résumé en lecture seule des API internes repérées (structure uniquement : ni
         jeton, ni paramètre de requête, ni contenu de message). Sert à la découverte."""
@@ -1391,6 +1517,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
             page = self._rpc("diagnose", timeout=6)
             if isinstance(page, dict) and page.get("msal") is not None:
                 page = {**page, "msal": clean_msal_probe(page["msal"])}
+            if isinstance(page, dict) and "trouter" in page:
+                page = {**page, "trouter": clean_trouter_diag(page["trouter"])}
             report["diagnose"] = page
         except Exception as e:
             report["diagnose"] = repr(e)

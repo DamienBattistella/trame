@@ -226,6 +226,8 @@ ne sert qu'au **push** (frames texte, pas JSON) : il prévient, le client relit 
   d'une liste complète.
 - Diagnostic (`teams_web.chat_map`) : comptes par sorte, conversations reliées, non-lus (ids et
   horizon seulement).
+- Temps réel (§ 18) : un indice de Trouter fait relire cette liste tout de suite ; la relecture
+  périodique reste le filet de sécurité.
 
 ### 6. Gestes — op `chatgesture`
 
@@ -635,6 +637,165 @@ chemin, un droit un nom court, une erreur une ligne ; rien qui ressemble à un j
 `unseal.js`. Non repris : jetons d'un locataire invité, applications imbriquées (« nested app
 auth »).
 
+### 18. Temps réel — Trouter, module `trouter`, op `chatevents`
+
+**Non vérifié en direct** : ni l'écoute des sockets de Teams, ni le client Trouter de Trame, ni la
+forme des notifications n'ont été essayés sur le locataire de l'utilisateur. La logique est portée
+d'un autre client et testée ici sur des trames fabriquées. C'est pourquoi rien ne dépend du temps
+réel : il ne fait qu'avancer une relecture qui aurait eu lieu de toute façon, et le moindre doute
+ramène au rythme d'avant. La marche à suivre pour vérifier est en fin de section.
+
+**Pourquoi.** Un nouveau message n'était vu qu'au coup d'œil suivant à la liste (§ 5). Teams
+prévient ses clients par un WebSocket, Trouter (`*.trouter.teams.microsoft.com`) : avec lui un
+changement est relu dans la seconde.
+
+**Un indice, jamais un contenu.** Une notification de Trouter est réduite **dans la page** à un
+indice : `{ kind, conv, mid?, typing?, mri?, name?, n, at, source }`. Sorte prise dans une liste
+fermée, id de conversation et id de message vérifiés par leur forme, début ou fin d'une saisie et
+qui écrit (id Teams, nom affiché), nombre de notifications regroupées, heure, source. Le champ
+`content` d'une notification n'est jamais lu. Sur un indice de message, le moteur relit par sa
+voie habituelle (`chatlist`, § 5 ; lecture d'un fil, § 4) : rien ne change dans la façon dont un
+message est converti, dédoublonné ou signalé.
+
+| Notification (`resourceType`, `messagetype`) | Sorte | Effet dans le moteur |
+|---|---|---|
+| `NewMessage`, un message | `new_message` | relecture de la liste |
+| `MessageUpdate` | `message_update` | relecture de la liste |
+| `ThreadUpdate` | `thread_update` | relecture de la liste |
+| `NewMessage`, `ThreadActivity/…` | `thread_activity` | relecture de la liste |
+| `NewMessage`, `ThreadActivity/MemberConsumptionHorizonUpdate` | `read_receipt` | relecture de la liste (non-lus) |
+| `NewMessage`, `Control/Typing`, `Control/ClearTyping` | `typing` | « en train d'écrire » |
+| `NewMessage`, `ThreadActivity/PinnedItemsUpdate` | `pins_changed` | compté seulement |
+| notification de messagerie illisible | `other` (sans conversation) | relecture de la liste |
+| `NewMessage`, autre `Control/…` | `control` | compté dans la page, pas remis |
+| chemin `unifiedPresenceService` | `presence` | compté dans la page, pas remis |
+
+**Deux sources**, comptées séparément pour savoir laquelle fonctionne :
+
+- **`tap`, l'écoute passive.** Le pont enveloppait déjà `window.WebSocket` pour relever la
+  structure des échanges (§ 2). Pour une socket `wss://…trouter.teams.microsoft.com` que Teams
+  ouvre lui-même, il pose en plus un écouteur qui lit les trames entrantes (même cadrage que
+  socket.io 0.9, `type:id:point:données`) et les classe. Rien n'est envoyé, acquitté ni modifié :
+  la socket reste celle de Teams.
+- **`own`, le client de Trame.** Ouvert dans la page seulement quand le moteur le demande, et
+  seulement avec un jeton et un hôte :
+  - jeton : `msal.token("https://ic3.teams.office.com", "Teams.AccessAsUser.All")` (§ 17),
+    redemandé à chaque usage ; sans jeton, pas de socket ;
+  - hôte : `regionGtms.calling_trouterUrl` de `authz` (bearer middletier), sinon l'hôte de la
+    socket que Teams a ouverte. Il doit s'écrire `*.trouter.teams.microsoft.com`, en minuscules,
+    sans port ni chemin : sinon rien ne part. Jamais d'hôte par défaut ;
+  - `wss://{hôte}/v4/c?…&epid={identifiant}` ; sur la trame `1::`, `user.authenticate` avec le
+    bearer ; sur `trouter.connected`, enregistrement auprès du registraire
+    (`POST https://teams.cloud.microsoft/registrar/prod/V2/registrations`, `appId`
+    `TeamsCDLWebWorker`, transport `TROUTER` vers l'adresse de rappel donnée par Trouter,
+    vérifiée elle aussi) ; `ping` toutes les 30 s ; réenregistrement après 40 min ; socket fermée
+    si elle n'est pas prête en 20 s ou muette 100 s ; reconnexion après 2 s, 4 s, 8 s… au plus
+    30 s (avant la connexion, sans jeton ou sans hôte : 30 s doublées, au plus 10 min) ;
+  - `trouter.message_loss` : accusé (`trouter.processed_message_loss`) et signalé au moteur ;
+  - chaque notification reçoit `200`, comme le fait le client de référence ;
+  - arrêt : `DELETE …/registrations/{identifiant}` quand le moteur coupe le client, quand il ne
+    demande plus rien depuis 3 min, et, au mieux, quand la page se ferme (`pagehide`).
+
+**Ce que le client de Trame ne fait jamais.** Il n'envoie pas `user.activity` : Trame n'influence
+pas la présence de l'utilisateur. Il ne s'enregistre pas comme client d'appel (`SkypeSpacesWeb`) :
+cette page ne sonne pas à cause de lui. Il ne transmet aucun rappel (`callAgent/…`) : ils reçoivent
+`200` et s'arrêtent là. Les seules trames qu'il émet : `user.authenticate`, `ping`, l'accusé de
+perte, le battement `2::` et la réponse `200`.
+
+**Interrupteur.** `teams_web.realtime` dans `config.json` (activé par défaut ;
+`PUT /api/settings` `{"teams_web": {"realtime": false}}`, sans interface pour l'instant). Il
+coupe le client `own` à l'attente suivante (socket fermée, enregistrement retiré), sans
+redémarrage. L'écoute passive reste : elle n'envoie rien. « Teams intégré » lui-même n'a toujours
+pas d'interrupteur (`teams_web.enabled` reste refusé).
+
+**Remise au moteur — op `chatevents`.** Le pont ne parle au moteur que par des réponses à ses
+commandes. `chatevents` `{ wait, own }` rend les indices en attente tout de suite, sinon attend
+le prochain pendant `wait` secondes (20 demandées, 25 au plus) : une attente longue.
+
+- File bornée à 200 indices, regroupés par conversation et par sorte (dix messages d'une
+  conversation entre deux relevés : un indice, `n` = 10, le dernier `mid`). Débordement : le plus
+  ancien tombe et la réponse porte `lost`. Une notification vue par les deux sources n'est remise
+  qu'une fois (5 s).
+- La réponse porte aussi l'état des sources (`state` : connectée ou non, âge de la dernière
+  trame). La perte d'une source libère l'attente tout de suite.
+- Hors file : `chatevents` répond en parallèle de toutes les autres opérations, ne retient aucun
+  geste de la page et ne compte pas comme activité (il ne repousse pas le rechargement au repos
+  du § 3). Côté moteur, il est dans `_QUIET_OPS` : son échec ne déclenche pas de contrôle des repères.
+- Un seul appel attend à la fois : un nouvel appel libère le précédent.
+
+**Côté moteur** (`WebApiDriver`, `backend/drivers/web_api.py`). `WebBridgeDriver.chat_events`
+revérifie chaque champ (`clean_chat_events` : sortes d'une liste fermée, ids par leur forme, 200
+indices au plus). Un fil démon, `trame-realtime` (`_realtime_loop`), enchaîne les attentes ; la
+boucle de surveillance et la file des gestes ne l'attendent jamais, et il ne retient pas l'arrêt
+de Trame.
+
+- Indice de message : la liste est relue tout de suite (`_refresh_chat_paced`), puis une seconde
+  fois au coup d'œil suivant, le service de chat pouvant rendre le message un instant après
+  l'indice. Au plus un réveil de la surveillance par seconde.
+- **Relecture périodique.** Elle a lieu à chaque coup d'œil comme avant, sauf quand une source est
+  **prouvée vivante** (connectée, et une trame reçue depuis moins de 75 s, dit par une réponse de
+  la page vieille de moins de 35 s) : elle s'espace alors à 30 s. Le reste du coup d'œil (liste de
+  la page, aperçus, présence) ne change pas.
+- **Retour au rythme d'avant**, aussitôt : pas de réponse de la page ou erreur de `chatevents`
+  (pont plus ancien compris ; nouvel essai après 5 s, doublées jusqu'à 60 s), aucune source
+  connectée, socket muette, service de chat indisponible. Pendant 10 minutes : après une perte
+  signalée (`lost`), et après un **message trouvé sans son indice** (la relecture périodique
+  rend un message alors que le canal était cru vivant, et aucun indice n'est arrivé pour cette
+  conversation, ni avant ni dans les 3 s) : le canal ne livre pas, on ne s'y fie plus.
+- **« En train d'écrire ».** La page ne le montre que pour les lignes qu'elle a dessinées
+  (`paneTyping`, pastille de la liste). `WebApiDriver.activity` y ajoute les indices `typing`
+  des conversations reliées (8 s, éteint par la fin de saisie ou par le message), sans rien
+  changer à l'interface. Les accusés de lecture (`read_receipt`) font relire la liste ; ils
+  n'alimentent pas le « Vu » du fil, qui reste lu sur la page.
+
+**Diagnostic** : états et comptes seulement, revérifiés par le moteur (`clean_trouter_diag`) ;
+ni jeton, ni identifiant de point de terminaison, ni adresse de rappel, ni hôte, ni id de
+conversation.
+
+- `diagnose.page.trouter` (outil MCP `diagnose_teams` → `page.trouter`, aussi `teams_web.trouter`
+  et `GET /api/teams-web` → `api.trouter`) :
+  - `own` : `enabled`, `state` (`off`, `waiting`, `connecting`, `authenticating`, `registering`,
+    `ready`), `ready`, `error` (`no_token`, `no_host`, `socket`, `connect_timeout`, `registrar`,
+    `surl`, `silence`, `closed`), `host_source` (`authz`, `tap`), `connects`, `reconnects`,
+    `registrar_status` (code HTTP), `unregister_status`, `registered_age_s`, `frames`,
+    `last_frame_age_s`, `last_event_age_s`, `events` (compte par sorte), `losses` ;
+  - `tap` : `sockets_seen`, `sockets_open`, `frames`, `last_frame_age_s`, `last_event_age_s`,
+    `events`, `losses` ;
+  - `queue` (`size`, `dropped`, `delivered`) et `poll` (`calls`, `last_age_s`, `waiting`).
+- `teams_web.realtime` (`api.realtime`) : ce qu'en fait le moteur. `enabled`, `alive`, `stretched`
+  (la relecture est espacée en ce moment), `sources`, `polls`, `errors`, `last_error`,
+  `last_poll_age_s`, `hints` (par sorte), `hints_by_source`, `syncs` (relectures déclenchées),
+  `stretched_ticks`, `missed`, `lost`, `distrust_s`.
+
+**À vérifier en direct après la mise en ligne**, avec `diagnose_teams`, Teams intégré connecté
+depuis quelques minutes :
+
+1. `page.trouter.tap.sockets_seen` ≥ 1 : Teams ouvre bien Trouter dans la fenêtre (et non dans
+   son Web Worker, que le pont ne voit pas). À 0, l'écoute passive ne servira jamais.
+2. `page.trouter.tap.frames` augmente et `last_frame_age_s` reste sous 75 : le cadrage est le bon
+   et la socket parle assez souvent pour être « prouvée vivante ».
+3. `page.trouter.own` : `state` = `ready`, `registrar_status` = 200. Sinon `error` dit où cela
+   s'arrête : `no_token` (MSAL ne donne pas de jeton `ic3`, voir `diagnose_teams` avec
+   `msal: "cache"`), `no_host` (`authz` ne rend pas `calling_trouterUrl`), `registrar` (refus du
+   registraire, avec son code), `connect_timeout`.
+4. Se faire envoyer un message : `events.new_message` augmente pour `own`, `tap`, ou les deux ;
+   `teams_web.realtime.hints.new_message` et `syncs` augmentent ; le message apparaît dans la
+   seconde. Les sortes qui restent à 0 sont celles dont la forme diffère.
+5. `teams_web.realtime.missed` reste à 0. S'il augmente, des messages arrivent sans indice :
+   couper `teams_web.realtime` et relever `page.api_capture.frames` (structure des trames).
+6. Vérifier dans Teams (autre appareil) que la présence de l'utilisateur ne change pas quand le
+   client `own` se connecte.
+
+**Non repris de la référence.** `user.activity` et tout ce qui touche à la présence, les rappels
+d'appel et l'enregistrement « joignable », la présence poussée (`unifiedPresenceService`, comptée
+seulement), le compte personnel (Teams gratuit), les corps compressés (une notification de
+messagerie illisible devient un indice sans conversation).
+
+**Origine.** Logique portée du projet [rusty-teams](https://github.com/danieldaeschle/rusty-teams)
+(licence MIT, © 2026 Daniel Däschle) : `crates/chatsvc/assets/trouter.js` (client, trames,
+classement), `discover_host.js` et `crates/chatsvc/src/realtime/host.rs` (hôte), `event.rs`
+(forme des indices).
+
 ### Anciennes conversations, à la demande
 
 La liste ne montre que les conversations récentes (celles de la page, complétées par les groupes et
@@ -659,3 +820,5 @@ ouverte : l'id Teams vient du service, jamais de l'interface.
 6. ~~Contrôle des repères limité aux actions restées sur la page~~ (#130).
 7. Source de jetons MSAL (§ 17) : à vérifier en direct avec la sonde, puis recherche Substrate,
    `chatsvcagg`, sites SharePoint et Graph par MSAL.
+8. Temps réel Trouter (§ 18) : à vérifier en direct avec `diagnose_teams`, puis présence poussée
+   (`unifiedPresenceService`), accusés de lecture dans le fil, interrupteur dans les réglages.

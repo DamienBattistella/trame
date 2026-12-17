@@ -274,6 +274,8 @@ class Watcher:
         driver.on_favorites = self._page_favorites
         # Liste vivante : non-lu, heure et ordre suivis à chaque coup d'œil du pilote.
         driver.on_conversations = self._apply_live_list
+        # Temps réel de Teams (Trouter) : interrupteur `teams_web.realtime`, relu à chaque attente.
+        driver.realtime_enabled = lambda: settingsmod.teams_web_realtime(self.cfg)
         # Relances : tes questions restées sans réponse (suivi gardé sur disque).
         self.follow_ups = followmod.Tracker(cfgmod.HOME / "follow_ups.json")
         self.morning_briefs = morningmod.MorningBriefStore(cfgmod.HOME / "morning_brief.json")
