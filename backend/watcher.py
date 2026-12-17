@@ -3374,15 +3374,7 @@ class Watcher:
             entity = self._conversation(thread_id)
             msgs, top = self._read_history_focused(thread_id, entity.display_name, last_n, purpose="Lecture")
             self._learn_self_from(msgs)
-            out = [{"id": m.id, "sender": m.sender, "text": m.text, "at": m.received_at, "mine": self._is_mine(m.sender, m.from_me),
-                    "reactions": list(m.reactions), "reaction_counts": [r.model_dump() for r in m.reaction_counts],
-                    "files": [f.model_dump() for f in m.files],
-                    "images": [i.model_dump() for i in m.images], "seen": m.seen, "deleted": m.deleted,
-                    "links": [link.model_dump() for link in m.links], "cards": [c.model_dump() for c in m.cards],
-                    "quote": m.quote.model_dump() if m.quote else None,
-                    "forward": m.forward.model_dump() if m.forward else None, "mentions": list(m.mentions), "edited": m.edited,
-                    "importance": m.importance, "thread_root": m.thread_root}
-                   for m in msgs]
+            out = self._message_rows(msgs)
             if self._shows_last_send(thread_id, out):
                 self._thread_cache[thread_id] = (time.monotonic(), out, last_n, top)
             result = (out, top)
@@ -3399,6 +3391,94 @@ class Watcher:
                     if self._thread_inflight.get(key) is flight:
                         self._thread_inflight.pop(key, None)
                 flight[0].set()
+
+    def _message_rows(self, msgs: Sequence[IncomingMessage]) -> list[dict]:
+        """Messages of a thread as the discussion view shows them (history, or a window
+        around one message)."""
+        return [{"id": m.id, "sender": m.sender, "text": m.text, "at": m.received_at, "mine": self._is_mine(m.sender, m.from_me),
+                 "reactions": list(m.reactions), "reaction_counts": [r.model_dump() for r in m.reaction_counts],
+                 "files": [f.model_dump() for f in m.files],
+                 "images": [i.model_dump() for i in m.images], "seen": m.seen, "deleted": m.deleted,
+                 "links": [link.model_dump() for link in m.links], "cards": [c.model_dump() for c in m.cards],
+                 "quote": m.quote.model_dump() if m.quote else None,
+                 "forward": m.forward.model_dump() if m.forward else None, "mentions": list(m.mentions), "edited": m.edited,
+                 "importance": m.importance, "thread_root": m.thread_root}
+                for m in msgs]
+
+    # --- Lecture enrichie par le service de chat (docs/teams-web-api.md, § 23) ---------------
+    WINDOW_ANCHOR = re.compile(r"[A-Za-z0-9_-]{1,40}")
+
+    def thread_window(self, thread_id: str, anchor: str, direction: str = "around", size: int = 40) -> dict:
+        """Messages around one message of a conversation (a search hit, a saved or pinned
+        message, an activity item), or the next page older / newer from a cursor a previous
+        call returned. Read on Teams' chat service: nothing is opened in Teams' window, so no
+        UI lock. `supported: False` when the driver cannot: the view keeps the thread as is."""
+        if direction not in ("around", "older", "newer"):
+            raise ActionError(400, "direction : around, older ou newer.")
+        if not self.WINDOW_ANCHOR.fullmatch(anchor or ""):
+            raise ActionError(400, "anchor : identifiant de message invalide.")
+        self._conversation(thread_id)
+        read = getattr(self.driver, "message_window", None)
+        if not callable(read) or not getattr(self.driver, "can_jump_to_message", False):
+            return {"supported": False, "messages": [], "older": None, "newer": None, "anchored": False}
+        try:
+            out = read(thread_id, anchor, direction, max(10, min(100, size)))
+        except Exception as e:
+            raise ActionError(503, f"Message introuvable dans Teams : {e}")
+        msgs = out.get("messages") or []
+        self._learn_self_from(msgs)
+        return {"supported": True, "messages": self._message_rows(msgs), "older": out.get("older"),
+                "newer": out.get("newer"), "anchored": bool(out.get("anchored"))}
+
+    def mark_activity_read(self, item_id: Optional[str] = None, everything: bool = False) -> None:
+        """An item of Teams' Activity feed (or the whole feed) marked read in Teams, for the
+        user's own account. Proven by Teams' chat service, one attempt, never replayed:
+        anything else raises, and the view puts the item back as unread."""
+        if not getattr(self.driver, "can_mark_activity_read", False):
+            raise ActionError(501, "Le pilote Teams actuel ne sait pas marquer l'activité comme lue.")
+        try:
+            res = self.driver.mark_all_activity_read() if everything else self.driver.mark_activity_read(str(item_id or ""))
+        except Exception as e:
+            raise ActionError(502, f"Activité non marquée comme lue dans Teams : {e}")
+        if res.get("ok"):
+            return
+        why = res.get("error") or "non confirmé par Teams"
+        if not res.get("attempted"):
+            raise ActionError(409, f"Rien n'est parti vers Teams : {why}.")
+        if res.get("uncertain"):
+            self.log("warn", f"Activité Teams marquée comme lue sans preuve ({why}) : rien n'est refait")
+            raise ActionError(502, f"Teams n'a pas confirmé ({why}). Rien n'est refait : vérifie dans Teams.", code="uncertain")
+        raise ActionError(502, f"Teams a refusé : {why}.")
+
+    def thread_receipts(self, thread_id: str) -> dict:
+        """Who has seen the user's last messages in a conversation (Teams' read receipts).
+        Never an error for the view: receipts turned off, unsupported or unreadable all give
+        `enabled: False`, and nothing is shown."""
+        off = {"supported": False, "enabled": False, "reason": "unsupported", "others": 0, "messages": []}
+        read = getattr(self.driver, "read_receipts", None)
+        if not callable(read) or not getattr(self.driver, "can_read_receipts", False):
+            return off
+        try:
+            return {"supported": True, **read(thread_id)}
+        except Exception:
+            return {**off, "supported": True, "reason": "error"}
+
+    def send_typing(self, thread_id: str, active: bool) -> dict:
+        """The user is typing (or stopped) in Trame's composer for this conversation: Teams is
+        told, as its own client does, unless the `teams_web.typing` setting is off. Fire and
+        forget: nothing is proven or retried, and a failure is silent. Only the composer calls
+        this, on real keystrokes: drafts prepared by the assistant, agents or MCP never do."""
+        if not settingsmod.teams_web_typing(self.cfg):
+            return {"sent": False, "reason": "disabled"}
+        send = getattr(self.driver, "send_typing", None)
+        if not callable(send) or not getattr(self.driver, "can_send_typing", False):
+            return {"sent": False, "reason": "unsupported"}
+        if not any(w.thread_id == thread_id for w in self.state.watchlist):
+            return {"sent": False, "reason": "unknown"}
+        try:
+            return {"sent": bool(send(thread_id, bool(active)))}
+        except Exception:
+            return {"sent": False, "reason": "error"}
 
     def _shows_last_send(self, thread_id: str, out: list[dict]) -> bool:
         """A reread made right after a send can come back without the message just sent
@@ -3424,7 +3504,10 @@ class Watcher:
     def thread_activity(self, thread_id: str) -> dict:
         """Someone typing in thread_id, and whether your last message there was seen, as
         the chat list Trame already polls shows it: nothing is opened or read in Teams."""
-        return self.driver.activity(thread_id)
+        out = self.driver.activity(thread_id)
+        # Read receipts (§ 23): a counter of realtime hints, so the view rereads them on a hint.
+        rev = getattr(self.driver, "receipts_rev", None)
+        return {**out, "receipts_rev": int(rev(thread_id))} if callable(rev) else out
 
     def search_messages(self, query: str, limit: int = 50) -> dict:
         """Messages already read by Trame that contain `query` (case and accents ignored).
@@ -3509,6 +3592,9 @@ class Watcher:
             results.append(searchmod.hit(entity.thread_id if entity else None, name or "Conversation privée",
                                          r.get("sender") or "", r.get("at") or "", bool(r.get("mine")),
                                          r.get("text") or "", q, marks=r.get("marks")))
+            # Teams' id of the message, when the search gives one: the thread opens on it (§ 23).
+            if isinstance(r.get("message_id"), str) and r["message_id"]:
+                results[-1]["message_id"] = r["message_id"]
         where = "les conversations récentes" if scope == "recent" else "Teams (Substrate)" if via == "substrate" else "Teams"
         self.log("info", f"Recherche dans {where} : {len(results)} message{'s' if len(results) > 1 else ''} trouvé"
                          f"{'s' if len(results) > 1 else ''}")
@@ -4296,7 +4382,9 @@ class Watcher:
             raise ActionError(503, f"Activité Teams indisponible : {e}")
         items = [a for a in out["activity"] if not kind or a.get("kind") == kind]
         return {"supported": True, "activity": items, "calls": out["calls"], "errors": out.get("errors") or {},
-                "shape": out.get("shape") or {}}
+                "shape": out.get("shape") or {},
+                # Opening an item can mark it read in Teams (§ 23): the view shows the action only then.
+                "can_mark_read": bool(getattr(self.driver, "can_mark_activity_read", False))}
 
     def call_history(self, limit: int, cursor: Optional[str]) -> dict:
         if not getattr(self.driver, "can_read_call_history", False):

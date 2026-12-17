@@ -205,6 +205,9 @@ class TeamsWebSettings(BaseModel):
     # `files_api` : en plus, les fichiers par OneDrive.
     attachments_api: bool = False
     files_api: bool = False
+    # « En train d'écrire » : quand tu écris dans la zone de saisie de Trame, Teams le montre à
+    # tes interlocuteurs, comme son propre client (qui n'a pas d'interrupteur pour cela).
+    typing: bool = True
 
 
 class LabsSettings(BaseModel):
@@ -427,6 +430,7 @@ class TeamsWebPatch(_Patch):
     realtime: Optional[bool] = None
     attachments_api: Optional[bool] = None
     files_api: Optional[bool] = None
+    typing: Optional[bool] = None
 
 
 class LabsPatch(_Patch):
@@ -550,7 +554,8 @@ def from_config(cfg: dict) -> Settings:
         archive=ArchiveSettings(after_days=archive_after(cfg.get("archive") or {}),
                                 hide_in_teams=bool((cfg.get("archive") or {}).get("hide_in_teams", False))),
         telemetry=_telemetry(cfg.get("telemetry", {})),
-        teams_web=TeamsWebSettings(enabled=True, realtime=teams_web_realtime(cfg), **teams_web_attachments(cfg)),
+        teams_web=TeamsWebSettings(enabled=True, realtime=teams_web_realtime(cfg), **teams_web_attachments(cfg),
+                                   typing=teams_web_typing(cfg)),
         mcp=McpSettings(enabled=bool(cfg.get("mcp", {}).get("enabled", False)), token=str(cfg.get("mcp", {}).get("token", "") or ""),
                         allow_send=bool(cfg.get("mcp", {}).get("allow_send", False)),
                         lan=bool(cfg.get("mcp", {}).get("lan", False)),
@@ -692,6 +697,13 @@ def teams_web_attachments(cfg: dict) -> dict:
     section = cfg.get("teams_web") if isinstance(cfg, dict) else None
     section = section if isinstance(section, dict) else {}
     return {"attachments_api": section.get("attachments_api") is True, "files_api": section.get("files_api") is True}
+
+
+def teams_web_typing(cfg: dict) -> bool:
+    """« En train d'écrire » signalé à Teams : activé tant que `teams_web.typing` n'est pas faux
+    (le défaut suit Teams, qui le montre toujours)."""
+    section = cfg.get("teams_web") if isinstance(cfg, dict) else None
+    return not (isinstance(section, dict) and section.get("typing") is False)
 
 
 def _labs(value: object) -> LabsSettings:

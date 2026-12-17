@@ -35,6 +35,7 @@ from drivers.web_bridge import clean_attach_diag
 from drivers.base import MessageActionUnavailable, MessageActionUncertain
 from drivers.web_bridge import (MSG_COMMENT_MAX, MSG_DRAFT_ID, MSG_FORWARD_MAX, MSG_LANG, MSG_SCHEDULE_MAX_S,
                                 MSG_SCHEDULE_MIN_S, MSG_TEXT_MAX)
+from drivers import readside as readsidemod
 from models import IncomingMessage, MessageRef, Surface, WatchEntity
 
 # Attributs propres au wrapper (les autres sont lus/écrits sur le pilote de la page).
@@ -233,6 +234,7 @@ class _Realtime:
         self.hinted_any = 0.0                # dernier indice sans conversation
         self.pending: dict[str, float] = {}  # id Teams -> message signalé, indice pas encore vu
         self.typing: dict[str, tuple[float, str, str]] = {}  # id Teams -> (heure, mri, nom)
+        self.receipts: dict[str, int] = {}   # id Teams -> nombre d'indices d'accusé de lecture (§ 23)
         self.counts: dict[str, int] = {}
         self.by_source = {"own": 0, "tap": 0}
         self.polls = self.errors = self.syncs = self.stretched = self.missed = self.lost = 0
@@ -269,6 +271,8 @@ ACTIONS += ("search_history",)
 ACTIONS += ("attach",)
 # Actions sur un message par les services de Teams (§ 22), API seule.
 ACTIONS += ("save_message", "pin_message", "forward", "translate", "schedule")
+# Lecture enrichie (§ 23) : activité marquée lue, accusés de lecture, saisie signalée, fenêtre.
+ACTIONS += ("activity_read", "receipts", "typing", "jump")
 
 
 class WebApiDriver:
@@ -279,6 +283,7 @@ class WebApiDriver:
     API_ACTIONS = API_ACTIONS | {"search_history"}
     API_ACTIONS = API_ACTIONS | {"attach"}
     API_ACTIONS = API_ACTIONS | {"save_message", "pin_message", "forward", "translate", "schedule"}
+    API_ACTIONS = API_ACTIONS | {"activity_read", "receipts", "typing", "jump"}
     # Présence des tête-à-tête : relue sur le service au plus toutes les PRESENCE_EVERY secondes.
     PRESENCE_EVERY = 60.0
     # Note de statut sans échéance : « jamais ». Teams écrit minuit le 31/12/9999 en heure locale
@@ -1057,6 +1062,12 @@ class WebApiDriver:
                     elif ev.get("typing") == "clear":
                         rt.typing.pop(cid, None)
                     continue
+                if kind == "read_receipt" and cid:
+                    # Accusés de lecture (§ 23) : la conversation ouverte relit ses horizons.
+                    rt.receipts[cid] = rt.receipts.get(cid, 0) + 1
+                    if len(rt.receipts) > 500:
+                        for old in list(rt.receipts)[:100]:
+                            del rt.receipts[old]
                 if kind not in rt.SYNC_KINDS:
                     continue
                 sync = True
@@ -1951,6 +1962,98 @@ class WebApiDriver:
             c["thread_id"] = tid_of(cid, c.get("with") or "")
         return out
 
+    # --- Lecture enrichie par le service de chat (docs/teams-web-api.md, § 23) ---------------
+    @property
+    def can_mark_activity_read(self) -> bool:
+        return callable(getattr(self._inner, "activity_read_api", None))
+
+    def _feed_read(self, item_id: Optional[str], everything: bool) -> dict:
+        res = self._inner.activity_read_api(item_id, everything)
+        if res.get("ok"):
+            self._route("activity_read", "api")
+        elif not res.get("attempted"):
+            self._route("activity_read", "page", f"rien n'est parti : {res.get('error') or 'geste non tenté'}")
+        else:
+            self._route("activity_read", "api", res.get("error"))
+        return res
+
+    def mark_activity_read(self, item_id: str) -> dict:
+        """Une notification du flux d'activité marquée lue dans Teams (le compte de
+        l'utilisateur seulement). {ok} prouvé ; {attempted: False} ; {uncertain: True}. Pas de
+        repli sur la page : le volet Activité de Teams n'est pas piloté."""
+        return self._feed_read(item_id, False)
+
+    def mark_all_activity_read(self) -> dict:
+        """Tout le flux d'activité marqué lu dans Teams (repère « tout marquer comme lu »)."""
+        return self._feed_read(None, True)
+
+    @property
+    def can_read_receipts(self) -> bool:
+        return callable(getattr(self._inner, "receipts_api", None))
+
+    def read_receipts(self, thread_id: str) -> dict:
+        """Qui a vu les derniers messages de l'utilisateur dans cette conversation. Lève si le
+        service refuse ; {enabled: False} quand les accusés de lecture sont coupés."""
+        try:
+            out = self._inner.receipts_api(thread_id)
+        except Exception as e:
+            self._route("receipts", "page", f"service indisponible : {e}")
+            raise
+        self._route("receipts", "api", None if out.get("enabled") else f"accusés de lecture coupés ({out.get('reason') or 'Teams'})")
+        return out
+
+    def receipts_rev(self, thread_id: str) -> int:
+        """Nombre d'indices d'accusé de lecture reçus (temps réel, § 18) pour cette conversation :
+        quand il change, l'interface relit les accusés, sans interroger Teams à intervalle fixe."""
+        cid = self._chat.mapped.get(thread_id)
+        if not cid:
+            return 0
+        rt = self._realtime
+        with rt.lock:
+            return rt.receipts.get(cid, 0)
+
+    @property
+    def can_send_typing(self) -> bool:
+        return callable(getattr(self._inner, "typing_api", None))
+
+    def send_typing(self, thread_id: str, active: bool) -> bool:
+        """« En train d'écrire » signalé à Teams pour cette conversation, sans attendre : un fil
+        démon porte l'appel, sans preuve ni nouvel essai. Même exigence que pour écrire (§ 6) :
+        une correspondance forte avec la conversation Teams, sinon rien ne part."""
+        send = getattr(self._inner, "typing_api", None)
+        chat_id = getattr(self._inner, "chat_id", None)
+        if not callable(send):
+            return False
+        if not (callable(chat_id) and chat_id(thread_id)) and thread_id not in self._chat.strong:
+            self._route("typing", "page", "rien n'est parti : conversation reliée sans preuve suffisante pour écrire")
+            return False
+
+        def run() -> None:
+            try:
+                ok = send(thread_id, bool(active))
+            except Exception:
+                ok = False
+            self._route("typing", "api", None if ok else "signal non confirmé (sans conséquence)")
+
+        threading.Thread(target=run, name="trame-typing", daemon=True).start()
+        return True
+
+    @property
+    def can_jump_to_message(self) -> bool:
+        return callable(getattr(self._inner, "message_window_api", None))
+
+    def message_window(self, thread_id: str, anchor: str, direction: str = "around", size: int = 40) -> dict:
+        """Fenêtre de messages autour d'un message (ou sa suite dans un sens), lue sur le service
+        de chat sans ouvrir la conversation. Lève si ce n'est pas possible : l'interface garde
+        alors le fil tel qu'il est."""
+        try:
+            out = self._inner.message_window_api(thread_id, anchor, direction, size)
+        except Exception as e:
+            self._route("jump", "page", f"service indisponible : {e}")
+            raise
+        self._route("jump", "api")
+        return out
+
     # --- Réunions terminées : lues sur le service, sans ouvrir les conversations ------------
     MAX_MEETING_CHATS = 12
     # Groupes et tête-à-tête relus en plus pour leurs appels transcrits (« Réunion maintenant »,
@@ -2557,6 +2660,8 @@ class WebApiDriver:
         # Temps réel (Trouter) : états et comptes de la page, revérifiés ici (voir realtime_health).
         object.__setattr__(self, "_health_trouter", clean_trouter_diag(page.get("trouter")))
         object.__setattr__(self, "_health_attach", clean_attach_diag(page.get("attach")))
+        # Lecture enrichie (§ 23) : comptes, statuts et noms de champs, revérifiés ici (voir readside_health).
+        object.__setattr__(self, "_health_readside", readsidemod.clean_readside_diag(page.get("readside")))
         object.__setattr__(self, "_health_cache", (now, out))
         return out
 
@@ -2565,6 +2670,12 @@ class WebApiDriver:
         sorte) et ce qu'en fait le moteur (`realtime`). Même diagnostic de la page que `health`."""
         self.health()
         return {"trouter": getattr(self, "_health_trouter", None), "realtime": self.realtime()}
+
+    def readside_health(self) -> Optional[dict]:
+        """Lecture enrichie (§ 23) : ce que dit la page (comptes, statuts HTTP et noms de champs
+        des dernières réponses), ou None si pas mesuré. Même diagnostic de la page que `health`."""
+        self.health()
+        return getattr(self, "_health_readside", None)
 
     def signing(self) -> Optional[dict]:
         """Santé de la signature des appels API, telle que mesurée par l'auto-test du pont
@@ -2600,4 +2711,5 @@ class WebApiDriver:
                                      "trouter": clean_trouter_diag(page.get("trouter")) if isinstance(page, dict) else None,
                                      "attach": {**self.attach_settings(),
                                                 "page": clean_attach_diag(page.get("attach")) if isinstance(page, dict) else None},
+                                     "readside": readsidemod.clean_readside_diag(page.get("readside")) if isinstance(page, dict) else None,
                                      "realtime": self.realtime()}}

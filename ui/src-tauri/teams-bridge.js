@@ -1711,6 +1711,12 @@
     // Propriétés de l'utilisateur et brouillons de Teams : lecture seule.
     const USER_PATH = /^\/v1\/users\/ME\/(properties|drafts)$/;
     const QUERY_KEYS = new Set(["view", "pageSize", "startTime", "targetType", "syncState"]);
+    // readside (§ 23) : horizons de lecture des membres d'un fil (accusés de lecture) et fenêtre de
+    // messages autour d'un repère. Lecture seule ; la fenêtre a SES paramètres, et eux seuls.
+    const HORIZONS_PATH = /^\/v1\/threads\/(?!\.{1,2}\/)(?![^/]*%(2[fF]|5[cC]))[A-Za-z0-9%._~-]+\/consumptionhorizons$/;
+    const WINDOW_PATH = /^\/v1\/users\/ME\/conversations\/(?!\.{1,2}\/)(?![^/]*%(2[fF]|5[cC]))[A-Za-z0-9%._~-]+\/messages\/epochTimeStamp\/\d{1,20}$/;
+    const WINDOW_KEYS = new Set(["pageSize", "direction", "includeMetadata", "locationType"]);
+    const WINDOW_DIRECTIONS = new Set(["BIDIRECTIONAL", "BACKWARD", "FORWARD"]);
     const baseOk = (raw) => {
       try {
         const u = new URL(String(raw || ""));
@@ -1861,12 +1867,21 @@
       // Enregistrer un message (m : la racine du fil) et transférer des messages (§ 22).
       save: (c, m) => ["PUT", `/v1/users/ME/conversations/${encodeURIComponent(c)}/rcmetadata/${m}`, ""],
       forward: (c) => ["POST", `/v1/users/ME/conversations/${encodeURIComponent(c)}/messages/forward`, ""],
+      // readside (§ 23) : flux d'activité (une notification lue, tout lu) et « en train d'écrire ».
+      feedread: (c, m) => ["PUT", `/v1/users/ME/conversations/${encodeURIComponent(c)}/messages/${m}/properties`, "?name=isread"],
+      feedreadall: (c) => ["PUT", `/v1/users/ME/conversations/${encodeURIComponent(c)}/properties`, "?name=consumptionHorizonBookmark"],
+      typing: (c) => ["POST", `/v1/users/ME/conversations/${encodeURIComponent(c)}/messages`, ""],
     };
+    // Les deux écritures du flux d'activité ne visent que la conversation système du flux ;
+    // aucune autre écriture ne peut la viser.
+    const FEED = "48:notifications";
+    const FEED_WRITES = new Set(["feedread", "feedreadall"]);
     // { ok, status } ; { sent: false } si rien n'est parti (refus avant l'appel) ; { sent: true,
     // unknown: true } si l'appel est parti sans réponse lisible (réseau coupé en route).
     const write = async (kind, conv, mid, body) => {
-      if (!WRITES[kind] || !CONV.test(String(conv || "")) || (mid != null && !MID.test(String(mid))))
+      if (!WRITES[kind] || !(FEED_WRITES.has(kind) ? conv === FEED : CONV.test(String(conv || ""))) || (mid != null && !MID.test(String(mid))))
         return { ok: false, sent: false, error: "écriture non autorisée" };
+      if ((kind === "feedread") !== (FEED_WRITES.has(kind) && mid != null)) return { ok: false, sent: false, error: "écriture non autorisée" };
       let s;
       try {
         s = await ensure(false);
@@ -1896,9 +1911,12 @@
     // GET sur un chemin permis. Renvoie { ok, status, json } : corps métier seulement.
     const get = async ({ path, query } = {}) => {
       const p = String(path || "");
-      if (!PATHS.test(p) && !THREAD_PATH.test(p) && !USER_PATH.test(p)) return { ok: false, stage: "chatsvc", error: "chemin du service de chat non autorisé" };
+      const windowed = WINDOW_PATH.test(p);
+      if (!PATHS.test(p) && !THREAD_PATH.test(p) && !USER_PATH.test(p) && !HORIZONS_PATH.test(p) && !windowed)
+        return { ok: false, stage: "chatsvc", error: "chemin du service de chat non autorisé" };
+      if (windowed && !WINDOW_DIRECTIONS.has(String((query || {}).direction || ""))) return { ok: false, stage: "chatsvc", error: "sens de la fenêtre non autorisé" };
       const qs = new URLSearchParams();
-      for (const [k, v] of Object.entries(query || {})) if (QUERY_KEYS.has(k) && v != null) qs.set(k, String(v));
+      for (const [k, v] of Object.entries(query || {})) if ((windowed ? WINDOW_KEYS : QUERY_KEYS).has(k) && v != null) qs.set(k, String(v));
       const search = qs.toString() ? "?" + qs.toString() : "";
       const wait = throttledUntil - Date.now();
       if (wait > 0)
@@ -3984,7 +4002,7 @@
     };
     // Les `last` derniers messages (au plus), ou ceux plus récents que `since` (epoch ms).
     // `top` : le début de la conversation est atteint (plus rien d'ancien à lire).
-    return async ({ thread, last = 30, since = null }) => {
+    const read = async ({ thread, last = 30, since = null }) => {
       const path = "/v1/users/ME/conversations/" + encodeURIComponent(String(thread || "")) + "/messages";
       let query = { view: "msnp24Equivalent", pageSize: PAGE };
       const acc = new Map();
@@ -4030,6 +4048,12 @@
       await Promise.all([pictures(shownMsgs), reactors(shownMsgs, authors)]);
       return { ok: true, messages: shownMsgs.map(({ ts, ...m }) => m), top: top && shownMsgs.length === ordered.length };
     };
+    // readside (§ 23) : la même conversion et la même finition (miniatures, noms des réactions)
+    // pour une fenêtre de messages autour d'un repère.
+    read.convert = convert;
+    read.pictures = pictures;
+    read.reactors = reactors;
+    return read;
   })();
 
   // --- Liste des conversations par le service de chat ---
@@ -6200,6 +6224,10 @@
         team: text(pick("teamName", "sourceTeamName", "teamDisplayName"), 200),
         members: Number.isFinite(members) && members > 0 ? Math.min(100000, Math.round(members)) : 0,
         private: a.sourceThreadIsPrivateChannel === true || a.sourceThreadIsPrivateChannel === "true",
+        // readside (§ 23) : id de la notification (pour la marquer lue) et sa version, comparée
+        // au repère « tout marquer comme lu » ; la version ne sort pas de la page.
+        id: /^\d{1,20}$/.test(String(raw.id || "")) ? String(raw.id) : "",
+        version: readside.stamp(raw.version),
       };
     };
     // Canal (« @thread.tacv2 »), réunion (« 19:meeting_ »), tête-à-tête (« @unq.gbl.spaces »),
@@ -6294,6 +6322,9 @@
       if (!feed.ok && !(log && log.ok)) return { ok: false, stage: feed.stage, error: feed.error };
       const items = feed.ok ? feed.messages.map(activityOf).filter(Boolean) : [];
       items.sort((a, b) => b.ts - a.ts);
+      // readside (§ 23) : la règle de lecture de Teams (drapeau de la notification, ou repère
+      // « tout marquer comme lu » à sa version ou après). Repère illisible : le drapeau seul.
+      readside.applyReadRule(items, feed.ok ? await readside.feedHorizons() : null);
       const callItems = log && log.ok ? await callRows(log.messages) : [];
       // Forme des charges (noms de champs, jamais leurs valeurs) : de quoi ajuster la lecture.
       const firstA = feed.ok ? feed.messages.map((m) => obj((m.properties || {}).activity)).find(Boolean) : null;
@@ -6315,6 +6346,315 @@
       };
     };
   })();
+
+  /* readside:début */
+  // --- Lecture enrichie par le service de chat (docs/teams-web-api.md, § 23) ---------------
+  // Quatre ajouts, tous faits DANS la page avec la session du service de chat (`chatsvc`) :
+  //   - flux d'activité : règle de lecture de Teams, une notification marquée lue, tout marqué lu ;
+  //   - accusés de lecture : horizons de lecture des membres d'un fil (« Vu par … ») ;
+  //   - « en train d'écrire » sortant (Control/Typing, Control/ClearTyping), au rythme de Teams ;
+  //   - fenêtre de messages autour d'un repère (ouvrir un fil SUR un message, puis continuer
+  //     dans les deux sens).
+  // Rien d'authentifiant ne sort : ni jeton, ni adresse du service, ni lien de pagination (seul
+  // le repère numérique d'un lien est rendu). NON VÉRIFIÉ EN DIRECT : requêtes et lecture des
+  // réponses sont portées d'un autre client et testées sur des réponses fabriquées.
+  // Logique portée du projet rusty-teams (licence MIT, © 2026 Daniel Däschle) :
+  // crates/chatsvc/src/activity_feed.rs (isActivityRead, markReadStatus,
+  // setConsumptionHorizonBookmark), receipts.rs, window.rs, messages.rs (typing_body),
+  // crates/core/src/receipts.rs (qui a vu un message) et crates/app-state/src/typing.rs (cadence).
+  const readside = (() => {
+    const FEED = "48:notifications";
+    // Conversations où Trame lit des accusés, signale une saisie ou ouvre une fenêtre.
+    const CHAT = /^19:[A-Za-z0-9_.:=-]{1,200}@(thread\.(v2|skype)|unq\.gbl\.spaces)$/;
+    const ANY = /^(19:[A-Za-z0-9_.:=-]{1,200}@(thread\.(v2|skype|tacv2)|unq\.gbl\.spaces)|48:notes)$/;
+    const MID = /^\d{1,20}$/;
+    const MRI = /^8:[A-Za-z0-9:._-]{3,120}$/;
+    const enc = (c) => encodeURIComponent(c);
+    const feedPath = `/v1/users/ME/conversations/${enc(FEED)}`;
+    const names = (o) => (o && typeof o === "object" && !Array.isArray(o) ? Object.keys(o).filter((k) => /^[A-Za-z_][A-Za-z0-9_-]{0,40}$/.test(k)).sort().slice(0, 40) : []);
+    // Diagnostic : comptes, statuts HTTP et NOMS de champs de la dernière réponse. Jamais une valeur.
+    const diag = {
+      feed: { reads: 0, writes: 0, proven: 0, uncertain: 0, status: 0, keys: [], bookmark: false, seen: false },
+      receipts: { reads: 0, status: 0, disabled: 0, members: 0, parsed: 0, keys: [], entry_keys: [], own_setting: "unknown" },
+      typing: { sent: 0, cleared: 0, throttled: 0, failed: 0, status: 0 },
+      window: { reads: 0, status: 0, messages: 0, anchored: 0, keys: [], metadata_keys: [], older: false, newer: false },
+    };
+    // Horodatage (ms) d'une valeur du service : nombre, chiffres en texte, ou date ISO.
+    const stamp = (v) => {
+      if (typeof v === "number") return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+      const t = String(v == null ? "" : v).trim();
+      if (/^\d{1,16}$/.test(t)) return Number(t);
+      const n = Date.parse(t);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    };
+    const flag = (v) => v === true || String(v == null ? "" : v).toLowerCase() === "true";
+    const obj = (v) => {
+      if (v && typeof v === "object") return v;
+      try {
+        const o = JSON.parse(String(v || ""));
+        return o && typeof o === "object" ? o : null;
+      } catch {
+        return null;
+      }
+    };
+    // « arrivée;horodatage;message » : deux premiers champs en nombres, sinon null.
+    const parts = (text) => {
+      const p = String(text == null ? "" : text).split(";").map((x) => x.trim());
+      if (!/^\d{1,16}$/.test(p[0] || "")) return null;
+      return { arrival: Number(p[0]), at: /^\d{1,16}$/.test(p[1] || "") ? Number(p[1]) : null, mid: p[2] || "" };
+    };
+
+    // ---- Flux d'activité --------------------------------------------------------------------
+    // Les deux repères de la conversation du flux : `seen` (la cloche, `consumptionhorizon`) et
+    // `bookmark` (« tout marquer comme lu », `consumptionHorizonBookmark`, écrit « 0;{ms};0 »).
+    const horizonsOf = (conversation) => {
+      const props = (conversation && conversation.properties) || {};
+      const seen = parts(props.consumptionhorizon);
+      const mark = parts(props.consumptionHorizonBookmark);
+      return { seen: seen ? seen.arrival : 0, bookmark: mark ? (mark.arrival === 0 ? mark.at || 0 : mark.arrival) : 0 };
+    };
+    const feedHorizons = async () => {
+      const r = await chatsvc.get({ path: feedPath });
+      diag.feed.reads++;
+      diag.feed.status = r.status || 0;
+      if (!r.ok || !r.json) return null;
+      diag.feed.keys = names(r.json.properties);
+      const h = horizonsOf(r.json);
+      diag.feed.bookmark = h.bookmark > 0;
+      diag.feed.seen = h.seen > 0;
+      return h;
+    };
+    // `isActivityRead` de Teams : le drapeau de la notification, ou le repère « tout marquer
+    // comme lu » à sa version ou après. Une version ou un repère absent (0) ne prouve rien : le
+    // drapeau seul décide alors (la référence lirait « lu » ; ici le doute reste « non lu »).
+    const isRead = (item, horizons) => Boolean(item.flag) || Boolean(horizons && horizons.bookmark > 0 && item.version > 0 && horizons.bookmark >= item.version);
+    // `getUnreadMetadataInfo` : non lue ET plus récente que le repère de la cloche.
+    const countsForBell = (item, horizons) => !isRead(item, horizons) && item.ts > ((horizons && horizons.seen) || 0);
+    // Applique la règle aux lignes de `chatactivity` (`unread` vient du drapeau) ; la version,
+    // qui ne sert qu'ici, est retirée.
+    const applyReadRule = (items, horizons) => {
+      for (const it of items || []) {
+        if (it.unread) it.unread = !isRead({ flag: false, version: it.version || 0 }, horizons);
+        delete it.version;
+      }
+      return items;
+    };
+    const notSent = (error, extra = {}) => ({ ok: false, attempted: false, error, ...extra });
+    const uncertain = (error) => ({ ok: false, attempted: true, uncertain: true, error });
+    const proven = async (check, tries = [0, 700, 1500]) => {
+      for (const wait of tries) {
+        if (wait) await sleep(wait);
+        try {
+          if (await check()) return true;
+        } catch {}
+      }
+      return false;
+    };
+    const feedPage = () => chatsvc.get({ path: `${feedPath}/messages`, query: { view: "msnp24Equivalent", pageSize: 200 } });
+    const feedItem = (r, id) => ((r.ok && r.json && r.json.messages) || []).find((m) => m && String(m.id) === id && obj((m.properties || {}).activity));
+    // Une notification marquée lue (`markReadStatus` de Teams). Avant : elle est retrouvée par son
+    // id dans le flux, et c'est bien une notification d'activité. Un seul essai. Après : relue.
+    const markRead = async (id) => {
+      if (!MID.test(id)) return notSent("notification sans identifiant Teams");
+      const before = feedItem(await feedPage(), id);
+      if (!before) return notSent("notification introuvable dans le flux d'activité");
+      if (flag(before.properties.isread)) return { ok: true, already: true };
+      const w = await chatsvc.write("feedread", FEED, id, { isread: "true" });
+      diag.feed.writes++;
+      if (!w.sent) return notSent(w.error);
+      if (!w.ok && !w.unknown) return { ok: false, attempted: true, refused: true, status: w.status || 0, error: `marquer la notification comme lue refusé (HTTP ${w.status})` };
+      const ok = await proven(async () => {
+        const after = feedItem(await feedPage(), id);
+        return Boolean(after && flag(after.properties.isread));
+      });
+      ok ? diag.feed.proven++ : diag.feed.uncertain++;
+      return ok ? { ok: true } : uncertain("notification lue non confirmée par le service de chat");
+    };
+    // Tout marquer comme lu (`setConsumptionHorizonBookmark` de Teams) : le repère passe à
+    // maintenant. Un seul essai ; prouvé quand le repère relu est à cette heure ou après.
+    const markAllRead = async () => {
+      const now = Date.now();
+      const before = await feedHorizons();
+      if (!before) return notSent("flux d'activité illisible sur le service de chat");
+      const w = await chatsvc.write("feedreadall", FEED, null, { consumptionHorizonBookmark: `0;${now};0` });
+      diag.feed.writes++;
+      if (!w.sent) return notSent(w.error);
+      if (!w.ok && !w.unknown) return { ok: false, attempted: true, refused: true, status: w.status || 0, error: `tout marquer comme lu refusé (HTTP ${w.status})` };
+      const ok = await proven(async () => {
+        const after = await feedHorizons();
+        return Boolean(after && after.bookmark >= now);
+      });
+      ok ? diag.feed.proven++ : diag.feed.uncertain++;
+      return ok ? { ok: true } : uncertain("« tout marquer comme lu » non confirmé par le service de chat");
+    };
+    const feedRead = async ({ id, all } = {}) => (all === true ? markAllRead() : markRead(String(id || "")));
+
+    // ---- Accusés de lecture -----------------------------------------------------------------
+    // Le réglage de l'utilisateur (`readReceiptsEnabled`, propriétés de l'utilisateur) : coupé,
+    // Teams ne montre aucun accusé et Trame non plus. Gardé 5 min ; illisible : « unknown ».
+    let ownSetting = null; // { at, value: true | false | null }
+    const ownReceipts = async () => {
+      if (ownSetting && Date.now() - ownSetting.at < 5 * 60 * 1000) return ownSetting.value;
+      const r = await chatsvc.get({ path: "/v1/users/ME/properties", query: {} });
+      let value = null;
+      if (r.ok && r.json) {
+        const raw = r.json.readReceiptsEnabled;
+        const t = String(raw == null ? "" : raw).replace(/^"|"$/g, "").toLowerCase();
+        value = raw === true || t === "true" ? true : raw === false || t === "false" ? false : null;
+        ownSetting = { at: Date.now(), value };
+      }
+      diag.receipts.own_setting = value === null ? "unknown" : value ? "on" : "off";
+      return value;
+    };
+    const user = (mri) => String(mri || "").split(":").pop().toLowerCase();
+    // Horizons des membres : [{ mri, until, at }] ; une entrée illisible est écartée.
+    const horizonList = (body) => {
+      const list = body && body.consumptionhorizons;
+      if (!Array.isArray(list)) return null;
+      const out = [];
+      for (const e of list.slice(0, 1000)) {
+        const mri = String((e && e.id) || "");
+        const p = e && typeof e.consumptionhorizon === "string" ? parts(e.consumptionhorizon) : null;
+        if (MRI.test(mri) && p) out.push({ mri, until: p.arrival, at: p.at == null ? p.arrival : p.at });
+      }
+      return out;
+    };
+    // Qui a vu un message : les membres dont l'horizon est à son heure d'arrivée ou après, du
+    // premier lecteur au dernier.
+    const readersOf = (others, ts) => others.filter((o) => o.until >= ts).sort((a, b) => a.at - b.at || a.mri.localeCompare(b.mri));
+    const receipts = async ({ thread } = {}) => {
+      const c = String(thread || "");
+      if (!CHAT.test(c)) return { ok: true, enabled: false, reason: "unsupported" };
+      if ((await ownReceipts()) === false) return { ok: true, enabled: false, reason: "own_setting" };
+      const r = await chatsvc.get({ path: `/v1/threads/${enc(c)}/consumptionhorizons` });
+      diag.receipts.reads++;
+      diag.receipts.status = r.status || 0;
+      // 403 ou 404 : accusés de lecture coupés (par l'organisation, ou pour ce fil).
+      if (r.status === 403 || r.status === 404) {
+        diag.receipts.disabled++;
+        return { ok: true, enabled: false, reason: "disabled" };
+      }
+      if (!r.ok) return { ok: false, stage: r.stage || "chatsvc", status: r.status || 0, error: r.error || "horizons de lecture refusés par le service de chat" };
+      diag.receipts.keys = names(r.json);
+      const all = horizonList(r.json);
+      if (!all) return { ok: false, stage: "shape", status: r.status || 0, error: "réponse sans liste d'horizons de lecture" };
+      const raw = (r.json.consumptionhorizons || []).filter((e) => e && typeof e === "object");
+      diag.receipts.members = raw.length;
+      diag.receipts.parsed = all.length;
+      diag.receipts.entry_keys = Array.from(new Set(raw.slice(0, 20).flatMap(names))).sort();
+      const me = await chatsvc.whoami();
+      if (!me) return { ok: false, stage: "bearer", status: 0, error: "identité de l'utilisateur inconnue" };
+      const others = all.filter((o) => user(o.mri) !== user(me));
+      // Mes derniers messages, avec leur heure d'arrivée réelle (celle que l'horizon compare).
+      const page = await chatsvc.get({ path: `/v1/users/ME/conversations/${enc(c)}/messages`, query: { view: "msnp24Equivalent", pageSize: 30 } });
+      if (!page.ok) return { ok: false, stage: page.stage || "chatsvc", status: page.status || 0, error: page.error || "messages refusés par le service de chat" };
+      const mine = ((page.json && page.json.messages) || [])
+        .filter((m) => m && MID.test(String(m.id || "")) && chatMessage.isUser(m) && !(m.properties || {}).deletetime && String(m.from || "").endsWith(`/contacts/${me}`))
+        .map((m) => ({ id: String(m.id), ts: stamp(m.originalarrivaltime || m.composetime) }))
+        .filter((m) => m.ts > 0)
+        .sort((a, b) => b.ts - a.ts)
+        .slice(0, 10);
+      const seen = mine.map((m) => ({ id: m.id, readers: readersOf(others, m.ts) }));
+      let looked = {};
+      try {
+        looked = await chatsvc.people(Array.from(new Set(seen.flatMap((m) => m.readers.map((o) => o.mri)))).slice(0, 100));
+      } catch {}
+      return {
+        ok: true,
+        enabled: true,
+        others: others.length,
+        // Par message : combien l'ont vu, et leurs noms (un inconnu est omis, le nombre reste juste).
+        messages: seen.map((m) => ({ id: m.id, count: m.readers.length, readers: m.readers.map((o) => String(looked[o.mri] || "").trim().slice(0, 200)).filter(Boolean).slice(0, 50) })),
+      };
+    };
+
+    // ---- « En train d'écrire », sortant -----------------------------------------------------
+    // Comme Teams : un signal au début de la saisie, répété au plus toutes les 20 s tant que
+    // l'utilisateur écrit, et un signal de fin quand la zone se vide (seulement si un signal de
+    // début est parti). Sans preuve, jamais rejoué, échec silencieux.
+    const TYPING_EVERY = 20 * 1000;
+    const typingAt = new Map(); // conversation -> heure du dernier signal de début
+    const typingBody = (active) => ({ content: "", messagetype: active ? "Control/Typing" : "Control/ClearTyping", contenttype: "Application/Message" });
+    const typing = async ({ thread, active } = {}) => {
+      const c = String(thread || "");
+      if (!CHAT.test(c)) return { ok: false, sent: false, error: "conversation non autorisée" };
+      const now = Date.now();
+      if (active === true) {
+        const last = typingAt.get(c);
+        if (last != null && now - last < TYPING_EVERY) {
+          diag.typing.throttled++;
+          return { ok: true, sent: false, throttled: true };
+        }
+        typingAt.delete(c);
+        if (typingAt.size >= 50) typingAt.delete(typingAt.keys().next().value);
+        typingAt.set(c, now);
+      } else if (!typingAt.delete(c)) {
+        return { ok: true, sent: false };
+      }
+      let w;
+      try {
+        w = await chatsvc.write("typing", c, null, typingBody(active === true));
+      } catch {
+        w = { ok: false, sent: false };
+      }
+      diag.typing.status = w.status || 0;
+      if (w.ok) active === true ? diag.typing.sent++ : diag.typing.cleared++;
+      else diag.typing.failed++;
+      return { ok: Boolean(w.ok), sent: Boolean(w.sent) };
+    };
+
+    // ---- Fenêtre de messages autour d'un repère ---------------------------------------------
+    // GET …/messages/epochTimeStamp/{repère}?pageSize&direction=BIDIRECTIONAL|BACKWARD|FORWARD :
+    // les messages autour d'un message (son id est son heure d'arrivée), puis la suite dans un
+    // sens par le repère lu dans `backwardLink` / `forwardLink`. Le lien reste dans la page.
+    const DIRECTIONS = { around: "BIDIRECTIONAL", older: "BACKWARD", newer: "FORWARD" };
+    const cursorOf = (meta, key) => {
+      const m = /\/epochTimeStamp\/(\d{1,20})(?:[?/]|$)/.exec(String((meta && meta[key]) || ""));
+      return m ? m[1] : null;
+    };
+    const windowOf = async ({ thread, anchor, direction = "around", size = 40 } = {}) => {
+      const c = String(thread || "");
+      const a = String(anchor || "");
+      const dir = DIRECTIONS[direction];
+      if (!ANY.test(c) || !MID.test(a) || !dir) return { ok: false, stage: "args", status: 0, error: "fenêtre de messages : conversation, repère ou sens invalide" };
+      const pageSize = Math.max(10, Math.min(100, Math.round(Number(size)) || 40));
+      const r = await chatsvc.get({
+        path: `/v1/users/ME/conversations/${enc(c)}/messages/epochTimeStamp/${a}`,
+        query: { pageSize, direction: dir, includeMetadata: "true", locationType: "Primary" },
+      });
+      diag.window.reads++;
+      diag.window.status = r.status || 0;
+      if (!r.ok) return { ok: false, stage: r.stage || "chatsvc", status: r.status || 0, error: r.error || "fenêtre de messages refusée par le service de chat" };
+      const list = r.json && r.json.messages;
+      diag.window.keys = names(r.json);
+      if (!Array.isArray(list)) return { ok: false, stage: "shape", status: r.status || 0, error: "réponse sans liste de messages" };
+      const meta = (r.json && r.json._metadata) || {};
+      const me = chatsvc.me();
+      const acc = new Map();
+      const authors = new Map();
+      for (const raw of list) {
+        if (!raw || !raw.id || !chatMessage.isUser(raw) || acc.has(String(raw.id))) continue;
+        acc.set(String(raw.id), { ...chatThread.convert(raw, me), fromMe: Boolean(me) && String(raw.from || "").endsWith(`/contacts/${me}`) });
+        const author = /\/contacts\/(8:[A-Za-z0-9:._-]{3,120})$/.exec(String(raw.from || ""));
+        if (author && raw.imdisplayname) authors.set(author[1], String(raw.imdisplayname).trim());
+      }
+      const ordered = Array.from(acc.values())
+        .filter((m) => m.text || m.files.length || m.images.length || m.cards.length)
+        .sort((x, y) => (x.ts || 0) - (y.ts || 0) || Number(x.id) - Number(y.id));
+      await Promise.all([chatThread.pictures(ordered), chatThread.reactors(ordered, authors)]);
+      const older = cursorOf(meta, "backwardLink");
+      const newer = cursorOf(meta, "forwardLink");
+      const anchored = ordered.some((m) => m.id === a);
+      Object.assign(diag.window, { messages: list.length, metadata_keys: names(meta), older: Boolean(older), newer: Boolean(newer) });
+      if (anchored) diag.window.anchored++;
+      // `older` / `newer` : repère à redemander pour continuer dans ce sens ; null : plus rien.
+      return { ok: true, messages: ordered.map(({ ts, ...m }) => m), anchored, older: direction === "newer" ? null : older, newer: direction === "older" ? null : newer };
+    };
+
+    const state = () => JSON.parse(JSON.stringify(diag));
+    return { stamp, horizonsOf, feedHorizons, isRead, countsForBell, applyReadRule, feedRead, receipts, horizonList, readersOf, typing, typingBody, window: windowOf, cursorOf, state };
+  })();
+  /* readside:fin */
   const SEARCH_TTL = 2 * 60 * 1000;
   const mriOfFrom = (from) => {
     const m = /\/contacts\/([^/?#]+)$/.exec(String(from || ""));
@@ -9606,6 +9946,12 @@
     substratesearch: (args) => substrate.search(args || {}),
     substrateshape: (args) => substrate.shape(args || {}),
     chatactivity: (args) => chatActivity(args || {}),
+    // readside (§ 23) : notification d'activité marquée lue (ou toutes), accusés de lecture d'un
+    // fil, « en train d'écrire » sortant, fenêtre de messages autour d'un repère. API seule.
+    chatfeedread: (args) => readside.feedRead(args || {}),
+    chatreceipts: (args) => readside.receipts(args || {}),
+    chattyping: (args) => readside.typing(args || {}),
+    chatwindow: (args) => readside.window(args || {}),
     chatmembers: (args) => chatMembers(args || {}),
     chatroster: (args) => chatRoster(args || {}),
     // Appels : qui sonnerait (lecture seule), et l'appel entrant de cette page.
@@ -10785,6 +11131,8 @@
       attach: chatAttach.diag(),
       // Actions sur un message (§ 22) : dernier essai par action (issue et statut) ; ni jeton ni contenu.
       msgactions: msgActions.state(),
+      // Lecture enrichie (§ 23) : comptes, statuts et noms de champs des dernières réponses ; jamais une valeur.
+      readside: readside.state(),
       // Appel entrant ou en cours dans cette page : phase et boutons repérés, jamais un nom.
       call: callWatch.diag(),
       };
@@ -10869,6 +11217,7 @@
           op === ops.msgaction || op === ops.msgactionshape ||
           op === ops.substratesearch || op === ops.substrateshape ||
           op === ops.chatattach || op === ops.chatattachtest ||
+          op === ops.chatfeedread || op === ops.chatreceipts || op === ops.chattyping || op === ops.chatwindow ||
           op === ops.maillist || op === ops.mailfolders || op === ops.mailfiles || op === ops.mailcount ||
           op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.maildraftattachment || op === ops.mailattachment ||
           op === ops.mailanalysisfiles || op === ops.chatread || op === ops.chatlist || op === ops.teamspeople ||

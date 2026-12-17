@@ -154,7 +154,8 @@ export interface Settings {
   archive: { afterDays: number; hideInTeams: boolean };
   telemetry: { enabled: boolean; endpoint: string; includeContent: boolean };
   mcp: { enabled: boolean; token: string; allowSend: boolean; lan: boolean; remoteServers: RemoteMcpServer[] };
-  teamsWeb: { enabled: boolean };
+  /** typing : montrer à tes interlocuteurs que tu écris (« en train d'écrire »), comme Teams. */
+  teamsWeb: { enabled: boolean; typing: boolean };
   /** Réglages › Labs : essais désactivés par défaut. */
   labs: { myDay: boolean; reachTimes: boolean; morningBrief: boolean };
   /** Préférences d'interface, gardées dans config.json : une mise à jour ne les perd pas. */
@@ -362,6 +363,7 @@ export interface SettingsPatch {
   mcp?: { enabled?: boolean; regenerateToken?: boolean; allowSend?: boolean; lan?: boolean; remoteServers?: RemoteMcpServer[] };
   labs?: Partial<Settings["labs"]>;
   ui?: Partial<Settings["ui"]>;
+  teamsWeb?: { typing?: boolean };
 }
 
 export type GithubKind = "pr" | "issue" | "commit";
@@ -544,6 +546,9 @@ export interface ThreadActivity {
   typingText: string | null;
   /** Ton dernier message vu, en direct ; null si la fenêtre Teams de Trame montre une autre conversation. */
   seen: boolean | null;
+  /** Compteur d'indices « accusé de lecture » de Teams pour cette conversation : quand il change,
+   *  les accusés sont relus (jamais à intervalle fixe). */
+  receiptsRev?: number;
 }
 
 /** Un message trouvé : dans l'historique déjà lu par Trame, ou par la recherche de Teams. */
@@ -560,6 +565,9 @@ export interface MessageHit {
   excerpt: string;
   match: [number, number] | null;
   links?: MessageLink[];
+  /** Id Teams du message, quand la recherche le donne (ou pour un message enregistré, épinglé,
+   *  une ligne d'activité) : la discussion s'ouvre alors sur lui, avec ce qui l'entoure. */
+  messageId?: string | null;
 }
 
 /** Jusqu'où va la recherche : messages lus par le moteur depuis son démarrage. */

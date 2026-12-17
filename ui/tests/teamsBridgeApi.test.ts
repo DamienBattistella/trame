@@ -787,7 +787,8 @@ test("chatactivity : mentions, réactions et appels lus dans 48:notifications et
   });
   const r = (await p.run("chatactivity", { limit: 20 })).result;
   assert.equal(r.ok, true);
-  assert.deepEqual(asked.filter((u) => u.includes("/conversations/")).sort(), ["/v1/users/ME/conversations/48:calllogs/messages", "/v1/users/ME/conversations/48:notifications/messages"]);
+  // La conversation du flux est lue en plus, pour ses repères de lecture (§ 23).
+  assert.deepEqual(asked.filter((u) => u.includes("/conversations/")).sort(), ["/v1/users/ME/conversations/48:calllogs/messages", "/v1/users/ME/conversations/48:notifications", "/v1/users/ME/conversations/48:notifications/messages"]);
   assert.deepEqual(JSON.parse(JSON.stringify(r.activity.map((a: any) => a.kind))), ["reaction", "mention", "other", "reaction"]); // plus récent d’abord
   const [reaction, mention, app, keyed] = r.activity;
   // La clé de réaction lue dans les noms de champs du contexte ; « isread » fait le lu / non lu.

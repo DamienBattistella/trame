@@ -5,11 +5,11 @@ import { pinnedWhen } from "@/lib/pinned";
 
 /**
  * Message épinglé en haut du fil, comme le bandeau de Teams : auteur, extrait, date. Plusieurs
- * épinglés : la flèche passe au suivant. Un clic amène au message quand il est dans le fil
- * chargé. Rien d'épinglé, ou Graph indisponible : rien n'est affiché. La liste vient de
- * `useMessageActions` (lue dans Teams, plus les messages épinglés d'ici).
+ * épinglés : la flèche passe au suivant. Un clic amène au message : dans le fil chargé, sinon
+ * le fil s'ouvre sur lui. Rien d'épinglé, ou Graph indisponible : rien n'est affiché. La liste
+ * vient de `useMessageActions` (lue dans Teams, plus les messages épinglés d'ici).
  */
-export function PinnedBar({ pinned, threadId, onJump }: { pinned: PinnedMessage[]; threadId: string; onJump: (id: string) => boolean }) {
+export function PinnedBar({ pinned, threadId, onJump }: { pinned: PinnedMessage[]; threadId: string; onJump: (id: string) => boolean | Promise<boolean> }) {
   const [index, setIndex] = useState(0);
   const [missed, setMissed] = useState(false);
   useEffect(() => setIndex(0), [threadId]);
@@ -25,7 +25,7 @@ export function PinnedBar({ pinned, threadId, onJump }: { pinned: PinnedMessage[
         type="button"
         className="flex min-w-0 flex-1 items-baseline gap-1.5 text-left hover:underline"
         title={missed ? "Message plus ancien que ceux affichés : ouvre-le dans Teams" : "Aller au message épinglé"}
-        onClick={() => setMissed(!onJump(p.id))}
+        onClick={async () => setMissed(!(await onJump(p.id)))}
       >
         <span className="sr-only">Message épinglé : </span>
         {p.sender && <span className="shrink-0 font-medium">{p.sender}</span>}

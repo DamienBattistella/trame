@@ -119,6 +119,8 @@ import { demoCreateIssues, demoOutcome, demoPrompt, demoSession, demoTurn } from
 import { setPhotos } from "@/lib/photos";
 import { lostAnswer } from "@/lib/mail";
 import { DiscussionHistoryCache, type DiscussionHistory } from "@/lib/discussionHistory";
+import type { MessageReceipt, ThreadReceipts } from "@/lib/receipts";
+import type { WindowPage } from "@/lib/threadWindow";
 import { ListWidthPreferences, toListWidth, type ListWidths } from "@/lib/listWidths";
 import type { Availability, PersonSchedule } from "@/lib/calendar";
 
@@ -502,7 +504,7 @@ function mapSettings(s: any): Settings {
       lan: Boolean(s?.mcp?.lan),
       remoteServers: toRemoteServers(s?.mcp?.remote_servers),
     },
-    teamsWeb: { enabled: Boolean(s?.teams_web?.enabled) },
+    teamsWeb: { enabled: Boolean(s?.teams_web?.enabled), typing: s?.teams_web?.typing !== false },
     labs: {
       myDay: s?.labs?.my_day === true,
       reachTimes: s?.labs?.reach_times === true,
@@ -638,6 +640,7 @@ function mapHit(h: any): MessageHit {
     excerpt: h.excerpt,
     match: Array.isArray(h.match) ? [h.match[0], h.match[1]] : null,
     links: Array.isArray(h.links) ? h.links : [],
+    messageId: typeof h.message_id === "string" && h.message_id ? h.message_id : null,
   };
 }
 
@@ -791,6 +794,8 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.archive.hideInTeams !== undefined) a.hide_in_teams = p.archive.hideInTeams;
     out.archive = a;
   }
+  // Seul « typing » se règle ici : « Teams intégré » lui-même n'a pas d'interrupteur.
+  if (p.teamsWeb?.typing !== undefined) out.teams_web = { typing: p.teamsWeb.typing };
   if (p.telemetry) {
     const t: Record<string, unknown> = {};
     if (p.telemetry.enabled !== undefined) t.enabled = p.telemetry.enabled;
@@ -865,7 +870,7 @@ export function mergeSettings(s: Settings, p: SettingsPatch): Settings {
     followUps: { ...s.followUps, ...p.followUps },
     archive: { ...s.archive, ...p.archive },
     telemetry: { ...s.telemetry, ...p.telemetry },
-    teamsWeb: s.teamsWeb,
+    teamsWeb: { ...s.teamsWeb, ...p.teamsWeb },
     labs: { ...s.labs, ...p.labs },
     ui: { ...s.ui, ...p.ui },
     mcp: {
@@ -944,7 +949,7 @@ let localSettings: Settings = {
   archive: { afterDays: 0, hideInTeams: false },
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false, lan: false, remoteServers: [] },
-  teamsWeb: { enabled: false },
+  teamsWeb: { enabled: false, typing: true },
   labs: { myDay: false, reachTimes: false, morningBrief: false },
   ui: {
     conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off",
@@ -1093,6 +1098,8 @@ export type TeamsActivityItem = {
   privateChannel: boolean;
   /** Non lu dans Teams (la notification ne porte pas encore « isread »). */
   unread: boolean;
+  /** Id de la notification elle-même, pour la marquer lue dans Teams ; null : pas possible. */
+  id?: string | null;
 };
 /** Activité de démonstration : de quoi voir le volet sans Teams (mêmes formes que le moteur). */
 export function demoTeamsActivity(now = Date.now()): { activity: TeamsActivityItem[]; calls: TeamsCall[] } {
@@ -1125,6 +1132,7 @@ export type GroupMember = { name: string; me: boolean; admin: boolean; presence:
 /** Message épinglé en haut d'une conversation dans Teams (lu sur Graph). */
 export type PinnedMessage = { id: string; sender: string; at: string; text: string; files: number };
 
+/** messageId : l'id Teams du message d'origine, pour ouvrir la conversation sur lui. */
 export type SavedMessage = { sender: string; text: string; at: string | null; conversation: string; threadId: string | null; messageId: string | null };
 /** Un appel de l'historique Teams. */
 /** mri : l'id Teams du correspondant, pour le rappeler depuis la section Appels. */
@@ -1818,6 +1826,8 @@ export function useTrame() {
   // Fonctionnalités activées pour la page Présence et les conversations.
   const [labs, setLabsState] = useState<Settings["labs"]>(localSettings.labs);
   const [activityUnreadOnly, setActivityUnreadOnlyState] = useState<boolean>(localSettings.ui.activityUnreadOnly);
+  // « En train d'écrire » montré à tes interlocuteurs pendant ta saisie (`teams_web.typing`).
+  const [typingIndicator, setTypingIndicatorState] = useState<boolean>(localSettings.teamsWeb.typing);
   // Section Appels : filtre et dernière visite (les manqués d'après comptent sur le rail), dans config.json.
   const [callsFilter, setCallsFilterState] = useState<CallsFilter>(localSettings.ui.callsFilter);
   const [callsSeenAt, setCallsSeenAtState] = useState<string | null>(localSettings.ui.callsSeenAt);
@@ -1835,6 +1845,7 @@ export function useTrame() {
     savedCalendarSource.current = s.ui.calendarSource;
     if (!calendarSourceWrite.current) setCalendarSourceState(s.ui.calendarSource);
     setCalendarPersonalState(s.ui.calendarPersonal);
+    setTypingIndicatorState(s.teamsWeb.typing);
     setEmojiToneState(s.ui.emojiTone);
     setEntourageViewState(s.ui.entourageView);
     setOrgDepthState(s.ui.orgDepth);
@@ -2293,6 +2304,15 @@ export function useTrame() {
     setActivityUnreadOnlyState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { activityUnreadOnly: next } });
   };
+  /** « Montrer que j'écris » : change tout de suite, puis est enregistré ; un refus du moteur le
+   *  remet comme avant, en le disant. */
+  const setTypingIndicator = async (next: boolean): Promise<Result> => {
+    const before = typingIndicator;
+    setTypingIndicatorState(next);
+    const res = await updateSettings({ teamsWeb: { typing: next } });
+    if (!res.ok) setTypingIndicatorState(before);
+    return res;
+  };
   const setCallsFilter = (next: CallsFilter) => {
     setCallsFilterState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { callsFilter: next } });
@@ -2481,7 +2501,7 @@ export function useTrame() {
       at: m.at ?? null,
       conversation: String(m.conversation ?? ""),
       threadId: m.thread_id ?? null,
-      messageId: m.message_id ?? null,
+      messageId: typeof m.message_id === "string" && m.message_id ? m.message_id : null,
     }));
     return { ok: true, supported: Boolean(res.supported), saved };
   };
@@ -2505,13 +2525,13 @@ export function useTrame() {
   };
   /** Flux « Activité » de Teams (mentions, réponses, réactions) et derniers appels. */
   const teamsActivity = async (): Promise<
-    Result<{ supported: boolean; activity: TeamsActivityItem[]; calls: TeamsCall[]; errors: { activity: string | null; calls: string | null } }>
+    Result<{ supported: boolean; canMarkRead: boolean; activity: TeamsActivityItem[]; calls: TeamsCall[]; errors: { activity: string | null; calls: string | null } }>
   > => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
-      return { ok: true, supported: true, ...demoTeamsActivity(), errors: { activity: null, calls: null } };
+      return { ok: true, supported: true, canMarkRead: false, ...demoTeamsActivity(), errors: { activity: null, calls: null } };
     }
-    const res = await request<{ supported: boolean; activity: any[]; calls: any[]; errors?: any }>("GET", "/api/teams/activity?limit=100");
+    const res = await request<{ supported: boolean; can_mark_read?: boolean; activity: any[]; calls: any[]; errors?: any }>("GET", "/api/teams/activity?limit=100");
     if (!res.ok) return res;
     const activity: TeamsActivityItem[] = (res.activity ?? []).map((a) => ({
       kind: ["mention", "reply", "reaction"].includes(a.kind) ? a.kind : "other",
@@ -2531,6 +2551,7 @@ export function useTrame() {
       members: Number(a.members) || 0,
       privateChannel: a.private === true,
       unread: a.unread === true,
+      id: typeof a.id === "string" && a.id ? a.id : null,
     }));
     const calls: TeamsCall[] = (res.calls ?? []).map((c) => ({
       direction: c.direction === "outgoing" ? "outgoing" : "incoming",
@@ -2547,7 +2568,56 @@ export function useTrame() {
       activity: res.errors?.activity ? String(res.errors.activity) : null,
       calls: res.errors?.calls ? String(res.errors.calls) : null,
     };
-    return { ok: true, supported: Boolean(res.supported), activity, calls, errors };
+    return { ok: true, supported: Boolean(res.supported), canMarkRead: res.can_mark_read === true, activity, calls, errors };
+  };
+  /** Marque lue dans Teams une notification du flux d'activité (`id`), ou toutes (`all`). Prouvé
+   *  par Teams ou refusé : l'appelant affiche tout de suite et revient en arrière sur un refus. */
+  const markActivityRead = async (target: { id: string } | { all: true }): Promise<Result> => {
+    if (!connectedRef.current) return { ok: false, error: OFFLINE };
+    return request("POST", "/api/teams/activity/read", target);
+  };
+  /** Accusés de lecture d'une conversation : qui a vu tes derniers messages. Jamais une erreur
+   *  à afficher : `enabled: false` quand Teams n'en montre pas. */
+  const threadReceipts = async (threadId: string): Promise<Result<ThreadReceipts>> => {
+    if (!connectedRef.current) return demoRef.current ? { ok: true, supported: false, enabled: false, reason: "unsupported", others: 0, messages: [] } : { ok: false, error: OFFLINE };
+    const res = await request<{ supported?: boolean; enabled?: boolean; reason?: string; others?: number; messages?: any[] }>(
+      "GET",
+      `/api/threads/${encodeURIComponent(threadId)}/receipts`
+    );
+    if (!res.ok) return res;
+    const reason = ["own_setting", "disabled", "unsupported", "error"].includes(String(res.reason)) ? (res.reason as ThreadReceipts["reason"]) : "";
+    const messages: MessageReceipt[] = (res.messages ?? [])
+      .filter((m) => m && typeof m.id === "string")
+      .map((m) => ({ id: m.id, count: Number(m.count) || 0, readers: Array.isArray(m.readers) ? m.readers.filter((n: unknown) => typeof n === "string") : [] }));
+    return { ok: true, supported: res.supported === true, enabled: res.enabled === true, reason, others: Number(res.others) || 0, messages };
+  };
+  /** « En train d'écrire » signalé à Teams (ou sa fin). Sans attente, sans preuve, sans nouvel
+   *  essai : un échec est silencieux. N'est appelé que pour une frappe dans la zone de saisie. */
+  const sendTyping = (threadId: string, active: boolean): void => {
+    if (!connectedRef.current) return;
+    void request("POST", `/api/threads/${encodeURIComponent(threadId)}/typing`, { active }).catch(() => undefined);
+  };
+  /** Messages autour d'un message (`around`), ou la suite plus ancienne / plus récente à partir
+   *  d'un repère rendu par un appel précédent. `supported: false` : le pilote ne sait pas. */
+  const threadWindow = async (
+    threadId: string,
+    anchor: string,
+    direction: "around" | "older" | "newer" = "around"
+  ): Promise<Result<WindowPage & { supported: boolean; anchored: boolean }>> => {
+    if (!connectedRef.current) return demoRef.current ? { ok: true, supported: false, anchored: false, messages: [], older: null, newer: null } : { ok: false, error: OFFLINE };
+    const res = await request<{ supported?: boolean; anchored?: boolean; messages?: ThreadMessage[]; older?: string | null; newer?: string | null }>(
+      "GET",
+      `/api/threads/${encodeURIComponent(threadId)}/window?anchor=${encodeURIComponent(anchor)}&direction=${direction}`
+    );
+    if (!res.ok) return res;
+    return {
+      ok: true,
+      supported: res.supported === true,
+      anchored: res.anchored === true,
+      messages: res.messages ?? [],
+      older: typeof res.older === "string" && res.older ? res.older : null,
+      newer: typeof res.newer === "string" && res.newer ? res.newer : null,
+    };
   };
   /** « Anciennes conversations » : celles que Teams connaît et que la liste ne montre pas. */
   const olderConversations = async (
@@ -2805,12 +2875,12 @@ export function useTrame() {
   };
   const threadActivity = async (threadId: string): Promise<Result<ThreadActivity>> => {
     if (!connectedRef.current) return demoRef.current ? { ok: true, typing: false, typingText: null, seen: null } : { ok: false, error: OFFLINE };
-    const res = await request<{ typing?: boolean; typing_text?: string | null; seen?: boolean | null }>(
+    const res = await request<{ typing?: boolean; typing_text?: string | null; seen?: boolean | null; receipts_rev?: number }>(
       "GET",
       `/api/threads/${encodeURIComponent(threadId)}/activity`
     );
     if (!res.ok) return res;
-    return { ok: true, typing: Boolean(res.typing), typingText: res.typing_text || null, seen: typeof res.seen === "boolean" ? res.seen : null };
+    return { ok: true, typing: Boolean(res.typing), typingText: res.typing_text || null, seen: typeof res.seen === "boolean" ? res.seen : null, receiptsRev: Number(res.receipts_rev) || 0 };
   };
   /** Titre et état d'une PR / issue GitHub dont le lien est affiché dans un message (null : GitHub coupé ou illisible). */
   const githubLink = async (ref: GithubRef): Promise<BriefGithubItem | null> => {
@@ -4455,6 +4525,8 @@ export function useTrame() {
     mailReady,
     activityUnreadOnly,
     setActivityUnreadOnly,
+    typingIndicator,
+    setTypingIndicator,
     callsFilter,
     setCallsFilter,
     callsSeenAt,
@@ -4581,6 +4653,10 @@ export function useTrame() {
     openOlder,
     openMeetingChat,
     teamsActivity,
+    markActivityRead,
+    threadReceipts,
+    sendTyping,
+    threadWindow,
     savedMessages,
     uploadPeople,
     removePeople,

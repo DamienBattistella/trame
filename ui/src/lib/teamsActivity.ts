@@ -188,3 +188,43 @@ export function sourceWarnings(errors: { activity?: string | null; calls?: strin
   if (errors?.calls) out.push(line("Appels illisibles", errors.calls));
   return out;
 }
+
+// ---- Lu dans Trame, lu dans Teams (docs/teams-web-api.md § 23) --------------------------------
+// Ouvrir une ligne la marque lue dans Teams, comme Teams le fait. L'affichage change au clic
+// (« en cours » tant que Teams n'a pas confirmé) et revient en arrière sur un refus.
+
+/** Ids des notifications non lues derrière une ligne : elle, et les réactions regroupées. */
+export function unreadIdsOf(row: ActivityRow): string[] {
+  if (row.type !== "activity") return [];
+  return [row.item, ...row.others].filter((a) => a.unread && a.id).map((a) => a.id as string);
+}
+
+/** Ces notifications passent à « lu ». `changed` : celles qui étaient non lues, pour un retour
+ *  arrière exact (une ligne déjà lue ne redevient jamais non lue). */
+export function markActivityRead(items: TeamsActivityItem[], ids: readonly string[]): { items: TeamsActivityItem[]; changed: string[] } {
+  const want = new Set(ids);
+  const changed: string[] = [];
+  const next = items.map((a) => {
+    if (!a.unread || !a.id || !want.has(a.id)) return a;
+    changed.push(a.id);
+    return { ...a, unread: false };
+  });
+  return { items: changed.length ? next : items, changed };
+}
+
+/** « Tout marquer comme lu » : toutes les notifications non lues qui ont un id. */
+export function markAllActivityRead(items: TeamsActivityItem[]): { items: TeamsActivityItem[]; changed: string[] } {
+  return markActivityRead(items, items.filter((a) => a.unread && a.id).map((a) => a.id as string));
+}
+
+/** Refus de Teams : les notifications changées redeviennent non lues, rien d'autre ne bouge. */
+export function restoreActivityUnread(items: TeamsActivityItem[], changed: readonly string[]): TeamsActivityItem[] {
+  if (!changed.length) return items;
+  const back = new Set(changed);
+  return items.map((a) => (a.id && back.has(a.id) ? { ...a, unread: true } : a));
+}
+
+/** La ligne a-t-elle un marquage en cours (pas encore confirmé par Teams) ? */
+export function rowPending(row: ActivityRow, pending: ReadonlySet<string>): boolean {
+  return row.type === "activity" && [row.item, ...row.others].some((a) => Boolean(a.id) && pending.has(a.id as string));
+}

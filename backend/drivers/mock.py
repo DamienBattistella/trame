@@ -256,8 +256,16 @@ class MockTeamsDriver(TeamsDriver):
         modifié, son nouveau texte."""
         def shown(key: str, text: str) -> str:
             return DELETED_TEXT if key in self.deleted else self.edited.get(key, text)
-        return [(f"m{i}", at, sender, shown(f"{thread_id}/m{i}", text))
+        rows = [(f"m{i}", at, sender, shown(f"{thread_id}/m{i}", text))
                 for i, (at, sender, text) in enumerate(_HISTORY.get(thread_id, []))]
+        # Aperçu de l'interface (TRAME_MOCK_ECHO_SENT=1) : ce que l'utilisateur envoie d'ici apparaît
+        # dans le fil, comme Teams le rend (ids « s… »). Sans cela son dernier message n'y est jamais,
+        # et « Vu par … » n'a rien à montrer. Coupé par défaut : les tests gardent le fil d'exemple.
+        if not os.environ.get("TRAME_MOCK_ECHO_SENT"):
+            return rows
+        now = datetime.now().strftime("%H:%M")
+        sent = [text for tid, text, send in self.typed if tid == thread_id and send and text.strip()]
+        return [*rows, *((f"s{i}", now, self.ME, shown(f"{thread_id}/s{i}", text)) for i, text in enumerate(sent))]
 
     def _find(self, thread_id: str, ref: MessageRef) -> Optional[str]:
         """Id of the message ref points at, None unless its author and text match."""
@@ -521,7 +529,7 @@ class MockTeamsDriver(TeamsDriver):
         at = lambda minutes: (now - timedelta(minutes=minutes)).isoformat(timespec="seconds")
         activity = [
             {"kind": "mention", "type": "mentionInChat", "subtype": "person", "at": at(12), "from": "Sofia Marino",
-             "conversation": "Équipe Interop", "thread_id": "19:cc33@thread.v2", "message_id": "1", "place": "group", "members": 7, "unread": True,
+             "conversation": "Équipe Interop", "thread_id": "19:cc33@thread.v2", "message_id": "m10", "place": "group", "members": 7, "unread": True,
              "preview": "@Damien tu peux relire le mapping PID avant demain ?"},
             {"kind": "reaction", "type": "reactionInChat", "at": at(45), "from": "Lucas Bernard", "conversation": "Lucas Bernard",
              "thread_id": "19:bb22@thread.v2", "message_id": "2", "place": "chat", "reaction": "like", "emoji": "👍", "unread": True,
@@ -553,7 +561,79 @@ class MockTeamsDriver(TeamsDriver):
         ] if calls else []
         for a in activity:
             a.setdefault("unread", False)
+        # Lecture enrichie (§ 23) : chaque notification a son id, et ce qui a été marqué lu le reste.
+        read, everything = getattr(self, "activity_read", set()), getattr(self, "activity_all_read", False)
+        for i, a in enumerate(activity):
+            a["id"] = f"{9000 + i}"
+            a["unread"] = bool(a["unread"]) and not everything and a["id"] not in read
         return {"activity": activity[:limit], "calls": call_list[:limit], "errors": {}, "shape": {}}
+
+    # --- Lecture enrichie simulée (docs/teams-web-api.md, § 23) : démo, aperçu et tests ---
+    can_mark_activity_read = True
+    can_read_receipts = True
+    can_send_typing = True
+    can_jump_to_message = True
+    # Ce que Teams répondrait au prochain marquage (tests : refus, incertain).
+    activity_read_result: Optional[dict] = None
+    # Accusés de lecture coupés dans Teams (tests et aperçu) : rien n'est montré.
+    receipts_enabled = True
+
+    def mark_activity_read(self, item_id: str) -> dict:
+        if self.activity_read_result is not None:
+            return dict(self.activity_read_result)
+        self.activity_read = getattr(self, "activity_read", set()) | {str(item_id)}
+        _say(f"[mock] ACTIVITÉ LUE -> {item_id}")
+        return {"ok": True}
+
+    def mark_all_activity_read(self) -> dict:
+        if self.activity_read_result is not None:
+            return dict(self.activity_read_result)
+        self.activity_all_read = True
+        _say("[mock] ACTIVITÉ : tout marqué comme lu")
+        return {"ok": True}
+
+    def read_receipts(self, thread_id: str) -> dict:
+        """Tête-à-tête : l'autre a vu tes messages ; groupe : deux membres sur trois."""
+        if not self.receipts_enabled:
+            return {"enabled": False, "reason": "disabled", "others": 0, "messages": []}
+        entity = next((c for c in self._convs if c.thread_id == thread_id), None)
+        if entity is None or entity.surface == Surface.channel:
+            return {"enabled": False, "reason": "unsupported", "others": 0, "messages": []}
+        rows = self._thread(thread_id)
+        others = list(dict.fromkeys(sender for _, _, sender, _ in rows if sender != self.ME))
+        readers = others[:2] if entity.surface != Surface.dm else others[:1]
+        mine = [mid for mid, _, sender, _ in rows if sender == self.ME][-10:]
+        return {"enabled": True, "reason": "", "others": len(others),
+                "messages": [{"id": mid, "count": len(readers), "readers": list(readers)} for mid in reversed(mine)]}
+
+    def send_typing(self, thread_id: str, active: bool) -> bool:
+        self.typing_sent = [*getattr(self, "typing_sent", []), (thread_id, bool(active))]
+        return True
+
+    def _long_thread(self, thread_id: str) -> list[tuple[str, str, str, str]]:
+        """(id, heure, auteur, texte) de tout ce que Teams garde : les anciens messages (« o… »),
+        puis le fil courant (« m… »)."""
+        older = [(f"o{i}", at, sender, text) for i, (at, sender, text) in enumerate(_OLDER.get(thread_id, []))]
+        return [*older, *self._thread(thread_id)]
+
+    def message_window(self, thread_id: str, anchor: str, direction: str = "around", size: int = 40) -> dict:
+        """Les messages autour d'un message (4 de chaque côté dans la démo), ou la suite dans un
+        sens à partir d'un repère : comme le service de chat de Teams."""
+        rows = self._long_thread(thread_id)
+        at = next((i for i, r in enumerate(rows) if r[0] == anchor), None)
+        if at is None:
+            raise RuntimeError("message introuvable dans cette conversation")
+        half = max(1, min(size, 8) // 2)
+        lo, hi = (max(0, at - half), min(len(rows), at + half + 1)) if direction == "around" else \
+                 (max(0, at - 2 * half), at + 1) if direction == "older" else (at, min(len(rows), at + 2 * half + 1))
+        surface = next((c.surface for c in self._convs if c.thread_id == thread_id), Surface.dm)
+        messages = [IncomingMessage(thread_id=thread_id, sender=sender, text=text, received_at=when, surface=surface, id=mid,
+                                    reactions=list(self.reactions.get(f"{thread_id}/{mid}", [])),
+                                    deleted=f"{thread_id}/{mid}" in self.deleted)
+                    for mid, when, sender, text in rows[lo:hi]]
+        return {"messages": messages, "anchored": direction == "around",
+                "older": rows[lo - 1][0] if lo > 0 and direction != "newer" else None,
+                "newer": rows[hi][0] if hi < len(rows) and direction != "older" else None}
 
     def search_messages(self, query: str, limit: int = 25) -> list[dict]:
         """Like Teams' search: every conversation, older messages included."""
@@ -569,6 +649,8 @@ class MockTeamsDriver(TeamsDriver):
                     dm = next((c.surface == Surface.dm for c in self._convs if c.thread_id == thread_id), False)
                     out.append({"conversation": names[thread_id] if not (dm and mine) else "", "sender": sender,
                                 "mine": mine, "at": at, "text": text})
+                    # Id du message, comme la recherche de Teams par son service : le fil s'ouvre dessus (§ 23).
+                    out[-1]["message_id"] = next((r[0] for r in self._long_thread(thread_id) if r[2] == sender and r[3] == text), None)
         return out[:limit]
 
     def start_chat(self, name: str) -> Optional[WatchEntity]:

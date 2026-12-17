@@ -311,7 +311,9 @@ def test_history_search_uses_substrate_first_and_never_opens_teams_search(make_c
     # Conversation que Trame ne suit pas : montrée sans lien, comme la recherche de la page.
     assert (channel["thread_id"], channel["conversation"]) == (None, "Canal Teams")
     assert (unknown["thread_id"], unknown["conversation"]) == (None, "Conversation de groupe")
-    assert set(known) == {"thread_id", "conversation", "sender", "at", "mine", "text", "excerpt", "match", "links", "cards"}
+    # L'id du message sort avec le résultat : la conversation s'ouvre sur lui (§ 23). Rien d'autre de Substrate.
+    assert set(known) == {"thread_id", "conversation", "sender", "at", "mine", "text", "excerpt", "match", "links", "cards", "message_id"}
+    assert known["message_id"] == "1760600000000"
     assert any("Teams (Substrate)" in l.text for l in watcher.state.logs)
 
 

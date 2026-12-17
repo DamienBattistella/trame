@@ -507,7 +507,7 @@ def test_realtime_setting_defaults_on_and_survives_a_save(make_client, fresh_hom
     path.write_text(json.dumps(cfg), encoding="utf-8")
     client, watcher, driver = make_client()
     # La valeur enregistrée l'emporte sur le défaut, et le moteur la donne au pilote.
-    assert client.get("/api/settings").json()["settings"]["teams_web"] == {"enabled": True, "realtime": False, "attachments_api": False, "files_api": False}
+    assert client.get("/api/settings").json()["settings"]["teams_web"] == {"enabled": True, "realtime": False, "attachments_api": False, "files_api": False, "typing": True}
     assert driver.realtime_enabled() is False
     # Un enregistrement sans rapport ne la change pas, ni les clés inconnues de la section.
     assert client.put("/api/settings", json={"ui": {"theme": "light"}}).status_code == 200

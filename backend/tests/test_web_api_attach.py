@@ -332,7 +332,7 @@ def test_switches_survive_a_settings_save_and_keep_unknown_keys(make_client, fre
     path.write_text(json.dumps(cfg), encoding="utf-8")
     client, watcher, _driver = make_client()
     got = client.get("/api/settings").json()["settings"]["teams_web"]
-    assert got == {"enabled": True, "realtime": False, "attachments_api": False, "files_api": True}
+    assert got == {"enabled": True, "realtime": False, "attachments_api": False, "files_api": True, "typing": True}
     assert client.put("/api/settings", json={"ui": {"theme": "light"}}).status_code == 200
     saved = json.loads(path.read_text(encoding="utf-8"))["teams_web"]
     assert (saved["files_api"], saved["attachments_api"], saved["realtime"], saved["future_option"]) == (True, False, False, "x")

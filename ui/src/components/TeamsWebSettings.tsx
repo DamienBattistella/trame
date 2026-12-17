@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { GroupList } from "@/components/kit";
 import { TeamsLogo } from "@/brands";
@@ -69,6 +70,24 @@ export function TeamsWebSettings({ trame, showPageCheck = true }: { trame: Trame
           <TeamsCheckRow trame={trame} />
         </div>
       )}
+      {/* « En train d'écrire » : activé par défaut, comme dans Teams (qui n'a pas d'interrupteur). */}
+      <label className="flex min-h-14 items-center gap-3 border-t px-4 py-2.5">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span>Montrer que j'écris</span>
+          <span className="text-xs text-muted-foreground">
+            Quand tu écris dans Trame, tes interlocuteurs voient « en train d'écrire » dans Teams. Jamais pour une réponse préparée par Trame.
+          </span>
+        </div>
+        <Switch
+          aria-label="Montrer que j'écris"
+          checked={trame.typingIndicator}
+          onCheckedChange={(next) =>
+            void trame.setTypingIndicator(next).then((res) => {
+              if (!res.ok) toast.error("Réglage non enregistré", { description: res.error });
+            })
+          }
+        />
+      </label>
       <div className="border-t px-4 py-2.5 text-xs text-muted-foreground">
         Trame lit et écrit dans sa propre fenêtre Teams, cachée. C'est une session de plus sur ton compte : ouvrir une
         conversation peut la marquer comme lue. L'envoi reste toujours ton clic ou le mode Auto.
