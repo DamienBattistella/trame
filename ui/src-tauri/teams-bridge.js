@@ -6789,6 +6789,402 @@
     return { ok: true, vtt };
   };
 
+  /* sptranscript:début */
+  // --- Transcription d'une réunion lue sur SharePoint / Stream, DANS la page (lecture seule) ---
+  // Troisième voie, entre Graph (§ 11) et la page : l'enregistrement d'une réunion est un fichier
+  // SharePoint / OneDrive, et sa transcription Stream se lit par l'API du site, sans ouvrir le
+  // récapitulatif ni toucher à la page. Chemin :
+  //   1. messages de la conversation (service de chat) → le `RichText/Media_CallRecording`
+  //      terminé (« Success ») de CETTE occurrence → lien de l'enregistrement ;
+  //   2. GET {site}/_api/v2.1/shares/u!{base64url du lien}/driveItem?$select=id,parentReference ;
+  //   3. GET {site}/_api/v2.1/drives/{lecteur}/items/{fichier}/media/transcripts → la plus récente visible ;
+  //   4. GET …/media/transcripts/{id}/streamContent?format=json → prises de parole.
+  // Jeton : `msal.token(<origine du site>, ".default")`, posé ici sur l'appel, sans cookies.
+  // PRIVÉ À LA PAGE : jeton, lien de l'enregistrement, identifiants du lecteur et du fichier ne
+  // sortent pas. Le moteur ne reçoit que les prises de parole ({speaker, time, text}), le nombre
+  // d'enregistrements de l'occurrence, ou un code de raison.
+  // Logique portée du projet rusty-teams (licence MIT, © 2026 Daniel Däschle) :
+  // crates/chatsvc/src/transcripts.rs, recap.rs et graph_events.rs. NON VÉRIFIÉ EN DIRECT.
+  const spTranscript = (() => {
+    const THREAD = /^19:[A-Za-z0-9_.:=-]{1,200}@(thread\.(v2|skype)|unq\.gbl\.spaces|thread\.tacv2;messageid=\d{1,20})$/;
+    const MID = /^\d{10,20}$/;
+    // Un site SharePoint du locataire (« contoso.sharepoint.com », « contoso-my.sharepoint.com ») :
+    // un seul libellé devant sharepoint.com, https, port par défaut, sans identifiants. Le lien
+    // vient du contenu d'un message : rien d'autre que ce motif ne reçoit un jeton.
+    const SITE_HOST = /^[a-z0-9][a-z0-9-]{0,62}\.sharepoint\.com$/i;
+    const MAX_PAGES = 6; // pages de 200 messages
+    const HOUR = 3600000;
+    const UNKNOWN = "Intervenant inconnu";
+    const MAX_TURNS = 20000;
+    const TURN_CHARS = 500; // au-delà, une même personne qui continue ouvre une nouvelle prise de parole
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    const line = (v, n) => String(v == null ? "" : v).replace(/\s+/g, " ").trim().slice(0, n);
+    const unescape = (t) =>
+      String(t || "")
+        .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+        .replace(/&apos;|&#39;|&#x27;/gi, "'").replace(/&amp;/g, "&");
+    const fail = (reason, error, more) => ({ ok: false, reason, error, ...(more || {}) });
+
+    // --- Logique pure ---
+    // L'origine du site d'un lien d'enregistrement, "" si ce n'est pas un site SharePoint.
+    const siteOf = (raw) => {
+      const s = String(raw || "");
+      if (s.length > 2000 || /[\s\\]/.test(s)) return "";
+      try {
+        const u = new URL(s);
+        return u.protocol === "https:" && !u.username && !u.password && !u.port && SITE_HOST.test(u.hostname) ? u.origin : "";
+      } catch {
+        return "";
+      }
+    };
+    // Identifiant de partage d'un lien : « u! » + base64url (sans « = ») du lien, en UTF-8.
+    const shareId = (url) => {
+      let bin = "";
+      for (const b of new TextEncoder().encode(String(url))) bin += String.fromCharCode(b);
+      return "u!" + btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    };
+    const attr = (tag, name) => {
+      const m = new RegExp(`\\s${name}="([^"]{0,4000})"`, "i").exec(String(tag || ""));
+      return m ? unescape(m[1]) : "";
+    };
+    const tagsNamed = (html, name) => String(html || "").match(new RegExp(`<${name}\\b[^>]{0,6000}>`, "gi")) || [];
+    // Un message d'enregistrement : statut, lien et appel. null si ce n'en est pas un.
+    //   <URIObject type="Video.2/CallRecording.1"><RecordingStatus status="Success" …/>
+    //   <a href="https://…sharepoint.com/…">…</a><Identifiers><Id type="callId" value="…"/></Identifiers>
+    // À défaut de lien <a> : <item type="onedriveForBusinessVideo" uri="https://…"/> (non vérifié).
+    const recordingOf = (content) => {
+      const html = String(content || "");
+      const status = attr(tagsNamed(html, "RecordingStatus")[0], "status").toLowerCase();
+      if (!status) return null;
+      const href = attr(tagsNamed(html, "a")[0], "href");
+      const item = tagsNamed(html, "item").find((t) => /^onedriveforbusinessvideo$/i.test(attr(t, "type")) && attr(t, "uri"));
+      const callId = attr(tagsNamed(html, "Id").find((t) => /^callid$/i.test(attr(t, "type"))), "value");
+      const url = href || (item ? attr(item, "uri") : "");
+      return { status: /^[a-z]{1,20}$/.test(status) ? status : "autre", url, via: href ? "href" : item ? "item" : "", callId, site: siteOf(url) };
+    };
+    const callIdOf = (content) => {
+      const m = /<callId>([^<]{1,200})<\/callId>/i.exec(String(content || ""));
+      return m ? m[1].trim() : "";
+    };
+    const isCall = (m, what) => m.messagetype === "Event/Call" && new RegExp(`^\\s*<${what}\\b`, "i").test(String(m.content || ""));
+    // Les enregistrements terminés de l'occurrence dont la fin d'appel est `mid` (le message de
+    // la carte « La réunion est terminée », § 9). Par l'identifiant d'appel quand la fin d'appel
+    // et l'enregistrement le portent tous les deux ; sinon par la fenêtre de l'occurrence : du
+    // début de l'appel (à défaut de message de début : de la fin, comme `chatmeetings`, car un
+    // enregistrement plus ancien peut être celui de l'occurrence d'avant) au début de l'appel
+    // suivant, 3 h au plus après la fin. Plus récent d'abord, un par lien.
+    //   { found: false } : fin d'appel absente des messages lus → on ne devine pas.
+    const recordingsFor = (messages, mid) => {
+      const msgs = (Array.isArray(messages) ? messages : [])
+        .filter((m) => m && /^\d{1,20}$/.test(String(m.id || "")))
+        .sort((a, b) => Number(a.id) - Number(b.id));
+      const i = msgs.findIndex((m) => String(m.id) === String(mid) && isCall(m, "ended"));
+      if (i < 0) return { found: false, urls: [], refused: 0, start: false, callId: false };
+      const endId = Number(msgs[i].id);
+      let start = null;
+      for (let j = i - 1; j >= 0; j--) {
+        if (isCall(msgs[j], "ended")) break;
+        if (isCall(msgs[j], "partlist")) {
+          start = msgs[j];
+          break;
+        }
+      }
+      const lower = start ? Number(start.id) : endId;
+      const next = msgs.slice(i + 1).find((m) => isCall(m, "partlist"));
+      const upper = Math.min(next ? Number(next.id) - 1 : Infinity, endId + 3 * HOUR);
+      const call = callIdOf(msgs[i].content) || (start ? callIdOf(start.content) : "");
+      const done = msgs
+        .filter((m) => m.messagetype === "RichText/Media_CallRecording")
+        .map((m) => ({ id: Number(m.id), rec: recordingOf(m.content) }))
+        .filter((x) => x.rec && x.rec.status === "success" && x.rec.url);
+      const sameCall = call ? done.filter((x) => x.rec.callId === call && x.id >= lower) : [];
+      const picked = sameCall.length
+        ? sameCall
+        : done.filter((x) => x.id >= lower && x.id <= upper && !(call && x.rec.callId && x.rec.callId !== call));
+      const urls = [];
+      let refused = 0;
+      for (const x of picked.sort((a, b) => b.id - a.id)) {
+        if (!x.rec.site) refused++;
+        else if (!urls.includes(x.rec.url)) urls.push(x.rec.url);
+      }
+      return { found: true, urls, refused, start: Boolean(start), callId: Boolean(call), byCall: sameCall.length > 0 };
+    };
+    // La transcription visible la plus récente d'un enregistrement ({ id }), null s'il n'y en a pas.
+    const newestVisible = (listing) => {
+      const list = ((listing && Array.isArray(listing.value) && listing.value) || []).filter(
+        (t) => t && typeof t.id === "string" && t.id && t.id.length <= 400 && !/[\u0000-\u001f]/.test(t.id) && t.isVisible !== false,
+      );
+      const at = (t) => {
+        const n = Date.parse(String(t.createdDateTime || ""));
+        return Number.isNaN(n) ? 0 : n;
+      };
+      return list.length ? list.reduce((a, b) => (at(b) > at(a) ? b : a)) : null;
+    };
+    // « 01:02:03.4500000 » (aussi « 2:03 », « PT1H2M3.4S ») en secondes ; null si illisible.
+    const seconds = (raw) => {
+      const s = typeof raw === "string" ? raw.trim() : "";
+      if (/^\d{1,3}(:\d{1,2}){1,2}(\.\d{1,9})?$/.test(s)) return s.split(":").reduce((n, p) => n * 60 + Number(p), 0);
+      const iso = /^PT(?:(\d{1,3})H)?(?:(\d{1,4})M)?(?:(\d{1,6}(?:\.\d{1,9})?)S)?$/.exec(s);
+      if (iso && (iso[1] || iso[2] || iso[3])) return Number(iso[1] || 0) * 3600 + Number(iso[2] || 0) * 60 + Number(iso[3] || 0);
+      return null;
+    };
+    const clock = (secs) => {
+      const t = Math.max(0, Math.floor(secs));
+      const two = (n) => String(n).padStart(2, "0");
+      return `${two(Math.floor(t / 3600))}:${two(Math.floor(t / 60) % 60)}:${two(t % 60)}`;
+    };
+    // Les prises de parole du contenu Stream : { speaker, time « HH:MM:SS », text }, la forme que
+    // le moteur lit déjà. Une même personne qui enchaîne est regroupée (TURN_CHARS au plus) ;
+    // une personne sans nom reste « Intervenant inconnu », jamais attribuée à la précédente.
+    const turnsOf = (content) => {
+      const raw = (content && Array.isArray(content.entries) && content.entries) || [];
+      const out = [];
+      let seen = 0;
+      let timed = 0;
+      for (const e of raw.slice(0, MAX_TURNS)) {
+        if (!e || typeof e.text !== "string") continue;
+        const text = line(e.text, 2000);
+        if (!text) continue;
+        seen++;
+        const speaker = (typeof e.speakerDisplayName === "string" && line(e.speakerDisplayName, 120)) || UNKNOWN;
+        const start = seconds(e.startOffset);
+        if (start != null) timed++;
+        const last = out[out.length - 1];
+        if (last && last.speaker === speaker && last.text.length + 1 + text.length <= TURN_CHARS) last.text += " " + text;
+        else out.push({ speaker, time: start != null ? clock(start) : "", text });
+      }
+      return { turns: out, seen, timed };
+    };
+    // Structure d'une réponse : noms de champs, types, longueurs ; jamais une valeur. Une chaîne
+    // faite de chiffres et de ponctuation d'horodatage garde sa forme, chiffres masqués (« 99:99:99.9 »).
+    const shapeOf = (v, depth = 0) => {
+      if (v === null || v === undefined) return "null";
+      if (typeof v === "string") return /^[0-9:.+TZ -]{1,40}$/.test(v) && /\d/.test(v) ? `str:${v.replace(/\d/g, "9")}` : `str(${v.length})`;
+      if (typeof v !== "object") return typeof v;
+      if (depth > 5) return Array.isArray(v) ? `array(${v.length})` : "object";
+      if (Array.isArray(v)) {
+        const some = v.slice(0, 20);
+        const objects = some.filter((x) => x && typeof x === "object" && !Array.isArray(x));
+        if (!objects.length) return { array: v.length, item: v.length ? shapeOf(v[0], depth + 1) : null };
+        const shapes = objects.map((o) => shapeOf(o, depth + 1)).filter((s) => s && typeof s === "object");
+        const item = {};
+        for (const s of shapes) for (const [k, x] of Object.entries(s)) if (!(k in item)) item[k] = x;
+        const optional = Object.keys(item).filter((k) => shapes.some((s) => !(k in s)));
+        return { array: v.length, item, ...(optional.length ? { optional } : {}) };
+      }
+      const out = {};
+      for (const [k, x] of Object.entries(v).slice(0, 60)) {
+        const key = /^[A-Za-z@_$][A-Za-z0-9@_.$#-]{0,59}$/.test(k) && !/[0-9a-f]{8}-[0-9a-f]{4}/i.test(k) ? k : "<clé>";
+        if (!(key in out)) out[key] = shapeOf(x, depth + 1);
+      }
+      return out;
+    };
+
+    // --- Appels ---
+    // Les messages de la conversation, du plus récent vers le passé, jusqu'à dépasser de 12 h le
+    // début possible de l'occurrence (MAX_PAGES pages au plus).
+    const readMessages = async (thread, endId) => {
+      const path = `/v1/users/ME/conversations/${encodeURIComponent(thread)}/messages`;
+      let query = { view: "msnp24Equivalent", pageSize: 200 };
+      const acc = new Map();
+      let status = 0;
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const r = await chatsvc.get({ path, query });
+        status = r.status || status;
+        if (!r.ok) {
+          if (page === 0) return { ok: false, status: r.status || 0, error: line(r.error, 200) || "fil refusé par le service de chat" };
+          break;
+        }
+        const list = (r.json && Array.isArray(r.json.messages) && r.json.messages) || [];
+        let oldest = Infinity;
+        for (const m of list)
+          if (m && /^\d{1,20}$/.test(String(m.id || ""))) {
+            acc.set(String(m.id), m);
+            oldest = Math.min(oldest, Number(m.id));
+          }
+        const back = r.json && r.json._metadata && r.json._metadata.backwardLink;
+        if (!list.length || !back || oldest < endId - 12 * HOUR) break;
+        try {
+          const q = new URL(back).searchParams;
+          query = {};
+          for (const k of ["view", "pageSize", "startTime", "syncState"]) if (q.get(k)) query[k] = q.get(k);
+        } catch {
+          break;
+        }
+      }
+      return { ok: true, status, msgs: Array.from(acc.values()) };
+    };
+    // 429 / 503 : le site demande d'attendre. Jusqu'à 5 s, on attend une fois ; au-delà, plus
+    // aucun appel vers ce site avant l'échéance (10 min au plus).
+    const paused = new Map(); // origine du site -> échéance (ms)
+    const retryAfterMs = (res) => {
+      const raw = String((res.headers && res.headers.get && res.headers.get("retry-after")) || "").trim();
+      const secs = /^\d+$/.test(raw) ? Number(raw) : raw ? (Date.parse(raw) - Date.now()) / 1000 : 10;
+      return Math.max(1000, Math.min(600 * 1000, (Number.isFinite(secs) ? secs : 10) * 1000));
+    };
+    // Un GET sur le site, signé ici. { ok, status, json } ou { ok: false, fail, status, error }.
+    // 401 : le jeton est renouvelé de force UNE fois, puis on renonce. Jamais de cookies, jamais
+    // de redirection suivie (le jeton ne part que vers le site validé).
+    const get = async (site, url, max) => {
+      const until = paused.get(site) || 0;
+      if (until > Date.now()) {
+        const s = Math.ceil((until - Date.now()) / 1000);
+        return { ok: false, fail: "throttled", status: 429, retry_in_s: s, error: `SharePoint saturé : nouvel essai dans ${s} s` };
+      }
+      let refused = false; // un 401 déjà reçu
+      let force = false; // le prochain jeton est demandé en ignorant le cache
+      let waited = false;
+      for (;;) {
+        const t = await msal.token(site, ".default", force ? { force: true } : {});
+        force = false;
+        if (!t || !t.token)
+          return { ok: false, fail: "token", status: refused ? 401 : 0, error: `pas de jeton pour le site SharePoint : ${line(t && t.refreshError, 160) || "aucun jeton"}` };
+        let res;
+        try {
+          res = await fetch(url, {
+            method: "GET",
+            credentials: "omit",
+            redirect: "manual",
+            cache: "no-store",
+            referrerPolicy: "no-referrer",
+            headers: { Authorization: `Bearer ${t.token}`, Accept: "application/json" },
+          });
+        } catch {
+          return { ok: false, fail: "error", status: 0, error: "échec réseau vers SharePoint" };
+        }
+        const status = Number(res.status) || 0;
+        if (res.type === "opaqueredirect" || (status >= 300 && status < 400))
+          return { ok: false, fail: "shape", status, error: "redirection inattendue de SharePoint (non suivie)" };
+        if (status === 401) {
+          if (refused) return { ok: false, fail: "token", status, error: "SharePoint refuse le jeton, même renouvelé (HTTP 401)" };
+          refused = force = true;
+          continue;
+        }
+        if (status === 429 || status === 503) {
+          const wait = retryAfterMs(res);
+          if (!waited && wait <= 5000) {
+            waited = true;
+            await pause(wait);
+            continue;
+          }
+          paused.set(site, Date.now() + wait);
+          return { ok: false, fail: "throttled", status, retry_in_s: Math.ceil(wait / 1000), error: `SharePoint saturé (HTTP ${status}) : nouvel essai dans ${Math.ceil(wait / 1000)} s` };
+        }
+        if (status === 403) return { ok: false, fail: "denied", status, error: "SharePoint refuse l'accès (HTTP 403)" };
+        if (status === 404) return { ok: false, fail: "not_found", status, error: "introuvable sur SharePoint (HTTP 404)" };
+        if (!res.ok) return { ok: false, fail: "error", status, error: `SharePoint a répondu HTTP ${status}` };
+        const declared = Number((res.headers && res.headers.get && res.headers.get("content-length")) || 0);
+        if (declared > max) return { ok: false, fail: "shape", status, error: "réponse de SharePoint trop volumineuse" };
+        let text = "";
+        try {
+          text = await res.text();
+        } catch {
+          return { ok: false, fail: "error", status, error: "réponse de SharePoint interrompue" };
+        }
+        if (text.length > max) return { ok: false, fail: "shape", status, error: "réponse de SharePoint trop volumineuse" };
+        let json = null;
+        try {
+          json = JSON.parse(text);
+        } catch {}
+        if (!json || typeof json !== "object" || Array.isArray(json)) return { ok: false, fail: "shape", status, error: "réponse de SharePoint non JSON" };
+        return { ok: true, status, json };
+      }
+    };
+    const ID = /^[A-Za-z0-9!_.-]{1,200}$/; // identifiant de lecteur (« b!… ») ou de fichier
+    // Les trois lectures pour un enregistrement. `seen` (sonde) reçoit statut et structure.
+    const steps = async (url, seen) => {
+      const site = siteOf(url);
+      if (!site) return fail("no_recording", "lien d'enregistrement hors SharePoint");
+      const note = (name, r, more) => {
+        if (seen) seen[name] = { status: r.status || 0, ...(r.ok ? { shape: shapeOf(r.json) } : { reason: r.fail, error: r.error }), ...(more || {}) };
+      };
+      const failed = (r, notFound, what) =>
+        r.fail === "not_found" ? fail(notFound, `${what} introuvable sur SharePoint`, { status: r.status })
+          : fail(r.fail, r.error, { status: r.status, ...(r.retry_in_s ? { retry_in_s: r.retry_in_s } : {}) });
+      const select = seen ? "id,parentReference,video,file,media" : "id,parentReference";
+      const item = await get(site, `${site}/_api/v2.1/shares/${shareId(url)}/driveItem?$select=${select}`, 400000);
+      note("item", item);
+      if (!item.ok) return failed(item, "no_recording", "enregistrement");
+      const drive = item.json.parentReference && item.json.parentReference.driveId;
+      const file = item.json.id;
+      if (typeof drive !== "string" || typeof file !== "string" || !ID.test(drive) || !ID.test(file))
+        return fail("shape", "fichier de l'enregistrement sans identifiants lisibles");
+      const base = `${site}/_api/v2.1/drives/${encodeURIComponent(drive)}/items/${encodeURIComponent(file)}/media/transcripts`;
+      const list = await get(site, base, 2000000);
+      const all = list.ok && Array.isArray(list.json.value) ? list.json.value : null;
+      const newest = all ? newestVisible(list.json) : null;
+      note("list", list, all ? { total: all.length, visible: all.filter((t) => t && t.isVisible !== false).length } : {});
+      if (!list.ok) return failed(list, "no_transcript", "transcription");
+      if (!all) return fail("shape", "liste des transcriptions de forme inattendue");
+      if (!newest) return fail("no_transcript", "l'enregistrement n'a pas de transcription visible");
+      const content = await get(site, `${base}/${encodeURIComponent(newest.id)}/streamContent?format=json`, 24000000);
+      const parsed = content.ok && Array.isArray(content.json.entries) ? turnsOf(content.json) : null;
+      note("content", content, parsed ? { entries: content.json.entries.length, turns: parsed.turns.length, timed: parsed.timed } : {});
+      if (!content.ok) return failed(content, "no_transcript", "contenu de la transcription");
+      if (!parsed) return fail("shape", "contenu de la transcription de forme inattendue");
+      if (!parsed.turns.length) return fail("empty", "transcription vide");
+      // Sans horodatage lisible pour la moitié des prises de parole, la forme n'est pas celle attendue.
+      if (parsed.timed * 2 < parsed.seen) return fail("shape", "horodatages de la transcription illisibles");
+      return { ok: true, entries: parsed.turns };
+    };
+    const occurrence = async (thread, mid) => {
+      const t = String(thread || "");
+      const id = String(mid || "");
+      if (!THREAD.test(t) || !MID.test(id)) return { out: fail("not_found", "réunion sans conversation Teams ou sans fin d'appel connue") };
+      const got = await readMessages(t, Number(id));
+      if (!got.ok) return { out: fail(got.status === 403 ? "denied" : "error", got.error, { status: got.status }), got };
+      const occ = recordingsFor(got.msgs, id);
+      if (!occ.found) return { out: fail("not_found", "fin d'appel absente des messages lus sur le service de chat"), got, occ };
+      if (!occ.urls.length)
+        return { out: fail("no_recording", occ.refused ? "lien d'enregistrement hors SharePoint" : "pas d'enregistrement terminé pour cette occurrence"), got, occ };
+      return { got, occ };
+    };
+    // La transcription de l'occurrence `mid` de la conversation `thread`. Plusieurs
+    // enregistrements pour l'occurrence : le plus récent qui a une transcription, et leur nombre
+    // (le moteur dit alors la relecture incomplète).
+    const run = async ({ thread, mid } = {}) => {
+      const { out, occ } = await occurrence(thread, mid);
+      if (out) return out;
+      let first = null;
+      for (const url of occ.urls.slice(0, 3)) {
+        const r = await steps(url, null);
+        if (r.ok) return { ok: true, entries: r.entries, recordings: occ.urls.length };
+        first = first || r;
+        if (r.reason === "token" || r.reason === "throttled") break; // vaut pour tout le site
+      }
+      return first;
+    };
+    // Sonde : la STRUCTURE des messages d'enregistrement de la conversation et des trois
+    // réponses de SharePoint pour cette occurrence. Jamais un texte, un nom, un lien ni un id.
+    const shape = async ({ thread, mid } = {}) => {
+      const { out, got, occ } = await occurrence(thread, mid);
+      const report = { ok: true, chat: { status: (got && got.status) || 0, messages: got && got.msgs ? got.msgs.length : 0 } };
+      if (got && got.msgs)
+        report.chat.recordings = got.msgs
+          .filter((m) => m && m.messagetype === "RichText/Media_CallRecording")
+          .slice(-10)
+          .map((m) => {
+            const rec = recordingOf(m.content);
+            const names = [];
+            const attrs = {};
+            for (const tag of String(m.content || "").match(/<[A-Za-z][^>]{0,6000}>/g) || []) {
+              const name = /^<([A-Za-z][A-Za-z0-9:_-]{0,40})/.exec(tag)[1];
+              if (!names.includes(name) && names.length < 30) names.push(name);
+              const list = (attrs[name] = attrs[name] || []);
+              for (const a of tag.match(/\s[A-Za-z][A-Za-z0-9:_-]{0,40}(?==")/g) || []) if (!list.includes(a.trim()) && list.length < 20) list.push(a.trim());
+            }
+            return { tags: names, attrs, status: rec ? rec.status : "", link: rec ? rec.via : "", sharepoint: Boolean(rec && rec.site), call_id: Boolean(rec && rec.callId) };
+          });
+      if (occ) report.chat.occurrence = { end: occ.found, start: occ.start, call_id: occ.callId, by_call: Boolean(occ.byCall), recordings: occ.urls.length, refused: occ.refused };
+      if (out) return { ...report, reason: out.reason, error: out.error };
+      const seen = {};
+      const r = await steps(occ.urls[0], seen);
+      return { ...report, ...seen, ...(r.ok ? { turns: r.entries.length } : { reason: r.reason, error: r.error }) };
+    };
+    return { run, shape, pure: { siteOf, shareId, recordingOf, recordingsFor, newestVisible, seconds, turnsOf, shapeOf } };
+  })();
+  /* sptranscript:fin */
+
   // --- Messages épinglés d'une conversation, lus sur Graph (lecture seule) ---
   // GET /chats/{id}/pinnedMessages?$expand=message (droit délégué Chat.Read), signé dans la page
   // avec le jeton Graph que Teams a posé. Seuls l'id, l'auteur, la date et le texte sortent.
@@ -7870,6 +8266,10 @@
     calendarreminderprobe: (args) => calendarReminderProbe(args || {}),
     // La transcription d'une réunion (de canal) lue sur Graph, sans rien ouvrir dans la page.
     graphtranscript: (args) => graphTranscript(args || {}),
+    // La transcription d'une réunion lue sur SharePoint / Stream (enregistrement de l'occurrence),
+    // sans rien ouvrir dans la page ; et la sonde de structure de ses réponses (jamais une valeur).
+    sptranscript: (args) => spTranscript.run(args || {}),
+    sptranscriptshape: (args) => spTranscript.shape(args || {}),
     graphpins: (args) => graphPins(args || {}),
     // La boîte de réception et un fil de mails, lus sur Graph (jeton que Teams a posé), en lecture seule.
     maillist: (args) => mailList(args || {}),
@@ -9151,7 +9551,8 @@
           op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.maildraftattachment || op === ops.mailattachment ||
           op === ops.mailanalysisfiles || op === ops.chatread || op === ops.chatlist || op === ops.teamspeople ||
           op === ops.chatmeetings || op === ops.graphpins || op === ops.calendarevents ||
-          op === ops.calendareventbody || op === ops.chatsvc || op === ops.msalprobe;
+          op === ops.calendareventbody || op === ops.chatsvc || op === ops.msalprobe ||
+          op === ops.sptranscript || op === ops.sptranscriptshape;
         if (own && !graphOnly) {
           while (stale()) {
             if (cmd.deadline_ms && Date.now() + 200 > cmd.deadline_ms) throw new Error("geste précédent encore en cours dans Teams");

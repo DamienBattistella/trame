@@ -143,6 +143,12 @@ TOOLS: list[dict] = [
           {"meetings": {"type": "boolean", "default": False},
            "msal": {"type": "string", "enum": ["cache", "mint"]},
            "substrate": {"type": "string", "minLength": 2, "maxLength": 200, "description": "Texte de la recherche sondée."},
+           "sharepoint_transcript": {
+               "type": "string", "maxLength": 400,
+               "description": "Ajoute la structure (noms de champs, types, longueurs ; jamais une valeur, un lien ni un "
+                              "identifiant) des messages d'enregistrement d'une réunion et des trois réponses de SharePoint "
+                              "qui mènent à sa transcription : « latest » (la réunion transcrite la plus récente de la "
+                              "liste) ou un meeting_id de list_meetings."},
            "calendar_date": {"type": "string", "format": "date", "description": "Jour local AAAA-MM-JJ de la sonde."}}),
     _tool("get_settings", "Réglages", "Réglages de Trame (cerveau, sécurité, résumé, GitHub, télémétrie). Sans le jeton MCP."),
     _tool("set_mail_source", "Source des mails",
@@ -936,6 +942,12 @@ def make_router(
                 out["substrate_shape"] = probe(str(args["substrate"])) if callable(probe) else {"ok": False, "error": "pilote sans page Teams"}
             except Exception as e:
                 out["substrate_shape"] = {"ok": False, "error": str(e)}
+        if args.get("sharepoint_transcript"):
+            wanted = str(args["sharepoint_transcript"])
+            try:
+                out["sharepoint_transcript"] = watcher.sharepoint_transcript_shapes(None if wanted == "latest" else wanted)
+            except Exception as e:
+                out["sharepoint_transcript"] = {"ok": False, "error": str(e)}
         return out
 
     def tool_set_mail_source(args: dict) -> Any:
