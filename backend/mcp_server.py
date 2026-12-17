@@ -137,9 +137,12 @@ TOOLS: list[dict] = [
           "pour ce jour, sans titre, participant ni identifiant d'événement. "
           "msal ajoute la sonde du cache MSAL de la page (audiences et droits par leur nom, jeton valide ou non, "
           "durée restante ; jamais un jeton) : « cache » sans appel réseau, « mint » en demandant un jeton par audience. "
-          "page.trouter et teams_web.realtime : temps réel (Trouter), états et comptes par source (own, tap) et par sorte.",
+          "page.trouter et teams_web.realtime : temps réel (Trouter), états et comptes par source (own, tap) et par sorte. "
+          "substrate lance une recherche Substrate pour ce texte et n'en rend que la structure (statuts, comptes, "
+          "noms de champs, types), jamais un résultat.",
           {"meetings": {"type": "boolean", "default": False},
            "msal": {"type": "string", "enum": ["cache", "mint"]},
+           "substrate": {"type": "string", "minLength": 2, "maxLength": 200, "description": "Texte de la recherche sondée."},
            "calendar_date": {"type": "string", "format": "date", "description": "Jour local AAAA-MM-JJ de la sonde."}}),
     _tool("get_settings", "Réglages", "Réglages de Trame (cerveau, sécurité, résumé, GitHub, télémétrie). Sans le jeton MCP."),
     _tool("set_mail_source", "Source des mails",
@@ -927,6 +930,12 @@ def make_router(
                 out["msal_probe"] = probe(args["msal"] == "mint") if callable(probe) else {"ok": False, "error": "pilote sans page Teams"}
             except Exception as e:
                 out["msal_probe"] = {"ok": False, "error": str(e)}
+        if str(args.get("substrate") or "").strip():
+            probe = getattr(watcher.driver, "substrate_shape", None)
+            try:
+                out["substrate_shape"] = probe(str(args["substrate"])) if callable(probe) else {"ok": False, "error": "pilote sans page Teams"}
+            except Exception as e:
+                out["substrate_shape"] = {"ok": False, "error": str(e)}
         return out
 
     def tool_set_mail_source(args: dict) -> Any:

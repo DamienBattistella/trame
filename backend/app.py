@@ -1889,6 +1889,14 @@ def create_app(
         jamais un jeton). `mint` : la page demande en plus un jeton par audience utile. Diagnostic."""
         return {"ok": True, "msal": _bridge().msal_probe(mint)}
 
+    @app.get("/api/teams-web/substrate")
+    def teams_web_substrate(q: str):
+        """Sonde de forme de la recherche Substrate (docs/teams-web-api.md, § 19) : statuts, comptes,
+        noms de champs et types de la réponse à une recherche ; jamais un résultat. Diagnostic."""
+        if len("".join((q or "").split())) < 2:
+            raise ActionError(400, "q : au moins deux caractères.")
+        return {"ok": True, "substrate": _bridge().substrate_shape(q)}
+
     @app.get("/api/teams-web/shape")
     def teams_web_shape(what: str):
         """Structure (noms de champs, types, longueurs ; jamais une valeur) des propriétés de

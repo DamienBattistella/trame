@@ -3369,8 +3369,10 @@ class Watcher:
         """Teams, for what Trame has not read, in two steps. First (deep=False), when the driver
         can: the last messages of the most recent conversations, read on Teams' chat service,
         nothing opened in Trame's Teams window (scope « recent »). Then, on demand (deep=True),
-        Teams' own search: every conversation, the whole history Teams keeps; its results page
-        shows for a few seconds in Trame's Teams window (scope « teams »)."""
+        Teams' own search: every conversation, the whole history Teams keeps (scope « teams »).
+        It is asked to Teams' search service (Substrate) from the page when the driver can,
+        nothing shown; otherwise, or when that fails, Teams' search is driven in Trame's Teams
+        window, whose results page shows for a few seconds."""
         q = " ".join((query or "").split())
         if len(searchmod.fold(q)) < 2:
             raise ActionError(422, "Tape au moins deux caractères.")
@@ -3387,20 +3389,33 @@ class Watcher:
             except Exception as e:
                 self.log("warn", f"Recherche dans les conversations récentes impossible ({e}) : recherche de Teams")
                 found = None
+        # Whole history: Teams' own search service (Substrate), called in the page with a token
+        # that never leaves it. Nothing is shown in Teams' window: no UI lock, and it also works
+        # during a call or a screen share. Any failure: the page search, exactly as before.
+        via = "page"
+        unproven = False
+        history = getattr(self.driver, "search_history", None)
+        if found is None and callable(history) and getattr(self.driver, "can_search_history", False):
+            try:
+                with telemetry.span("teams.search", limit=limit, scope="substrate") as sp:
+                    found = history(q, limit)
+                    telemetry.set_attrs(sp, results=len(found))
+                via = "substrate"
+                # An empty answer from a service that has not returned anything yet since the
+                # engine started proves nothing: the page search confirms it when it can run.
+                unproven = not found and not getattr(self.driver, "search_history_proven", True)
+            except Exception as e:
+                self.log("warn", f"Recherche de Teams par Substrate impossible ({e}) : recherche par la page")
+                found = None
         if found is None:
-            if not self.driver.can_search_messages:
-                raise ActionError(501, f"Recherche dans Teams impossible : {self.driver.search_messages_unsupported}.")
-            with self._ui_lock:
-                if self._screen_share_guarded():
-                    self.state.screen_sharing = True
-                    raise ActionError(409, "Partage d'écran en cours : Trame ne lance pas de recherche dans Teams.")
-                try:
-                    with telemetry.span("teams.search", limit=limit, scope="teams") as sp:
-                        found = self.driver.search_messages(q, limit)
-                        telemetry.set_attrs(sp, results=len(found))
-                except Exception as e:
-                    self.log("warn", f"Recherche dans Teams impossible : {e}")
-                    raise ActionError(502, f"Recherche dans Teams impossible : {e}")
+            found = self._search_teams_page(q, limit)
+        elif unproven:
+            try:
+                found = self._search_teams_page(q, limit)
+                via = "page"
+            except ActionError as e:
+                self.log("info", f"Substrate n'a rien trouvé et la page n'a pas pu le confirmer ({e.message})")
+                found = []
         known = {w.thread_id: w for w in self.state.watchlist}
         results = []
         for r in found:
@@ -3418,11 +3433,29 @@ class Watcher:
                 name = entity.display_name
             results.append(searchmod.hit(entity.thread_id if entity else None, name or "Conversation privée",
                                          r.get("sender") or "", r.get("at") or "", bool(r.get("mine")),
-                                         r.get("text") or "", q))
-        where = "les conversations récentes" if scope == "recent" else "Teams"
+                                         r.get("text") or "", q, marks=r.get("marks")))
+        where = "les conversations récentes" if scope == "recent" else "Teams (Substrate)" if via == "substrate" else "Teams"
         self.log("info", f"Recherche dans {where} : {len(results)} message{'s' if len(results) > 1 else ''} trouvé"
                          f"{'s' if len(results) > 1 else ''}")
         return {"results": results, "scope": scope}
+
+    def _search_teams_page(self, q: str, limit: int) -> list[dict]:
+        """Teams' own search driven in Trame's Teams window (its results page shows for a few
+        seconds): UI lock, refused during a screen share."""
+        if not self.driver.can_search_messages:
+            raise ActionError(501, f"Recherche dans Teams impossible : {self.driver.search_messages_unsupported}.")
+        with self._ui_lock:
+            if self._screen_share_guarded():
+                self.state.screen_sharing = True
+                raise ActionError(409, "Partage d'écran en cours : Trame ne lance pas de recherche dans Teams.")
+            try:
+                with telemetry.span("teams.search", limit=limit, scope="teams") as sp:
+                    found = self.driver.search_messages(q, limit)
+                    telemetry.set_attrs(sp, results=len(found))
+                    return found
+            except Exception as e:
+                self.log("warn", f"Recherche dans Teams impossible : {e}")
+                raise ActionError(502, f"Recherche dans Teams impossible : {e}")
 
     def _attach_allowed(self, files: Sequence[Attachment]) -> None:
         if files and not self.driver.can_attach:

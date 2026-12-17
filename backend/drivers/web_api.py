@@ -253,6 +253,8 @@ class _Realtime:
 ACTIONS = ("list", "read", "watch", "unread", "presence", "my_status", "search_people",
            "search_messages", "mark_read", "react", "delete", "edit", "set_status", "set_note",
            "send", "start_chat", "hide", "meetings", "transcript", "activity", "preferences", "pin", "saved", "mute", "members")
+# Recherche dans tout l'historique (Substrate, § 19), suivie à part de la recherche récente.
+ACTIONS += ("search_history",)
 
 
 class WebApiDriver:
@@ -260,6 +262,7 @@ class WebApiDriver:
     API_ACTIONS = frozenset({"read", "watch", "unread", "mark_read", "react", "delete", "edit", "send",
                              "presence", "my_status", "set_status", "set_note", "search_people", "start_chat",
                              "search_messages", "hide", "meetings", "activity", "preferences", "pin", "saved", "mute", "members"})
+    API_ACTIONS = API_ACTIONS | {"search_history"}
     # Présence des tête-à-tête : relue sur le service au plus toutes les PRESENCE_EVERY secondes.
     PRESENCE_EVERY = 60.0
     # Note de statut sans échéance : « jamais ». Teams écrit minuit le 31/12/9999 en heure locale
@@ -1377,6 +1380,52 @@ class WebApiDriver:
                 else:
                     tid = f"title-{cid}"
             r["thread_id"] = tid
+        return found
+
+    # --- Recherche de messages : tout l'historique, par Substrate ---------------------------
+    # Seconde étape de « Chercher aussi dans Teams » (« Chercher dans tout l'historique de
+    # Teams ») : la recherche de Teams elle-même, appelée dans la page sur substrate.office.com,
+    # sans rien y afficher (donc aussi pendant un appel ou un partage d'écran). Toute panne :
+    # l'appelant lance la recherche de la page (search_messages), comme avant.
+    @property
+    def can_search_history(self) -> bool:
+        return callable(getattr(self._inner, "search_messages_substrate", None))
+
+    # Substrate a rendu au moins un résultat depuis le démarrage du moteur. Tant que ce n'est pas
+    # le cas, une réponse vide ne prouve rien (voie non vérifiée) : l'appelant la fait confirmer
+    # par la page.
+    _history_proven = False
+
+    @property
+    def search_history_proven(self) -> bool:
+        return bool(self._history_proven)
+
+    def search_history(self, query: str, limit: int = 25) -> list[dict]:
+        """Résultats de Substrate, chacun avec le thread_id de Trame de sa conversation (même
+        règle que la liste : conversation reliée, « name:… », « title-19:… », id du canal) et son
+        nom quand le service de chat le connaît. Lève si Substrate ne répond pas comme prévu."""
+        try:
+            found = self._inner.search_messages_substrate(query, limit)
+        except Exception as e:
+            self._route("search_history", "page", f"repli sur la page : {e}")
+            raise
+        if found:
+            object.__setattr__(self, "_history_proven", True)
+        self._route("search_history", "api", None if self._history_proven
+                    else "aucun résultat, et Substrate n'a encore rien rendu depuis le démarrage : la page confirme")
+        st = self._chat
+        for r in found:
+            cid = r.pop("teams_id", None) or ""
+            row = st.rows.get(cid) or {}
+            name = " ".join(str(row.get("name") or st.group_names.get(cid) or "").split())
+            if not name and cid.endswith("@unq.gbl.spaces") and not r.get("mine"):
+                name = r.get("sender") or ""  # tête-à-tête : l'autre personne est l'auteur
+            r["thread_id"] = self._tid_of(cid, name)
+            if not name and cid.endswith("@thread.tacv2"):
+                name = "Canal Teams"
+            elif not name and not cid.endswith("@unq.gbl.spaces") and cid != "48:notes":
+                name = "Conversation de groupe"
+            r["conversation"] = name
         return found
 
     # --- Flux d'activité et appels de Teams (48:notifications, 48:calllogs) ----------------
