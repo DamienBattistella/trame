@@ -134,8 +134,11 @@ TOOLS: list[dict] = [
           "meetings=true ajoute la structure des conversations de réunion récentes sur le service de chat (types de "
           "messages, balises, noms de propriétés, ids des cartes de récapitulatif affichées), jamais leur contenu. "
           "Avec calendar_date, renvoie uniquement le relevé des champs de rappel du calendrier interne de Teams "
-          "pour ce jour, sans titre, participant ni identifiant d'événement.",
+          "pour ce jour, sans titre, participant ni identifiant d'événement. "
+          "msal ajoute la sonde du cache MSAL de la page (audiences et droits par leur nom, jeton valide ou non, "
+          "durée restante ; jamais un jeton) : « cache » sans appel réseau, « mint » en demandant un jeton par audience.",
           {"meetings": {"type": "boolean", "default": False},
+           "msal": {"type": "string", "enum": ["cache", "mint"]},
            "calendar_date": {"type": "string", "format": "date", "description": "Jour local AAAA-MM-JJ de la sonde."}}),
     _tool("get_settings", "Réglages", "Réglages de Trame (cerveau, sécurité, résumé, GitHub, télémétrie). Sans le jeton MCP."),
     _tool("set_mail_source", "Source des mails",
@@ -917,6 +920,12 @@ def make_router(
                 out["meeting_shapes"] = probe() if callable(probe) else {"ok": False, "error": "pilote sans service de chat"}
             except Exception as e:
                 out["meeting_shapes"] = {"ok": False, "error": str(e)}
+        if args.get("msal") in ("cache", "mint"):
+            probe = getattr(watcher.driver, "msal_probe", None)
+            try:
+                out["msal_probe"] = probe(args["msal"] == "mint") if callable(probe) else {"ok": False, "error": "pilote sans page Teams"}
+            except Exception as e:
+                out["msal_probe"] = {"ok": False, "error": str(e)}
         return out
 
     def tool_set_mail_source(args: dict) -> Any:

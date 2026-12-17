@@ -1794,6 +1794,8 @@ def create_app(
             "signing": h.get("signing"),
             # Session du service de chat ouverte dans la page ; None si pas mesurée.
             "chatsvc": h.get("chatsvc"),
+            # Source de jetons MSAL de la page (noms, états, comptes) ; None si pas mesurée.
+            "msal": h.get("msal"),
         }}
 
     def _feedback_gh() -> Optional[feedbackmod.FeedbackGithub]:
@@ -1878,6 +1880,12 @@ def create_app(
     def get_health():
         """Santé de Trame : Teams, page Teams, file d'envoi, cerveau, veille, disque."""
         return {"ok": True, **watcher.health()}
+
+    @app.get("/api/teams-web/msal")
+    def teams_web_msal(mint: bool = False):
+        """Sonde du cache MSAL de la page Teams (noms d'audiences et de droits, états, comptes ;
+        jamais un jeton). `mint` : la page demande en plus un jeton par audience utile. Diagnostic."""
+        return {"ok": True, "msal": _bridge().msal_probe(mint)}
 
     @app.get("/api/teams-web/shape")
     def teams_web_shape(what: str):

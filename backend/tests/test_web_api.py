@@ -140,6 +140,36 @@ def test_webapi_exposes_chatsvc_session_health_from_the_bridge():
     assert WebApiDriver(FakeInner()).chatsvc() is None
 
 
+def test_webapi_exposes_the_msal_summary_names_and_states_only(make_client):
+    secret = "eyJhbGciOiJub25lIn0." + "B" * 60 + ".SIG"
+    summary = {"ok": True, "storage": True, "account": True, "entries": {"plain": 4, "sealed": 0, "opened": 0},
+               "refresh": {"count": 1, "valid": 1}, "audiences": 2, "token": secret,
+               "wanted": [{"aud": "https://api.spaces.skype.com", "ok": True, "source": "cache", "expires_in_s": 1800},
+                          {"aud": "https://graph.microsoft.com", "ok": False, "error": secret, "refreshable": True}]}
+
+    class WithMsal(FakeInner):
+        def diagnose(self, thread_id=None):
+            return {"driver": "web_bridge", "diagnose": {**self._page, "msal": summary}}
+
+    clean = {"ok": True, "storage": True, "minted": False, "account": True, "sign_in_required": False,
+             "entries": {"plain": 4, "sealed": 0, "opened": 0}, "refresh": {"count": 1, "valid": 1}, "audiences": 2,
+             "wanted": [{"aud": "https://api.spaces.skype.com", "ok": True, "source": "cache", "expires_in_s": 1800},
+                        {"aud": "https://graph.microsoft.com", "ok": False, "error": "{…}", "refreshable": True}]}
+    d = WebApiDriver(WithMsal())
+    assert d.health()["msal"] == clean
+    assert d.diagnose()["teams_web"]["msal"] == clean
+    # Pas encore mesurée (pont plus ancien) : None, jamais d'exception.
+    assert WebApiDriver(FakeInner()).health()["msal"] is None
+    assert WebApiDriver(FakeInner()).diagnose()["teams_web"]["msal"] is None
+
+    from drivers.mock import MockTeamsDriver
+    inner = MockTeamsDriver(interval=999)
+    inner.diagnose = WithMsal().diagnose
+    client, _watcher, _driver = make_client(driver=WebApiDriver(inner))
+    res = client.get("/api/teams-web").json()
+    assert res["api"]["msal"] == clean and secret not in repr(res)
+
+
 def test_webapi_routes_say_whether_each_way_was_tried():
     d = WebApiDriver(FakeInner())
     routes = d.routes()
