@@ -276,6 +276,9 @@ class Watcher:
         driver.on_conversations = self._apply_live_list
         # Temps réel de Teams (Trouter) : interrupteur `teams_web.realtime`, relu à chaque attente.
         driver.realtime_enabled = lambda: settingsmod.teams_web_realtime(self.cfg)
+        # Pièces jointes par les services : interrupteurs `teams_web.attachments_api` et
+        # `teams_web.files_api`, relus à chaque envoi.
+        driver.attach_flags = lambda: settingsmod.teams_web_attachments(self.cfg)
         # Relances : tes questions restées sans réponse (suivi gardé sur disque).
         self.follow_ups = followmod.Tracker(cfgmod.HOME / "follow_ups.json")
         self.morning_briefs = morningmod.MorningBriefStore(cfgmod.HOME / "morning_brief.json")
@@ -2255,6 +2258,29 @@ class Watcher:
             return probe(str(picked["thread_id"]), str(picked["mid"]))
         except Exception as e:
             return {"ok": False, "error": " ".join(str(e).split())[:300]}
+
+    def attachments_selftest(self, parts: str = "all") -> dict:
+        """Auto-test des pièces jointes par les services (docs/teams-web-api.md, § 21), sur appel
+        explicite seulement : une petite image et un petit fichier suivent tout le chemin dans TA
+        conversation avec toi-même (visible de personne d'autre), puis le message et les fichiers
+        sont supprimés. Statuts et structures seulement. Rien n'est lancé pendant un partage d'écran."""
+        if parts not in ("image", "file", "all"):
+            raise ActionError(422, "parts : image, file ou all.")
+        probe = getattr(self.driver, "attach_selftest", None)
+        if not callable(probe):
+            raise ActionError(501, "Auto-test indisponible avec ce pilote Teams.")
+        if self._screen_share_guarded():
+            self.state.screen_sharing = True
+            raise ActionError(409, "Partage d'écran en cours : Trame n'écrit rien dans Teams.")
+        self.log("info", f"Auto-test des pièces jointes par l'API Teams web ({parts}), dans ta conversation avec toi-même.")
+        try:
+            res = probe(parts)
+        except Exception as e:
+            res = {"ok": False, "parts": parts, "error": " ".join(str(e).split())[:300]}
+        self.log("info" if res.get("ok") else "warn",
+                 f"Auto-test des pièces jointes : {'réussi' if res.get('ok') else 'non concluant'}"
+                 f"{'' if res.get('ok') else ' (' + str(res.get('stage') or res.get('error') or 'voir le rapport') + ')'}.")
+        return res
 
     def open_transcripts_folder(self, directory: Optional[str] = None) -> dict:
         try:

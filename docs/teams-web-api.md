@@ -254,8 +254,11 @@ Requêtes relevées dans le code de Teams, faites dans la page avec la session d
   « vérifie dans Teams avant de renvoyer »).
 - Passent par le service : l'envoi d'un texte simple, en réponse citée (message cité vérifié
   comme pour une réaction, citation relue pour prouver l'envoi) ou avec des mentions, la
-  réaction, la suppression, le marquage comme lu, la modification. Restent sur la page : la
-  saisie sans envoi (brouillon), les pièces jointes, et la réponse à un message sans id Teams.
+  réaction, la suppression, le marquage comme lu, la modification, et l'envoi d'un message avec
+  une image (§ 21). Restent sur la page : la saisie sans envoi (brouillon), la réponse à un
+  message sans id Teams, les pièces jointes d'un canal, et les fichiers joints (hors images) tant
+  que `teams_web.files_api` n'est pas activé (§ 21). La page reste aussi le repli de tout envoi
+  avec pièce jointe dont aucun message n'est parti.
 - **Mentions** : chaque nom doit désigner UNE personne présente dans la conversation (l'autre
   personne d'un tête-à-tête, ou un auteur des 200 derniers messages du fil) ; jamais une
   recherche dans l'annuaire. Absent ou homonymes : rien ne part, la page mentionne comme avant.
@@ -1080,6 +1083,240 @@ l'enregistrement, lot de requêtes (`$batch`), feuille de présence.
 `graph_events.rs`. Propres à Trame : le choix de l'enregistrement par occurrence, la validation de
 l'hôte, les bornes, les codes de raison et la sonde.
 
+### 21. Pièces jointes par les services — ops `chatattach`, `chatattachtest`
+
+**Non vérifié en direct** : ni l'envoi d'une image au stockage de Teams (AMS), ni le téléversement
+sur OneDrive par Graph, ni le partage, ni surtout **la forme du message** que le service de chat
+accepte et garde pour une pièce jointe. La logique est portée d'un autre client et testée ici face à
+de faux services. D'où deux précautions : les fichiers (OneDrive) sont **coupés par défaut**, et un
+**auto-test** suit tout le chemin dans la conversation de l'utilisateur avec lui-même avant qu'on
+les active. La page reste le repli de tout envoi dont aucun message n'est parti.
+
+**Pourquoi.** L'envoi d'un message avec pièce jointe était l'un des derniers gestes faits dans le
+DOM : la conversation était ouverte dans la page, le fichier donné au champ fichier de Teams, et
+le pont attendait l'interface de téléversement. Lent, la page navigue, refusé pendant un appel, et
+cassé par un changement de l'interface (« pièce jointe non confirmée »).
+
+**Comment** (bloc `chatAttach` de `teams-bridge.js`, entre `/* attach:début */` et
+`/* attach:fin */`). Le moteur donne l'id Teams de la conversation, le texte, la citation, les
+mentions et les fichiers **comme pour la page** (`Attachment.wire()` : nom, type, contenu en
+base64 ; aucun chemin) ; rien d'autre.
+
+1. **Tout ce qui se vérifie dans la page, avant le moindre appel** : conversation (jamais un
+   canal : ses fichiers vont dans le dossier du canal, la page s'en charge), 3 fichiers au plus,
+   10 Mo chacun, 15 Mo en tout (comme `backend/attachments.py` et `ui/src/lib/attachments.ts`), nom
+   déjà nettoyé, base64 valide, texte de 28 000 caractères au plus. Une **image** est un png, jpeg
+   ou gif reconnu par son extension **et** par ses premiers octets (un fichier renommé n'est jamais
+   envoyé comme image) ; tout le reste est un **fichier**. Un fichier alors que `allow_files` n'est
+   pas vrai : rien ne part, le message entier (images comprises) reste à la page.
+2. **Lectures seulement** : mentions et message cité (mêmes règles que le § 6), identité, adresse du
+   stockage d'images, membres de la conversation, jeton Graph. Un doute : rien ne part.
+3. **Image → AMS**, lisible par les membres de la conversation seulement :
+   - `POST {ams}/v1/objects` `{"type": "pish/image", "permissions": {"<conversation>": ["read"]},
+     "sharingMode": "Inline", "filename": "<nom>"}` → `id` ;
+   - `PUT {ams}/v1/objects/{id}/content/imgpsh`, corps binaire, `Content-Range: bytes 0-(n-1)/n` ;
+   - en-têtes `Authorization: skype_token <jeton du chat>` et `x-ms-client-version`, sans cookies.
+   `{ams}` vient de la réponse d'`authz` que `chatsvc` a déjà (`regionGtms.ams`, à défaut
+   `regionGtms.amsV2`) : https, port par défaut, hôte `*.asm.skype.com` ou
+   `*.asyncgw.teams.microsoft.com`, sinon rien ne part. Le jeton ne sort pas de `chatsvc`
+   (`attachPorts.ams`, table fermée de trois appels).
+4. **Fichier → OneDrive de l'utilisateur**, dossier « Microsoft Teams Chat Files » (Graph, jeton
+   `msal.token("https://graph.microsoft.com", "Files.ReadWrite")`, § 17) :
+   - nom libre : `GET /v1.0/me/drive/root:/Microsoft%20Teams%20Chat%20Files/{nom}` jusqu'à un 404
+     (« plan.pdf », « plan 1.pdf », « plan 2.pdf »…, 50 essais) ; `conflictBehavior=rename` n'est pas
+     honoré par les sessions de téléversement, un fichier du même nom serait remplacé ;
+   - `POST …/{nom}:/createUploadSession` `{"item": {"@microsoft.graph.conflictBehavior": "fail"}}`
+     → `uploadUrl`, acceptée seulement sur un site `<locataire>.sharepoint.com` en https ;
+   - `PUT {uploadUrl}` par morceaux de 1 310 720 octets (4 × 320 Kio ; le dernier est plus court),
+     `Content-Range: bytes début-fin/total`, **sans en-tête d'autorisation** (l'adresse porte la
+     sienne) ; 202 : morceau suivant ; 200 / 201 : terminé. Réseau, 5xx, 408, 416, 429 :
+     `GET {uploadUrl}` → `nextExpectedRanges` dit d'où reprendre, 3 reprises au plus ;
+   - relecture du fichier (`GET /v1.0/drives/{lecteur}/items/{id}?$select=id,name,size,eTag,webUrl,
+     webDavUrl,parentReference`) : même taille, sinon échec ; son adresse (`webDavUrl`, à défaut
+     `webUrl`) et l'identifiant de pièce jointe (le GUID de son `eTag`) ;
+   - partage aux **autres membres** : `POST …/items/{id}/invite` `{"recipients": [{"objectId": …}],
+     "roles": ["read"], "requireSignIn": true, "sendInvitation": false}`. Les membres se lisent dans
+     l'id d'un tête-à-tête, sinon dans `GET /v1/threads/{id}` ; un membre hors du locataire, ou plus
+     de 150 membres : rien ne part. Conversation avec soi-même : pas de partage.
+5. **Le message**, un seul `POST …/conversations/{id}/messages`, écrit comme l'envoi simple du § 6
+   (`RichText/Html`, `clientmessageid`, citation, mentions) avec en plus :
+   - par image, à la fin du corps : `<p><img itemtype="http://schema.skype.com/AMSImage"
+     itemscope="" src="{ams}/v1/objects/{id}/views/imgo" itemid="{id}" alt="image"></p>`, et son `id`
+     dans `amsreferences` ;
+   - par fichier, dans `properties.files` (JSON en texte) : `{"@type":
+     "http://schema.skype.com/File", "version": 2, "id" et "itemid": <GUID>, "baseUrl": <site>,
+     "type" et "fileType": <extension>, "title" et "fileName": <nom>, "state": "active",
+     "objectUrl": <adresse>, "fileInfo": {"itemId": null, "fileUrl": <adresse>, "siteUrl": <site>,
+     "serverRelativeUrl": "", "shareUrl": null, "shareId": null}, "fileChicletState":
+     {"serviceName": "p2p", "state": "active"}, "permissionScope": "users"}`.
+   Avant d'écrire, la page passe ce message par **le lecteur de Trame** (`chatMessage.convert`) :
+   s'il n'y retrouve pas chaque image et chaque fichier, rien ne part.
+6. **Preuve** : le message relu sur le service par son `clientmessageid`, converti par le même
+   lecteur : chaque image (son adresse) et chaque fichier (nom et adresse) y sont, le texte, la
+   citation et les mentions aussi.
+
+**Trois réponses seulement**, comme au § 6 :
+
+- `ok` : prouvé à la relecture (`{ok, id, images, files}`) ;
+- `attempted: false` : **aucun message n'est parti**. Ce qui avait été téléversé est supprimé (au
+  mieux) et la page envoie comme avant ;
+- `uncertain` : le message est peut-être parti, ou parti sans sa pièce jointe. Remonté comme
+  `SendUncertain` (« Envoi non confirmé… vérifie dans Teams avant de renvoyer », `maybe_sent`),
+  jamais refait, ni par les services ni par la page. Les fichiers téléversés sont **gardés** : un
+  message parti ne doit pas pointer sur un fichier supprimé.
+
+Une seule tentative par écriture ; le message part sur une seule adresse du service de chat, jamais
+sur l'adresse de secours. Seule exception, propre au protocole de Graph : la **reprise** d'un
+téléversement (un morceau redonné là où le serveur dit en être), et une **lecture** Graph refusée en
+401, refaite une fois avec un jeton renouvelé.
+
+| Où ça échoue | Ce qui a quitté la page | Réponse | Ménage |
+|---|---|---|---|
+| vérification locale (conversation, canal, nombre, taille, nom, texte, fichier alors que `files_api` est coupé) | rien | `attempted: false` | — |
+| mention, message cité, identité, adresse AMS, membres, jeton Graph | des lectures | `attempted: false` | — |
+| création de l'objet AMS refusée | une demande refusée | `attempted: false` | fichiers déjà téléversés supprimés |
+| contenu de l'image refusé ou réseau coupé | un objet AMS vide | `attempted: false` | `DELETE {ams}/v1/objects/{id}` (au mieux), fichiers supprimés |
+| nom libre ou session de téléversement refusés | une lecture, une demande refusée | `attempted: false` | pièces précédentes supprimées |
+| morceau refusé (4xx), ou 4 échecs de suite | une session inachevée | `attempted: false` | `DELETE {uploadUrl}` ; fichier cherché par son nom |
+| fin du téléversement sans réponse | un fichier peut-être créé | `attempted: false` | retrouvé par son nom (libre un instant plus tôt), même taille, créé depuis moins de 15 min : supprimé ; sinon compté dans `orphans` |
+| fichier relu illisible ou de la mauvaise taille | un fichier | `attempted: false` | supprimé |
+| partage refusé (403, `sharingFailed`, réseau) | un fichier | `attempted: false` | supprimé |
+| message illisible par le lecteur de Trame ; délai dépassé avant l'envoi | des téléversements | `attempted: false` | supprimés |
+| une suppression échoue | des téléversements | `attempted: false`, `orphans` (fichiers) ou `images_left` (objets AMS) | le reste est dit dans la raison de la voie |
+| envoi refusé net (4xx) **et** message absent à la relecture | des téléversements, un envoi refusé | `attempted: false` | supprimés |
+| envoi sans réponse lisible (réseau, 5xx) ou accepté, mais message absent à la relecture | peut-être le message | `uncertain` | **rien n'est supprimé** |
+| message relu sans son image ou son fichier, ou avec un autre texte | le message | `uncertain` (avec son `id`) | **rien n'est supprimé** |
+| la page ne répond pas au moteur dans le délai | inconnu | `uncertain` | — |
+| panne imprévue dans la page | rien avant le premier téléversement, inconnu après | `attempted: false`, puis `uncertain` | — |
+
+Un objet AMS créé sans réponse lisible (réseau coupé pendant la création) ne peut pas être
+supprimé : son id est inconnu. Il reste invisible (aucun message ne le référence) et lisible par
+la conversation seule.
+
+**Mémoire.** Le contenu arrive en base64 dans la commande. Il est décodé fichier par fichier, par
+tranches, dans un seul tampon de la taille du fichier, et la chaîne base64 est relâchée aussitôt ;
+chaque morceau envoyé est une vue sur ce tampon (aucune copie). Une réponse lue ne dépasse pas
+400 Ko.
+
+**Ce qui sort de la page** : `{ok, id, images, files, stage}`, ou une raison d'une ligne faite de
+statuts HTTP. Jamais un jeton, l'adresse de téléversement (elle porte une autorisation), un
+identifiant de lecteur ou de fichier, un lien. Les appels de ce bloc passent par le `fetch` pris
+**avant** que le pont ne l'enveloppe (`attachPorts.call`) : la capture réseau (§ 2) n'en retient ni
+structure (le chemin d'un appel Graph porte le nom du fichier) ni jeton.
+
+**Interrupteurs** (`config.json`, section `teams_web`, `PUT /api/settings` ; pas encore dans
+l'interface) :
+
+- `attachments_api` (défaut : **faux**, tant que l'auto-test n'a pas été vérifié sur le locataire) : la
+  voie entière. Faux : tout repasse par la page, comme avant ;
+- `files_api` (défaut : **faux**) : les fichiers par OneDrive. Faux : seuls les messages dont
+  toutes les pièces jointes sont des images passent par les services.
+
+Une valeur enregistrée l'emporte sur le défaut et survit à un enregistrement
+(`test_switches_survive_a_settings_save_and_keep_unknown_keys`).
+
+**Côté moteur.** `WebBridgeDriver.chat_attach(thread_id, text, files, reply, mentions, allow_files)`
+envoie l'op (attente : 60 s plus le temps du téléversement à 128 Kio/s, 300 s au plus ; la page
+reçoit le même budget et n'envoie pas le message s'il est épuisé) et ne garde que l'une des trois
+formes (`clean_attach_result`) : un « ok » sans id ou qui ne compte pas autant de pièces jointes
+qu'il en a été donné, ou toute réponse qui n'est pas un « rien n'est parti » explicite, devient
+`uncertain`. `WebApiDriver.type_focused` essaie cette voie pour tout envoi avec pièce jointe
+(`_send_attachments`) quand la conversation est reliée avec assez de preuves pour écrire (§ 6) ;
+sans fichier autorisé, il ne donne même pas le contenu à la page. La voie est notée sous l'action
+`attach` (`routes()`, `diagnose` → `teams_web.attach`, `GET /api/teams-web` → `api.attach` =
+`{images, files, page: {sent, not_sent, uncertain, orphans, last}}`), avec la raison du repli
+(« repli sur la page : partage du fichier refusé (HTTP 403) »). La pastille de la carte « API Teams
+web » viendra avec l'interrupteur dans l'interface. Rien ne change pour l'interface optimiste : la
+vignette et « Envoi… » s'affichent comme avant, un refus rend le contenu à la zone de saisie, un
+envoi incertain reste signalé « peut-être parti » (`maybe_sent`), jamais renvoyé sans clic.
+
+**Pendant un appel ou un partage d'écran.** Les deux ops ne touchent ni au DOM ni au délai des
+gestes de page : elles sont dans la liste des opérations API pures de `api.run` et hors de
+`CALL_BLOCKS`. Un message avec image part donc pendant un appel dans « Teams intégré », là où la
+page le refusait (« geste remis après l'appel ») ; si les services ne l'envoient pas, la page le
+refuse comme avant. Pendant un **partage d'écran**, rien ne change : le garde-fou du moteur
+(`auto_pause_on_screen_share`) retient tout envoi, par les services comme par la page.
+
+**Auto-test** (op `chatattachtest`, `WebBridgeDriver.attach_selftest(parts)`,
+`Watcher.attachments_selftest`) : outil MCP `diagnose_teams` avec `attachments_selftest: "image" |
+"file" | "all"` **et** `attachments_selftest_confirm: true`, ou `POST /api/teams-web/attach-selftest`
+`{"parts": …}`. Jamais lancé seul, refusé pendant un partage d'écran. La conversation est écrite
+dans la page : **`48:notes`**, la conversation de l'utilisateur avec lui-même, visible de personne
+d'autre ; le moteur ne peut pas en donner une autre. Une image de 16 × 16 et un fichier texte de
+quelques octets suivent le chemin ci-dessus, puis le message est supprimé (prouvé par sa date de
+suppression), le fichier et l'objet AMS aussi. Le rapport ne porte que des statuts et des
+structures :
+
+- `result` (`ok`, `not_sent`, `uncertain`) et `stage` (l'étape atteinte) ;
+- `upload.image` : statuts de la création et du contenu ; `upload.file` : statuts de la recherche
+  du nom, de la session, de la relecture, du partage (0 : sans objet ici), nombre de morceaux et de
+  reprises ;
+- `message` : statut de l'envoi, `proven` ;
+- `written` et `stored` : la structure de ce qui a été écrit et de ce que le service a gardé (noms
+  des champs, des propriétés, des champs d'une entrée de `properties.files` et son encodage, noms
+  des attributs de l'`<img>`, types) ; `diff` : les chemins `missing`, `added`, `changed` ;
+- `reader` : ce que le lecteur de Trame retrouve dans le message gardé (`fileName` ou `title`,
+  `objectUrl` ou `fileInfo.shareUrl`, `fileType` ; `<img>` d'`itemtype` AMSImage) face à ce qui a
+  été écrit ;
+- `cleanup` : message, fichier et image supprimés (`null` : sans objet).
+
+Le moteur revérifie champ par champ (`clean_attach_selftest`). **Le partage n'est pas couvert** : la
+conversation avec soi-même n'a personne à qui partager.
+
+**Champs écrits sans preuve dans les deux sources** (ce que Trame lit de vrais messages, et le
+client de référence) :
+
+- `amsreferences` : rempli avec l'id de chaque image ; le client de référence envoie `[]` ;
+- la vue de l'image : `/views/imgo` (ce que Trame lit dans les vrais messages) sur l'hôte
+  `regionGtms.ams` ; le client de référence écrit `/views/imgpsh_fullsize` sur un hôte `asyncgw`
+  pour un compte professionnel ;
+- l'`<img>` sans `width` ni `height` (les vrais messages en portent ; le client de référence non) ;
+- un message fait d'un seul fichier a un corps vide (`content: ""`) ;
+- `properties` garde la forme de l'envoi simple de Trame (`importance`, `subject`, `mentions`) plus
+  `files` ; le client de référence écrit aussi `links`, `onbehalfof`, `qtdMsgs`, `formatVariant` ;
+- dans une entrée de fichier, tout sauf `fileName` / `title`, `objectUrl` et `fileType` (les seuls
+  que Trame lit) vient du client de référence : `itemid`, `baseUrl`, `fileInfo.*` (dont
+  `itemId: null`), `fileChicletState`, `permissionScope`, `version` ;
+- le rôle du partage : lecture seule (`roles: ["read"]`), comme le client de référence ; ce que
+  Teams accorde lui-même n'a pas été relevé ;
+- la création du dossier « Microsoft Teams Chat Files » s'il n'existe pas encore, et la
+  suppression d'un objet AMS (`DELETE {ams}/v1/objects/{id}`) : supposées, jamais observées.
+
+**À vérifier après la mise en production**, dans l'ordre :
+
+1. `diagnose_teams` avec `msal: "mint"` : un jeton Graph s'obtient-il, avec un droit `Files.ReadWrite`
+   (ou `Files.ReadWrite.All`) ?
+2. `diagnose_teams` avec `attachments_selftest: "image"`, `attachments_selftest_confirm: true` :
+   `upload.image` en 2xx, `message.proven`, `reader.images.same`, `cleanup` tout à vrai ? Regarder
+   `diff` : ce que le service ajoute ou retire à l'`<img>` et à `amsreferences`.
+3. Seulement alors, activer `teams_web.attachments_api` (`PUT /api/settings` `{"teams_web":
+   {"attachments_api": true}}`) et envoyer une vraie image à un collègue prévenu : s'affiche-t-elle dans Teams (bureau, web,
+   mobile), à une taille normale ? La carte « API Teams web » (ou `GET /api/teams-web` →
+   `routes.attach`) doit dire « api ».
+4. `attachments_selftest: "file"` : `upload.file` en 2xx / 404 pour le nom, `stored.files_encoding`,
+   `diff` vide ou compris, `reader.files.same_name` et `same_url`, fichier supprimé du dossier
+   « Microsoft Teams Chat Files ». Il n'existe pas encore de sonde de la structure d'un vrai
+   message de fichier envoyé par Teams : à ajouter si `diff` ne suffit pas à trancher.
+5. Seulement alors, activer `teams_web.files_api` (`PUT /api/settings` `{"teams_web": {"files_api":
+   true}}`) et envoyer un fichier à un collègue prévenu : peut-il l'ouvrir (le partage n'est pas
+   couvert par l'auto-test) ? La carte du fichier s'affiche-t-elle dans Teams comme celle d'un
+   fichier joint à la main ?
+6. Cas à regarder : groupe avec un invité ou un bot, tête-à-tête avec une personne d'un autre
+   locataire (attendu : repli sur la page), fichier de 10 Mo (plusieurs morceaux), même nom envoyé
+   deux fois, envoi pendant un appel, locataire qui interdit le partage (`sharingFailed`).
+
+**Non repris** : fichiers d'un canal (dossier du canal), lien de partage (`createLink`) pour un
+lecteur d'un autre locataire, progression du téléversement, image placée au milieu du texte,
+vidéos et messages vocaux (AMS), remplacement d'une image à la modification d'un message.
+
+**Origine.** Logique portée du projet [rusty-teams](https://github.com/danieldaeschle/rusty-teams)
+(licence MIT, © 2026 Daniel Däschle) : `crates/chatsvc/assets/ams_upload.js` et
+`personal_cookie_fetch.js` (image AMS, hôte donné par `authz`), `crates/graph/src/files.rs` (nom
+libre, session, morceaux, reprise, partage, suppression) et `crates/core/src/chat_send.rs`
+(`<img>` AMS, `properties.files`). Propres à Trame : la reconnaissance d'une image par ses octets,
+la relecture du fichier téléversé, le passage par le lecteur avant l'envoi, la preuve à la
+relecture, les trois réponses, le ménage, l'auto-test.
+
 ### Anciennes conversations, à la demande
 
 La liste ne montre que les conversations récentes (celles de la page, complétées par les groupes et
@@ -1112,3 +1349,7 @@ ouverte : l'id Teams vient du service, jamais de l'interface.
    dans l'interface.
 10. Transcriptions par SharePoint / Stream (§ 20) : à vérifier en direct avec la sonde
    `sptranscriptshape`, puis ajuster la lecture des messages d'enregistrement et des réponses.
+11. Pièces jointes par les services (§ 21) : à vérifier en direct avec l'auto-test
+   (`attachments_selftest`), puis activer `teams_web.files_api` ; ensuite, interrupteur et pastille
+   « Pièces jointes » dans la carte « API Teams web », fichiers d'un canal, progression du
+   téléversement.

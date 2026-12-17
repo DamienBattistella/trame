@@ -102,6 +102,19 @@ def parse(items: Iterable[AttachmentIn]) -> list[Attachment]:
     return out
 
 
+# --- Image envoyée dans le corps du message par les services (docs/teams-web-api.md, § 21) ---
+# Même règle que le pont Teams (teams-bridge.js, bloc « attach », imageKind) : png, jpeg ou gif,
+# par l'extension ET par les premiers octets. Tout le reste est un fichier (OneDrive).
+_INLINE_MAGIC = {"png": (b"\x89PNG\r\n\x1a\n",), "jpeg": (b"\xff\xd8\xff",), "gif": (b"GIF87a", b"GIF89a")}
+_INLINE_EXT = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif"}
+
+
+def inline_image(file: Attachment) -> bool:
+    """Ce fichier part-il comme image dans le corps du message (stockage d'images de Teams) ?"""
+    kind = _INLINE_EXT.get(PurePath(file.name).suffix.lower())
+    return bool(kind) and file.data.startswith(_INLINE_MAGIC[kind])
+
+
 def describe(files: list[Attachment]) -> str:
     return ", ".join(f"{f.name} ({human_size(f.size)})" for f in files)
 

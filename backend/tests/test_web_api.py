@@ -56,6 +56,7 @@ def test_webapi_routes_lists_every_action_read_on_the_chat_service():
               "presence", "my_status", "set_status", "set_note", "search_people", "start_chat", "search_messages", "hide", "meetings",
               "activity", "preferences", "pin", "saved", "mute", "members"}
     on_api |= {"search_history"}
+    on_api |= {"attach"}
     assert all(routes[a]["via"] == "api" for a in on_api)
     assert all(r["via"] == "page" for a, r in routes.items() if a not in on_api)
 

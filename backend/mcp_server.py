@@ -138,6 +138,11 @@ TOOLS: list[dict] = [
           "msal ajoute la sonde du cache MSAL de la page (audiences et droits par leur nom, jeton valide ou non, "
           "durée restante ; jamais un jeton) : « cache » sans appel réseau, « mint » en demandant un jeton par audience. "
           "page.trouter et teams_web.realtime : temps réel (Trouter), états et comptes par source (own, tap) et par sorte. "
+          "page.attach et teams_web.attach : pièces jointes par les services (interrupteurs, comptes, dernier essai). "
+          "attachments_selftest ÉCRIT dans Teams, dans la conversation de l'utilisateur AVEC LUI-MÊME seulement (visible de "
+          "personne d'autre) : une petite image et un petit fichier suivent tout le chemin des pièces jointes par l'API "
+          "(docs/teams-web-api.md, § 21), le message est relu, puis message et fichiers d'essai sont supprimés ; ne rend que "
+          "des statuts et des structures. À ne demander que si l'utilisateur veut cet essai, avec attachments_selftest_confirm=true. "
           "substrate lance une recherche Substrate pour ce texte et n'en rend que la structure (statuts, comptes, "
           "noms de champs, types), jamais un résultat.",
           {"meetings": {"type": "boolean", "default": False},
@@ -149,6 +154,14 @@ TOOLS: list[dict] = [
                               "identifiant) des messages d'enregistrement d'une réunion et des trois réponses de SharePoint "
                               "qui mènent à sa transcription : « latest » (la réunion transcrite la plus récente de la "
                               "liste) ou un meeting_id de list_meetings."},
+           "attachments_selftest": {
+               "type": "string", "enum": ["image", "file", "all"],
+               "description": "Auto-test des pièces jointes par l'API Teams web (écrit puis supprime un message et des "
+                              "fichiers d'essai dans la conversation avec soi-même) : l'image, le fichier, ou les deux. "
+                              "Sans effet sans attachments_selftest_confirm=true."},
+           "attachments_selftest_confirm": {
+               "type": "boolean", "default": False,
+               "description": "true : l'utilisateur a demandé explicitement l'auto-test des pièces jointes."},
            "calendar_date": {"type": "string", "format": "date", "description": "Jour local AAAA-MM-JJ de la sonde."}}),
     _tool("get_settings", "Réglages", "Réglages de Trame (cerveau, sécurité, résumé, GitHub, télémétrie). Sans le jeton MCP."),
     _tool("set_mail_source", "Source des mails",
@@ -948,6 +961,18 @@ def make_router(
                 out["sharepoint_transcript"] = watcher.sharepoint_transcript_shapes(None if wanted == "latest" else wanted)
             except Exception as e:
                 out["sharepoint_transcript"] = {"ok": False, "error": str(e)}
+        if args.get("attachments_selftest"):
+            # Écrit dans Teams (conversation avec soi-même) : jamais sans demande explicite confirmée.
+            if args.get("attachments_selftest_confirm") is not True:
+                out["attachments_selftest"] = {
+                    "ok": False, "ran": False,
+                    "error": "cet essai écrit dans ta conversation Teams avec toi-même (message et fichiers supprimés "
+                             "ensuite) : relance avec attachments_selftest_confirm=true si l'utilisateur l'a demandé"}
+            else:
+                try:
+                    out["attachments_selftest"] = watcher.attachments_selftest(str(args["attachments_selftest"]))
+                except Exception as e:
+                    out["attachments_selftest"] = {"ok": False, "error": " ".join(str(getattr(e, "message", "") or e).split())[:300]}
         return out
 
     def tool_set_mail_source(args: dict) -> Any:
