@@ -178,3 +178,130 @@ def test_linux_headless_refresh_page_status_notifies_teams_ready(tmp_path: Path)
     asyncio.run(run())
     assert ready_calls == [True]
     assert bridge.status()["teamsAuthenticated"] is True
+
+
+def _crashing_bridge(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    import linux_headless
+
+    monkeypatch.setattr(linux_headless, "REVIVE_FIRST_S", 0.01)
+    ready_calls: list[bool] = []
+
+    class FakeWatcher:
+        def __init__(self) -> None:
+            self.state = SimpleNamespace(selftest_ok=True, watchlist=["x"])
+            self.driver = SimpleNamespace(list_conversations=lambda: [])
+
+        def teams_ready(self, ready: bool) -> None:
+            if ready != self.state.selftest_ok:
+                self.state.selftest_ok = ready
+                ready_calls.append(ready)
+
+    class FakePage:
+        def __init__(self, url: str = "", fails: bool = False) -> None:
+            self.url, self.fails, self.closed, self.handlers = url, fails, False, {}
+
+        def on(self, event, handler) -> None:
+            self.handlers[event] = handler
+
+        async def expose_function(self, *_a) -> None: ...
+
+        async def add_init_script(self, *_a) -> None: ...
+
+        async def goto(self, url, **_k) -> None:
+            if self.fails:
+                raise RuntimeError("net::ERR_FAILED")
+            self.url = url
+
+        async def close(self) -> None:
+            self.closed = True
+
+    bridge = linux_headless.LinuxHeadlessBridge(watcher=FakeWatcher(), profile_dir=tmp_path / "p", repo_root=tmp_path)
+    bridge._bridge_scripts = {"teams": ("", "fp"), "outlook": ("",)}
+    bridge._teams_page = FakePage("https://teams.cloud.microsoft/")
+    bridge._outlook_page = FakePage("https://outlook.cloud.microsoft/mail/")
+    return bridge, FakePage, ready_calls
+
+
+def test_linux_headless_replaces_a_crashed_teams_page(tmp_path: Path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    bridge, FakePage, ready_calls = _crashing_bridge(tmp_path, monkeypatch)
+    dead = bridge._teams_page
+    broken, fresh = FakePage(fails=True), FakePage()
+    pages = [broken, fresh]
+
+    async def new_page():
+        return pages.pop(0)
+
+    async def run() -> None:
+        bridge._context = SimpleNamespace(new_page=new_page)
+        await bridge._wire("teams", dead)
+        dead.handlers["crash"](dead)
+        # Une seule relance, même si l'évènement et une commande signalent le même plantage.
+        bridge._page_crashed("teams", dead)
+        assert bridge.status()["teamsCrashed"] is True
+        # L'adresse de la page morte ne la fait pas passer pour connectée.
+        await bridge._refresh_page_status()
+        assert bridge.status()["teamsAuthenticated"] is False
+        assert bridge.status()["outlookAuthenticated"] is True
+        await asyncio.gather(*bridge._revivals)
+        await asyncio.sleep(0.05)
+
+    asyncio.run(run())
+    assert bridge._teams_page is fresh
+    assert dead.closed and broken.closed and not fresh.closed
+    assert ready_calls == [False, True]
+    status = bridge.status()
+    assert status["teamsCrashed"] is False and status["teamsAuthenticated"] is True
+    assert status["crashes"] == 1 and status["lastError"] is None
+
+
+def test_linux_headless_command_on_a_dead_page_triggers_the_revival(tmp_path: Path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    bridge, FakePage, _ = _crashing_bridge(tmp_path, monkeypatch)
+    fresh, delivered = FakePage(), []
+
+    async def new_page():
+        return fresh
+
+    async def dead_evaluate(*_a) -> None:
+        raise RuntimeError("Page.evaluate: Target crashed ")
+
+    bridge._teams_page.evaluate = dead_evaluate
+    commands = [[{"id": 7}]]
+    bridge.watcher.driver = SimpleNamespace(
+        next_commands=lambda *_a: commands.pop() if commands else [],
+        deliver=lambda *a: delivered.append(a))
+
+    async def run() -> None:
+        bridge._context = SimpleNamespace(new_page=new_page)
+        bridge._stop_event = asyncio.Event()
+        pump = asyncio.create_task(bridge._pump_teams())
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            if bridge._teams_page is fresh:
+                break
+        bridge._stop_event.set()
+        await pump
+
+    asyncio.run(run())
+    assert delivered == [(7, False, None, "Page.evaluate: Target crashed ")]
+    assert bridge._teams_page is fresh
+
+
+def test_linux_mcp_runs_the_outbox(fresh_home: Path, monkeypatch):
+    """Sans la boucle de la file, send_message répondait « queued » et rien ne partait jamais."""
+    import linux_headless
+    import run_linux_mcp
+    from watcher import Watcher
+
+    calls: list[str] = []
+    monkeypatch.setattr(linux_headless.LinuxHeadlessBridge, "start", lambda self: calls.append("browser"))
+    monkeypatch.setattr(Watcher, "start_outbox", lambda self: calls.append("outbox"))
+    with TestClient(run_linux_mcp.build_linux_app(start_browser=True)):
+        pass
+    assert calls == ["browser", "outbox"]
