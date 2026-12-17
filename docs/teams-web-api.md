@@ -26,6 +26,10 @@ C'est la contrainte qui conditionne tout le reste.
   `Authorization`/`Authentication`/`x-skypetoken`. Ces valeurs ne sont jamais lues pour être
   renvoyées, copiées, stockées, journalisées ni envoyées à la télémétrie. Le moteur ne reçoit
   que des **données métier** (conversations, messages, présence…).
+- **Le script de la page lit aussi le cache MSAL de Teams** (`localStorage`, § 17), jeton de
+  renouvellement compris, pour obtenir **dans la page** un jeton que la capture n'a pas vu. La
+  règle ne change pas : ces valeurs servent à signer un appel fait dans la page et n'en sortent
+  jamais ; la sonde qui en rend compte ne donne que des noms et des états.
 - **On ne fait que ce que le client Teams fait déjà**, pour le compte de l'utilisateur. Aucun
   contournement des contrôles de sécurité du tenant. Si un appel échoue (401, 403, endpoint
   changé), on **retombe sur le chemin DOM** actuel et on le signale — aucune régression.
@@ -58,7 +62,8 @@ l'exécute avec sa session et ne renvoie que le corps parsé.
 - **Jetons** : `credentials: "include"` rejoue les **cookies** de la page ; avec `sign`, la page
   resigne l'appel avec le bearer que Teams vient de poser sur le même endpoint (même audience),
   gardé **en mémoire de la page** seulement. Le service de chat (§ 3), la présence (§ 7) et le
-  middletier utilisent ce même rejeu, entièrement dans la page.
+  middletier utilisent ce même rejeu, entièrement dans la page ; quand la capture n'a aucun
+  bearer middletier valide, la source MSAL (§ 17) en fournit un.
 
 ### 2. Capture réseau en lecture seule (découverte)
 
@@ -155,11 +160,13 @@ ne sert qu'au **push** (frames texte, pas JSON) : il prévient, le client relit 
 - **Frein des réessais** : après un échange `authz` refusé, pas de nouvel échange avant 30 s
   (doublé à chaque échec, au plus 10 min) tant que le jeton de Teams est le même ; un nouveau
   jeton lève le frein aussitôt.
-- **Tous expirés** : réponse immédiate (`stage: "bearer"`, « jeton Teams expiré »), sans appel
-  réseau, et la page se recharge **au repos** pour que Teams repose des jetons frais : aucune
+- **Tous expirés** : la source MSAL de la page (§ 17) est essayée. Si elle ne donne rien non
+  plus : réponse immédiate (`stage: "bearer"`, « jeton Teams expiré »), sans appel au service,
+  et la page se recharge **au repos** pour que Teams repose des jetons frais : aucune
   opération en cours ni finie depuis moins de 15 s, liste visible (jamais l'écran de connexion),
   zone de saisie vide, au plus une fois par 30 minutes (repère dans `sessionStorage`).
-  `diagnose` → `mt_token` = `{ state: valid | expired | none, expires_in_s }`.
+  `diagnose` → `mt_token` = `{ state: valid | expired | none, expires_in_s, msal }` (`state` :
+  le jeton capturé ; `msal` : vrai quand MSAL fournit le jeton en ce moment).
 - **Adresse de secours** : authsvc donne deux adresses du service (`chatService`, régionale, et
   `chatServiceAfd`, derrière Azure Front Door). Une lecture passe à l'autre sur une panne réseau,
   un 5xx ou un 429 ; celle qui a répondu reste la première essayée (écritures comprises, toujours
@@ -534,6 +541,100 @@ d'appel, ou Teams intégré montré pour répondre). **Pas encore vérifié en d
 la notification d'appel entrant et du bouton Raccrocher de Teams v2, et le passage des liens
 `/l/call/` sans page d'accueil. `diagnose` rend de quoi les ajuster.
 
+### 17. Source de jetons MSAL — module `msal`, op `msalprobe`
+
+**Non vérifié en direct** sur le locataire de l'utilisateur : la logique est portée d'un autre
+client et testée ici sur des caches fabriqués. La capture des bearers reste **le premier choix** ;
+MSAL ne sert que lorsqu'elle n'a rien de valide, et toute panne de MSAL ramène au comportement
+d'avant. La sonde ci-dessous est faite pour vérifier en direct avant d'aller plus loin.
+
+**Pourquoi.** La capture ne voit que les bearers posés sur des appels de la fenêtre. Teams fait
+la plupart des siens depuis un Web Worker : peu de bearers sont vus, le bearer middletier capturé
+expire (environ 18 h) et impose un rechargement de la page, et les jetons d'autres audiences
+(recherche Substrate, sites SharePoint, `chatsvcagg`, `ic3`) ne sont jamais vus.
+
+**Comment.** Teams web garde ses jetons dans le cache MSAL de la page (`localStorage`). Le module
+`msal` de `teams-bridge.js` le lit **dans la page** :
+
+- il retient les jetons d'accès du **compte actif** (`active-account-filters`), dans son
+  **locataire d'origine** (jamais un autre compte, jamais un locataire invité), de type `Bearer`,
+  dont le champ `target` accorde le droit demandé sur la ressource (`.default` : n'importe quel
+  droit de la ressource ; pour Graph, les noms courts comme `User.Read` comptent, et
+  `Chat.Read.All` couvre `Chat.Read`), et rend celui qui expire le plus tard ;
+- sans jeton frais (moins de 5 min restantes), il présente le jeton de renouvellement du compte,
+  le plus récent d'abord, à `https://login.microsoftonline.com/{locataire}/oauth2/v2.0/token`
+  (`scope` : `<ressource>/.default openid profile offline_access`), comme MSAL le fait dans cette
+  page. L'appel part **sans cookies** (`credentials: "omit"`). Le jeton obtenu reste en mémoire de
+  la page, par ressource ; il n'est pas écrit dans le cache de Teams ;
+- renouvellement impossible : un jeton du cache valide encore plus d'une minute sert quand même.
+  **Jamais un jeton expiré** ;
+- MSAL.js récent **chiffre** les entrées du cache (AES-GCM, clé dérivée par HKDF de la clé du
+  cookie de session `msal.cache.encryption`) : elles sont ouvertes dans la page, la clé n'en sort pas ;
+- **frein** : après un renouvellement refusé, pas de nouvel appel pour cette ressource avant
+  30 s (doublé à chaque échec, au plus 10 min) tant que les jetons de renouvellement sont les
+  mêmes ; un nouveau jeton de renouvellement lève le frein. Deux demandes simultanées ne
+  renouvellent qu'une fois ;
+- tous les jetons de renouvellement expirés, ou Teams web qui demande de se reconnecter
+  (`UserAuthState` : `LoginError` / `InteractionRequired`) : `interaction_required`, sans appel
+  réseau.
+
+Dans le pont, pour un autre appel signé dans la page :
+
+```js
+// Jeton d'accès nu pour un droit d'une ressource ; ne lève jamais.
+const { token, refreshError } = await msal.token("https://substrate.office.com", "SubstrateSearch-Internal.ReadWrite");
+// `force` : ignorer le cache et renouveler (le service a refusé le jeton).
+await msal.token(resource, scope, { force: true });
+// Valeur d'en-tête `Authorization` prête (« Bearer … »), « » si rien : capture d'abord pour le
+// middletier, sinon MSAL.
+const bearer = await bearers.for("https://graph.microsoft.com", { scope: "Chat.Read" });
+const mt = await bearers.mt(6000); // audience api.spaces.skype.com, avec attente au démarrage
+```
+
+**Repli du bearer middletier.** `bearers.mt()` répond à « un bearer valide pour
+`api.spaces.skype.com` » : le bearer capturé s'il y en a un de valide (rien ne change alors,
+le cache MSAL n'est même pas lu), sinon MSAL, sinon l'attente du démarrage comme avant. Il sert
+l'ouverture de la session du service de chat (`authz`), `fetchShortProfile`, la présence, la
+recherche de personnes, les photos et l'agenda du middletier. Le rechargement de la page au repos
+(§ 3) ne se déclenche plus que si MSAL ne fournit pas de jeton non plus. L'adresse du middletier
+du locataire (`/api/mt/part/…`) vient toujours de la capture. Les appels Graph signés (`webfetch`
+avec `sign`, mails, transcriptions de canal) restent sur la capture seule.
+
+**Garanties.** Ne sortent jamais de la page, ne sont ni journalisés, ni persistés, ni envoyés à
+la télémétrie : jeton d'accès, jeton de renouvellement, valeur de cookie, clé de chiffrement,
+identifiant de compte, identifiant de locataire. Le moteur ne choisit ni la ressource ni le
+droit : `msal.token` n'est appelé que par le code du pont. `login.microsoftonline.com` n'est pas
+dans la liste des hôtes d'API : la capture réseau n'en retient rien (ni structure, ni en-tête,
+ni corps) et `webfetch` le refuse.
+
+**Sonde** (lecture seule) : `WebBridgeDriver.msal_probe(mint=False)`, `GET /api/teams-web/msal?mint=`,
+outil MCP `diagnose_teams` avec `msal: "cache"` ou `"mint"` (→ `msal_probe`). Des **noms et des
+états** seulement :
+
+- `entries` : nombre d'entrées en clair (`plain`), chiffrées (`sealed`), ouvertes (`opened`) ;
+- `account` : un compte actif est désigné (jamais lequel) ; `sign_in_required` : Teams web
+  demande de se reconnecter ;
+- `refresh` : nombre de jetons de renouvellement du compte (`count`) et encore valides (`valid`) ;
+- `audiences` : pour chaque audience du cache, les noms des droits, `valid` et `expires_in_s`
+  (arrondi à la minute) ;
+- `wanted` : pour les audiences dont Trame aura besoin ensuite (`api.spaces.skype.com`,
+  `ic3.teams.office.com`, `chatsvcagg.teams.microsoft.com`, `presence.teams.microsoft.com`,
+  `substrate.office.com`, `graph.microsoft.com`) : `ok`, `source` (`cache`, `memory`, `refresh`),
+  durée restante et noms des droits accordés, ou la première ligne de l'erreur (identifiants et
+  adresses masqués) et `refreshable`.
+
+Sans `mint`, la sonde lit le cache et ne fait **aucun appel réseau** ; avec `mint`, la page
+demande un jeton pour chaque audience utile qui n'en a pas de frais. Un résumé sans appel réseau
+(mêmes champs, `audiences` réduit à un nombre, sans noms de droits) est dans `diagnose` →
+`diagnose.page.msal`, dans `teams_web.msal` et dans `GET /api/teams-web` (`api.msal`). Le moteur
+revérifie la forme champ par champ (`clean_msal_probe`) : une audience est une adresse https sans
+chemin, un droit un nom court, une erreur une ligne ; rien qui ressemble à un jeton ne passe.
+
+**Origine.** Logique portée du projet [rusty-teams](https://github.com/danieldaeschle/rusty-teams)
+(licence MIT, © 2026 Daniel Däschle) : `crates/session/assets/fetch.js` (`acquire`) et
+`unseal.js`. Non repris : jetons d'un locataire invité, applications imbriquées (« nested app
+auth »).
+
 ### Anciennes conversations, à la demande
 
 La liste ne montre que les conversations récentes (celles de la page, complétées par les groupes et
@@ -556,3 +657,5 @@ ouverte : l'id Teams vient du service, jamais de l'interface.
    complétée par le service~~, ~~masquer dans Teams~~, ~~réunions~~ (#155) ; les transcriptions
    restent sur la page (§ 9).
 6. ~~Contrôle des repères limité aux actions restées sur la page~~ (#130).
+7. Source de jetons MSAL (§ 17) : à vérifier en direct avec la sonde, puis recherche Substrate,
+   `chatsvcagg`, sites SharePoint et Graph par MSAL.

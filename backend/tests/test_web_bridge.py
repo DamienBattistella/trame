@@ -388,3 +388,76 @@ def test_preview_of_a_row_drawn_later_is_not_a_new_message_unless_from_today():
     # Une conversation vraiment nouvelle, avec un message d'aujourd'hui, est annoncée.
     new = w.diff([("c", "Chat Carole Away Last message tu es dispo ? 13:41")], convs)
     assert [m.text for m in new] == ["tu es dispo ?"]
+
+
+# --- Sonde MSAL : le moteur ne garde que des noms, des booléens et des nombres ---
+_JWT = "eyJhbGciOiJub25lIn0." + "A" * 60 + ".SIG"
+_GUID = "22222222-2222-4222-8222-222222222222"
+
+
+def _msal_page_answer():
+    return {
+        "ok": True, "storage": True, "minted": True, "account": True, "sign_in_required": False,
+        "entries": {"plain": 6, "sealed": 2, "opened": 2, "secret": _JWT},
+        "refresh": {"count": 1, "valid": 1, "token": _JWT},
+        "home_account_id": f"{_GUID}.{_GUID}", "token": _JWT,
+        "audiences": [
+            {"aud": "https://api.spaces.skype.com", "scopes": ["user_impersonation", _JWT, "a b", 7], "valid": True,
+             "expires_in_s": 3000, "secret": _JWT},
+            {"aud": f"api://{_GUID}", "scopes": ["x"], "valid": True, "expires_in_s": 60},
+            {"aud": "https://graph.microsoft.com/" + _JWT, "scopes": [], "valid": True, "expires_in_s": 60},
+            "pas un objet",
+        ],
+        "wanted": [
+            {"aud": "https://api.spaces.skype.com", "ok": True, "source": "refresh", "expires_in_s": 3600.0,
+             "scopes": ["user_impersonation"], "token": _JWT},
+            {"aud": "https://substrate.office.com", "ok": False, "refreshable": True,
+             "error": f"invalid_grant : refusé pour {_GUID} {_JWT}\nTrace ID: {_GUID}"},
+            {"aud": "https://ic3.teams.office.com", "ok": True, "source": _JWT, "expires_in_s": -5},
+            {"aud": _JWT, "ok": True},
+        ],
+    }
+
+
+def test_msal_probe_keeps_only_names_and_states(monkeypatch):
+    d = WebBridgeDriver()
+    calls = []
+    monkeypatch.setattr(d, "_rpc", lambda op, timeout=None, **args: calls.append((op, args)) or _msal_page_answer())
+    out = d.msal_probe(mint=True)
+    assert calls == [("msalprobe", {"mint": True})]
+    assert out == {
+        "ok": True, "storage": True, "minted": True, "account": True, "sign_in_required": False,
+        "entries": {"plain": 6, "sealed": 2, "opened": 2},
+        "refresh": {"count": 1, "valid": 1},
+        "audiences": [{"aud": "https://api.spaces.skype.com", "scopes": ["user_impersonation"], "valid": True,
+                       "expires_in_s": 3000}],
+        "wanted": [
+            {"aud": "https://api.spaces.skype.com", "ok": True, "source": "refresh", "expires_in_s": 3600,
+             "scopes": ["user_impersonation"]},
+            {"aud": "https://substrate.office.com", "ok": False, "refreshable": True,
+             "error": "invalid_grant : refusé pour {guid} {…}"},
+            {"aud": "https://ic3.teams.office.com", "ok": True, "source": "", "expires_in_s": 0},
+        ],
+    }
+    assert _JWT not in repr(out) and _GUID not in repr(out)
+
+
+def test_msal_probe_refuses_an_unreadable_or_failed_answer(monkeypatch):
+    d = WebBridgeDriver()
+    for answer, error in ((None, "réponse illisible de la page"), ("texte", "réponse illisible de la page"),
+                          ({"ok": False, "error": f"cache illisible {_JWT}", "token": _JWT}, "cache illisible {…}"),
+                          ({"error": ""}, "sonde MSAL indisponible")):
+        monkeypatch.setattr(d, "_rpc", lambda op, timeout=None, _a=answer, **args: _a)
+        assert d.msal_probe() == {"ok": False, "error": error}
+
+
+def test_diagnose_cleans_the_msal_summary_of_the_page(monkeypatch):
+    d = WebBridgeDriver()
+    page = {"rail": True, "msal": {**_msal_page_answer(), "audiences": 3, "minted": False}}
+    monkeypatch.setattr(d, "_rpc", lambda op, timeout=None, **args: page)
+    out = d.diagnose()["diagnose"]
+    assert out["rail"] is True and out["msal"]["audiences"] == 3 and out["msal"]["entries"]["sealed"] == 2
+    assert _JWT not in repr(out) and _GUID not in repr(out)
+    # Un pont plus ancien, sans `msal` : rien n'est ajouté.
+    monkeypatch.setattr(d, "_rpc", lambda op, timeout=None, **args: {"rail": True})
+    assert d.diagnose()["diagnose"] == {"rail": True}

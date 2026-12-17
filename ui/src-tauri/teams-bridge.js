@@ -622,6 +622,409 @@
     return { note, noteSocket, noteFrame, authNames, rememberCreds, credsFor, signable, reject, scopesFor, credsSource, grants, mtBearer, whenMtBearer, mtState, mtStamp, wanted: () => wantedAt, mtBase, summary, safeProbe: () => probeUrl };
   })();
 
+  // --- Source de jetons MSAL, PRIVÉE À LA PAGE -------------------------------------------
+  // Teams web garde ses jetons dans le cache MSAL de la page (`localStorage`) : un jeton d'accès
+  // par ressource (audience) et un jeton de renouvellement. La capture des bearers (ci-dessus)
+  // n'en voit qu'une partie : Teams fait la plupart de ses appels depuis un Web Worker. Ce
+  // module lit ce cache DANS la page et rend un jeton valide pour une ressource : celui du
+  // cache s'il est frais, sinon un jeton obtenu en présentant le jeton de renouvellement à
+  // login.microsoftonline.com, exactement comme MSAL le fait lui-même dans cette page.
+  // Logique portée du projet rusty-teams (licence MIT, © 2026 Daniel Däschle) :
+  // crates/session/assets/fetch.js (`acquire`) et unseal.js (cache chiffré).
+  // RÈGLE ABSOLUE : rien de ce que ce module lit ou obtient ne sort de la page. Jamais renvoyé
+  // au moteur, journalisé, persisté ni envoyé à la télémétrie : jeton d'accès, jeton de
+  // renouvellement, valeur de cookie, clé de chiffrement, identifiant de compte, identifiant de
+  // locataire. `token()` n'est appelé que par le code de ce pont, pour une ressource écrite ici,
+  // jamais donnée par le moteur. `probe()` ne rend que des NOMS (audiences, droits) et des
+  // ÉTATS (valide ou non, durée restante arrondie, comptes) ; interdiction d'y ajouter une
+  // valeur lue dans le cache. L'appel à login.microsoftonline.com part sans cookies
+  // (`credentials: "omit"`) ; cet hôte n'est pas dans API_HOSTS, donc la capture réseau n'en
+  // retient rien (ni structure, ni en-tête, ni corps).
+  /* msal:début */
+  const msal = (() => {
+    const GRAPH = "https://graph.microsoft.com";
+    const LOGIN = "https://login.microsoftonline.com";
+    // Un jeton à moins de 5 min de son échéance est renouvelé ; à défaut de renouvellement, un
+    // jeton encore valide plus d'une minute sert quand même. Jamais un jeton expiré.
+    const MARGIN_MS = 5 * 60 * 1000;
+    const MIN_LEFT_MS = 60 * 1000;
+    // Audiences dont Trame aura besoin ensuite : la sonde dit pour chacune si un jeton s'obtient.
+    const WANTED = [
+      "https://api.spaces.skype.com",
+      "https://ic3.teams.office.com",
+      "https://chatsvcagg.teams.microsoft.com",
+      "https://presence.teams.microsoft.com",
+      "https://substrate.office.com",
+      GRAPH,
+    ];
+    const OIDC = /^(openid|profile|offline_access|email)$/i;
+    const SIGN_IN_KEY = /^tmp\.auth\.v1\..+\.UserAuthState\.UserAuthState$/;
+    // PRIVÉ À LA PAGE, en mémoire seulement — jamais exposé, jamais sérialisé.
+    const unsealed = new Map(); // nonce -> entrée du cache déchiffrée
+    const held = new Map(); // "ressource|droit" -> { token, scopes, expires } (dernier jeton rendu)
+    const minted = new Map(); // ressource -> { token, scopes, expires } (obtenu par renouvellement)
+    const served = new Map(); // ressource -> échéance du dernier jeton rendu (une date, pas un jeton)
+    const brakes = new Map(); // ressource -> { until, n, stamp, error }
+    const flights = new Map(); // demandes en cours, pour ne pas renouveler deux fois en parallèle
+
+    // Première ligne d'une erreur, sans identifiant (GUID), adresse ni longue chaîne opaque.
+    const clean = (text) =>
+      String(text || "")
+        .split(/\r?\n/)[0]
+        .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "{guid}")
+        .replace(/[^\s@'"<>]+@[^\s@'"<>]+/g, "{adresse}")
+        .replace(/[A-Za-z0-9_.~+/=-]{40,}/g, "{…}")
+        .slice(0, 200);
+    const normalize = (value) => String(value).toLowerCase().replace(/\/\/+(?=[^/]*$)/, "/");
+    const covers = (value, name) => value === name || value === name + ".all";
+    const baseOf = (resource) => {
+      const base = String(resource || "").replace(/\/+$/, "");
+      return /^https:\/\/[a-z0-9.-]+(\/[A-Za-z0-9._~/-]*)?$/i.test(base) ? base : "";
+    };
+    const bytes = (text) =>
+      Uint8Array.from(atob(String(text).replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(String(text).length / 4) * 4, "=")), (c) => c.charCodeAt(0));
+    const store = () => {
+      try {
+        return typeof localStorage !== "undefined" && localStorage ? localStorage : null;
+      } catch {
+        return null;
+      }
+    };
+    // MSAL.js récent chiffre les entrées de son cache : AES-GCM, clé dérivée (HKDF, SHA-256) de
+    // la clé du cookie de session `msal.cache.encryption`, sel = nonce de l'entrée, contexte =
+    // l'identifiant d'application présent dans la clé de l'entrée (ou vide). La clé et les
+    // entrées ouvertes restent dans la page.
+    const unseal = async (sealed) => {
+      const opened = [];
+      if (!sealed.length || typeof crypto === "undefined" || !crypto.subtle || typeof TextEncoder === "undefined") return opened;
+      let sealing = null;
+      try {
+        const cookie = String(document.cookie || "").split(";").map((part) => part.trim()).find((part) => part.startsWith("msal.cache.encryption="));
+        sealing = cookie ? JSON.parse(decodeURIComponent(cookie.slice(cookie.indexOf("=") + 1))) : null;
+      } catch {}
+      if (!sealing || !sealing.key || !sealing.id) return opened;
+      const base = await crypto.subtle.importKey("raw", bytes(sealing.key), "HKDF", false, ["deriveKey"]);
+      if (unsealed.size > 500) unsealed.clear();
+      for (const [key, entry] of sealed) {
+        if (entry.id !== sealing.id) continue;
+        if (!unsealed.has(entry.nonce)) {
+          const contexts = [...(String(key).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || []), ""];
+          for (const context of new Set(contexts)) {
+            try {
+              const derived = await crypto.subtle.deriveKey(
+                { name: "HKDF", salt: bytes(entry.nonce), hash: "SHA-256", info: new TextEncoder().encode(context) },
+                base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+              const data = await crypto.subtle.decrypt({ name: "AES-GCM", iv: new Uint8Array(12) }, derived, bytes(entry.data));
+              unsealed.set(entry.nonce, JSON.parse(new TextDecoder().decode(data)));
+              break;
+            } catch {}
+          }
+        }
+        if (unsealed.has(entry.nonce)) opened.push([key, unsealed.get(entry.nonce)]);
+      }
+      return opened;
+    };
+    // Le cache MSAL de la page, relu à chaque demande (Teams le renouvelle en continu).
+    const load = async () => {
+      const state = { storage: false, entries: [], activeHome: "", plain: 0, sealed: 0, opened: 0, signIn: false };
+      const st = store();
+      if (!st) return state;
+      state.storage = true;
+      const sealed = [];
+      const take = (key, entry) => {
+        if (String(key).endsWith("active-account-filters") && entry.homeAccountId) state.activeHome = String(entry.homeAccountId);
+        if (typeof entry.secret === "string" && entry.secret) state.entries.push(entry);
+      };
+      for (let i = 0; i < st.length; i++) {
+        const key = st.key(i) || "";
+        const raw = st.getItem(key);
+        if (typeof raw !== "string" || raw[0] !== "{" || raw.length > 200000) continue;
+        // État de connexion de Teams web : un renouvellement refusé y laisse LoginError ou
+        // InteractionRequired, et la page demande de se reconnecter.
+        if (SIGN_IN_KEY.test(key) && /"(LoginError|InteractionRequired)"/.test(raw)) state.signIn = true;
+        let entry;
+        try {
+          entry = JSON.parse(raw);
+        } catch {
+          continue;
+        }
+        if (!entry || typeof entry !== "object") continue;
+        if (entry.id && entry.nonce && entry.data) sealed.push([key, entry]);
+        else take(key, entry);
+      }
+      state.plain = state.entries.length;
+      state.sealed = sealed.length;
+      try {
+        for (const [key, entry] of await unseal(sealed)) {
+          if (!entry || typeof entry !== "object") continue;
+          take(key, entry);
+          state.opened++;
+        }
+      } catch {}
+      return state;
+    };
+    // Le compte actif de la page, dans son locataire d'origine : jamais un autre compte, jamais
+    // un locataire invité.
+    const own = (state, entry) => !state.activeHome || entry.homeAccountId === state.activeHome;
+    const homeTenant = (entry) => String(entry.homeAccountId || "").split(".")[1] || "";
+    const inHome = (entry) => !entry.realm || entry.realm === homeTenant(entry);
+    const accessTokens = (state) =>
+      state.entries.filter((e) => e.credentialType === "AccessToken" && (!e.tokenType || e.tokenType === "Bearer") && own(state, e) && inHome(e));
+    const refreshTokens = (state) => state.entries.filter((e) => e.credentialType === "RefreshToken" && own(state, e));
+    const usable = (rt) => !rt.expiresOn || Number(rt.expiresOn) * 1000 > Date.now();
+    const scopesOf = (entry) => String(entry.target || "").split(" ").filter(Boolean);
+    // Un nom de droit sans adresse (« User.Read ») est un droit Graph.
+    const shortName = (s) => /^[A-Za-z][A-Za-z0-9._-]{0,79}$/.test(s) && !OIDC.test(s);
+    // Ces droits accordent-ils `droit` sur `ressource` ? « .default » : n'importe quel droit de
+    // la ressource.
+    const grantsFor = (base, scope) => {
+      const wanted = (base + "/" + scope).toLowerCase();
+      const short = String(scope).toLowerCase();
+      const under = (name) => normalize(name).startsWith(base.toLowerCase() + "/");
+      return (scopes) =>
+        scopes.some(
+          (s) =>
+            (scope === ".default" ? under(s) : covers(normalize(s), wanted)) ||
+            (base === GRAPH && (scope === ".default" ? shortName(s) : covers(String(s).toLowerCase(), short))),
+        );
+    };
+    // Le jeton du cache qui accorde le droit et expire le plus tard, valide encore `left` ms.
+    const pick = (state, grants, left) => {
+      let best = null;
+      for (const entry of accessTokens(state)) {
+        const expires = Number(entry.expiresOn) * 1000;
+        const scopes = scopesOf(entry);
+        if (!(expires > Date.now() + left) || !grants(scopes)) continue;
+        if (!best || expires > best.expires) best = { token: entry.secret, scopes, expires };
+      }
+      return best;
+    };
+    // Empreinte des jetons de renouvellement (nombre, date, longueur) : change quand Teams en
+    // obtient un nouveau, ce qui lève le frein. Aucun morceau de jeton.
+    const stampOf = (tokens) =>
+      `${tokens.length}:${Math.max(0, ...tokens.map((t) => Number(t.lastUpdatedAt || 0)))}:${tokens.reduce((n, t) => n + t.secret.length, 0)}`;
+    // Renouvellement : le jeton de renouvellement du compte actif, présenté à
+    // login.microsoftonline.com pour `<ressource>/.default`, le plus récent d'abord.
+    // Frein : après un renouvellement refusé, pas de nouvel appel avant 30 s (doublé à chaque
+    // échec, au plus 10 min) tant que les jetons de renouvellement sont les mêmes.
+    const redeem = async (state, base, scope, grants) => {
+      const mine = refreshTokens(state);
+      const tokens = mine.filter(usable).sort((a, b) => Number(b.lastUpdatedAt || 0) - Number(a.lastUpdatedAt || 0));
+      if (!tokens.length) {
+        // Teams ne peut plus renouveler la session sans l'utilisateur : le dire comme Microsoft.
+        if (mine.length)
+          return { refreshError: state.signIn ? "interaction_required : Teams web demande de se reconnecter" : "interaction_required : tous les jetons de renouvellement ont expiré" };
+        return { refreshError: "aucun jeton de renouvellement dans le cache MSAL de la page" };
+      }
+      const stamp = stampOf(tokens);
+      const brake = brakes.get(base);
+      if (brake && Date.now() < brake.until && brake.stamp === stamp) return { refreshError: brake.error, braked: true };
+      let refreshError = null;
+      // Un refus net (MFA, session révoquée) est ce qui compte : une erreur suivante ne le remplace pas.
+      const refused = () => /invalid_grant|interaction_required/.test(refreshError || "");
+      for (const rt of tokens) {
+        const tenant = /^[A-Za-z0-9.-]{1,80}$/.test(homeTenant(rt)) ? homeTenant(rt) : "organizations";
+        const form = new URLSearchParams({
+          client_id: String(rt.clientId || ""),
+          grant_type: "refresh_token",
+          refresh_token: rt.secret,
+          scope: base + "/.default openid profile offline_access",
+        });
+        try {
+          const res = await fetch(`${LOGIN}/${tenant}/oauth2/v2.0/token`, { method: "POST", credentials: "omit", body: form });
+          let answer = null;
+          try {
+            answer = JSON.parse(await res.text());
+          } catch {}
+          answer = answer && typeof answer === "object" ? answer : {};
+          if (!res.ok || typeof answer.access_token !== "string" || !answer.access_token) {
+            if (!refused())
+              refreshError = res.ok
+                ? "réponse de renouvellement illisible"
+                : [clean(answer.error) || `HTTP ${res.status}`, clean(answer.error_description)].filter(Boolean).join(" : ");
+            continue;
+          }
+          const scopes = String(answer.scope || "").split(" ").filter(Boolean);
+          const got = { token: answer.access_token, scopes, expires: Date.now() + (Number(answer.expires_in) > 0 ? Number(answer.expires_in) : 3600) * 1000 };
+          minted.set(base, got);
+          if (grants(scopes)) {
+            brakes.delete(base);
+            return { ...got, source: "refresh" };
+          }
+          if (!refused()) refreshError = `droit ${clean(scope)} non accordé à Teams web`;
+        } catch (err) {
+          if (!refused()) refreshError = `échec réseau vers login.microsoftonline.com : ${clean((err && err.message) || err)}`;
+        }
+      }
+      const n = brake && brake.stamp === stamp ? brake.n + 1 : 0;
+      const error = refreshError || "renouvellement refusé";
+      brakes.set(base, { n, stamp, error, until: Date.now() + Math.min(10 * 60 * 1000, 30 * 1000 * 2 ** n) });
+      return { refreshError: error };
+    };
+    // { token, scopes, expires, source } ou { refreshError }.
+    const acquire = async (base, scope, force) => {
+      const grants = grantsFor(base, scope);
+      const fresh = (t) => Boolean(t && t.expires > Date.now() + MARGIN_MS);
+      const alive = (t) => Boolean(t && t.expires > Date.now() + MIN_LEFT_MS);
+      const key = base + "|" + scope;
+      if (!force) {
+        if (fresh(held.get(key))) return { ...held.get(key), source: "memory" };
+        const made = minted.get(base);
+        if (fresh(made)) {
+          if (grants(made.scopes)) return { ...made, source: "memory" };
+          // Le jeton tout juste obtenu porte tous les droits accordés : en redemander un ne change rien.
+          return { refreshError: `droit ${clean(scope)} non accordé à Teams web` };
+        }
+      }
+      const state = await load();
+      const cached = force ? null : pick(state, grants, MARGIN_MS);
+      if (cached) return { ...cached, source: "cache" };
+      const got = await redeem(state, base, scope, grants);
+      if (got.token || force) return got;
+      // Renouvellement impossible : un jeton pas encore expiré sert quand même.
+      const last = pick(state, grants, MIN_LEFT_MS) || [held.get(key), minted.get(base)].find((t) => alive(t) && grants(t.scopes));
+      return last ? { ...last, source: "cache", refreshError: got.refreshError } : got;
+    };
+    const detail = async (resource, scope, force) => {
+      const base = baseOf(resource);
+      const name = String(scope || ".default");
+      if (!base || !/^[A-Za-z0-9._/-]{1,120}$/.test(name)) return { refreshError: "ressource ou droit invalide" };
+      const key = `${base}|${name}|${force ? 1 : 0}`;
+      if (!flights.has(key))
+        flights.set(
+          key,
+          acquire(base, name, Boolean(force))
+            .then((r) => {
+              if (r.token) {
+                held.set(`${base}|${name}`, { token: r.token, scopes: r.scopes, expires: r.expires });
+                served.set(base, r.expires);
+              }
+              return r;
+            })
+            .finally(() => flights.delete(key)),
+        );
+      return flights.get(key);
+    };
+    // Un jeton d'accès pour `droit` sur `ressource` (« https://graph.microsoft.com »,
+    // « Chat.Read » ; « .default » : n'importe quel droit de la ressource). Rendu à la page
+    // UNIQUEMENT. `force` : ignorer le cache et renouveler (jeton refusé par le service).
+    // Ne lève jamais : { token: null, refreshError } quand rien ne s'obtient.
+    const token = async (resource, scope = ".default", { force = false } = {}) => {
+      try {
+        const r = await detail(resource, scope, force);
+        return r.token ? { token: r.token, refreshError: null } : { token: null, refreshError: r.refreshError || "aucun jeton" };
+      } catch (err) {
+        return { token: null, refreshError: "source MSAL indisponible" };
+      }
+    };
+    // Le dernier jeton rendu pour cette ressource est-il encore valide ? Un booléen.
+    const covered = (resource) => (served.get(baseOf(resource)) || 0) > Date.now() + MIN_LEFT_MS;
+    // Identité (échéance seulement) du dernier jeton rendu : change quand il est renouvelé.
+    const stamp = (resource) => (covered(resource) ? `msal:${served.get(baseOf(resource))}` : "");
+
+    // --- Sonde : des NOMS et des ÉTATS, jamais une valeur lue dans le cache ---
+    const secondsLeft = (expires) => Math.max(0, Math.round((expires - Date.now()) / 60000) * 60);
+    // Audience et nom court d'un droit (« https://graph.microsoft.com/User.Read » → Graph, « User.Read »).
+    const splitScope = (s) => {
+      const m = /^(https:\/\/[a-z0-9.-]{1,120})\/+([A-Za-z0-9._/-]{1,80})$/i.exec(String(s));
+      if (m) return [m[1].toLowerCase(), m[2]];
+      return shortName(s) ? [GRAPH, String(s)] : null;
+    };
+    const namesFor = (scopes, aud) =>
+      Array.from(new Set(scopes.map(splitScope).filter((p) => p && p[0] === aud).map((p) => p[1]))).sort().slice(0, 60);
+    const probe = async ({ mint = false, compact = false } = {}) => {
+      try {
+        const state = await load();
+        const byAud = new Map(); // audience -> { scopes: Set, expires }
+        for (const entry of accessTokens(state)) {
+          const expires = Number(entry.expiresOn) * 1000 || 0;
+          for (const s of scopesOf(entry)) {
+            const pair = splitScope(s);
+            if (!pair) continue;
+            const row = byAud.get(pair[0]) || { scopes: new Set(), expires: 0 };
+            row.scopes.add(pair[1]);
+            row.expires = Math.max(row.expires, expires);
+            byAud.set(pair[0], row);
+          }
+        }
+        const audiences = Array.from(byAud.entries())
+          .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+          .slice(0, 30)
+          .map(([aud, row]) => ({
+            aud,
+            scopes: Array.from(row.scopes).sort().slice(0, 60),
+            valid: row.expires > Date.now(),
+            expires_in_s: secondsLeft(row.expires),
+          }));
+        const mine = refreshTokens(state);
+        const refresh = { count: mine.length, valid: mine.filter(usable).length };
+        const wanted = await Promise.all(
+          WANTED.map(async (aud) => {
+            let r;
+            if (mint) r = await detail(aud, ".default", false);
+            else {
+              const grants = grantsFor(aud, ".default");
+              const cached = pick(state, grants, MIN_LEFT_MS);
+              const kept = [held.get(aud + "|.default"), minted.get(aud)].find((t) => t && t.expires > Date.now() + MIN_LEFT_MS && grants(t.scopes));
+              r = cached ? { ...cached, source: "cache" } : kept ? { ...kept, source: "memory" } : { refreshError: "aucun jeton valide en cache" };
+            }
+            if (!r.token) return { aud, ok: false, error: clean(r.refreshError || "aucun jeton"), refreshable: refresh.valid > 0 };
+            const row = { aud, ok: true, source: r.source, expires_in_s: secondsLeft(r.expires) };
+            return compact ? row : { ...row, scopes: namesFor(r.scopes, aud) };
+          }),
+        );
+        return {
+          ok: true,
+          storage: state.storage,
+          minted: Boolean(mint),
+          // Un compte actif est-il désigné dans le cache ? (jamais lequel)
+          account: Boolean(state.activeHome),
+          sign_in_required: state.signIn,
+          entries: { plain: state.plain, sealed: state.sealed, opened: state.opened },
+          refresh,
+          audiences: compact ? audiences.length : audiences,
+          wanted,
+        };
+      } catch (err) {
+        return { ok: false, error: "cache MSAL illisible" };
+      }
+    };
+    return { token, probe, covered, stamp };
+  })();
+  /* msal:fin */
+
+  // Un bearer valide pour une audience : celui que Teams a posé (capture), sinon MSAL. La
+  // capture reste le premier choix ; MSAL ne sert que lorsqu'elle n'a rien de valide. Toute
+  // panne de MSAL ramène au comportement d'avant. Rendu à la page UNIQUEMENT (en-tête
+  // `Authorization` d'un appel fait ici), jamais sérialisé vers le moteur.
+  //   `wait` : au démarrage, laisser à Teams le temps de poser son jeton (middletier seulement).
+  const bearers = (() => {
+    const SPACES = "https://api.spaces.skype.com";
+    const fromMsal = async (resource, scope) => {
+      try {
+        const r = await msal.token(resource, scope);
+        return r && r.token ? `Bearer ${r.token}` : "";
+      } catch {
+        return "";
+      }
+    };
+    const forAudience = async (resource, { scope = ".default", wait = 0 } = {}) => {
+      const mt = resource === SPACES;
+      const captured = mt ? apiCapture.mtBearer() : "";
+      if (captured) return captured;
+      return (await fromMsal(resource, scope)) || (mt && wait ? apiCapture.whenMtBearer(wait) : "");
+    };
+    return {
+      for: forAudience,
+      // Le bearer middletier (audience api.spaces.skype.com) : authz, middletier, présence.
+      mt: (wait = 0) => forAudience(SPACES, { wait }),
+      // MSAL fournit-il le jeton middletier en ce moment ? (pas de rechargement de la page alors)
+      mtCovered: () => msal.covered(SPACES),
+      // Identité du jeton middletier en service, pour le frein des réessais authz.
+      mtStamp: () => apiCapture.mtStamp() || msal.stamp(SPACES),
+    };
+  })();
+
   // --- Service de chat de Teams (chatsvc), appelé DANS la page --------------------------
   // Teams v2 lit et écrit les messages par l'API REST du service de chat
   // (`/v1/users/ME/conversations…`), depuis un Web Worker : le hook fetch/XHR de la fenêtre ne
@@ -653,7 +1056,7 @@
       }
     };
     const open = async () => {
-      const bearer = await apiCapture.whenMtBearer();
+      const bearer = await bearers.mt(6000);
       if (!bearer) {
         const e = new Error(
           apiCapture.mtState().state === "expired"
@@ -707,13 +1110,13 @@
     let failure = null; // { until, n, stamp, err }
     const ensure = async (force) => {
       if (!force && session && session.exp - Date.now() > RENEW_MS) return session;
-      if (failure && Date.now() < failure.until && failure.stamp === apiCapture.mtStamp()) throw failure.err;
+      if (failure && Date.now() < failure.until && failure.stamp === bearers.mtStamp()) throw failure.err;
       if (!pending)
         pending = open()
           .then(
             (s) => ((failure = null), s),
             (err) => {
-              const stamp = apiCapture.mtStamp();
+              const stamp = bearers.mtStamp();
               const n = failure && failure.stamp === stamp ? failure.n + 1 : 0;
               failure = { n, stamp, err, until: Date.now() + Math.min(10 * 60 * 1000, 30 * 1000 * 2 ** n) };
               throw err;
@@ -922,7 +1325,7 @@
     };
     const peopleBatch = async (want) => {
       const base = apiCapture.mtBase();
-      const bearer = apiCapture.mtBearer();
+      const bearer = want.length && base ? await bearers.mt() : "";
       if (want.length && base && bearer) {
         try {
           const url = `${base}beta/users/fetchShortProfile?isMailAddress=false&enableGuest=true&skypeTeamsInfo=true&canBeSmtpAddress=false&includeIBBarredUsers=true&includeDisabledAccounts=true`;
@@ -4351,7 +4754,7 @@
   // signé avec le jeton middletier. Les données brutes restent dans la page.
   const mtCalendarRows = async (from, to) => {
     const base = apiCapture.mtBase();
-    const bearer = apiCapture.mtBearer();
+    const bearer = base ? await bearers.mt() : "";
     if (!base || !bearer) return { ok: false, error: "Teams n'a pas encore posé de jeton dans cette session : réessaie dans un instant" };
     const url = `${base}beta/me/calendarEvents?StartDate=${encodeURIComponent(from.toISOString())}&EndDate=${encodeURIComponent(to.toISOString())}`;
     let res, body;
@@ -5381,7 +5784,7 @@
     const PRESENCE = "https://presence.teams.microsoft.com/v1";
     const MRI = /^8:[A-Za-z0-9:._-]{3,120}$/;
     const call = async (method, url, body) => {
-      const bearer = await apiCapture.whenMtBearer();
+      const bearer = await bearers.mt(6000);
       if (!bearer) return { ok: false, sent: false, error: "aucun jeton Teams observé pour l'instant" };
       try {
         const res = await fetch(url, {
@@ -5524,7 +5927,7 @@
     // fenêtre Teams masquée ne charge pas les avatars de ses lignes.
     const photos = async ({ mris, size = 64 } = {}) => {
       const base = apiCapture.mtBase();
-      const bearer = await apiCapture.whenMtBearer();
+      const bearer = await bearers.mt(6000);
       if (!base || !bearer) return { ok: false, error: "middletier inconnu pour l'instant" };
       const px = Math.max(32, Math.min(96, Number(size) || 64));
       // « me » : sa propre photo, son identifiant lu par la page.
@@ -6171,7 +6574,7 @@
   // Nom et adresse de connexion (UPN) de chaque personne, par le profil court de Teams.
   const callProfiles = async (mris) => {
     const base = apiCapture.mtBase();
-    const bearer = apiCapture.mtBearer();
+    const bearer = mris.length && base ? await bearers.mt() : "";
     const out = {};
     if (!mris.length || !base || !bearer) return out;
     try {
@@ -6341,6 +6744,9 @@
     // Lecture sur le service de chat de Teams, dans la page (voir `chatsvc`). Le moteur ne
     // donne qu'un chemin permis et des paramètres permis ; il ne reçoit que le corps métier.
     chatsvc: ({ path, query }) => chatsvc.get({ path, query }),
+    // Sonde du cache MSAL de la page (lecture seule) : noms d'audiences et de droits, états,
+    // comptes. Jamais un jeton. `mint` : demander aussi un jeton pour chaque audience utile.
+    msalprobe: ({ mint } = {}) => msal.probe({ mint: mint === true }),
     // Un fil lu sur le service de chat, sans ouvrir la conversation : même forme que `read`.
     chatread: (args) => chatThread(args || {}),
     // La liste des conversations sur le service de chat (complète, puis ce qui a changé).
@@ -7486,6 +7892,11 @@
       try {
         mailProbeResult = await Promise.race([mailProbe(), sleep(3000).then(() => null)]);
       } catch {}
+      // Cache MSAL de la page, sans appel réseau : comptes et états seulement.
+      let msalState = null;
+      try {
+        msalState = await Promise.race([msal.probe({ compact: true }), sleep(1500).then(() => null)]);
+      } catch {}
       return {
       url: location.href,
       title: document.title,
@@ -7529,7 +7940,10 @@
       // Auto-test de signature (statut seulement, jamais de corps) : 200 ⇒ la page signe bien.
       sign_selftest: lastSignTest,
       // Jeton middletier : état et durée restante seulement (« valid » / « expired » / « none »).
-      mt_token: apiCapture.mtState(),
+      // `msal` : MSAL fournit ce jeton en ce moment (la capture n'en a pas de valide).
+      mt_token: { ...apiCapture.mtState(), msal: bearers.mtCovered() },
+      // Source de jetons MSAL (résumé de la sonde `msalprobe`, sans appel réseau) : ni jeton ni identifiant.
+      msal: msalState,
       // Droits des jetons posés par Teams, par audience (noms de droits seulement).
       token_grants: apiCapture.grants(),
       // Boîte mail lisible avec le jeton Graph de Teams ? (statut seulement)
@@ -7572,6 +7986,7 @@
     const due = () => {
       if (apiCapture.mtState().state !== "expired") return false;
       if (Date.now() - apiCapture.wanted() > 5 * 60 * 1000) return false; // personne n'en a eu besoin
+      if (bearers.mtCovered()) return false; // MSAL fournit le jeton : rien à recharger
       if (running > 0 || Date.now() - lastOpEnd < 15000) return false;
       if (!rail() || !draftEmpty()) return false;
       const last = Number((store() && store().getItem(KEY)) || 0);
@@ -7615,7 +8030,7 @@
           op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.maildraftattachment || op === ops.mailattachment ||
           op === ops.mailanalysisfiles || op === ops.chatread || op === ops.chatlist || op === ops.teamspeople ||
           op === ops.chatmeetings || op === ops.graphpins || op === ops.calendarevents ||
-          op === ops.calendareventbody || op === ops.chatsvc;
+          op === ops.calendareventbody || op === ops.chatsvc || op === ops.msalprobe;
         if (own && !graphOnly) {
           while (stale()) {
             if (cmd.deadline_ms && Date.now() + 200 > cmd.deadline_ms) throw new Error("geste précédent encore en cours dans Teams");

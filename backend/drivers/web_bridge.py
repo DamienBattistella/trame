@@ -82,6 +82,76 @@ MAX_LINKS, MAX_CARDS = 20, 5
 WEB_URL = re.compile(r"^https?://[^\s/?#@]+[^\s]*$", re.IGNORECASE)
 
 
+# --- Sonde du cache MSAL de la page (op `msalprobe`, `diagnose.msal`) ---
+# La page ne rend que des NOMS (audiences, droits) et des ÉTATS (valide, durée restante, comptes).
+# Défense en profondeur : le moteur ne garde que cette forme, champ par champ. Une audience est
+# une adresse https sans chemin, un droit un nom court, une erreur une ligne sans identifiant ni
+# longue chaîne opaque. Rien qui ressemble à un jeton ne passe.
+_MSAL_AUD = re.compile(r"https://[a-z0-9.-]{1,120}")
+_MSAL_SCOPE = re.compile(r"[A-Za-z0-9._/-]{1,80}")
+_MSAL_GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+_MSAL_OPAQUE = re.compile(r"[A-Za-z0-9_.~+/=-]{40,}")
+
+
+def _msal_count(value: Any, top: int = 100000) -> int:
+    ok = isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= top
+    return int(value) if ok else 0
+
+
+def _msal_error(value: Any) -> str:
+    line = (str(value or "").splitlines() or [""])[0]
+    return _MSAL_OPAQUE.sub("{…}", _MSAL_GUID.sub("{guid}", line))[:200]
+
+
+def _msal_scopes(value: Any) -> list[str]:
+    names = [s for s in (value if isinstance(value, list) else []) if isinstance(s, str) and _MSAL_SCOPE.fullmatch(s)]
+    return sorted(set(names))[:60]
+
+
+def clean_msal_probe(res: Any) -> dict:
+    """La sonde MSAL de la page, réduite à sa forme permise (noms, booléens, nombres)."""
+    if not isinstance(res, dict):
+        return {"ok": False, "error": "réponse illisible de la page"}
+    if res.get("ok") is not True:
+        return {"ok": False, "error": _msal_error(res.get("error")) or "sonde MSAL indisponible"}
+    entries = res.get("entries") if isinstance(res.get("entries"), dict) else {}
+    refresh = res.get("refresh") if isinstance(res.get("refresh"), dict) else {}
+    out: dict = {
+        "ok": True,
+        "storage": res.get("storage") is True,
+        "minted": res.get("minted") is True,
+        "account": res.get("account") is True,
+        "sign_in_required": res.get("sign_in_required") is True,
+        "entries": {k: _msal_count(entries.get(k)) for k in ("plain", "sealed", "opened")},
+        "refresh": {k: _msal_count(refresh.get(k)) for k in ("count", "valid")},
+    }
+    audiences = res.get("audiences")
+    if isinstance(audiences, list):
+        out["audiences"] = [
+            {"aud": a["aud"], "scopes": _msal_scopes(a.get("scopes")), "valid": a.get("valid") is True,
+             "expires_in_s": _msal_count(a.get("expires_in_s"), 10 ** 8)}
+            for a in audiences[:30]
+            if isinstance(a, dict) and isinstance(a.get("aud"), str) and _MSAL_AUD.fullmatch(a["aud"])]
+    else:  # résumé de `diagnose` : un compte
+        out["audiences"] = _msal_count(audiences)
+    wanted = []
+    for w in (res.get("wanted") if isinstance(res.get("wanted"), list) else [])[:12]:
+        if not isinstance(w, dict) or not isinstance(w.get("aud"), str) or not _MSAL_AUD.fullmatch(w["aud"]):
+            continue
+        if w.get("ok") is True:
+            row: dict = {"aud": w["aud"], "ok": True,
+                         "source": w.get("source") if w.get("source") in ("cache", "memory", "refresh") else "",
+                         "expires_in_s": _msal_count(w.get("expires_in_s"), 10 ** 8)}
+            if "scopes" in w:
+                row["scopes"] = _msal_scopes(w.get("scopes"))
+        else:
+            row = {"aud": w["aud"], "ok": False, "error": _msal_error(w.get("error")),
+                   "refreshable": w.get("refreshable") is True}
+        wanted.append(row)
+    out["wanted"] = wanted
+    return out
+
+
 def _one_line(value: Any, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
@@ -294,7 +364,7 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         return err
 
     # Opérations sans geste dans Teams : leur échec ne dit rien des repères.
-    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "webfetch", "filelink", "maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailgesture", "maildraftattachment", "mailready", "mailattachment", "mailanalysisfiles", "calendarreminderprobe", "calendareventbody"})
+    _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "msalprobe", "webfetch", "filelink", "maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailgesture", "maildraftattachment", "mailready", "mailattachment", "mailanalysisfiles", "calendarreminderprobe", "calendareventbody"})
 
     def _page_failed(self) -> None:
         hook = self.on_page_failure
@@ -1301,6 +1371,13 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         path = "/v1/users/ME/conversations/" + quote(str(thread_id), safe="")
         return path + "/messages" if messages else path
 
+    def msal_probe(self, mint: bool = False) -> dict:
+        """Sonde du cache MSAL de la page (docs/teams-web-api.md, § 17) : audiences et droits par
+        leur nom, jeton valide ou non, durée restante, comptes d'entrées. Lecture seule ; `mint`
+        demande en plus, DANS la page, un jeton pour chaque audience utile. Jamais un jeton, un
+        identifiant de compte ou de locataire : la réponse est réduite à sa forme permise."""
+        return clean_msal_probe(self._rpc("msalprobe", mint=bool(mint), timeout=30 if mint else 10))
+
     def api_capture(self) -> dict:
         """Résumé en lecture seule des API internes repérées (structure uniquement : ni
         jeton, ni paramètre de requête, ni contenu de message). Sert à la découverte."""
@@ -1311,7 +1388,10 @@ class WebBridgeDriver(MailOps, TeamsDriver):
     def diagnose(self, thread_id: Optional[str] = None) -> dict:
         report: dict = {"driver": "web_bridge", **self.status()}
         try:
-            report["diagnose"] = self._rpc("diagnose", timeout=6)
+            page = self._rpc("diagnose", timeout=6)
+            if isinstance(page, dict) and page.get("msal") is not None:
+                page = {**page, "msal": clean_msal_probe(page["msal"])}
+            report["diagnose"] = page
         except Exception as e:
             report["diagnose"] = repr(e)
         return report

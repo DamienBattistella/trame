@@ -63,6 +63,6 @@ def test_api_card_reads_the_page_diagnosis_once_and_caches_it():
             return {"diagnose": {"sign_selftest": {"ok": True, "status": 200}, "chatsvc_selftest": {"ok": True, "stage": "ok"}}}
 
     d = WebApiDriver(Page())
-    assert d.health() == {"signing": {"ok": True, "status": 200}, "chatsvc": {"ok": True, "stage": "ok"}}
+    assert d.health() == {"signing": {"ok": True, "status": 200}, "chatsvc": {"ok": True, "stage": "ok"}, "msal": None}
     d.health()
     assert len(calls) == 1

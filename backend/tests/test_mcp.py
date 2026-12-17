@@ -247,6 +247,22 @@ def test_diagnose_meetings_adds_the_structure_probe_only_when_asked(make_client)
     assert calls == [1]
 
 
+def test_diagnose_msal_adds_the_token_cache_probe_only_when_asked(make_client):
+    client, _watcher, driver = make_client()
+    token = _enable(client)
+    calls = []
+    driver.msal_probe = lambda mint=False: calls.append(mint) or {"ok": True, "minted": mint, "wanted": []}
+
+    def diag(args):
+        r = _call(client, token, "tools/call", {"name": "diagnose_teams", "arguments": args}).json()
+        return json.loads(r["result"]["content"][0]["text"])
+
+    assert "msal_probe" not in diag({})
+    assert diag({"msal": "cache"})["msal_probe"] == {"ok": True, "minted": False, "wanted": []}
+    assert diag({"msal": "mint"})["msal_probe"]["minted"] is True
+    assert calls == [False, True]
+
+
 def test_diagnose_calendar_date_selects_only_the_reminder_probe(make_client):
     client, _watcher, driver = make_client()
     token = _enable(client)

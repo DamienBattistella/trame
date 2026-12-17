@@ -28,7 +28,7 @@ import presence as presencemod
 import transcripts as transcriptsmod
 from drivers import rail_label
 from drivers.base import DeleteUncertain, EditUncertain, Focus, ReactUncertain, SendUncertain, TeamsDriver, TeamsFavoritesFull
-from drivers.web_bridge import _mentions
+from drivers.web_bridge import _mentions, clean_msal_probe
 from models import IncomingMessage, MessageRef, Surface, WatchEntity
 
 # Attributs propres au wrapper (les autres sont lus/écrits sur le pilote de la page).
@@ -1972,7 +1972,10 @@ class WebApiDriver:
             # Adresse en service (0 régionale, 1 secours) et pause sur 429/503 : jamais de secret.
             keep = ("bases", "preferred", "throttled_s", "failovers", "last_failover", "server_errors", "throttled")
             chat = {**chat, "routing": {k: routing[k] for k in keep if k in routing}}
-        out = {"signing": sign if isinstance(sign, dict) else None, "chatsvc": chat if isinstance(chat, dict) else None}
+        # Source de jetons MSAL de la page (résumé : noms, états, comptes), revérifié ici.
+        msal = clean_msal_probe(page["msal"]) if isinstance(page.get("msal"), dict) else None
+        out = {"signing": sign if isinstance(sign, dict) else None, "chatsvc": chat if isinstance(chat, dict) else None,
+               "msal": msal}
         object.__setattr__(self, "_health_cache", (now, out))
         return out
 
@@ -2002,6 +2005,8 @@ class WebApiDriver:
         page = out.get("diagnose") if isinstance(out, dict) else None
         signing = page.get("sign_selftest") if isinstance(page, dict) else None
         chat = page.get("chatsvc_selftest") if isinstance(page, dict) else None
+        msal = page.get("msal") if isinstance(page, dict) else None
         return {**out, "teams_web": {"routes": self.routes(), "chat_map": self.chat_map(),
                                      "signing": signing if isinstance(signing, dict) else None,
-                                     "chatsvc": chat if isinstance(chat, dict) else None}}
+                                     "chatsvc": chat if isinstance(chat, dict) else None,
+                                     "msal": clean_msal_probe(msal) if isinstance(msal, dict) else None}}
