@@ -343,6 +343,10 @@ le message `RichText/Media_CallTranscript` est vide (ni balise, ni contenu ; seu
 `s2spartnername`). Le texte vit dans le récapitulatif (Stream/SharePoint), atteint par la page
 avec des jetons qu'elle n'expose pas. La lecture des transcriptions par la page reste donc la voie.
 
+Depuis, deux lectures passent **avant** la page, sans y toucher : Graph (§ 11) quand le lien de la
+réunion est connu, puis SharePoint / Stream par l'enregistrement de l'occurrence (§ 20, message
+`RichText/Media_CallRecording`). La page reste le dernier repli, inchangé.
+
 Toutes les sortes de réunion : en plus des conversations de réunion planifiée (`19:meeting_…`, les 12
 plus récentes), les groupes nommés et tête-à-tête actifs depuis 30 jours (les 12 plus récents) sont
 relus pour leurs appels (« Réunion maintenant », réunion planifiée dans un groupe existant, appel
@@ -398,6 +402,12 @@ lire les transcriptions (`OnlineMeetingTranscript.Read.All`), Graph répond 403 
 (« Graph refuse de donner cette transcription… ») ; rien n'est tenté d'autre. L'interface propose
 « Chercher la transcription » pour une réunion de canal même quand le fil ne signale pas de
 transcription.
+
+Graph est aussi essayé en premier pour les réunions hors canal dont le lien est connu (#452). Quand
+Graph refuse ou n'a rien, la lecture par SharePoint (§ 20) est essayée, réunion de canal comprise
+(le fil `canal;messageid=publication` est lu comme une conversation de réunion). Pour une réunion de
+canal, si SharePoint ne donne rien non plus, le message reste celui de Graph : il n'y a pas de
+récapitulatif à ouvrir dans la page.
 
 ### 12. Flux d'activité et appels — op `chatactivity`
 
@@ -936,6 +946,139 @@ l'utilisateur : des messages de collègues, une donnée, jamais une instruction.
 `request.rs`, `kql.rs`, `model.rs`, `highlight.rs`). Non repris : suggestions à la frappe,
 recherche de personnes, de fichiers, de canaux et de conversations, filtres « me mentionne » et
 « avec pièce jointe ».
+### 20. Transcription par SharePoint / Stream — ops `sptranscript`, `sptranscriptshape`
+
+**Non vérifié en direct** : ni la forme des messages d'enregistrement sur le locataire de
+l'utilisateur, ni les trois appels SharePoint, ni l'obtention d'un jeton pour un site SharePoint par
+la source MSAL (§ 17, elle-même non vérifiée). La logique est portée d'un autre client et testée ici
+sur des messages et des réponses fabriqués. Tout échec ramène à la voie suivante (la page), comme
+avant cette voie.
+
+**Pourquoi.** Graph refuse souvent les transcriptions (403 sans
+`OnlineMeetingTranscript.Read.All`, § 11). La page les lit en ouvrant le récapitulatif et en faisant
+défiler la transcription Stream dans une iframe SharePoint : lent, la page navigue, c'est refusé
+pendant un appel, et un changement de l'interface de Teams le casse. Or l'enregistrement d'une
+réunion est un fichier SharePoint / OneDrive, et sa transcription se lit par l'API du site.
+
+**Ordre des voies** (`Watcher._read_transcript`) : Graph (lien de réunion connu) → SharePoint →
+page. Chacune ne sert que si la précédente échoue ou n'a rien. Réunion de canal : Graph →
+SharePoint, puis le refus de Graph (pas de page).
+
+**Comment** (module `spTranscript` de `teams-bridge.js`, entre `/* sptranscript:début */` et
+`/* sptranscript:fin */`). Le moteur donne l'id Teams de la conversation et l'id du message de fin
+d'appel de l'occurrence (`mid`, celui de la carte « La réunion est terminée », § 9) ; rien d'autre.
+
+1. **L'enregistrement de l'occurrence.** Les messages de la conversation sont lus sur le service de
+   chat (`chatsvc.get`, pages de 200, 6 au plus, jusqu'à 12 h avant la fin d'appel). Un message
+   `RichText/Media_CallRecording` compte s'il est terminé (`<RecordingStatus status="Success">`) et
+   s'il est de **cette** occurrence : même identifiant d'appel que la fin d'appel
+   (`<callId>` de l'`Event/Call`, `<Id type="callId" value="…">` de l'enregistrement) quand les deux
+   le portent ; sinon dans la fenêtre de l'occurrence, du début de l'appel (`<partlist>`) au début
+   de l'appel suivant, 3 h au plus après la fin, et jamais un enregistrement qui porte un **autre**
+   identifiant d'appel. Sans message de début, seuls les enregistrements postés après la fin
+   comptent (un plus ancien peut être celui de l'occurrence d'avant). Fin d'appel absente des
+   messages lus : `not_found`, on ne devine pas.
+2. **Le lien.** `href` du lien `<a>` du message ; à défaut l'attribut `uri` de
+   `<item type="onedriveForBusinessVideo">`. Il vient du contenu d'un message : il n'est accepté
+   que s'il est en `https`, sans port ni identifiants, sur un hôte `<locataire>.sharepoint.com` (un
+   seul libellé devant `sharepoint.com` ; plus strict que `FILE_HOSTS`, qui admet aussi OneDrive
+   grand public). Tout autre hôte : `no_recording`, aucun jeton demandé, aucun appel.
+3. **Trois lectures sur le site**, `GET` seulement :
+   - `{site}/_api/v2.1/shares/u!{base64url du lien, sans « = »}/driveItem?$select=id,parentReference`
+     → lecteur (`parentReference.driveId`) et fichier (`id`) ;
+   - `{site}/_api/v2.1/drives/{lecteur}/items/{fichier}/media/transcripts` → la transcription
+     **visible** (`isVisible` différent de `false`) la plus récente (`createdDateTime`) ;
+   - `…/media/transcripts/{id}/streamContent?format=json` → `entries[]` : `speakerDisplayName`,
+     `startOffset` (« 00:01:02.5000000 »), `text`.
+4. **Jeton.** `msal.token(<origine du site>, ".default")` (§ 17), posé en `Authorization` sur ces
+   seuls appels, `credentials: "omit"`, `redirect: "manual"` (une redirection n'est jamais suivie :
+   le jeton ne part que vers le site validé). Réponses bornées (400 Ko, 2 Mo, 24 Mo).
+5. **Ce qui sort de la page** : les prises de parole `{speaker, time « HH:MM:SS », text}` — la forme
+   que le moteur lit déjà de la page et de Graph —, le nombre d'enregistrements de l'occurrence, ou
+   un code de raison. Jamais le jeton, le lien de l'enregistrement, l'identifiant du lecteur, du
+   fichier ou de la transcription. Une même personne qui enchaîne est regroupée en prises de parole
+   de 500 caractères au plus ; une prise de parole sans nom reste « Intervenant inconnu » (jamais
+   attribuée à la personne précédente).
+
+**Codes de raison** (`{ok: false, reason, error}`) :
+
+| `reason` | Quand |
+|---|---|
+| `not_found` | conversation ou fin d'appel de forme inattendue ; fin d'appel absente des messages lus |
+| `no_recording` | pas d'enregistrement terminé pour l'occurrence ; lien hors SharePoint ; fichier supprimé ou expiré (404 sur `driveItem`) |
+| `no_transcript` | aucune transcription visible (liste vide, 404 sur la liste ou le contenu) |
+| `denied` | 403 de SharePoint (ou du service de chat) |
+| `token` | pas de jeton pour le site, ou 401 encore après **un** renouvellement forcé (`{force: true}`) |
+| `throttled` | 429 / 503 : `Retry-After` de 5 s au plus est attendu une fois ; au-delà (ou second refus), plus aucun appel vers ce site avant l'échéance (10 min au plus), `retry_in_s` |
+| `shape` | réponse non JSON, trop volumineuse, redirection, identifiants illisibles, `value` ou `entries` absents, moins de la moitié des prises de parole horodatées |
+| `empty` | transcription sans texte |
+| `error` | réseau, autre statut HTTP |
+
+Plusieurs enregistrements pour l'occurrence (enregistrement arrêté puis relancé) : le plus récent
+qui a une transcription est lu (3 essayés au plus), et le moteur marque la relecture **incomplète**
+(`complete: false`), comme pour une lecture de page interrompue.
+
+**Côté moteur.** `WebBridgeDriver.transcript_sharepoint(thread_id, mid)` trouve l'id Teams
+(`title-19:…`, alias d'un tête-à-tête, `chan:<fil>`), envoie l'op et ne garde que la forme permise
+(`clean_sp_transcript` : entrées `{speaker, time, text}` sur une ligne, horodatage `HH:MM:SS` sinon
+vide, raison parmi la liste ci-dessus, erreur d'une ligne sans identifiant ni chaîne opaque ; une
+entrée qui a la forme d'un jeton est écartée). `WebApiDriver.meeting_transcript_sharepoint` rend
+`{ok, entries, complete}` et note la voie : action `transcript`, « api », « lue sur SharePoint
+(enregistrement de la réunion)… » (`routes()`, carte « API Teams web », `GET /api/teams-web`) ; quand
+la page prend le relais, sa raison dit pourquoi (« repli sur la page Teams (SharePoint :
+no_recording) »). Les entrées passent ensuite par le même code que les autres voies
+(`cues_from_entries`, `build_vtt`) : même `.vtt`, mêmes comptes rendus, même outil MCP
+`get_meeting_transcript`. La voie n'est essayée que pour une réunion de la liste gardée (son titre et
+son créneau nomment le fichier) dont la carte porte un id de message.
+
+**Pendant un appel ou un partage d'écran.** Les deux ops ne touchent ni au DOM ni au délai des
+gestes de page : elles sont dans la liste des opérations API pures de `api.run` et hors de
+`CALL_BLOCKS`. Côté moteur, pendant un partage d'écran, Graph et SharePoint sont essayés ; seule la
+page reste refusée (« Partage d'écran en cours… », 409).
+
+**Sonde** (structure seulement) : op `sptranscriptshape`,
+`WebBridgeDriver.sharepoint_transcript_shapes(thread_id, mid)`, outil MCP `diagnose_teams` avec
+`sharepoint_transcript: "latest"` (la réunion transcrite la plus récente de la liste gardée) ou un
+`meeting_id`. Elle rend :
+
+- `chat` : statut du service de chat, nombre de messages lus ; pour chaque message
+  d'enregistrement (10 au plus) les noms de ses balises et de leurs attributs, son statut
+  (`success`, `chunkfinished`…), d'où vient le lien (`href`, `item`), s'il est sur SharePoint, s'il
+  porte un identifiant d'appel ; pour l'occurrence : fin et début trouvés, identifiant d'appel,
+  nombre d'enregistrements retenus et refusés ;
+- `item`, `list`, `content` : statut HTTP et **structure** de chaque réponse (noms de champs, types,
+  longueurs ; un horodatage garde sa forme, chiffres masqués : `str:99:99:99.9999999`), les champs
+  facultatifs d'une liste (`optional`), et les comptes (`total`, `visible`, `entries`, `turns`,
+  `timed`) ; ou la raison de l'arrêt. La sonde demande en plus `video,file,media` au fichier, pour
+  voir la forme d'un enregistrement audio seul ou d'une transcription sans vidéo.
+
+Jamais un texte, un nom de personne, un lien, un identifiant. Le moteur revérifie champ par champ
+(`clean_sp_shapes`).
+
+**À vérifier après la mise en production**, dans l'ordre :
+
+1. `diagnose_teams` avec `msal: "mint"` : un jeton s'obtient-il par renouvellement (§ 17) ? La sonde
+   MSAL ne liste pas les sites SharePoint ; c'est l'étape 2 qui le dit pour le site.
+2. `diagnose_teams` avec `sharepoint_transcript: "latest"` sur une réunion enregistrée et
+   transcrite : `chat.recordings` montre-t-il un lien (`link`) sur SharePoint, `chat.occurrence`
+   un enregistrement retenu ? `item`, `list`, `content` répondent-ils 200, avec les champs lus ici
+   (`id`, `parentReference.driveId` ; `value[].id`, `createdDateTime`, `isVisible` ;
+   `entries[].speakerDisplayName`, `startOffset`, `text`) ? `turns` > 0 ?
+3. Télécharger la transcription d'une réunion que Graph refuse : la carte « API Teams web » doit
+   montrer « Transcription : lue sur SharePoint… » et le journal ne plus dire « repli sur la page ».
+   Comparer le `.vtt` avec celui de la page pour la même réunion.
+4. Cas à regarder : réunion récurrente (la bonne occurrence), « Réunion maintenant » dans un
+   groupe, appel transcrit **sans** enregistrement vidéo (y a-t-il un message d'enregistrement ?),
+   réunion de canal (le message d'enregistrement est-il dans le fil de la publication ?),
+   enregistrement dans le OneDrive d'un autre organisateur (403 ?), redirection (`shape`).
+
+**Non repris** : téléchargement en `.vtt` ou `.docx` (`format=vtt`), échéance et suppression de
+l'enregistrement, lot de requêtes (`$batch`), feuille de présence.
+
+**Origine.** Logique portée du projet [rusty-teams](https://github.com/danieldaeschle/rusty-teams)
+(licence MIT, © 2026 Daniel Däschle) : `crates/chatsvc/src/transcripts.rs`, `recap.rs` et
+`graph_events.rs`. Propres à Trame : le choix de l'enregistrement par occurrence, la validation de
+l'hôte, les bornes, les codes de raison et la sonde.
 
 ### Anciennes conversations, à la demande
 
@@ -967,3 +1110,5 @@ ouverte : l'id Teams vient du service, jamais de l'interface.
    `substrateshape` ; ensuite, pastille « Recherche dans l'historique » dans la carte « API Teams
    web », ouverture d'un résultat sur son message, restriction à une conversation ou à un auteur
    dans l'interface.
+10. Transcriptions par SharePoint / Stream (§ 20) : à vérifier en direct avec la sonde
+   `sptranscriptshape`, puis ajuster la lecture des messages d'enregistrement et des réponses.

@@ -327,6 +327,119 @@ def clean_substrate_state(res: Any) -> Optional[dict]:
     return out
 
 
+# --- Transcription lue sur SharePoint / Stream dans la page (ops `sptranscript`, `sptranscriptshape`) ---
+# La page ne rend que des prises de parole ({speaker, time, text}), un nombre d'enregistrements ou
+# un code de raison. Défense en profondeur : le moteur ne garde que cette forme, champ par champ ;
+# aucun lien, aucun identifiant de lecteur ou de fichier, rien qui ressemble à un jeton ne passe.
+SP_TRANSCRIPT_REASONS = frozenset({"no_recording", "no_transcript", "denied", "token", "shape", "throttled",
+                                   "not_found", "empty", "error"})
+_SP_TIME = re.compile(r"\d{1,3}:\d{2}:\d{2}")
+_SP_JWT = re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|\bBearer\s+[A-Za-z0-9_.~+/=-]{20,}", re.I)
+_SP_MAX_ENTRIES = 20_000
+_SP_NAME = re.compile(r"[A-Za-z][A-Za-z0-9:_-]{0,40}")
+_SP_KEY = re.compile(r"<clé>|[A-Za-z@_$][A-Za-z0-9@_.$#-]{0,59}")
+_SP_LEAF = re.compile(r"null|string|number|boolean|object|undefined|bigint|array\(\d{1,9}\)|str\(\d{1,9}\)|str:[9:.+TZ -]{1,40}")
+
+
+def _sp_error(value: Any) -> str:
+    return _SP_JWT.sub("{…}", _msal_error(value))
+
+
+def clean_sp_transcript(res: Any) -> dict:
+    """La réponse de `sptranscript`, réduite à sa forme permise : {ok, entries, recordings} ou
+    {ok: False, reason, error[, status, retry_in_s]}."""
+    if not isinstance(res, dict):
+        return {"ok": False, "reason": "error", "error": "réponse illisible de la page"}
+    if res.get("ok") is not True:
+        reason = res.get("reason")
+        out: dict = {"ok": False, "reason": reason if isinstance(reason, str) and reason in SP_TRANSCRIPT_REASONS else "error",
+                     "error": _sp_error(res.get("error"))}
+        if _msal_count(res.get("status"), 599):
+            out["status"] = _msal_count(res.get("status"), 599)
+        if _msal_count(res.get("retry_in_s"), 3600):
+            out["retry_in_s"] = _msal_count(res.get("retry_in_s"), 3600)
+        return out
+    entries = []
+    raw = res.get("entries")
+    for e in (raw if isinstance(raw, list) else [])[:_SP_MAX_ENTRIES]:
+        if not isinstance(e, dict) or not isinstance(e.get("text"), str):
+            continue
+        text = _one_line(e.get("text"), 4000)
+        speaker = _one_line(e.get("speaker"), 120) if isinstance(e.get("speaker"), str) else ""
+        # Une transcription ne contient pas de jeton : une entrée qui en a la forme est écartée.
+        if not text or not speaker or _SP_JWT.search(text) or _SP_JWT.search(speaker):
+            continue
+        when = e.get("time") if isinstance(e.get("time"), str) and _SP_TIME.fullmatch(e["time"]) else ""
+        entries.append({"speaker": speaker, "time": when, "text": text})
+    if not entries:
+        return {"ok": False, "reason": "empty", "error": "transcription vide"}
+    return {"ok": True, "entries": entries, "recordings": max(1, _msal_count(res.get("recordings"), 50))}
+
+
+def _sp_shape(value: Any, depth: int = 0) -> Any:
+    """Une structure rendue par la sonde : noms de champs, types, longueurs. Tout le reste tombe."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return _msal_count(value, 10 ** 9)
+    if isinstance(value, str):
+        return value if _SP_LEAF.fullmatch(value) else None
+    if depth > 8:
+        return None
+    if isinstance(value, list):  # noms de champs facultatifs
+        return [k for k in value[:60] if isinstance(k, str) and _SP_KEY.fullmatch(k)]
+    if isinstance(value, dict):
+        return {k: _sp_shape(v, depth + 1) for k, v in list(value.items())[:60] if isinstance(k, str) and _SP_KEY.fullmatch(k)}
+    return None
+
+
+def clean_sp_shapes(res: Any) -> dict:
+    """La sonde `sptranscriptshape`, réduite à sa forme permise : statuts, compteurs, booléens,
+    noms de balises et de champs, types. Jamais un texte, un nom de personne, un lien ni un id."""
+    if not isinstance(res, dict):
+        return {"ok": False, "error": "réponse illisible de la page"}
+    names = lambda v, n: [s for s in (v if isinstance(v, list) else [])[:n] if isinstance(s, str) and _SP_NAME.fullmatch(s)]  # noqa: E731
+    chat = res.get("chat") if isinstance(res.get("chat"), dict) else {}
+    out: dict = {"ok": res.get("ok") is True,
+                 "chat": {"status": _msal_count(chat.get("status"), 599), "messages": _msal_count(chat.get("messages"))}}
+    if isinstance(chat.get("recordings"), list):
+        out["chat"]["recordings"] = [
+            {"tags": names(r.get("tags"), 30),
+             "attrs": {k: names(v, 20) for k, v in list((r.get("attrs") if isinstance(r.get("attrs"), dict) else {}).items())[:30]
+                       if isinstance(k, str) and _SP_NAME.fullmatch(k)},
+             "status": r["status"] if isinstance(r.get("status"), str) and re.fullmatch(r"[a-z]{1,20}", r["status"]) else "",
+             "link": r.get("link") if r.get("link") in ("href", "item") else "",
+             "sharepoint": r.get("sharepoint") is True, "call_id": r.get("call_id") is True}
+            for r in chat["recordings"][:10] if isinstance(r, dict)]
+    occ = chat.get("occurrence")
+    if isinstance(occ, dict):
+        out["chat"]["occurrence"] = {**{k: occ.get(k) is True for k in ("end", "start", "call_id", "by_call")},
+                                     "recordings": _msal_count(occ.get("recordings"), 1000),
+                                     "refused": _msal_count(occ.get("refused"), 1000)}
+    for step in ("item", "list", "content"):
+        s = res.get(step)
+        if not isinstance(s, dict):
+            continue
+        row: dict = {"status": _msal_count(s.get("status"), 599)}
+        if "shape" in s:
+            row["shape"] = _sp_shape(s.get("shape"))
+        if isinstance(s.get("reason"), str):
+            row["reason"] = s["reason"] if s["reason"] in SP_TRANSCRIPT_REASONS else "error"
+            row["error"] = _sp_error(s.get("error"))
+        for k in ("total", "visible", "entries", "turns", "timed"):
+            if k in s:
+                row[k] = _msal_count(s.get(k), 10 ** 7)
+        out[step] = row
+    if "turns" in res:
+        out["turns"] = _msal_count(res.get("turns"), 10 ** 7)
+    if isinstance(res.get("reason"), str):
+        out["reason"] = res["reason"] if res["reason"] in SP_TRANSCRIPT_REASONS else "error"
+        out["error"] = _sp_error(res.get("error"))
+    elif not out["ok"]:
+        out["error"] = _sp_error(res.get("error")) or "sonde indisponible"
+    return out
+
+
 def _one_line(value: Any, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
@@ -540,6 +653,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
 
     # Opérations sans geste dans Teams : leur échec ne dit rien des repères.
     _QUIET_OPS = frozenset({"ping", "title", "probe", "diagnose", "msalprobe", "webfetch", "filelink", "maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailgesture", "maildraftattachment", "mailready", "mailattachment", "mailanalysisfiles", "calendarreminderprobe", "calendareventbody"})
+    # Lecture sur SharePoint dans la page : « pas d'enregistrement » n'est pas une panne de la page.
+    _QUIET_OPS = _QUIET_OPS | {"sptranscript", "sptranscriptshape"}
 
     # Indices temps réel : une attente longue, sans geste dans Teams.
     _QUIET_OPS = _QUIET_OPS | {"chatevents"}
@@ -1317,6 +1432,37 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         if res.get("ok"):
             return {"ok": True, "vtt": str(res.get("vtt") or "")}
         return {"ok": False, "reason": str(res.get("reason") or "error"), "error": _one_line(res.get("error"), 300)}
+
+    # Fil d'une réunion de canal sur le service de chat : le canal et la publication qui l'annonce.
+    _CHANNEL_MEETING = re.compile(r"19:[A-Za-z0-9_.=-]{1,200}@thread\.tacv2;messageid=\d{1,20}")
+    SP_TRANSCRIPT_TIMEOUT = 90.0
+
+    def _meeting_chat(self, thread_id: str) -> str:
+        """L'id Teams de la conversation d'une réunion de Trame : conversation de réunion, groupe
+        ou tête-à-tête (« title-19:… »), ou fil d'une réunion de canal (« chan:19:…;messageid=… »)."""
+        tid = str(thread_id or "")
+        if tid.startswith("chan:"):
+            return tid[5:] if self._CHANNEL_MEETING.fullmatch(tid[5:]) else ""
+        chat = self.chat_aliases.get(tid) or self.chat_id(tid) or ""
+        return chat if chat != "48:notes" and CHAT_ID.fullmatch(chat) else ""
+
+    def transcript_sharepoint(self, thread_id: str, mid: str) -> dict:
+        """La transcription de l'occurrence `mid` (message de fin d'appel) lue sur SharePoint /
+        Stream DANS la page, depuis l'enregistrement de la réunion, sans rien y ouvrir :
+        {ok, entries: [{speaker, time, text}], recordings} ou {ok: False, reason, error}."""
+        chat, mid = self._meeting_chat(thread_id), str(mid or "")
+        if not chat or not re.fullmatch(r"\d{10,20}", mid):
+            return {"ok": False, "reason": "not_found", "error": "réunion sans conversation Teams ou sans fin d'appel connue"}
+        return clean_sp_transcript(self._rpc("sptranscript", thread=chat, mid=mid, timeout=self.SP_TRANSCRIPT_TIMEOUT))
+
+    def sharepoint_transcript_shapes(self, thread_id: str, mid: str) -> dict:
+        """Structure (jamais le contenu) des messages d'enregistrement de la conversation et des
+        trois réponses de SharePoint pour cette occurrence : la découverte qui permet d'ajuster
+        la lecture après un essai en direct."""
+        chat, mid = self._meeting_chat(thread_id), str(mid or "")
+        if not chat or not re.fullmatch(r"\d{10,20}", mid):
+            return {"ok": False, "error": "réunion sans conversation Teams ou sans fin d'appel connue"}
+        return clean_sp_shapes(self._rpc("sptranscriptshape", thread=chat, mid=mid, timeout=self.SP_TRANSCRIPT_TIMEOUT))
 
     def pinned_graph(self, thread_id: str) -> dict:
         """Messages épinglés d'une conversation, lus sur Graph DANS la page : {ok, pinned} ou

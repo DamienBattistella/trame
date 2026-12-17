@@ -1959,6 +1959,32 @@ class WebApiDriver:
         self._route("transcript", "api")
         return {"ok": True, "entries": entries, "complete": True}
 
+    SHAREPOINT_ROUTE = "lue sur SharePoint (enregistrement de la réunion), sans toucher à la page"
+
+    def meeting_transcript_sharepoint(self, thread_id: str, mid: str) -> dict:
+        """Transcription de l'occurrence `mid` lue sur SharePoint / Stream dans la page, depuis
+        l'enregistrement de la réunion (réunion planifiée, « Réunion maintenant », appel d'un
+        groupe ou d'un tête-à-tête, réunion de canal) : mêmes entrées ({speaker, time, text}) que
+        les autres voies. Ne touche pas à la page : possible pendant un appel. Un échec rend
+        {ok: False, reason, error} ; l'appelant passe alors à la voie suivante."""
+        read = getattr(self._inner, "transcript_sharepoint", None)
+        if not callable(read):
+            return {"ok": False, "reason": "error", "error": "lecture par SharePoint indisponible avec ce pilote"}
+        try:
+            res = read(thread_id, mid)
+        except Exception as e:
+            res = {"ok": False, "reason": "error", "error": " ".join(str(e).split())[:300]}
+        res = res if isinstance(res, dict) else {"ok": False, "reason": "error", "error": "réponse illisible"}
+        if res.get("ok") and not transcriptsmod.cues_from_entries(res.get("entries") or []):
+            res = {"ok": False, "reason": "empty", "error": "transcription vide"}
+        if not res.get("ok"):
+            # Retenu pour dire, sur la voie suivante, pourquoi SharePoint n'a rien donné.
+            object.__setattr__(self, "_sharepoint_miss", (thread_id, str(mid), str(res.get("reason") or "error")))
+            return res
+        self._route("transcript", "api", self.SHAREPOINT_ROUTE)
+        # Plusieurs enregistrements pour l'occurrence : un seul est lu, la relecture est dite incomplète.
+        return {"ok": True, "entries": res["entries"], "complete": int(res.get("recordings") or 1) <= 1}
+
     def meeting_transcript(self, thread_id: str, mid: str, probe: bool = False) -> dict:
         """La transcription se lit dans la page, qui ouvre la conversation par son nom. Une réunion
         de la liste gardée sur le poste (moteur redémarré) ou d'une conversation que la page n'a
@@ -1975,7 +2001,9 @@ class WebApiDriver:
                                                               if row.get("kind") == "dm" else "")
                 if name:
                     names[thread_id] = name
-        self._route("transcript", "page", "repli sur la page Teams")
+        miss = self.__dict__.pop("_sharepoint_miss", None)
+        why = f" (SharePoint : {miss[2]})" if miss and miss[:2] == (thread_id, str(mid)) else ""
+        self._route("transcript", "page", "repli sur la page Teams" + why)
         return self._inner.meeting_transcript(thread_id, mid, probe)
 
     # --- Nouvelle conversation : un tête-à-tête qui existe sur le service --------------

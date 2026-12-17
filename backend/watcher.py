@@ -2115,13 +2115,17 @@ class Watcher:
         except transcriptsmod.TranscriptError as e:
             raise ActionError(422, str(e))
         with self._ui_lock:
-            if self._screen_share_guarded():
+            # Partage d'écran : Trame ne touche pas à la page Teams. Graph et SharePoint se lisent
+            # sans y toucher ; seule la dernière voie (ouvrir le récapitulatif) est refusée.
+            shared = self._screen_share_guarded()
+            if shared:
                 self.state.screen_sharing = True
-                raise ActionError(409, "Partage d'écran en cours : Trame ne touche pas à Teams.")
             try:
                 with telemetry.span("teams.transcript", conversation=thread_id) as sp:
-                    res = self._read_transcript(home, thread_id, str(mid))
+                    res = self._read_transcript(home, thread_id, str(mid), page=not shared)
                     telemetry.set_attrs(sp, ok=bool(res.get("ok")), entries=len(res.get("entries") or []))
+            except ActionError:
+                raise
             except NotSupported as e:
                 raise ActionError(501, str(e))
             except Exception as e:
@@ -2170,32 +2174,55 @@ class Watcher:
             out["vtt"] = vtt
         return out
 
-    def _read_transcript(self, home, thread_id: str, mid: str) -> dict:
-        """La transcription d'une réunion : sur Graph d'abord dès que le lien de la réunion est
-        connu (API-first, sans toucher à la page Teams), puis repli sur la page (récapitulatif
-        de la conversation) pour les réunions hors canal si Graph échoue ou refuse."""
+    def _read_transcript(self, home, thread_id: str, mid: str, page: bool = True) -> dict:
+        """La transcription d'une réunion, par trois voies dans cet ordre : Graph dès que le lien
+        de la réunion est connu, puis SharePoint (transcription Stream de l'enregistrement de
+        cette occurrence) — deux lectures faites dans la page sans y toucher —, puis la page
+        (récapitulatif de la conversation) pour les réunions hors canal. `page=False` (partage
+        d'écran) : les deux premières seulement."""
         read = getattr(self.driver, "meeting_transcript_graph", None)
-        if not thread_id.startswith("chan:"):
-            if callable(read):
-                known, _ = transcriptsmod.load_meetings(home)
-                meeting = next((k for k in known if k.get("thread_id") == thread_id and str(k.get("mid")) == mid), None)
-                join = (meeting or {}).get("join_url") or next(
-                    (k.get("join_url") for k in known if k.get("thread_id") == thread_id and k.get("join_url")), ""
-                )
-                if join:
-                    graph_res = read(str(join), int(mid) if mid.isdigit() else 0) or {}
-                    if graph_res.get("ok"):
-                        return {"title": (meeting or {}).get("title"),
-                                "when": (meeting or {}).get("when"), **graph_res}
-            return self.driver.meeting_transcript(thread_id, mid) or {}
-        if not callable(read):
+        channel = thread_id.startswith("chan:")
+        if channel and not callable(read):
             raise NotSupported("transcription des réunions de canal indisponible avec ce pilote Teams")
         known, _ = transcriptsmod.load_meetings(home)
-        m = next((k for k in known if k.get("thread_id") == thread_id and str(k.get("mid")) == mid), None)
-        if not m or not m.get("join_url"):
-            return {"ok": False, "reason": "no_link"}
-        res = read(str(m["join_url"]), int(mid) if mid.isdigit() else 0) or {}
-        return {"title": m.get("title"), "when": m.get("when"), **res}
+        meeting = next((k for k in known if k.get("thread_id") == thread_id and str(k.get("mid")) == mid), None)
+        join = (meeting or {}).get("join_url") or ("" if channel else next(
+            (k.get("join_url") for k in known if k.get("thread_id") == thread_id and k.get("join_url")), ""
+        ))
+        graph_res = None
+        if callable(read) and join:
+            graph_res = read(str(join), int(mid) if mid.isdigit() else 0) or {}
+            if graph_res.get("ok"):
+                return {"title": (meeting or {}).get("title"), "when": (meeting or {}).get("when"), **graph_res}
+        sharepoint_res = self._read_transcript_sharepoint(meeting, thread_id, mid)
+        if sharepoint_res:
+            return {"title": meeting.get("title"), "when": meeting.get("when"), **sharepoint_res}
+        if channel:
+            # Pas de récapitulatif à ouvrir dans la page pour une réunion de canal : la réponse de Graph.
+            if graph_res is None:
+                return {"ok": False, "reason": "no_link"}
+            return {"title": meeting.get("title"), "when": meeting.get("when"), **graph_res}
+        if not page:
+            raise ActionError(409, "Partage d'écran en cours : Trame ne touche pas à Teams.")
+        return self.driver.meeting_transcript(thread_id, mid) or {}
+
+    def _read_transcript_sharepoint(self, meeting: Optional[dict], thread_id: str, mid: str) -> Optional[dict]:
+        """La transcription lue sur SharePoint, ou None : la voie suivante est alors essayée.
+        Seulement pour une réunion de la liste gardée (son titre et son créneau nomment le .vtt)
+        et une occurrence repérée par son message de fin d'appel."""
+        read = getattr(self.driver, "meeting_transcript_sharepoint", None)
+        if not callable(read) or not meeting or not mid.isdigit():
+            return None
+        try:
+            res = read(thread_id, mid) or {}
+        except Exception as e:
+            self.log("warn", f"Transcription par SharePoint non lue : {e}")
+            return None
+        if not res.get("ok"):
+            self.log("info", f"Transcription de « {meeting.get('title') or 'Réunion'} » : rien par SharePoint "
+                             f"({res.get('reason') or 'error'}), voie suivante")
+            return None
+        return res
 
     def probe_transcript(self, thread_id: str, mid: str) -> dict:
         """Diagnostic : la forme de la page de transcription (balises, rôles, longueurs),
@@ -2207,6 +2234,27 @@ class Watcher:
             except Exception as e:
                 raise ActionError(502, f"Diagnostic impossible : {e}")
         return {"probe": res.get("probe"), "reason": res.get("reason"), "error": res.get("error")}
+
+    def sharepoint_transcript_shapes(self, meeting_id: Optional[str] = None) -> dict:
+        """Diagnostic : la STRUCTURE (noms de champs, types, longueurs ; jamais une valeur) des
+        messages d'enregistrement et des trois réponses de SharePoint pour une réunion de la
+        liste gardée : `meeting_id`, sinon la plus récente signalée avec transcription. Rien
+        n'est enregistré, la page n'est pas touchée."""
+        probe = getattr(self.driver, "sharepoint_transcript_shapes", None)
+        if not callable(probe):
+            return {"ok": False, "error": "pilote sans lecture SharePoint"}
+        known, _ = transcriptsmod.load_meetings(cfgmod._home())
+        usable = [m for m in known if str(m.get("mid") or "").isdigit()]
+        if meeting_id:
+            picked = next((m for m in usable if m.get("meeting_id") == meeting_id), None)
+        else:
+            picked = next((m for m in usable if m.get("transcript")), None)
+        if not picked:
+            return {"ok": False, "error": "aucune réunion de la liste gardée ne convient : lis d'abord les réunions (list_meetings)"}
+        try:
+            return probe(str(picked["thread_id"]), str(picked["mid"]))
+        except Exception as e:
+            return {"ok": False, "error": " ".join(str(e).split())[:300]}
 
     def open_transcripts_folder(self, directory: Optional[str] = None) -> dict:
         try:
