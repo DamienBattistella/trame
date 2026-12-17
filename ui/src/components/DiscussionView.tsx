@@ -33,6 +33,7 @@ import { JoinMeeting } from "@/components/JoinMeeting";
 import { CallButtons } from "@/components/CallControls";
 import { GroupMembers } from "@/components/GroupMembers";
 import { PinnedBar } from "@/components/PinnedMessages";
+import { ForwardDialog, MessageMarks, MessageMoreMenu, MessageTranslation, ScheduleButton, ScheduledItems, useMessageActions } from "@/components/MessageMore";
 import { AwayBanner, ImportanceTag, ReachHint, useReachHint, useThreadPeople } from "@/components/ThreadPresence";
 import { PersonAvatar, usePeopleIndex } from "@/components/PersonCard";
 import { findFolded, fold } from "@/lib/textSearch";
@@ -503,7 +504,10 @@ function MessageActions({
   onPropose,
   onEdit,
   onDelete,
+  more = null,
 }: {
+  /** Menu « Plus d'actions » (enregistrer, épingler, transférer, traduire) ; null s'il n'offre rien. */
+  more?: React.ReactNode;
   message: ThreadMessage;
   canReact: boolean;
   quickReactions: typeof REACTIONS;
@@ -522,7 +526,7 @@ function MessageActions({
   onDelete: () => void;
 }) {
   const canCopy = Boolean(message.text.trim()) && !message.deleted;
-  if (!canReact && !canReply && !propose && !canCopy && !canEdit && !canDelete) return null;
+  if (!canReact && !canReply && !propose && !canCopy && !canEdit && !canDelete && !more) return null;
   const mine = message.reactions ?? [];
   return (
     <div
@@ -531,6 +535,8 @@ function MessageActions({
       className={cn(
         // linger : reste affichée 300 ms après la sortie de la souris (coyote time, index.css).
         "absolute -top-4 right-2 z-10 flex items-center gap-0.5 rounded-full border bg-popover p-0.5 shadow-sm linger",
+        // Menu ouvert : la barre reste là tant qu'on y choisit.
+        "has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100",
         pending || propose?.busy ? "opacity-100" : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-hover:delay-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-focus-within:delay-0"
       )}
     >
@@ -636,6 +642,7 @@ function MessageActions({
         </Tooltip>
       )}
       {canCopy && <CopyButton text={message.text} separated={canReact && !canReply && !propose} />}
+      {more}
       {canDelete && (
         <Tooltip>
           <TooltipTrigger asChild>
@@ -736,6 +743,9 @@ export function DiscussionView({
   const [proposingFor, setProposingFor] = useState<MessageRef | null>(null);
   // Suppression d'un de tes messages : à confirmer dans un dialogue, jamais en un clic.
   const [toDelete, setToDelete] = useState<ThreadMessage | null>(null);
+  // Actions par les services de Teams : enregistrer, épingler, transférer, traduire, programmer.
+  const actions = useMessageActions(trame, c.threadId);
+  const [toForward, setToForward] = useState<ThreadMessage | null>(null);
   const [deleting, setDeleting] = useState(false);
   // Message en cours de modification (édité en place) et texte en cours.
   // `sendId` : retouche d'un message envoyé d'ici que Teams n'a pas encore rendu (↑ juste après l'envoi).
@@ -1304,6 +1314,27 @@ export function DiscussionView({
     deliver(c.threadId, c.displayName, id);
   };
 
+  // Envoi programmé : optimiste comme un envoi. Le message apparaît en fin de fil
+  // (« Programmation… »), la zone de saisie se vide et reste utilisable ; un refus de Teams rend
+  // le texte à la zone de saisie de SA conversation, devant ce qui y a été écrit depuis.
+  const scheduleSend = (at: Date) => {
+    const body = expandFinalEmoticon(text.trim());
+    if (!body || files.length || replyTo || busy !== "idle" || review) return;
+    actions.schedule(body, at, (threadId, refused) => {
+      if (threadNow.current === threadId && mounted.current) return setText((now) => (now.trim() ? `${refused}\n${now}` : refused));
+      const kept = composeOf(threadId);
+      keepCompose(threadId, { files: [], replyTo: null, chosen: [], base: "", ...kept, text: kept?.text.trim() ? `${refused}\n${kept.text}` : refused });
+    });
+    toBottom();
+    keepCompose(c.threadId, { text: "", files: [], replyTo: null, chosen: [], base: "" });
+    setText("");
+    setGhost("");
+    setChosen([]);
+    setCheck(null);
+    setUndo(null);
+    base.current = "";
+  };
+
   // L'envoi lui-même, en file par conversation. Ne touche qu'à l'envoi gardé (`id`) : il se
   // finit même si tu es allé voir une autre conversation entre-temps.
   const deliver = (threadId: string, name: string, id: string, force = false) =>
@@ -1767,7 +1798,7 @@ export function DiscussionView({
 
       {/* Message épinglé dans Teams : un clic l'amène au centre quand il est dans le fil chargé. */}
       <PinnedBar
-        trame={trame}
+        pinned={actions.pinned}
         threadId={c.threadId}
         onJump={(id) => {
           const i = shown.findIndex((m) => m.id === id);
@@ -1829,6 +1860,9 @@ export function DiscussionView({
                 const canEdit = canEditMessage(m);
                 const canPropose = live && Boolean(m.text.trim() || m.files?.length || m.images?.length);
                 const targeted = sameRef(replyTo, m);
+                // Enregistrer, épingler, transférer, traduire : sur un message relu, connu de Teams par son id.
+                const offered = actions.offer.save || actions.offer.pin || actions.offer.forward || (actions.offer.translate && Boolean(m.text.trim()));
+                const hasMore = live && Boolean(m.id) && offered;
                 const isFound = i === foundIndex;
                 const flying = flyingOn(m);
                 const edited = Boolean(m.edited && !m.deleted);
@@ -1945,6 +1979,7 @@ export function DiscussionView({
                         onPropose={() => proposeOn(m)}
                         onEdit={() => startEdit(m)}
                         onDelete={() => setToDelete(m)}
+                        more={hasMore ? <MessageMoreMenu message={m} actions={actions} onForward={() => setToForward(m)} /> : null}
                       />}
                       {m.mine ? (
                         <>
@@ -1966,8 +2001,10 @@ export function DiscussionView({
                           >
                             {body}
                             <MessageAttachments files={m.files} images={m.images} sender={m.sender} onOpenTeams={openInTeams} onFileLink={fileLink} sentPreview={m.mine ? sentPreviewFor(m) : undefined} />
+                            <MessageTranslation message={m} actions={actions} />
                           </div>
                           {reactions}
+                          <MessageMarks message={m} actions={actions} className="mr-1" />
                           {m.sendState ? (
                             <SendStatus
                               message={m}
@@ -2004,9 +2041,11 @@ export function DiscussionView({
                             <div className={cn("flex flex-col gap-1.5 text-sm leading-5 whitespace-pre-wrap wrap-anywhere", !m.deleted && m.importance && "border-l-2 border-destructive pl-2")}>
                               {body}
                               <MessageAttachments files={m.files} images={m.images} sender={m.sender} onOpenTeams={openInTeams} onFileLink={fileLink} sentPreview={m.mine ? sentPreviewFor(m) : undefined} />
+                              <MessageTranslation message={m} actions={actions} />
                             </div>
                             {edited && !row.head && <span className="text-xs text-muted-foreground"><Edited /></span>}
                             {reactions}
+                            <MessageMarks message={m} actions={actions} />
                           </div>
                         </>
                       )}
@@ -2015,6 +2054,7 @@ export function DiscussionView({
                 );
               })}
               <div className="mt-4 flex flex-col gap-2 empty:hidden">
+              <ScheduledItems actions={actions} />
               <OutboxItems trame={trame} threadId={c.threadId} />
               <UndoAutoBar trame={trame} threadId={c.threadId} />
               <FollowUpCards trame={trame} threadId={c.threadId} />
@@ -2351,6 +2391,13 @@ export function DiscussionView({
                 )}
                 <ProposeReplyButton busy={busy === "suggest"} disabled={busy !== "idle"} another={Boolean(draft)}
                   targeted={Boolean(replyTo)} onClick={() => void suggest()} />
+                {actions.offer.schedule && (
+                  <ScheduleButton
+                    disabled={busy !== "idle" || !text.trim() || !!review}
+                    blocked={files.length || replyTo ? "Programmer l'envoi : texte seul, sans pièce jointe ni citation" : null}
+                    onSchedule={scheduleSend}
+                  />
+                )}
                 <Button size="sm" data-send-button className="min-w-24 rounded-full" disabled={busy !== "idle" || (!text.trim() && !files.length) || !!review} onClick={() => send()}>
                   <Send className="size-4" />
                   Envoyer
@@ -2363,6 +2410,7 @@ export function DiscussionView({
         </div>
       </motion.div>
 
+      <ForwardDialog trame={trame} source={c} message={toForward} conversations={trame.state.watchlist} onClose={() => setToForward(null)} />
       <Dialog open={toDelete !== null} onOpenChange={(open) => !open && !deleting && setToDelete(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>

@@ -32,11 +32,17 @@ from drivers.web_bridge import _mentions, clean_msal_probe
 from drivers.web_bridge import clean_trouter_diag
 from attachments import Attachment, inline_image
 from drivers.web_bridge import clean_attach_diag
+from drivers.base import MessageActionUnavailable, MessageActionUncertain
+from drivers.web_bridge import (MSG_COMMENT_MAX, MSG_DRAFT_ID, MSG_FORWARD_MAX, MSG_LANG, MSG_SCHEDULE_MAX_S,
+                                MSG_SCHEDULE_MIN_S, MSG_TEXT_MAX)
 from models import IncomingMessage, MessageRef, Surface, WatchEntity
 
 # Attributs propres au wrapper (les autres sont lus/écrits sur le pilote de la page).
 _OWN = {"_inner", "_routes", "_routes_lock", "_chat", "_health_cache", "_watch_wake", "_page_items_at", "_page_items_cache", "_page_entities_cache", "_more_loader"}
 
+
+# Actions sur un message (§ 22) : services vus indisponibles, sonde de l'envoi programmé.
+_OWN |= {"_msg_unavailable", "_msg_schedule"}
 
 # Temps réel (Trouter) : état propre au pilote « API Teams web ».
 _OWN |= {"_realtime", "_realtime_thread", "realtime_enabled"}
@@ -261,6 +267,8 @@ ACTIONS = ("list", "read", "watch", "unread", "presence", "my_status", "search_p
 ACTIONS += ("search_history",)
 # Envoi d'un message avec pièces jointes (§ 21), suivi à part de l'envoi d'un texte.
 ACTIONS += ("attach",)
+# Actions sur un message par les services de Teams (§ 22), API seule.
+ACTIONS += ("save_message", "pin_message", "forward", "translate", "schedule")
 
 
 class WebApiDriver:
@@ -270,6 +278,7 @@ class WebApiDriver:
                              "search_messages", "hide", "meetings", "activity", "preferences", "pin", "saved", "mute", "members"})
     API_ACTIONS = API_ACTIONS | {"search_history"}
     API_ACTIONS = API_ACTIONS | {"attach"}
+    API_ACTIONS = API_ACTIONS | {"save_message", "pin_message", "forward", "translate", "schedule"}
     # Présence des tête-à-tête : relue sur le service au plus toutes les PRESENCE_EVERY secondes.
     PRESENCE_EVERY = 60.0
     # Note de statut sans échéance : « jamais ». Teams écrit minuit le 31/12/9999 en heure locale
@@ -1635,6 +1644,174 @@ class WebApiDriver:
             m["thread_id"] = tid if tid in reachable else None
             m["conversation"] = self._conversation_name(cid, tid)
         return out
+
+    # --- Actions sur un message par les services de Teams (§ 22) ----------------------------
+    # Enregistrer, épingler, transférer, traduire, programmer un envoi : API seule, aucun geste
+    # de page (donc aucun repli). Écritures : une cible que le moteur connaît et sait relier avec
+    # certitude, un essai, preuve par relecture ; « incertain » n'est jamais rejoué.
+    # Un service qui répond 404 / 403 est tenu pour indisponible pendant MSG_UNAVAILABLE_TTL.
+    MSG_UNAVAILABLE_TTL = 600.0
+    MSG_SCHEDULE_TTL = 600.0
+
+    @property
+    def supports_message_actions(self) -> bool:
+        return callable(getattr(self._inner, "message_action", None))
+
+    def _msg_chat(self, thread_id: str) -> Optional[str]:
+        """Id Teams de la conversation, seulement si le lien est assez sûr pour écrire."""
+        chat_id = getattr(self._inner, "chat_id", None)
+        direct = chat_id(thread_id) if callable(chat_id) else None
+        if direct:
+            return direct
+        if thread_id in self._chat.strong:
+            aliases = getattr(self._inner, "chat_aliases", None)
+            return (aliases.get(thread_id) if isinstance(aliases, dict) else None) or self._chat.mapped.get(thread_id)
+        return None
+
+    def _msg_off(self, action: str) -> bool:
+        seen = getattr(self, "_msg_unavailable", None) or {}
+        return time.monotonic() - seen.get(action, -1e9) < self.MSG_UNAVAILABLE_TTL
+
+    def _msg_note(self, action: str, res: dict) -> dict:
+        """Retient la voie suivie et, sur un 404 / 403 du service, son indisponibilité."""
+        if res.get("unavailable"):
+            seen = dict(getattr(self, "_msg_unavailable", None) or {})
+            seen[action] = time.monotonic()
+            object.__setattr__(self, "_msg_unavailable", seen)
+            if action == "schedule":
+                object.__setattr__(self, "_msg_schedule", (time.monotonic(), False))
+        self._route(action, "api", None if res.get("ok") else res.get("error"))
+        return res
+
+    def _msg_write(self, action: str, kind: str, thread_id: str, what: str, **args: Any) -> dict:
+        """Une écriture : {ok} prouvé, sinon lève. Incertain : MessageActionUncertain (jamais
+        rejoué) ; indisponible sur ce compte : MessageActionUnavailable ; refus : RuntimeError."""
+        if not self.supports_message_actions:
+            raise MessageActionUnavailable("ce pilote Teams ne sait pas le faire")
+        if not self._msg_chat(thread_id):
+            self._route(action, "api", "conversation reliée sans preuve suffisante pour écrire")
+            raise RuntimeError("conversation sans identifiant Teams prouvé")
+        res = self._msg_note(action, self._inner.message_action(kind, thread_id, **args))
+        if res.get("ok"):
+            return res
+        if res.get("uncertain"):
+            raise MessageActionUncertain(res.get("error") or f"{what} non confirmé")
+        if res.get("unavailable"):
+            raise MessageActionUnavailable(res.get("error") or f"{what} indisponible sur ce compte Teams")
+        raise RuntimeError(res.get("error") or f"{what} refusé par Teams")
+
+    def _schedule_available(self, fresh: bool = False) -> bool:
+        """L'envoi programmé répond-il sur ce compte ? Une lecture de la liste, gardée
+        MSG_SCHEDULE_TTL ; 404 / 403, jeton absent ou page pas prête : non (la fonction se cache)."""
+        cached = getattr(self, "_msg_schedule", None)
+        now = time.monotonic()
+        if cached and not fresh and now - cached[0] < self.MSG_SCHEDULE_TTL:
+            return cached[1]
+        if not self.supports_message_actions:
+            return False
+        try:
+            res = self._inner.message_action("scheduled", None)
+        except Exception as e:
+            res = {"ok": False, "error": str(e)}
+        ok = bool(res.get("ok"))
+        # Page pas prête : on ne retient rien, la question sera reposée.
+        if ok or res.get("unavailable") or res.get("status") or res.get("reason") in ("token", "region"):
+            object.__setattr__(self, "_msg_schedule", (now, ok))
+        self._route("schedule", "api", None if ok else res.get("error"))
+        return ok
+
+    def message_actions(self, thread_id: str) -> dict:
+        """Ce qui est offert sur les messages de cette conversation : rien n'est annoncé qui ne
+        puisse aboutir (conversation non reliée, canal, service vu indisponible)."""
+        chat = self._msg_chat(thread_id) if self.supports_message_actions else None
+        row = self._chat.rows.get(chat or "") or {}
+        channel = bool(chat) and (chat.endswith(("@thread.tacv2",)) or row.get("kind") == "channel")
+        plain = bool(chat) and chat != "48:notes" and not channel
+        return {"save": bool(chat), "forward": bool(chat),
+                "pin": plain and not self._msg_off("pin_message"),
+                "translate": plain and not self._msg_off("translate"),
+                "schedule": plain and not self._msg_off("schedule") and self._schedule_available()}
+
+    def save_message(self, thread_id: str, target: MessageRef, saved: bool) -> bool:
+        self._msg_write("save_message", "save", thread_id, "enregistrement", message=self._inner._ref(target),
+                        saved=bool(saved))
+        return True
+
+    def pin_message(self, thread_id: str, target: MessageRef, pinned: bool) -> bool:
+        self._msg_write("pin_message", "pin", thread_id, "épinglage", message=self._inner._ref(target),
+                        pinned=bool(pinned))
+        return True
+
+    def forward_messages(self, thread_id: str, targets: list[MessageRef], to_thread_id: str, comment: str = "") -> Optional[str]:
+        """Transfère 1 à 5 messages vers une conversation que le moteur sait relier ; rend l'id
+        du message créé. La destination est un thread_id de Trame, jamais un id libre."""
+        if not 1 <= len(targets) <= MSG_FORWARD_MAX:
+            raise ValueError(f"transfert : de 1 à {MSG_FORWARD_MAX} messages")
+        if len(comment or "") > MSG_COMMENT_MAX:
+            raise ValueError("mot d'accompagnement trop long")
+        dest = self._msg_chat(to_thread_id)
+        if not dest:
+            self._route("forward", "api", "destination reliée sans preuve suffisante pour écrire")
+            raise RuntimeError("conversation de destination sans identifiant Teams prouvé")
+        res = self._msg_write("forward", "forward", thread_id, "transfert", to=dest, comment=str(comment or ""),
+                              messages=[self._inner._ref(t) for t in targets])
+        return res.get("id")
+
+    def translate_message(self, thread_id: str, target: MessageRef, language: str = "fr") -> dict:
+        """Traduction d'un message par Teams (lecture seule) : {text, language, same}."""
+        if not self.supports_message_actions or not self._msg_chat(thread_id):
+            raise MessageActionUnavailable("conversation sans identifiant Teams prouvé")
+        lang = str(language or "fr").strip().lower()
+        if not MSG_LANG.fullmatch(lang):
+            raise ValueError("langue inconnue")
+        res = self._msg_note("translate", self._inner.message_action("translate", thread_id, language=lang,
+                                                                     message=self._inner._ref(target)))
+        if not res.get("ok"):
+            if res.get("unavailable"):
+                raise MessageActionUnavailable(res.get("error") or "traduction indisponible sur ce compte Teams")
+            raise RuntimeError(res.get("error") or "traduction refusée par Teams")
+        return {"text": res.get("text") or "", "language": res.get("language") or lang, "same": bool(res.get("same"))}
+
+    def translation_languages(self, locale: str = "fr-FR") -> list[dict]:
+        if not self.supports_message_actions:
+            raise MessageActionUnavailable("ce pilote Teams ne sait pas le faire")
+        res = self._msg_note("translate", self._inner.message_action("languages", None, locale=str(locale or "fr-FR")))
+        if not res.get("ok"):
+            raise RuntimeError(res.get("error") or "langues refusées par Teams")
+        return res.get("languages") or []
+
+    def schedule_message(self, thread_id: str, text: str, at_ms: int, now: Optional[float] = None) -> dict:
+        """Programme l'envoi d'un texte : {id, at}. Heure en ms depuis l'époque, revérifiée ici."""
+        body = (text or "").strip()
+        lead = at_ms / 1000 - (time.time() if now is None else now)
+        if not body or len(body) > MSG_TEXT_MAX:
+            raise ValueError("message vide ou trop long")
+        if lead < MSG_SCHEDULE_MIN_S:
+            raise ValueError("heure d'envoi trop proche : au moins 2 minutes devant")
+        if lead > MSG_SCHEDULE_MAX_S:
+            raise ValueError("heure d'envoi trop lointaine : 7 jours au plus")
+        res = self._msg_write("schedule", "schedule", thread_id, "envoi programmé", text=body, at=int(at_ms))
+        object.__setattr__(self, "_msg_schedule", (time.monotonic(), True))
+        return {"id": res.get("id"), "at": res.get("at") or int(at_ms)}
+
+    def scheduled_messages(self, thread_id: str) -> list[dict]:
+        """Messages programmés de cette conversation (lecture seule), le plus proche d'abord."""
+        chat = self._msg_chat(thread_id) if self.supports_message_actions else None
+        if not chat:
+            return []
+        res = self._msg_note("schedule", self._inner.message_action("scheduled", thread_id))
+        if not res.get("ok"):
+            if res.get("unavailable"):
+                raise MessageActionUnavailable(res.get("error") or "envoi programmé indisponible sur ce compte Teams")
+            raise RuntimeError(res.get("error") or "messages programmés refusés par Teams")
+        return [{"id": d["id"], "at": d["at"], "text": d["text"], "state": d["state"]}
+                for d in res.get("scheduled") or [] if d.get("thread") == chat]
+
+    def cancel_scheduled(self, thread_id: str, draft_id: str) -> bool:
+        if not MSG_DRAFT_ID.fullmatch(str(draft_id or "")):
+            raise ValueError("message programmé inconnu")
+        self._msg_write("schedule", "unschedule", thread_id, "annulation", id=str(draft_id))
+        return True
 
     # --- Membres d'un groupe (panneau « Personnes ») ---------------------------------------
     # Photos des membres gardées une heure (une conversation rouverte ne les redemande pas).

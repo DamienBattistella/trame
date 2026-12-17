@@ -5,6 +5,7 @@ import itertools
 import json
 import os
 from datetime import date
+from datetime import datetime
 import secrets
 import threading
 from collections import OrderedDict
@@ -492,6 +493,54 @@ TOOLS: list[dict] = [
            "reaction": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$", "default": "like"},
            "remove": {"type": "boolean", "default": False}},
           ["message_id"], OUTWARD, send=True),
+    # --- actions sur un message par les services de Teams (docs/teams-web-api.md § 22) ---
+    _tool("save_message", "Enregistrer un message",
+          "Enregistre un message dans Teams (« Enregistrés » de l'utilisateur, visible de lui seul) ou l'en retire "
+          "(saved=false). Confirmé seulement quand la liste des enregistrés de Teams le montre.",
+          {**TARGET, "message_id": {"type": "string", "maxLength": 200, "description": "id donné par read_conversation"},
+           "saved": {"type": "boolean", "default": True}},
+          ["message_id"], {**LOCAL, "idempotentHint": True}),
+    _tool("translate_message", "Traduire un message",
+          "Traduction d'un message par Teams (lecture seule), en français sauf language (code court : en, de, es…). "
+          "Indisponible dans un canal. " + UNTRUSTED,
+          {**TARGET, "message_id": {"type": "string", "maxLength": 200, "description": "id donné par read_conversation"},
+           "language": {"type": "string", "pattern": "^[a-z]{2,3}(-[a-z]{2,4})?$", "default": "fr"}},
+          ["message_id"], READ),
+    _tool("list_scheduled_messages", "Messages programmés",
+          "Messages dont l'envoi est programmé dans une conversation Teams (id, heure ISO, texte). supported=false : "
+          "l'envoi programmé n'est pas offert sur ce compte. " + UNTRUSTED,
+          dict(TARGET), annotations=READ),
+    _tool("cancel_scheduled_message", "Annuler un message programmé",
+          "Annule un message programmé (scheduled_id donné par list_scheduled_messages) : il ne partira pas. Confirmé "
+          "seulement quand il a disparu de la liste de Teams.",
+          {**TARGET, "scheduled_id": {"type": "string", "minLength": 1, "maxLength": 200}},
+          ["scheduled_id"], {**LOCAL, "destructiveHint": True, "idempotentHint": True}),
+    _tool("pin_message", "Épingler un message",
+          "Épingle un message en haut d'une conversation Teams (visible des participants) ou le désépingle "
+          "(pinned=false). Pas dans un canal. Confirmé seulement quand Teams le montre épinglé. Une erreur « non "
+          "confirmé » : ne recommence pas sans vérifier.",
+          {**TARGET, "message_id": {"type": "string", "maxLength": 200, "description": "id donné par read_conversation"},
+           "pinned": {"type": "boolean", "default": True}},
+          ["message_id"], {**OUTWARD, "idempotentHint": True}, send=True),
+    _tool("forward_message", "Transférer des messages",
+          "Transfère 1 à 5 messages d'une discussion vers une autre discussion connue de Trame (to_thread_id ou "
+          "to_name, donnés par list_conversations), avec un mot facultatif. Confirmé seulement quand le message "
+          "transféré se relit dans la discussion de destination. Une erreur « non confirmé » : il est peut-être "
+          "parti, ne recommence pas sans vérifier.",
+          {**TARGET,
+           "message_ids": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string", "maxLength": 200},
+                           "description": "ids donnés par read_conversation"},
+           "to_thread_id": {"type": "string", "description": "Discussion de destination (thread_id)"},
+           "to_name": {"type": "string", "description": "Nom affiché de la discussion de destination, si to_thread_id est inconnu"},
+           "comment": {"type": "string", "maxLength": 4000, "description": "Mot d'accompagnement facultatif"}},
+          ["message_ids"], OUTWARD, send=True),
+    _tool("schedule_message", "Programmer un message",
+          "Programme l'envoi d'un message dans une discussion Teams à l'heure dite (at : date et heure ISO, au moins "
+          "2 minutes devant, 7 jours au plus). Pas dans un canal. Confirmé seulement quand le message programmé se "
+          "relit dans Teams. Une erreur « non confirmé » : ne recommence pas sans vérifier.",
+          {**TARGET, "text": {"type": "string", "minLength": 1, "maxLength": 4000},
+           "at": {"type": "string", "format": "date-time", "description": "Heure d'envoi, ISO 8601"}},
+          ["text", "at"], OUTWARD, send=True),
     _tool("respond_to_invitation", "Répondre à une invitation",
           "Accepte, accepte provisoirement ou refuse une invitation de l'agenda (event_id de get_calendar), par Outlook "
           "web (source des mails « outlook »). send_response=true prévient l'organisateur, avec text en mot facultatif. "
@@ -1507,6 +1556,65 @@ def make_router(
         watcher.react(tid, target, reaction, remove=remove)
         return {"ok": True, "thread_id": tid, "reaction": reaction, "removed": remove}
 
+    # --- actions sur un message par les services de Teams (docs/teams-web-api.md § 22) ---
+    def tool_save_message(args: dict) -> Any:
+        tid = resolve(args)
+        saved = bool(args.get("saved", True))
+        target, _n, _q = target_of(tid, str(args["message_id"]), 15)
+        watcher.save_message(tid, target, saved)
+        return {"ok": True, "thread_id": tid, "saved": saved}
+
+    def tool_pin_message(args: dict) -> Any:
+        tid = resolve(args)
+        pinned = bool(args.get("pinned", True))
+        target, _n, _q = target_of(tid, str(args["message_id"]), 15)
+        watcher.pin_message(tid, target, pinned)
+        return {"ok": True, "thread_id": tid, "pinned": pinned}
+
+    def tool_forward_message(args: dict) -> Any:
+        tid = resolve(args)
+        ids = [str(i) for i in (args.get("message_ids") or [])]
+        if not 1 <= len(ids) <= 5 or len(set(ids)) != len(ids):
+            raise ValueError("message_ids : de 1 à 5 messages différents")
+        # La destination est une discussion que Trame connaît : jamais un id Teams libre.
+        to = resolve({"thread_id": args.get("to_thread_id"), "name": args.get("to_name")})
+        if not any(w.thread_id == to for w in watcher.state.watchlist):
+            raise ActionError(404, "Discussion de destination inconnue de Trame.")
+        targets = [target_of(tid, i, 15)[0] for i in ids]
+        comment = str(args.get("comment") or "")
+        n = len(targets)
+        shown = "\n".join(f"— {t.sender} : {t.text[:200]}" for t in targets)
+        confirm_send(name_of(to), f"Transfert de {n} message{'s' if n > 1 else ''} de « {name_of(tid)} » :\n{shown}"
+                                  + (f"\n\n{comment}" if comment.strip() else ""))
+        out = watcher.forward_messages(tid, targets, to, comment)
+        return {"ok": True, "thread_id": tid, "forwarded_to": name_of(to), "to_thread_id": to, "messages": n,
+                "message_id": out.get("message_id")}
+
+    def tool_translate_message(args: dict) -> Any:
+        tid = resolve(args)
+        target, _n, _q = target_of(tid, str(args["message_id"]), 15)
+        return {"thread_id": tid, **watcher.translate_message(tid, target, args.get("language") or None), "note": UNTRUSTED}
+
+    def tool_schedule_message(args: dict) -> Any:
+        tid = resolve(args)
+        text = str(args["text"])
+        try:
+            at = datetime.fromisoformat(str(args["at"]).replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError("at : date et heure ISO 8601")
+        confirm_send(name_of(tid), f"(envoi programmé pour le {at.astimezone().strftime('%d/%m à %H:%M')})\n\n{text}")
+        out = watcher.schedule_message(tid, text, at)
+        return {"ok": True, "thread_id": tid, "scheduled_for": out["at"], "scheduled_id": out.get("id"), "to": name_of(tid)}
+
+    def tool_scheduled(args: dict) -> Any:
+        tid = resolve(args)
+        return {"thread_id": tid, "name": name_of(tid), **watcher.scheduled_messages(tid), "note": UNTRUSTED}
+
+    def tool_cancel_scheduled(args: dict) -> Any:
+        tid = resolve(args)
+        watcher.cancel_scheduled(tid, str(args["scheduled_id"]))
+        return {"ok": True, "thread_id": tid, "cancelled": str(args["scheduled_id"])}
+
     def tool_respond_invitation(args: dict) -> Any:
         response = str(args.get("response") or "")
         labels = {"accept": "Accepter", "tentative": "Accepter provisoirement", "decline": "Refuser"}
@@ -1521,6 +1629,9 @@ def make_router(
         return {"ok": True, **(out if isinstance(out, dict) else {}), "response": response}
 
     handlers: dict[str, Callable[[dict], Any]] = {
+        "save_message": tool_save_message, "pin_message": tool_pin_message, "forward_message": tool_forward_message,
+        "translate_message": tool_translate_message, "schedule_message": tool_schedule_message,
+        "list_scheduled_messages": tool_scheduled, "cancel_scheduled_message": tool_cancel_scheduled,
         "get_status": tool_status, "get_logs": tool_logs, "get_telemetry": tool_telemetry,
         "diagnose_teams": tool_diagnose, "get_settings": tool_settings, "set_mail_source": tool_set_mail_source, "list_skills": tool_skills, "get_meeting_report": tool_meeting_report, "ask_repos": tool_ask_repos,
         "list_conversations": tool_list_conversations, "read_conversation": tool_read,

@@ -577,6 +577,151 @@ def clean_attach_diag(res: Any) -> Optional[dict]:
     return out
 
 
+# --- Actions sur un message par les services de Teams (ops `msgaction`, `msgactionshape`, § 22) ---
+# Défense en profondeur : ce que la page rend est repris champ par champ. Une écriture sans issue
+# lisible est « incertaine » (jamais « rien n'est parti ») ; rien qui ressemble à un jeton ne passe.
+MSG_ACTION_WRITES = frozenset({"save", "pin", "forward", "schedule", "unschedule"})
+MSG_ACTION_READS = frozenset({"translate", "languages", "scheduled"})
+MSG_ACTION_SHAPES = frozenset({"saved", "drafts", "pinbar"})
+MSG_FORWARD_MAX = 5
+MSG_COMMENT_MAX = 4000
+MSG_TEXT_MAX = 28000
+# Envoi programmé : au moins 2 minutes devant, au plus 7 jours (comme la page).
+MSG_SCHEDULE_MIN_S = 120
+MSG_SCHEDULE_MAX_S = 7 * 24 * 3600
+MSG_LANG = re.compile(r"[a-z]{2,3}(-[a-z]{2,4})?")
+MSG_DRAFT_ID = re.compile(r"(?!\.{1,2}$)[^\s/\\?#%]{1,200}")
+_MSG_MID = re.compile(r"\d{1,20}")
+_MSG_STATE = re.compile(r"[A-Za-z]{0,30}")
+_MSG_SHAPE_LEAF = re.compile(r"null|string|number|boolean|undefined|bigint|array\(\d{1,9}\)|object\(\d{1,9}\)|str\(\d{1,9}\)|str\(time\)")
+_MSG_SHAPE_KEY = re.compile(r"<id>|<clé>|[A-Za-z][A-Za-z0-9_.:-]{0,60}")
+
+
+def _msg_status(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 599 else 0
+
+
+def _msg_scheduled(raw: Any) -> list[dict]:
+    out = []
+    for d in raw if isinstance(raw, list) else []:
+        if not isinstance(d, dict):
+            continue
+        did, thread, at = str(d.get("id") or ""), str(d.get("thread") or ""), d.get("at")
+        if not MSG_DRAFT_ID.fullmatch(did) or not CHAT_ID.fullmatch(thread):
+            continue
+        if not isinstance(at, int) or isinstance(at, bool) or not 0 < at < 10 ** 14:
+            continue
+        state = str(d.get("state") or "")
+        out.append({"id": did, "thread": thread, "at": at, "text": _SP_JWT.sub("{…}", str(d.get("text") or ""))[:4000],
+                    "state": state if _MSG_STATE.fullmatch(state) else ""})
+    return out[:200]
+
+
+def clean_message_action(kind: str, res: Any) -> dict:
+    """Réponse de l'op `msgaction` : {ok} prouvé ; {attempted: False} rien n'est parti ;
+    {uncertain: True} parti sans preuve. Une réponse illisible d'une écriture est incertaine."""
+    write = kind in MSG_ACTION_WRITES
+    if not isinstance(res, dict):
+        return ({"ok": False, "attempted": True, "uncertain": True, "error": "réponse illisible de la page"} if write
+                else {"ok": False, "error": "réponse illisible de la page"})
+    ok = res.get("ok") is True
+    out: dict = {"ok": ok}
+    status = _msg_status(res.get("status"))
+    if status:
+        out["status"] = status
+    if res.get("unavailable") is True and not ok:
+        out["unavailable"] = True
+    if not ok:
+        out["error"] = _sp_error(res.get("error")) or "refusé par Teams"
+    if write:
+        if ok:
+            if res.get("already") is True:
+                out["already"] = True
+        else:
+            # Seul un « attempted: false » explicite prouve que rien n'est parti.
+            out["attempted"] = res.get("attempted") is not False
+            if out["attempted"] and (res.get("uncertain") is True or res.get("attempted") is not True):
+                out["uncertain"] = True
+        if ok and kind == "forward" and _MSG_MID.fullmatch(str(res.get("id") or "")):
+            out["id"] = str(res["id"])
+        if ok and kind == "schedule":
+            did, at = str(res.get("id") or ""), res.get("at")
+            if MSG_DRAFT_ID.fullmatch(did):
+                out["id"] = did
+            if isinstance(at, int) and not isinstance(at, bool) and 0 < at < 10 ** 14:
+                out["at"] = at
+        return out
+    if not ok:
+        reason = str(res.get("reason") or "")
+        if re.fullmatch(r"[a-z_]{1,20}", reason):
+            out["reason"] = reason
+        return out
+    if kind == "translate":
+        lang = str(res.get("language") or "")
+        out.update(text=_SP_JWT.sub("{…}", str(res.get("text") or ""))[:8000], same=res.get("same") is True,
+                   language=lang if MSG_LANG.fullmatch(lang) else "")
+    elif kind == "languages":
+        langs = []
+        for l in res.get("languages") if isinstance(res.get("languages"), list) else []:
+            code = str(l.get("code") or "") if isinstance(l, dict) else ""
+            name = _one_line(l.get("name"), 80) if isinstance(l, dict) else ""
+            if MSG_LANG.fullmatch(code) and name:
+                langs.append({"code": code, "name": name})
+        out["languages"] = langs[:300]
+    elif kind == "scheduled":
+        out["scheduled"] = _msg_scheduled(res.get("scheduled"))
+    return out
+
+
+def _msg_shape(value: Any, depth: int = 0) -> Any:
+    """Structure rendue par la sonde : noms de champs et types seulement, bornée."""
+    if isinstance(value, str):
+        return value if _MSG_SHAPE_LEAF.fullmatch(value) else "?"
+    if not isinstance(value, dict) or depth > 6:
+        return "?"
+    out: dict = {}
+    for k, v in list(value.items())[:60]:
+        key = str(k)
+        if not _MSG_SHAPE_KEY.fullmatch(key):
+            continue
+        if key == "array" and isinstance(v, int) and not isinstance(v, bool):
+            out[key] = max(0, min(v, 10 ** 9))
+        elif key == "first" and v is None:
+            out[key] = None
+        else:
+            out[key] = _msg_shape(v, depth + 1)
+    return out
+
+
+def clean_message_action_shape(what: str, res: Any) -> dict:
+    """Réponse de l'op `msgactionshape` : statuts, comptes, noms de champs et types ; jamais une valeur."""
+    if not isinstance(res, dict):
+        return {"ok": False, "error": "réponse illisible de la page"}
+    out: dict = {"ok": res.get("ok") is True}
+    status = _msg_status(res.get("status"))
+    if status:
+        out["status"] = status
+    if res.get("unavailable") is True:
+        out["unavailable"] = True
+    if not out["ok"]:
+        out["error"] = _sp_error(res.get("error")) or "sonde indisponible"
+    if what == "saved":
+        lists = res.get("lists") if isinstance(res.get("lists"), dict) else {}
+        out["lists"] = {}
+        for name in ("starred", "saved"):
+            l = lists.get(name) if isinstance(lists.get(name), dict) else {}
+            out["lists"][name] = {"ok": l.get("ok") is True, "status": _msg_status(l.get("status")),
+                                  "count": _count(l.get("count"), 10000), "linked": _count(l.get("linked"), 10000)}
+        out["reader"] = res.get("reader") if res.get("reader") in ("starred", "saved") else ""
+        return out
+    if out["ok"]:
+        if what == "drafts":
+            out["count"] = _count(res.get("count"), 10000)
+            out["scheduled"] = _count(res.get("scheduled"), 10000)
+        out["shape"] = _msg_shape(res.get("shape"))
+    return out
+
+
 def _one_line(value: Any, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
@@ -799,6 +944,9 @@ class WebBridgeDriver(MailOps, TeamsDriver):
     _QUIET_OPS = _QUIET_OPS | {"substratesearch", "substrateshape"}
     # Pièces jointes par les services (API seule) : « rien n'est parti » ne dit rien des repères.
     _QUIET_OPS = _QUIET_OPS | {"chatattach", "chatattachtest"}
+
+    # Actions sur un message par les services de Teams et leur sonde (API seule) : sur leur propre ligne.
+    _QUIET_OPS = _QUIET_OPS | {"msgaction", "msgactionshape"}
 
     def _page_failed(self) -> None:
         hook = self.on_page_failure
@@ -1708,6 +1856,47 @@ class WebBridgeDriver(MailOps, TeamsDriver):
             return clean_attach_selftest(self._rpc("chatattachtest", parts=parts, timeout=self.ATTACH_SELFTEST_TIMEOUT))
         finally:
             self._ATTACH_SELFTEST.release()
+
+    def message_action(self, kind: str, thread_id: Optional[str], timeout: float = 30.0, **args: Any) -> dict:
+        """Une action sur un message par les services de Teams, faite DANS la page (op `msgaction`,
+        § 22) : enregistrer, épingler, transférer, programmer (écritures : vérifiées avant,
+        un essai, prouvées par relecture) ; traduire, langues, messages programmés (lectures).
+        {ok} prouvé ; {attempted: False} rien n'est parti ; {uncertain: True} parti sans preuve."""
+        write = kind in MSG_ACTION_WRITES
+        if not write and kind not in MSG_ACTION_READS:
+            return {"ok": False, "attempted": False, "error": "action inconnue"}
+        not_sent = (lambda error: {"ok": False, "attempted": False, "error": error}) if write else \
+            (lambda error: {"ok": False, "error": error})
+        chat = None
+        if thread_id is not None:
+            chat = self.chat_aliases.get(thread_id) or self.chat_id(thread_id)
+            if not chat:
+                return not_sent("conversation sans identifiant Teams")
+        if not self.relay_connected():
+            return not_sent("la fenêtre Teams de Trame n'est pas prête")
+        try:
+            res = self._rpc("msgaction", kind=kind, timeout=timeout, **({"thread": chat} if chat else {}), **args)
+        except Exception as e:
+            # Refus rendu avant que l'action ne commence : rien n'est parti.
+            if not write or (isinstance(e, BridgeUnavailable) and any(s in str(e) for s in self._GESTURE_NOT_RUN)):
+                return not_sent(_sp_error(e))
+            # Sans réponse de la page, on ne sait pas si l'écriture est partie.
+            return {"ok": False, "attempted": True, "uncertain": True, "error": _sp_error(e)}
+        return clean_message_action(kind, res)
+
+    def message_action_shape(self, what: str, thread_id: Optional[str] = None) -> dict:
+        """Sonde de structure des actions sur un message (op `msgactionshape`) : quelle liste des
+        enregistrés répond (48:starred ou 48:saved), forme des brouillons programmés et de la barre
+        d'épinglés. Statuts, comptes, noms de champs et types ; jamais une valeur."""
+        if what not in MSG_ACTION_SHAPES:
+            return {"ok": False, "error": "sonde inconnue"}
+        args: dict[str, Any] = {"what": what}
+        if what == "pinbar":
+            chat = self.chat_aliases.get(thread_id or "") or self.chat_id(thread_id or "")
+            if not chat or chat == "48:notes":
+                return {"ok": False, "error": "conversation sans identifiant Teams"}
+            args["thread"] = chat
+        return clean_message_action_shape(what, self._rpc("msgactionshape", timeout=30, **args))
 
     def teams_people(self, kind: str, timeout: float = 15.0, **args: Any) -> dict:
         """Présence (« me », « of »), note de statut (« note ») ou recherche de personnes
