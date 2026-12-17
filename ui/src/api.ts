@@ -1,6 +1,7 @@
 import { demoHistory } from "@/demoThread";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentScreen } from "@/lib/agentContext";
+import { NO_MESSAGE_ACTIONS, offerOf, type MessageActionsOffer, type ScheduledMessage } from "@/lib/messageActions";
 import {
   Brain,
   Brief,
@@ -1124,7 +1125,7 @@ export type GroupMember = { name: string; me: boolean; admin: boolean; presence:
 /** Message épinglé en haut d'une conversation dans Teams (lu sur Graph). */
 export type PinnedMessage = { id: string; sender: string; at: string; text: string; files: number };
 
-export type SavedMessage = { sender: string; text: string; at: string | null; conversation: string; threadId: string | null };
+export type SavedMessage = { sender: string; text: string; at: string | null; conversation: string; threadId: string | null; messageId: string | null };
 /** Un appel de l'historique Teams. */
 /** mri : l'id Teams du correspondant, pour le rappeler depuis la section Appels. */
 export type TeamsCall = { direction: "incoming" | "outgoing"; missed: boolean; at: string | null; durationS: number; with: string; threadId: string | null; callType: string; mri: string | null };
@@ -2480,6 +2481,7 @@ export function useTrame() {
       at: m.at ?? null,
       conversation: String(m.conversation ?? ""),
       threadId: m.thread_id ?? null,
+      messageId: m.message_id ?? null,
     }));
     return { ok: true, supported: Boolean(res.supported), saved };
   };
@@ -3779,6 +3781,50 @@ export function useTrame() {
     if (!remove) setReactionUsage((usage) => countReaction(usage, reaction));
     return res;
   };
+  // --- Actions sur un message par les services de Teams (docs/teams-web-api.md § 22) ---
+  // Sans moteur (démo) : rien n'est offert, donc aucun bouton.
+  const threadPath = (threadId: string, rest: string) => `/api/threads/${encodeURIComponent(threadId)}/${rest}`;
+  /** Ce qui est offert sur les messages de cette conversation (une action indisponible vaut false). */
+  const threadMessageActions = async (threadId: string): Promise<MessageActionsOffer> => {
+    if (!connectedRef.current) return NO_MESSAGE_ACTIONS;
+    const res = await request<{ actions: unknown }>("GET", threadPath(threadId, "message-actions"));
+    return res.ok ? offerOf(res.actions) : NO_MESSAGE_ACTIONS;
+  };
+  /** Enregistre un message dans Teams (« Enregistrés ») ou l'en retire. Réussi seulement prouvé. */
+  const saveMessage = async (threadId: string, target: MessageRef, saved: boolean): Promise<Result> =>
+    connectedRef.current ? request("POST", threadPath(threadId, "save"), { message: messageRef(target), saved }) : { ok: false, error: OFFLINE };
+  /** Épingle un message en haut de la conversation dans Teams, ou le désépingle. */
+  const pinMessage = async (threadId: string, target: MessageRef, pinned: boolean): Promise<Result> =>
+    connectedRef.current ? request("POST", threadPath(threadId, "pin"), { message: messageRef(target), pinned }) : { ok: false, error: OFFLINE };
+  /** Transfère des messages vers une conversation de Trame, avec un mot facultatif. */
+  const forwardMessages = async (threadId: string, targets: MessageRef[], toThreadId: string, comment: string): Promise<Result<{ to: string }>> =>
+    connectedRef.current
+      ? request<{ to: string }>("POST", threadPath(threadId, "forward"), { messages: targets.map(messageRef), to_thread_id: toThreadId, comment })
+      : { ok: false, error: OFFLINE };
+  /** Traduction d'un message par Teams, en français (lecture seule). */
+  const translateMessage = async (threadId: string, target: MessageRef): Promise<Result<{ text: string; language: string; same: boolean }>> => {
+    if (!connectedRef.current) return { ok: false, error: OFFLINE };
+    const res = await request<{ text: string; language: string; same: boolean }>("POST", threadPath(threadId, "translate"), { message: messageRef(target) });
+    return res.ok ? { ok: true, text: String(res.text ?? ""), language: String(res.language ?? "fr"), same: Boolean(res.same) } : res;
+  };
+  /** Messages programmés de la conversation (lecture seule). */
+  const threadScheduled = async (threadId: string): Promise<Result<{ supported: boolean; scheduled: ScheduledMessage[] }>> => {
+    if (!connectedRef.current) return { ok: true, supported: false, scheduled: [] };
+    const res = await request<{ supported: boolean; scheduled: any[] }>("GET", threadPath(threadId, "scheduled"));
+    if (!res.ok) return res;
+    const scheduled: ScheduledMessage[] = (res.scheduled ?? [])
+      .filter((d) => d && typeof d.id === "string" && d.id && typeof d.at === "string")
+      .map((d) => ({ id: d.id, at: d.at, text: String(d.text ?? "") }));
+    return { ok: true, supported: Boolean(res.supported), scheduled };
+  };
+  /** Programme l'envoi d'un texte par Teams. Réussi seulement quand Teams le montre programmé. */
+  const scheduleMessage = async (threadId: string, text: string, at: Date): Promise<Result<{ scheduled: { id: string | null; at: string } }>> =>
+    connectedRef.current
+      ? request<{ scheduled: { id: string | null; at: string } }>("POST", threadPath(threadId, "schedule"), { text, at: at.toISOString() })
+      : { ok: false, error: OFFLINE };
+  /** Annule un message programmé de cette conversation. */
+  const cancelScheduled = async (threadId: string, id: string): Promise<Result> =>
+    connectedRef.current ? request("POST", threadPath(threadId, "scheduled/cancel"), { id }) : { ok: false, error: OFFLINE };
   /** Supprime un de tes messages dans Teams. Réussie seulement si Teams le montre supprimé. */
   const deleteInThread = async (threadId: string, target: MessageRef): Promise<Result> => {
     if (!connectedRef.current) {
@@ -4485,6 +4531,14 @@ export function useTrame() {
     setTranscriptsFolder,
     openTranscript,
     reactInThread,
+    threadMessageActions,
+    saveMessage,
+    pinMessage,
+    forwardMessages,
+    translateMessage,
+    threadScheduled,
+    scheduleMessage,
+    cancelScheduled,
     deleteInThread,
     editInThread,
     sendInThread,

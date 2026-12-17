@@ -1316,6 +1316,99 @@ libre, session, morceaux, reprise, partage, suppression) et `crates/core/src/cha
 (`<img>` AMS, `properties.files`). Propres à Trame : la reconnaissance d'une image par ses octets,
 la relecture du fichier téléversé, le passage par le lecteur avant l'envoi, la preuve à la
 relecture, les trois réponses, le ménage, l'auto-test.
+### 22. Actions sur un message — ops `msgaction` et `msgactionshape`
+
+**Non vérifié en direct** : les requêtes sont portées du projet rusty-teams (MIT,
+`crates/chatsvc` : `saved.rs`, `pins/pinbar.rs`, `forward.rs`, `translate.rs`, `drafts.rs`) et
+testées ici sur des réponses fabriquées. Aucune de ces cinq actions n'avait de geste de page dans
+Trame : il n'y a donc **pas de repli** ; une action qui ne part pas échoue net, en le disant.
+
+Cinq actions, toutes dans le module `msgActions` de `teams-bridge.js` (entre `/* msgactions:début */`
+et `/* msgactions:fin */`), sans aucun geste dans la page :
+
+| Action | Requête | Jeton |
+|---|---|---|
+| enregistrer / retirer | `PUT …/conversations/{id}/rcmetadata/{racine}` `{"s": 1 \| 0, "mid": <nombre>}` ; la racine est le message lui-même dans une conversation, la publication d'origine dans un canal (lue dans `conversationLink` : `;messageid=…`) | session du chat (table `WRITES`, entrée `save`) |
+| épingler / désépingler un message | `GET` / `POST` / `DELETE {hôte}/api/csa/{région}/api/v1/chats/{id}/pinbar`, corps `{pinbarId, pinbarItemType: "pinmsg", pinbarItemId, pinbarParentItemId, pinbarOperation: "add" \| "remove", pinnedMessageProperties: {messageId, rootMessageId}}` (`pinbarItemPosition: 0` à l'ajout ; l'id du dossier au retrait d'un message rangé dans un dossier) | MSAL `https://chatsvcagg.teams.microsoft.com` / `user_impersonation` |
+| transférer 1 à 5 messages | `POST …/conversations/{source}/messages/forward` `{targetThreadIds: [cible], messageIds: [le plus ancien d'abord], additionalMessage: {clientmessageid, content, messagetype: "RichText/Html", …}, templateId: "basic_forward_message_template"}` ; la réponse donne un statut par cible (`statusCode`, `threadId`, `messageId`) | session du chat (entrée `forward`) |
+| traduire (lecture) | `POST {hôte}/api/csa/{région}/api/v1/chats/{id}/messages/languages/{langue}` `[{"id": mid}]`, en-têtes `x-ms-use-acs-translation: true`, `x-ms-on-demand-translation: true`, `x-ms-request-id` ; langues : `GET …/translator/languages?locale=` | MSAL `chatsvcagg` |
+| envoi programmé | `POST {hôte}/api/chatsvc/{région}/v1/users/ME/drafts` `{draftDetails: {sendAt: "<ms>"}, draftType: "ScheduledDraft", innerThreadId, message: {content, clientmessageid, …}}` ; annuler : `DELETE …/drafts/{id}` ; lister : `GET …/drafts?view=msnp24Equivalent&pageSize=200&startTime=<il y a 8 jours>` | MSAL `https://ic3.teams.office.com` / `Teams.AccessAsUser.All` |
+
+- **Hôte et région.** `{région}` est celle que la session du chat a reçue d'authsvc (`emea`…),
+  vérifiée (`^[a-z]{2,12}$`) ; inconnue : rien ne part. `{hôte}` est l'origine de la page quand
+  c'est `teams.cloud.microsoft` ou `teams.microsoft.com` (appel de même origine), sinon
+  `https://teams.cloud.microsoft` (l'hôte du relevé, où la région est fixée à `emea`). Table
+  fermée d'adresses (`ROUTES`) ; les bearers signent dans la page (`bearers.for`), sans cookies,
+  et n'en sortent jamais.
+- **Écritures : le modèle des gestes (§ 6), exactement.** Avant : le message visé est relu sur le
+  service (même id, même auteur, même début de texte, pas supprimé) ; la conversation de
+  destination d'un transfert doit exister ; vérifications locales (1 à 5 messages, mot de 4 000
+  caractères au plus, texte de 28 000 au plus, heure entre 2 minutes et 7 jours devant). **Un**
+  essai. Après : preuve par relecture. `ok` prouvé ; `attempted: false` rien n'est parti ;
+  `uncertain` parti sans preuve, remonté en `MessageActionUncertain` (409, code `uncertain`,
+  « vérifie dans Teams avant de recommencer ») et **jamais rejoué**.
+- **Preuves.** Enregistré : le message figure (ou ne figure plus) dans la liste des enregistrés.
+  Épinglé : il figure dans la barre relue (`pinbar`). Transféré : le message créé se relit dans la
+  conversation de destination (par l'id rendu, sinon par son `clientmessageid`). Programmé : le
+  brouillon se retrouve dans la liste par son `clientmessageid`, à la même heure (le `POST` ne
+  rend pas d'id). Annulé : il a disparu de la liste.
+- **Enregistrés : deux listes possibles.** Trame lit `48:starred` (§ 15, `chatStarred`, inchangé) ;
+  le relevé de rusty-teams lit `48:saved` (propriété `activity`, `activityType: "savedMessage"`,
+  `sourceThreadId`, `sourceMessageId`). La preuve regarde les deux et accepte celle qui répond ;
+  si aucune ne se lit, **rien n'est écrit** (on ne pourrait pas prouver). Un message enregistré
+  au-delà des 200 derniers passe pour non enregistré.
+- **Indisponible sur ce compte.** Un 404 ou un 403 de la barre d'épinglés, de la traduction ou des
+  brouillons rend `unavailable` : le moteur le retient 10 minutes et l'action n'est plus offerte.
+  L'envoi programmé n'est offert qu'après une lecture réussie (2xx) de la liste des brouillons.
+  **Attention** : dans le relevé, un 404 de cette liste vaut « aucun brouillon » ; ici il vaut
+  « indisponible » (§ 14 : `/v1/users/ME/drafts` répondait 404 sur l'hôte régional avec le jeton du
+  chat). La sonde tranchera ; si un locataire répond 404 à vide et accepte le `POST`, assouplir.
+- **Limites voulues.** Épingler, traduire et programmer : conversations seulement (pas un canal ;
+  la variante canal de la traduction demande l'équipe et la publication racine, que Trame ne tient
+  pas de façon sûre). Programmer : texte seul (ni pièce jointe, ni citation ; un « @Nom » part en
+  texte). Pas de modification d'un message programmé (`PUT`) : on annule et on reprogramme.
+  L'interface transfère un message à la fois (l'API et l'outil MCP : jusqu'à 5).
+- **Hors file, permis pendant un appel.** Les deux ops ne touchent pas à la page : absentes de
+  `CALL_BLOCKS`, dans la liste des opérations API pures de `api.run`, dans `_QUIET_OPS` côté moteur.
+- **Côté moteur.** `WebBridgeDriver.message_action(kind, thread_id, …)` et `message_action_shape` ;
+  `clean_message_action` reprend la réponse champ par champ (une écriture sans issue lisible est
+  incertaine, jamais « rien n'est parti »). `WebApiDriver` : `save_message`, `pin_message`,
+  `forward_messages` (la destination est un `thread_id` de Trame, résolu en id Teams par le
+  moteur, avec la même exigence de lien fort que pour écrire), `translate_message`,
+  `schedule_message`, `scheduled_messages`, `cancel_scheduled`, `message_actions` (ce qui est
+  offert). Voies dans `routes()` / `GET /api/teams-web` : `save_message`, `pin_message`, `forward`,
+  `translate`, `schedule`. Transfert et envoi programmé atteignent d'autres personnes : mêmes
+  gardes qu'un envoi (partage d'écran, verrou des gestes, anti-doublon d'un texte resté « non
+  confirmé »).
+- **Routes.** `GET /api/threads/{id}/message-actions`, `POST …/save`, `POST …/pin`,
+  `POST …/forward`, `POST …/translate`, `GET …/scheduled`, `POST …/schedule`,
+  `POST …/scheduled/cancel`.
+- **Outils MCP.** Sans l'envoi autorisé : `save_message` (personnel), `translate_message`,
+  `list_scheduled_messages`, `cancel_scheduled_message`. Derrière « envoi autorisé » comme
+  `react_to_message` : `pin_message`. Derrière l'envoi autorisé **et** la confirmation de
+  l'utilisateur comme `send_message` : `forward_message`, `schedule_message`.
+- **Interface.** Menu « Plus d'actions » du message (enregistrer, épingler, transférer, traduire),
+  « Programmer l'envoi » dans la zone de saisie, messages programmés en fin de fil. Optimiste pour
+  enregistrer, épingler et programmer (effet au clic, état « en cours », retour arrière au refus) ;
+  le transfert attend la preuve dans son dialogue (le message part dans une autre conversation,
+  hors de l'écran). Une action non offerte n'a pas de bouton.
+- **Sonde** (`msgactionshape`, `GET /api/teams-web/message-actions?what=saved|drafts|pinbar[&thread_id=]`) :
+  `saved` dit laquelle des deux listes répond (`lists.starred` / `lists.saved` : statut, nombre
+  d'entrées, nombre reliées à un message ; `reader`) ; `drafts` et `pinbar` rendent le statut et la
+  STRUCTURE de la réponse (noms de champs, types, longueurs), jamais une valeur. `diagnose` →
+  `msgactions` : dernier essai par action (issue et statut).
+
+**À vérifier après la mise en production**, dans cet ordre :
+
+1. `GET /api/teams-web/message-actions?what=saved` : quelle liste répond, et `linked` > 0 (sinon
+   la preuve d'un enregistrement échouera en « incertain » : ajuster la lecture) ;
+2. `…?what=drafts` : 2xx (l'envoi programmé s'offre) ou 404 / 403 (il se cache) ; comparer la
+   structure à celle attendue (`drafts[].draftType`, `draftDetails.sendAt`, `innerThreadId`,
+   `clientmessageid`) ;
+3. `…?what=pinbar&thread_id=…` sur une conversation avec un message épinglé (`children[].type`) ;
+4. enregistrer puis retirer un message, épingler puis désépingler, traduire, transférer vers la
+   conversation avec soi-même, programmer puis annuler : chaque geste doit finir « prouvé » ;
+   lire `diagnose` → `msgactions` et `GET /api/teams-web` (voies).
 
 ### Anciennes conversations, à la demande
 
@@ -1353,3 +1446,6 @@ ouverte : l'id Teams vient du service, jamais de l'interface.
    (`attachments_selftest`), puis activer `teams_web.files_api` ; ensuite, interrupteur et pastille
    « Pièces jointes » dans la carte « API Teams web », fichiers d'un canal, progression du
    téléversement.
+12. Actions sur un message (§ 22) : à vérifier en direct avec la sonde `msgactionshape`
+   (liste des enregistrés, brouillons programmés, barre d'épinglés), puis traduction dans un canal,
+   transfert de plusieurs messages depuis l'interface, modification d'un message programmé.

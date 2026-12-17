@@ -49,6 +49,7 @@ from github import reports_index as ghreports
 from models import (DELETED_TEXT, REACTION_KEY, REACTIONS, reaction_emoji, AppState, Archived, Brief, BriefSources, Capabilities, CardRef, Claim, Draft, FactCheck,
                     FactCheckSources, FollowUp, IncomingMessage, LinkRef, LogItem, MessageRef, MissedCallNotice, Notice, QueuedSend, ReportNotice, QuoteRef, ForwardRef, Surface,
                     UndoableSend, WatchEntity, AutoSent, brain_text, reactions_note)
+from drivers.base import MessageActionUnavailable, MessageActionUncertain
 from drivers.base import (
     DeleteUncertain, EditUncertain, Focus, NeedsView, NotSupported, ReactUncertain,
     SendUncertain, TeamsDriver, TeamsFavoritesFull, same_message,
@@ -4081,6 +4082,195 @@ class Watcher:
         except Exception as e:
             raise ActionError(503, f"Messages enregistrés indisponibles : {e}")
         return {"supported": True, "saved": out["saved"], "format": out.get("format") or ""}
+
+    # --- Actions sur un message par les services de Teams (docs/teams-web-api.md § 22) ---
+    # Enregistrer, épingler, transférer, traduire, programmer un envoi. Tout ce qui est reçu est
+    # revérifié ici ; les écritures qui atteignent d'autres personnes (transfert, envoi programmé)
+    # passent les mêmes gardes qu'un envoi (partage d'écran, verrou, anti-doublon).
+    MESSAGE_ACTIONS = ("save", "pin", "forward", "translate", "schedule")
+
+    def _message_driver(self) -> Any:
+        if not getattr(self.driver, "supports_message_actions", False):
+            raise ActionError(501, "Ce pilote Teams ne sait pas faire cette action.", "unavailable")
+        return self.driver
+
+    def message_actions(self, thread_id: str) -> dict:
+        """Ce que Trame offre sur les messages de cette conversation : une action dont le service
+        ne répond pas n'est pas annoncée (pas de bouton mort)."""
+        off = {a: False for a in self.MESSAGE_ACTIONS}
+        if not getattr(self.driver, "supports_message_actions", False):
+            return off
+        try:
+            seen = self.driver.message_actions(thread_id)
+        except Exception:
+            return off
+        return {a: bool(seen.get(a)) for a in self.MESSAGE_ACTIONS}
+
+    def _message_target(self, thread_id: str, target: MessageRef) -> MessageRef:
+        """Le message doit avoir un id et ne pas être supprimé, d'après la dernière lecture."""
+        if not (target.id or "").strip():
+            raise ActionError(422, "Ce message n'a pas encore d'identifiant Teams : relis la conversation.")
+        seen = self._seen_message(thread_id, target)
+        if seen is not None and seen.get("deleted"):
+            raise ActionError(409, "Ce message est supprimé.")
+        return target
+
+    def _message_action(self, what: str, none: str, name: str, run: Callable[[], Any]) -> Any:
+        """Joue une action et traduit ses issues : incertain (409 « uncertain », jamais rejoué),
+        indisponible sur ce compte (501 « unavailable »), refus (409)."""
+        try:
+            return run()
+        except MessageActionUncertain as e:
+            self.log("warn", f"{what} non confirmé dans « {name} » : {e}")
+            raise ActionError(409, f"{what} non confirmé : vérifie dans Teams avant de recommencer. ({e})", "uncertain")
+        except MessageActionUnavailable as e:
+            raise ActionError(501, f"{none}. Raison : {e}.", "unavailable")
+        except NotSupported as e:
+            raise ActionError(501, str(e), "unavailable")
+        except ValueError as e:
+            raise ActionError(422, f"{none}. Raison : {e}.")
+        except ActionError:
+            raise
+        except Exception as e:
+            self.log("warn", f"{what} impossible dans « {name} » : {e}")
+            raise ActionError(409, f"{none}. Raison : {e}.")
+
+    def save_message(self, thread_id: str, target: MessageRef, saved: bool = True) -> None:
+        """Enregistre un message dans Teams (« Enregistrés »), ou l'en retire. Personnel : rien
+        n'est visible des autres. Réussi seulement quand la liste des enregistrés le montre."""
+        entity = self._conversation(thread_id)
+        driver = self._message_driver()
+        target = self._message_target(thread_id, target)
+        what, none = ("Enregistrement", "Message non enregistré") if saved else ("Retrait des enregistrés", "Message toujours enregistré")
+        with telemetry.span("teams.save_message", conversation=thread_id, saved=saved):
+            self._message_action(what, none, entity.display_name, lambda: driver.save_message(thread_id, target, saved))
+        self.log("info", f"Message {'enregistré' if saved else 'retiré des enregistrés'} dans « {entity.display_name} »")
+
+    def pin_message(self, thread_id: str, target: MessageRef, pinned: bool = True) -> None:
+        """Épingle un message en haut de la conversation dans Teams (visible des participants),
+        ou le désépingle. Réussi seulement quand la barre d'épinglés de Teams le montre."""
+        entity = self._conversation(thread_id)
+        driver = self._message_driver()
+        target = self._message_target(thread_id, target)
+        self._typing_allowed()
+        what, none = ("Épinglage", "Message non épinglé") if pinned else ("Désépinglage", "Message toujours épinglé")
+        with telemetry.span("teams.pin_message", conversation=thread_id, pinned=pinned):
+            self._message_action(what, none, entity.display_name, lambda: driver.pin_message(thread_id, target, pinned))
+        self.log("info", f"Message {'épinglé' if pinned else 'désépinglé'} dans « {entity.display_name} »")
+
+    MAX_FORWARD = 5
+    MAX_FORWARD_COMMENT = 4000
+
+    def forward_messages(self, thread_id: str, targets: Sequence[MessageRef], to_thread_id: str, comment: str = "") -> dict:
+        """Transfère 1 à 5 messages vers une conversation que Trame connaît (jamais un id libre),
+        avec un mot facultatif. Atteint d'autres personnes : mêmes gardes qu'un envoi. Réussi
+        seulement quand le message transféré se relit dans la conversation de destination."""
+        entity = self._conversation(thread_id)
+        dest = self._conversation(to_thread_id)
+        driver = self._message_driver()
+        refs = list(targets)
+        if not 1 <= len(refs) <= self.MAX_FORWARD:
+            raise ActionError(422, f"Transfert : de 1 à {self.MAX_FORWARD} messages.")
+        if len({r.id for r in refs}) != len(refs):
+            raise ActionError(422, "Transfert : le même message est choisi deux fois.")
+        refs = [self._message_target(thread_id, r) for r in refs]
+        word = (comment or "").strip()
+        if len(word) > self.MAX_FORWARD_COMMENT:
+            raise ActionError(422, "Le mot d'accompagnement est trop long.")
+        self._typing_allowed()
+        with self._ui_lock:
+            if self._screen_share_guarded():
+                self.state.screen_sharing = True
+                raise ActionError(409, "Partage d'écran en cours : aucune action dans Teams.")
+            with telemetry.span("teams.forward", conversation=thread_id, to=to_thread_id, messages=len(refs)):
+                made = self._message_action("Transfert", f"Rien n'a été transféré à « {dest.display_name} »", entity.display_name,
+                                            lambda: driver.forward_messages(thread_id, refs, to_thread_id, word))
+        self._history.pop(to_thread_id, None)
+        self._thread_cache.pop(to_thread_id, None)
+        n = len(refs)
+        self.log("sent", f"{n} message{'s' if n > 1 else ''} de « {entity.display_name} » transféré{'s' if n > 1 else ''} à {dest.display_name}")
+        return {"to": dest.display_name, "message_id": made}
+
+    DEFAULT_TRANSLATION = "fr"
+
+    def translate_message(self, thread_id: str, target: MessageRef, language: Optional[str] = None) -> dict:
+        """Traduction d'un message par Teams, dans la langue de l'interface de Trame (français)
+        sauf demande contraire. Lecture seule : rien n'est écrit dans Teams."""
+        entity = self._conversation(thread_id)
+        driver = self._message_driver()
+        target = self._message_target(thread_id, target)
+        lang = (language or self.DEFAULT_TRANSLATION).strip().lower()
+        if not re.fullmatch(r"[a-z]{2,3}(-[a-z]{2,4})?", lang):
+            raise ActionError(422, "Langue inconnue.")
+        out = self._message_action("Traduction", "Message non traduit", entity.display_name,
+                                   lambda: driver.translate_message(thread_id, target, lang))
+        return {"text": str(out.get("text") or ""), "language": str(out.get("language") or lang), "same": bool(out.get("same"))}
+
+    SCHEDULE_MIN_S = 120
+    SCHEDULE_MAX_S = 7 * 24 * 3600
+
+    def schedule_message(self, thread_id: str, text: str, at: datetime) -> dict:
+        """Programme l'envoi d'un texte par Teams à l'heure dite (au moins 2 minutes devant, 7 jours
+        au plus). Atteint d'autres personnes : mêmes gardes qu'un envoi. Réussi seulement quand le
+        message programmé se relit dans la liste de Teams."""
+        entity = self._conversation(thread_id)
+        driver = self._message_driver()
+        body = (text or "").strip()
+        if not body:
+            raise ActionError(422, "Le message est vide.")
+        if len(body) > self.MAX_EDIT:
+            raise ActionError(422, "Le message est trop long.")
+        when = at.astimezone()
+        lead = when.timestamp() - time.time()
+        if lead < self.SCHEDULE_MIN_S:
+            raise ActionError(422, "L'heure d'envoi est trop proche : au moins 2 minutes devant.")
+        if lead > self.SCHEDULE_MAX_S:
+            raise ActionError(422, "L'heure d'envoi est trop lointaine : 7 jours au plus.")
+        self._typing_allowed()
+        self._not_sent_already(thread_id, body, ())
+        with self._ui_lock:
+            if self._screen_share_guarded():
+                self.state.screen_sharing = True
+                raise ActionError(409, "Partage d'écran en cours : aucune action dans Teams.")
+            with telemetry.span("teams.schedule", conversation=thread_id):
+                out = self._message_action("Envoi programmé", f"Rien n'a été programmé pour « {entity.display_name} »",
+                                           entity.display_name,
+                                           lambda: driver.schedule_message(thread_id, body, int(when.timestamp() * 1000)))
+        self.log("sent", f"Envoi programmé à {entity.display_name} pour le {when.strftime('%d/%m à %H:%M')} : « {body[:60]} »")
+        return {"id": out.get("id"), "at": when.isoformat(timespec="seconds"), "text": body}
+
+    def scheduled_messages(self, thread_id: str) -> dict:
+        """Messages programmés de la conversation (lecture seule). Service absent : rien, sans erreur."""
+        self._conversation(thread_id)
+        if not getattr(self.driver, "supports_message_actions", False):
+            return {"supported": False, "scheduled": []}
+        try:
+            rows = self.driver.scheduled_messages(thread_id)
+        except MessageActionUnavailable:
+            return {"supported": False, "scheduled": []}
+        except Exception as e:
+            raise ActionError(503, f"Messages programmés indisponibles : {e}")
+        out = []
+        for d in rows:
+            try:
+                at = datetime.fromtimestamp(int(d["at"]) / 1000).astimezone().isoformat(timespec="seconds")
+            except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                continue
+            out.append({"id": str(d.get("id") or ""), "at": at, "text": str(d.get("text") or "")[:4000]})
+        return {"supported": True, "scheduled": out}
+
+    SCHEDULED_ID = re.compile(r"(?!\.{1,2}$)[^\s/\\?#%]{1,200}")
+
+    def cancel_scheduled(self, thread_id: str, draft_id: str) -> None:
+        """Annule un message programmé de cette conversation. Réussi seulement quand il a disparu
+        de la liste de Teams."""
+        entity = self._conversation(thread_id)
+        driver = self._message_driver()
+        if not self.SCHEDULED_ID.fullmatch(draft_id or ""):
+            raise ActionError(422, "Message programmé inconnu.")
+        self._message_action("Annulation", "Message toujours programmé", entity.display_name,
+                             lambda: driver.cancel_scheduled(thread_id, draft_id))
+        self.log("info", f"Envoi programmé annulé dans « {entity.display_name} »")
 
     def teams_preferences(self, fresh: bool = False) -> dict:
         """Conversations épinglées dans Teams et réactions récentes de l'utilisateur, lues sur le

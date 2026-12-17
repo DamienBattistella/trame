@@ -9,10 +9,10 @@ Une action ne s'affiche qu'à un endroit à la fois. Un deuxième bouton visible
 | Zone | Ce qu'elle contient | Ce qu'elle ne contient pas |
 |---|---|---|
 | **En-tête de l'élément ouvert** (fil, conversation, événement) | Titre, puis les actions sur l'élément entier : suivi/favori, lu/non lu, archiver, supprimer, réflexion, résumé, relire, ouvrir dans Teams/Outlook | Rien qui sert à écrire |
-| **Zone de saisie** (en bas, façon conversation) | Tout ce qui sert à écrire : répondre / répondre à tous / transférer, destinataires, joindre, emoji, proposer, envoyer | Les actions sur l'élément |
-| **Message** (au survol) | Les actions sur ce message seul : réagir, citer, modifier, supprimer, télécharger | Les actions sur le fil entier |
+| **Zone de saisie** (en bas, façon conversation) | Tout ce qui sert à écrire : répondre / répondre à tous / transférer, destinataires, joindre, emoji, proposer, programmer l'envoi (juste avant Envoyer), envoyer | Les actions sur l'élément |
+| **Message** (au survol) | Les actions sur ce message seul : réagir, citer, modifier, supprimer, télécharger ; puis, dans son menu **Plus d'actions** (⋯, dernier avant Supprimer) : enregistrer, épingler, transférer, traduire, dans cet ordre | Les actions sur le fil entier |
 | **Ligne de liste** | Au survol : deux actions rapides au plus (archiver, suivi/favori) et le bouton ⋮. Clic droit et ⋮ ouvrent le **même menu** | Les actions déjà visibles dans l'en-tête quand cette ligne est ouverte |
-| **État d'un envoi** | Sous le message concerné (« Envoi… », « Non envoyé · Réessayer · Remettre dans la zone de saisie ») | Une deuxième bannière au-dessus de la zone de saisie |
+| **État d'un envoi** | Sous le message concerné (« Envoi… », « Non envoyé · Réessayer · Remettre dans la zone de saisie ») ; un envoi programmé, en fin de fil, à la place qu'il prendra (« Programmé pour demain à 09:00 · Annuler l'envoi ») | Une deuxième bannière au-dessus de la zone de saisie |
 
 Le menu contextuel reste l'endroit complet (il est caché tant qu'on ne l'ouvre pas, donc ce n'est pas un doublon). Il suit le même ordre que l'en-tête.
 
@@ -45,6 +45,12 @@ Un verbe, une icône, sur tous les écrans. Le libellé est aussi l'infobulle et
 | Proposer une réponse | Proposer / Autre proposition | `PenLine` (`ProposeReplyButton`) |
 | Joindre | Joindre un fichier | `Paperclip` |
 | Réflexion | Réflexion du modèle | `Brain`, bouton bascule (`aria-pressed`) |
+| Autres actions d'un message | Plus d'actions | `MoreHorizontal` (menu) |
+| Enregistrer un message (Teams « Enregistrés ») | Enregistrer ce message / Retirer des enregistrés | `Bookmark` / `BookmarkX` (jamais l'étoile, réservée au favori) |
+| Épingler un message dans la conversation | Épingler ce message / Désépingler ce message | `Pin` / `PinOff` |
+| Transférer un message | Transférer | `Forward` |
+| Traduire un message | Traduire / Afficher l'original | `Languages` |
+| Programmer un envoi | Programmer l'envoi ; Annuler l'envoi | `CalendarClock` |
 
 Échecs : `toast.error("<Action> impossible", { description: <pourquoi et quoi faire> })`. Pas de « Pas archivé » d'un côté et « Archivage impossible » de l'autre.
 
@@ -65,6 +71,7 @@ On n'en réécrit pas un en local dans un écran. S'il manque quelque chose, on 
 | Chargement / erreur | `LoadState` *(à créer)* : texte « Lecture de … », erreur avec **Réessayer** (`RefreshCw`) toujours présent |
 | Avatar d'une personne | rond partout (`InitialsAvatar` / `PersonAvatar`) ; `size-8` en liste, `size-9` en en-tête de message |
 | Dates | un seul module `lib/dates.ts` *(à créer)* (liste : relatif court ; message : date complète) |
+| Actions d'un message par les services de Teams | `components/MessageMore.tsx` : `useMessageActions` (état et gestes optimistes), `MessageMoreMenu`, `MessageMarks`, `MessageTranslation`, `ForwardDialog`, `ScheduleButton`, `ScheduledItems` ; libellés dans `lib/messageActions.ts`. Une action que Teams n'offre pas sur ce compte n'a pas de bouton |
 
 ## 5. Retours à l'utilisateur
 

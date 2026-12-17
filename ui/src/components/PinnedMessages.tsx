@@ -1,28 +1,18 @@
 import { useEffect, useState } from "react";
 import { ChevronDown, Pin } from "lucide-react";
-import type { PinnedMessage, Trame } from "@/api";
+import type { PinnedMessage } from "@/api";
 import { pinnedWhen } from "@/lib/pinned";
 
 /**
  * Message épinglé en haut du fil, comme le bandeau de Teams : auteur, extrait, date. Plusieurs
  * épinglés : la flèche passe au suivant. Un clic amène au message quand il est dans le fil
- * chargé. Rien d'épinglé, ou Graph indisponible : rien n'est affiché.
+ * chargé. Rien d'épinglé, ou Graph indisponible : rien n'est affiché. La liste vient de
+ * `useMessageActions` (lue dans Teams, plus les messages épinglés d'ici).
  */
-export function PinnedBar({ trame, threadId, onJump }: { trame: Trame; threadId: string; onJump: (id: string) => boolean }) {
-  const [pinned, setPinned] = useState<PinnedMessage[]>([]);
+export function PinnedBar({ pinned, threadId, onJump }: { pinned: PinnedMessage[]; threadId: string; onJump: (id: string) => boolean }) {
   const [index, setIndex] = useState(0);
   const [missed, setMissed] = useState(false);
-  useEffect(() => {
-    setPinned([]);
-    setIndex(0);
-    let alive = true;
-    void trame.threadPinned(threadId).then((r) => {
-      if (alive && r.ok) setPinned(r.pinned);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [threadId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => setIndex(0), [threadId]);
   useEffect(() => setMissed(false), [index, threadId]);
 
   if (!pinned.length) return null;

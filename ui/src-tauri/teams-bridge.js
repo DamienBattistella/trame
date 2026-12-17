@@ -1858,6 +1858,9 @@
       mute: (c) => ["PUT", `/v1/users/ME/conversations/${encodeURIComponent(c)}/properties`, "?name=alerts"],
       // Création d'un tête-à-tête (c : son id calculé, jamais mis dans le chemin).
       thread: () => ["POST", "/v1/threads", ""],
+      // Enregistrer un message (m : la racine du fil) et transférer des messages (§ 22).
+      save: (c, m) => ["PUT", `/v1/users/ME/conversations/${encodeURIComponent(c)}/rcmetadata/${m}`, ""],
+      forward: (c) => ["POST", `/v1/users/ME/conversations/${encodeURIComponent(c)}/messages/forward`, ""],
     };
     // { ok, status } ; { sent: false } si rien n'est parti (refus avant l'appel) ; { sent: true,
     // unknown: true } si l'appel est parti sans réponse lisible (réseau coupé en route).
@@ -8014,6 +8017,528 @@
     return { ok: true, pinned: pinned.slice(0, 20) };
   };
 
+  /* msgactions:début */
+  // --- Actions sur un message, par les services de Teams --------------------------------
+  // Enregistrer, épingler dans une conversation, transférer, traduire, programmer un envoi :
+  // cinq actions sans aucun geste dans la page (op `msgaction`), et leur sonde de structure
+  // (op `msgactionshape`). Requêtes portées du projet rusty-teams (MIT, crates/chatsvc :
+  // saved.rs, pins/pinbar.rs, forward.rs, translate.rs, drafts.rs). NON VÉRIFIÉ EN DIRECT.
+  // Écritures : le modèle des gestes (§ 6). Cible vérifiée avant (id, auteur, début du texte),
+  // UN essai, preuve par relecture ; `ok` prouvé, `attempted: false` rien n'est parti,
+  // `uncertain` parti sans preuve et jamais rejoué.
+  // PRIVÉ À LA PAGE : les bearers (chatsvcagg, ic3) signent les appels ici et ne sortent pas.
+  const msgActions = (() => {
+    const CSA = ["https://chatsvcagg.teams.microsoft.com", "user_impersonation"];
+    const IC3 = ["https://ic3.teams.office.com", "Teams.AccessAsUser.All"];
+    const HOST = "https://teams.cloud.microsoft";
+    const CONV = /^(19:[A-Za-z0-9_.:=-]{1,200}@(thread\.(v2|skype|tacv2)|unq\.gbl\.spaces)|48:notes)$/;
+    // Une conversation (tête-à-tête, groupe, réunion) : pas un canal, pas les notes à soi-même.
+    const CHAT = /^19:[A-Za-z0-9_.:=-]{1,200}@(thread\.(v2|skype)|unq\.gbl\.spaces)$/;
+    const MID = /^\d{1,20}$/;
+    const REGION = /^[a-z]{2,12}$/;
+    const LANG = /^[a-z]{2,3}(-[a-z]{2,4})?$/;
+    const DRAFT_ID = /^(?!\.{1,2}$)[^\s/\\?#%]{1,200}$/;
+    const SCHEDULED = "ScheduledDraft";
+    const MAX_TEXT = 28000;
+    const MAX_FORWARD = 5;
+    // Programmer : au moins 2 minutes devant, au plus 7 jours (la liste des brouillons ne remonte
+    // que 8 jours en arrière : au-delà, un envoi programmé ne pourrait plus être relu ni annulé).
+    const MIN_LEAD_MS = 2 * 60 * 1000;
+    const MAX_LEAD_MS = 7 * 24 * 60 * 60 * 1000;
+    const LIST_WINDOW_MS = 8 * 24 * 60 * 60 * 1000;
+    const enc = (c) => encodeURIComponent(c);
+    // L'hôte de la page quand c'est un hôte de Teams (appel de même origine), sinon celui du relevé.
+    const host = () => {
+      try {
+        return /^https:\/\/teams\.(cloud\.microsoft|microsoft\.com)$/.test(location.origin) ? location.origin : HOST;
+      } catch {
+        return HOST;
+      }
+    };
+    // Table fermée des adresses hors session du chat : rien d'autre ne part d'ici.
+    const ROUTES = {
+      pinbar: (region, chat) => `${host()}/api/csa/${region}/api/v1/chats/${enc(chat)}/pinbar`,
+      translate: (region, chat, lang) => `${host()}/api/csa/${region}/api/v1/chats/${enc(chat)}/messages/languages/${enc(lang)}`,
+      languages: (region, locale) => `${host()}/api/csa/${region}/api/v1/translator/languages?locale=${enc(locale)}`,
+      drafts: (region) => `${host()}/api/chatsvc/${region}/v1/users/ME/drafts`,
+      draft: (region, id) => `${host()}/api/chatsvc/${region}/v1/users/ME/drafts/${enc(id)}`,
+    };
+    const fold = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[…\s]+/g, " ").trim();
+    const convertOf = (raw) => chatMessage.convert(raw, chatsvc.me(), chatMessage.parseHtml, messageParts);
+    const textOf = (html) => {
+      try {
+        return String(messageParts(chatMessage.parseHtml(String(html || ""))).text || "");
+      } catch {
+        return "";
+      }
+    };
+    const getConv = (c) => chatsvc.get({ path: `/v1/users/ME/conversations/${enc(c)}` });
+    const getMsg = (c, mid) => chatsvc.get({ path: `/v1/users/ME/conversations/${enc(c)}/messages/${mid}` });
+    const recent = (c) => chatsvc.get({ path: `/v1/users/ME/conversations/${enc(c)}/messages`, query: { view: "msnp24Equivalent", pageSize: 20 } });
+    const notSent = (error, extra = {}) => ({ ok: false, attempted: false, error, ...extra });
+    const refusedBy = (what, status) => ({ ok: false, attempted: true, status, error: `${what} (HTTP ${status})` });
+    const uncertain = (error) => ({ ok: false, attempted: true, uncertain: true, error });
+    const unavailable = (status) => status === 404 || status === 403;
+    const proven = async (check, tries = [0, 700, 1500]) => {
+      for (const wait of tries) {
+        if (wait) await sleep(wait);
+        try {
+          const v = await check();
+          if (v) return v;
+        } catch {}
+      }
+      return null;
+    };
+    // Dernier essai de chaque action, pour `diagnose` : statut et issue seulement.
+    const last = {};
+    const note = (kind, r) => {
+      last[kind] = {
+        ok: Boolean(r && r.ok),
+        status: Number((r && r.status) || 0) || 0,
+        outcome: r && r.ok ? (r.already ? "already" : "ok") : r && r.uncertain ? "uncertain" : r && r.attempted === false ? "not_sent" : r && r.unavailable ? "unavailable" : "refused",
+        at: Date.now(),
+      };
+      return r;
+    };
+    // Le message visé est-il celui que l'utilisateur a vu ? Même id, même auteur, même début
+    // (la règle des gestes, § 6). Un message supprimé n'est jamais une cible.
+    const target = async (c, ref) => {
+      const mid = String((ref && ref.id) || "");
+      if (!MID.test(mid)) return { error: "message sans identifiant Teams" };
+      const r = await getMsg(c, mid);
+      if (!r.ok || !r.json) return { error: r.error || "message introuvable sur le service de chat" };
+      const raw = r.json;
+      const seen = convertOf(raw);
+      const want = fold(ref.text).slice(0, 40);
+      if (ref.sender && fold(ref.sender) !== fold(raw.imdisplayname)) return { error: "auteur différent de celui affiché" };
+      if (want && !fold(seen.text).startsWith(want)) return { error: "texte différent de celui affiché" };
+      if ((raw.properties || {}).deletetime) return { error: "message supprimé" };
+      return { mid, raw, seen };
+    };
+    // Un appel signé DANS la page (bearer de l'audience, sans cookies). { sent: false } : rien
+    // n'est parti ; { sent: true, unknown: true } : parti sans réponse lisible. Jamais rejoué.
+    const call = async ([resource, scope], method, url, { body, headers } = {}) => {
+      let bearer = "";
+      try {
+        bearer = await bearers.for(resource, { scope });
+      } catch {}
+      if (!bearer) return { ok: false, sent: false, stage: "token", error: "jeton Teams indisponible pour ce service" };
+      let res;
+      try {
+        res = await fetch(url, {
+          method,
+          credentials: "omit",
+          headers: { Authorization: bearer, Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(headers || {}) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+      } catch {
+        return { ok: false, sent: true, unknown: true, error: "réseau coupé pendant l'appel" };
+      }
+      let json = null;
+      try {
+        const t = await res.text();
+        json = t ? JSON.parse(t) : null;
+      } catch {}
+      return { ok: res.ok, sent: true, status: res.status, json };
+    };
+    // La région du service (« emea »…), telle que la session du chat l'a reçue d'authsvc.
+    const regionOf = async () => {
+      let t = chatsvc.last();
+      if (!t || !t.region) {
+        try {
+          t = await chatsvc.selftest();
+        } catch {
+          t = null;
+        }
+      }
+      const r = String((t && t.region) || "").toLowerCase();
+      return REGION.test(r) ? r : "";
+    };
+    const uuid = () => (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    const clientId = () => {
+      const a = new Uint32Array(3);
+      crypto.getRandomValues(a);
+      return (String(a[0]) + String(a[1]) + String(a[2])).replace(/^0+/, "1").padEnd(19, "7").slice(0, 19);
+    };
+    // Texte brut → HTML du composeur de Teams : un paragraphe par ligne, liens cliquables.
+    const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const linkify = (s) => s.replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"]/g, (u) => `<a href="${u}" title="${u}" target="_blank" rel="noreferrer noopener">${u}</a>`);
+    const toHtml = (text) =>
+      String(text)
+        .replace(/\r\n?/g, "\n")
+        .split("\n")
+        .map((line) => `<p>${line.trim() ? linkify(esc(line)) : "&nbsp;"}</p>`)
+        .join("");
+
+    // --- 1. Enregistrer / retirer des enregistrés -----------------------------------------
+    // PUT …/conversations/{id}/rcmetadata/{racine} {"s": 1|0, "mid": <nombre>} ; la racine est
+    // le message lui-même dans une conversation, la publication d'origine dans un canal.
+    // La liste se relit dans 48:starred (le lecteur de Trame, `chatStarred`) et dans 48:saved
+    // (relevé de rusty-teams : propriété « activity », activityType « savedMessage »).
+    const SAVED_LIST = { view: "msnp24Equivalent", pageSize: 200, startTime: 1 };
+    const activityOf = (raw) => {
+      const a = (raw && raw.properties && raw.properties.activity) || null;
+      if (a && typeof a === "object") return a;
+      try {
+        return a ? JSON.parse(String(a)) : null;
+      } catch {
+        return null;
+      }
+    };
+    const readSaved = async () => {
+      const refs = new Set();
+      const lists = {};
+      let a = null;
+      try {
+        a = await chatStarred({ limit: 200 });
+      } catch {}
+      const starred = ((a && a.ok && a.saved) || []).filter(Boolean);
+      for (const m of starred) if (m.thread && m.message) refs.add(`${m.thread}|${m.message}`);
+      lists.starred = { ok: Boolean(a && a.ok), status: Number((a && a.status) || 0) || (a && a.ok ? 200 : 0), count: starred.length, linked: starred.filter((m) => m.thread && m.message).length };
+      const b = await chatsvc.get({ path: "/v1/users/ME/conversations/48%3Asaved/messages", query: SAVED_LIST });
+      let count = 0;
+      let linked = 0;
+      for (const raw of (b.ok && b.json && b.json.messages) || []) {
+        if (!raw || (raw.properties || {}).deletetime) continue;
+        const act = activityOf(raw);
+        if (!act || act.activityType !== "savedMessage") continue;
+        count++;
+        const thread = String(act.sourceThreadId ?? "");
+        const mid = String(act.sourceMessageId ?? "");
+        if (!CONV.test(thread) || !MID.test(mid)) continue;
+        linked++;
+        refs.add(`${thread}|${mid}`);
+      }
+      lists.saved = { ok: Boolean(b.ok), status: Number(b.status || 0) || 0, count, linked };
+      return { any: lists.starred.ok || lists.saved.ok, refs, lists };
+    };
+    const rootOf = (raw, mid) => {
+      const m = /;messageid=(\d{1,20})/.exec(String((raw && raw.conversationLink) || ""));
+      const root = (m && m[1]) || String((raw && raw.rootMessageId) || "");
+      return MID.test(root) ? root : mid;
+    };
+    const save = async ({ thread, message, saved }) => {
+      const want = saved !== false;
+      const t = await target(thread, message);
+      if (t.error) return notSent(`${t.error} : rien n'a été écrit`);
+      if (!Number.isSafeInteger(Number(t.mid))) return notSent("identifiant de message illisible");
+      const key = `${thread}|${t.mid}`;
+      const before = await readSaved();
+      if (!before.any) return notSent("liste des messages enregistrés illisible : rien n'a été écrit");
+      if (before.refs.has(key) === want) return { ok: true, already: true };
+      const w = await chatsvc.write("save", thread, rootOf(t.raw, t.mid), { s: want ? 1 : 0, mid: Number(t.mid) });
+      if (!w.sent) return notSent(w.error);
+      if (!w.ok && !w.unknown) return refusedBy(want ? "enregistrement refusé" : "retrait des enregistrés refusé", w.status);
+      const ok = await proven(async () => {
+        const v = await readSaved();
+        return v.any && v.refs.has(key) === want;
+      });
+      return ok ? { ok: true } : uncertain(want ? "enregistrement non confirmé par le service de chat" : "retrait des enregistrés non confirmé par le service de chat");
+    };
+
+    // --- 2. Épingler / désépingler un message dans une conversation ------------------------
+    // CSA …/chats/{id}/pinbar : GET (épinglés, dossiers compris), POST (add), DELETE (remove).
+    const readPins = async (region, chat) => {
+      const r = await call(CSA, "GET", ROUTES.pinbar(region, chat));
+      if (!r.ok || !r.json || !Array.isArray(r.json.children))
+        return { ok: false, sent: r.sent, status: r.status || 0, error: r.error || (r.ok ? "épinglés illisibles" : `épinglés refusés par Teams (HTTP ${r.status || "?"})`) };
+      const pins = new Map(); // id du message -> id du dossier (« » à la racine)
+      const add = (item, parent) => {
+        if (!item || item.type !== "pinmsg") return;
+        const id = String(item.pinBarItemId || ((item.pinnedMessageProperties || {}).messageId ?? ""));
+        if (MID.test(id)) pins.set(id, parent);
+      };
+      for (const child of r.json.children) {
+        if (child && child.type === "folder") for (const item of Array.isArray(child.children) ? child.children : []) add(item, String(child.pinBarItemId || ""));
+        else add(child, "");
+      }
+      return { ok: true, status: r.status, pins };
+    };
+    const pin = async ({ thread, message, pinned }) => {
+      const want = pinned !== false;
+      if (!CHAT.test(thread)) return notSent("épingler un message : dans une conversation seulement (pas un canal)");
+      const t = await target(thread, message);
+      if (t.error) return notSent(`${t.error} : rien n'a été épinglé`);
+      const region = await regionOf();
+      if (!region) return notSent("région du service Teams inconnue");
+      const before = await readPins(region, thread);
+      if (!before.ok) return notSent(before.error, unavailable(before.status) ? { unavailable: true, status: before.status } : {});
+      if (before.pins.has(t.mid) === want) return { ok: true, already: true };
+      const body = {
+        pinbarId: thread,
+        pinbarItemType: "pinmsg",
+        pinbarItemId: t.mid,
+        pinbarParentItemId: want ? "" : before.pins.get(t.mid) || "",
+        pinbarOperation: want ? "add" : "remove",
+        pinnedMessageProperties: { messageId: t.mid, rootMessageId: t.mid },
+        ...(want ? { pinbarItemPosition: 0 } : {}),
+      };
+      const w = await call(CSA, want ? "POST" : "DELETE", ROUTES.pinbar(region, thread), { body });
+      if (!w.sent) return notSent(w.error);
+      if (!w.ok && !w.unknown) return refusedBy(want ? "épinglage refusé" : "désépinglage refusé", w.status);
+      const ok = await proven(async () => {
+        const v = await readPins(region, thread);
+        return v.ok && v.pins.has(t.mid) === want;
+      });
+      return ok ? { ok: true } : uncertain(want ? "épinglage non confirmé par Teams" : "désépinglage non confirmé par Teams");
+    };
+
+    // --- 3. Transférer 1 à 5 messages vers une conversation, avec un mot facultatif --------
+    // POST …/conversations/{source}/messages/forward ; la réponse donne un statut par cible.
+    const forward = async ({ thread, messages, to, comment }) => {
+      const list = Array.isArray(messages) ? messages : [];
+      if (list.length < 1 || list.length > MAX_FORWARD) return notSent(`transfert : de 1 à ${MAX_FORWARD} messages`);
+      const dest = String(to || "");
+      if (!CONV.test(dest)) return notSent("conversation de destination sans identifiant Teams");
+      const word = String(comment || "").trim();
+      if (word.length > 4000) return notSent("mot d'accompagnement trop long : rien n'a été transféré");
+      const ids = [];
+      for (const ref of list) {
+        const t = await target(thread, ref);
+        if (t.error) return notSent(`${t.error} : rien n'a été transféré`);
+        if (ids.includes(t.mid)) return notSent("même message choisi deux fois : rien n'a été transféré");
+        ids.push(t.mid);
+      }
+      ids.sort((a, b) => (a.length - b.length) || (a < b ? -1 : a > b ? 1 : 0)); // le plus ancien d'abord
+      const there = await getConv(dest);
+      if (!there.ok || !there.json) return notSent("conversation de destination introuvable sur le service de chat : rien n'a été transféré");
+      const cid = clientId();
+      const w = await chatsvc.write("forward", thread, null, {
+        targetThreadIds: [dest],
+        messageIds: ids,
+        additionalMessage: {
+          clientmessageid: cid,
+          content: word ? toHtml(word) : "",
+          messagetype: "RichText/Html",
+          contenttype: "text",
+          imdisplayname: "",
+          properties: { importance: "", subject: "" },
+        },
+        templateId: "basic_forward_message_template",
+      });
+      if (!w.sent) return notSent(w.error);
+      const entries = Array.isArray(w.json) ? w.json.filter((e) => e && typeof e === "object") : [];
+      const entry = entries.find((e) => String(e.threadId ?? "") === dest) || entries[0] || null;
+      const status = entry ? Number(entry.statusCode) || 0 : 0;
+      const made = entry && MID.test(String(entry.messageId ?? "")) ? String(entry.messageId) : "";
+      // Preuve : le message transféré relu dans la conversation de destination.
+      const found = await proven(async () => {
+        if (made) {
+          const v = await getMsg(dest, made);
+          if (v.ok && v.json) return { id: made };
+        }
+        const v = await recent(dest);
+        const hit = v.ok && ((v.json && v.json.messages) || []).find((m) => m && m.clientmessageid === cid);
+        return hit ? { id: String(hit.id) } : null;
+      }, w.ok && !(status >= 400) ? [0, 700, 1500, 3000] : [0, 1500]);
+      if (found) return { ok: true, id: found.id };
+      // Refusé net (par le service, ou pour cette cible) et absent à la relecture : rien n'est parti.
+      const denied = !w.ok ? w.status : status;
+      if (!w.unknown && denied >= 400 && denied < 500) return notSent(`transfert refusé par le service de chat (HTTP ${denied})`, { status: denied });
+      return uncertain("transfert non confirmé : vérifie dans Teams avant de recommencer");
+    };
+
+    // --- 4. Traduire un message (lecture) ---------------------------------------------------
+    // CSA POST …/chats/{id}/messages/languages/{langue} [{id}] ; GET …/translator/languages.
+    // Code de langue comme le traducteur l'attend : « fr-FR » → « fr », « zh-TW » → « zh-cht ».
+    const langCode = (locale) => {
+      const parts = String(locale || "").trim().replace(/_/g, "-").toLowerCase().split("-");
+      const language = parts[0] || "";
+      const rest = parts.slice(1);
+      if (language === "zh") return rest.some((p) => p === "hant" || p === "hk" || p === "tw") ? "zh-cht" : "zh-chs";
+      return rest[0] && rest[0].length === 4 ? `${language}-${rest[0]}` : language;
+    };
+    const translate = async ({ thread, message, language }) => {
+      if (!CHAT.test(thread)) return { ok: false, reason: "unsupported", error: "traduction : dans une conversation seulement (pas un canal)" };
+      const lang = langCode(language || "fr");
+      if (!LANG.test(lang)) return { ok: false, reason: "language", error: "langue inconnue" };
+      const t = await target(thread, message);
+      if (t.error) return { ok: false, reason: "target", error: t.error };
+      const region = await regionOf();
+      if (!region) return { ok: false, reason: "region", error: "région du service Teams inconnue" };
+      const r = await call(CSA, "POST", ROUTES.translate(region, thread, lang), {
+        body: [{ id: t.mid }],
+        headers: { "x-ms-use-acs-translation": "true", "x-ms-request-id": uuid(), "x-ms-on-demand-translation": "true" },
+      });
+      if (!r.sent) return { ok: false, reason: "token", error: r.error };
+      if (!r.ok)
+        return { ok: false, status: r.status || 0, reason: unavailable(r.status) ? "unavailable" : "error", unavailable: unavailable(r.status), error: r.unknown ? r.error : `traduction refusée par Teams (HTTP ${r.status})` };
+      const e = (Array.isArray(r.json) ? r.json : []).find((x) => x && String(x.id ?? "") === t.mid);
+      if (!e) return { ok: false, status: r.status, reason: "shape", error: "réponse de traduction illisible" };
+      const code = String(e.resultCode || "");
+      if (code === "SkipTranslation" || code === "ContentIsEmpty") return { ok: true, status: r.status, same: true, text: "", language: lang };
+      const text = code === "Success" ? textOf(e.translatedContent).slice(0, 8000) : "";
+      if (!text)
+        return { ok: false, status: r.status, reason: code === "LanguageDetectionFailed" ? "detect" : "failed", error: code === "LanguageDetectionFailed" ? "Teams n'a pas reconnu la langue du message" : "Teams n'a pas traduit ce message" };
+      return { ok: true, status: r.status, text, language: lang };
+    };
+    const languages = async ({ locale } = {}) => {
+      const loc = String(locale || "fr-FR");
+      if (!/^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8}){0,2}$/.test(loc)) return { ok: false, error: "langue d'interface inconnue" };
+      const region = await regionOf();
+      if (!region) return { ok: false, reason: "region", error: "région du service Teams inconnue" };
+      const r = await call(CSA, "GET", ROUTES.languages(region, loc), { headers: { "x-ms-use-acs-translation": "true" } });
+      if (!r.ok || !Array.isArray(r.json))
+        return { ok: false, status: r.status || 0, unavailable: unavailable(r.status), error: r.error || `langues refusées par Teams (HTTP ${r.status || "?"})` };
+      const out = [];
+      for (const l of r.json) {
+        const code = String((l && l.languageTag) || "").toLowerCase();
+        const name = String((l && l.languageName) || "").trim().slice(0, 80);
+        if (LANG.test(code) && name) out.push({ code, name });
+      }
+      return { ok: true, status: r.status, languages: out.slice(0, 300) };
+    };
+
+    // --- 5. Envoi programmé ------------------------------------------------------------------
+    // …/api/chatsvc/{région}/v1/users/ME/drafts, bearer ic3 (Teams.AccessAsUser.All) : POST crée,
+    // DELETE …/{id} annule, GET ?view&pageSize&startTime liste. Le POST ne rend pas l'id : le
+    // brouillon se retrouve par son clientmessageid, ce qui est aussi la preuve.
+    const parseDraft = (d) => {
+      if (!d || d.draftType !== SCHEDULED) return null;
+      const props = d.properties || {};
+      if (props.deletetime) return null;
+      const html = typeof d.content === "string" ? d.content : "";
+      const at = Number((d.draftDetails || {}).sendAt);
+      const id = String(d.id ?? "");
+      const thread = String(d.innerThreadId || "");
+      if (!html || !Number.isSafeInteger(at) || at <= 0 || !DRAFT_ID.test(id) || !CONV.test(thread)) return null;
+      return { id, cid: String(d.clientmessageid || ""), thread, at, text: textOf(html).slice(0, 4000), state: String(props.deliveryState || "").replace(/[^A-Za-z]/g, "").slice(0, 30) };
+    };
+    const readDrafts = async (region) => {
+      const r = await call(IC3, "GET", `${ROUTES.drafts(region)}?view=msnp24Equivalent&pageSize=200&startTime=${Date.now() - LIST_WINDOW_MS}`);
+      if (!r.sent) return { ok: false, sent: false, status: 0, stage: r.stage, error: r.error };
+      if (!r.ok)
+        return { ok: false, sent: true, status: r.status || 0, unavailable: unavailable(r.status), error: r.unknown ? r.error : unavailable(r.status) ? `envoi programmé indisponible sur ce compte Teams (HTTP ${r.status})` : `messages programmés refusés par Teams (HTTP ${r.status})` };
+      const raw = r.json && Array.isArray(r.json.drafts) ? r.json.drafts : null;
+      if (!raw) return { ok: false, sent: true, status: r.status, reason: "shape", error: "messages programmés illisibles" };
+      return { ok: true, status: r.status, drafts: raw.map(parseDraft).filter(Boolean), json: r.json };
+    };
+    const shown = (d) => ({ id: d.id, thread: d.thread, at: d.at, text: d.text, state: d.state });
+    const scheduled = async ({ thread } = {}) => {
+      const region = await regionOf();
+      if (!region) return { ok: false, reason: "region", error: "région du service Teams inconnue" };
+      const r = await readDrafts(region);
+      if (!r.ok) return { ok: false, status: r.status, unavailable: Boolean(r.unavailable), reason: r.stage || r.reason || "", error: r.error };
+      const c = String(thread || "");
+      return { ok: true, status: r.status, scheduled: r.drafts.filter((d) => !c || d.thread === c).sort((a, b) => a.at - b.at).slice(0, 200).map(shown) };
+    };
+    const schedule = async ({ thread, text, at }) => {
+      const body = String(text || "").trim();
+      if (!body) return notSent("message vide");
+      if (body.length > MAX_TEXT) return notSent("message trop long");
+      if (!CHAT.test(thread)) return notSent("envoi programmé : dans une conversation seulement (pas un canal)");
+      const when = Number(at);
+      const lead = when - Date.now();
+      if (!Number.isSafeInteger(when) || lead < MIN_LEAD_MS) return notSent("heure d'envoi trop proche : au moins 2 minutes devant");
+      if (lead > MAX_LEAD_MS) return notSent("heure d'envoi trop lointaine : 7 jours au plus");
+      const conv = await getConv(thread);
+      if (!conv.ok || !conv.json) return notSent(conv.error || "conversation introuvable sur le service de chat");
+      const region = await regionOf();
+      if (!region) return notSent("région du service Teams inconnue");
+      const before = await readDrafts(region);
+      if (!before.ok) return notSent(before.error, before.unavailable ? { unavailable: true, status: before.status } : {});
+      const me = await chatsvc.whoami();
+      const names = me ? await chatsvc.people([me]) : {};
+      const cid = clientId();
+      const w = await call(IC3, "POST", ROUTES.drafts(region), {
+        body: {
+          draftDetails: { sendAt: String(when) },
+          draftType: SCHEDULED,
+          innerThreadId: thread,
+          message: { content: toHtml(body), messagetype: "RichText/Html", contenttype: "text", clientmessageid: cid, imdisplayname: names[me] || "", properties: {} },
+        },
+      });
+      if (!w.sent) return notSent(w.error);
+      const found = await proven(async () => {
+        const v = await readDrafts(region);
+        const hit = v.ok && v.drafts.find((d) => d.cid === cid && d.thread === thread);
+        return hit && hit.at === when ? hit : null;
+      }, w.ok ? [0, 700, 1500, 3000] : [0, 1500]);
+      if (found) return { ok: true, id: found.id, at: found.at };
+      if (!w.ok && !w.unknown && w.status >= 400 && w.status < 500)
+        return notSent(unavailable(w.status) ? `envoi programmé indisponible sur ce compte Teams (HTTP ${w.status})` : `envoi programmé refusé par Teams (HTTP ${w.status})`, { status: w.status, ...(unavailable(w.status) ? { unavailable: true } : {}) });
+      return uncertain("envoi programmé non confirmé : vérifie dans Teams avant de recommencer");
+    };
+    const unschedule = async ({ thread, id }) => {
+      const did = String(id || "");
+      if (!DRAFT_ID.test(did)) return notSent("message programmé inconnu");
+      const region = await regionOf();
+      if (!region) return notSent("région du service Teams inconnue");
+      const before = await readDrafts(region);
+      if (!before.ok) return notSent(before.error, before.unavailable ? { unavailable: true, status: before.status } : {});
+      const d = before.drafts.find((x) => x.id === did);
+      if (!d) return { ok: true, already: true };
+      if (d.thread !== String(thread || "")) return notSent("ce message programmé n'est pas dans cette conversation : rien n'a été annulé");
+      const w = await call(IC3, "DELETE", ROUTES.draft(region, did));
+      if (!w.sent) return notSent(w.error);
+      if (!w.ok && !w.unknown && w.status !== 404) return refusedBy("annulation refusée", w.status);
+      const ok = await proven(async () => {
+        const v = await readDrafts(region);
+        return v.ok && !v.drafts.some((x) => x.id === did);
+      });
+      return ok ? { ok: true } : uncertain("annulation non confirmée : vérifie dans Teams");
+    };
+
+    // --- Sonde de structure : ce que le locataire répond, jamais une valeur -----------------
+    const keyOf = (k) => (/^(19:|8:|28:|48:)|@/.test(k) || /^[0-9a-f-]{20,}$/i.test(k) || /^\d{6,}$/.test(k) ? "<id>" : /^[A-Za-z][A-Za-z0-9_.:-]{0,60}$/.test(k) ? k : "<clé>");
+    const shapeOf = (v, depth = 0) => {
+      if (v === null || v === undefined) return "null";
+      if (Array.isArray(v)) return depth > 3 ? `array(${v.length})` : { array: v.length, first: v.length ? shapeOf(v[0], depth + 1) : null };
+      if (typeof v === "object") {
+        if (depth > 3) return `object(${Object.keys(v).length})`;
+        const out = {};
+        for (const [k, x] of Object.entries(v).slice(0, 60)) out[keyOf(k)] = shapeOf(x, depth + 1);
+        return out;
+      }
+      if (typeof v === "string") return /^\d{10,13}$/.test(v.trim()) ? "str(time)" : `str(${v.length})`;
+      return typeof v;
+    };
+    const shape = async ({ what, thread } = {}) => {
+      if (what === "saved") {
+        // Quelle liste ce locataire sert-il : 48:starred (lecteur de Trame) ou 48:saved (relevé) ?
+        const v = await readSaved();
+        const pick = (l) => (l.ok && l.linked ? 2 : l.ok && l.count ? 1 : 0);
+        const reader = pick(v.lists.starred) >= pick(v.lists.saved) ? (v.lists.starred.ok ? "starred" : v.lists.saved.ok ? "saved" : "") : "saved";
+        return { ok: v.any, lists: v.lists, reader };
+      }
+      const region = await regionOf();
+      if (!region) return { ok: false, reason: "region", error: "région du service Teams inconnue" };
+      if (what === "drafts") {
+        const r = await readDrafts(region);
+        if (!r.ok) return { ok: false, status: r.status || 0, unavailable: Boolean(r.unavailable), reason: r.stage || r.reason || "", error: r.error };
+        return { ok: true, status: r.status, count: (r.json.drafts || []).length, scheduled: r.drafts.length, shape: shapeOf(r.json) };
+      }
+      if (what === "pinbar") {
+        const c = String(thread || "");
+        if (!CHAT.test(c)) return { ok: false, error: "conversation sans identifiant Teams" };
+        const r = await call(CSA, "GET", ROUTES.pinbar(region, c));
+        if (!r.ok) return { ok: false, status: r.status || 0, unavailable: unavailable(r.status), reason: r.stage || "", error: r.error || `épinglés refusés par Teams (HTTP ${r.status || "?"})` };
+        return { ok: true, status: r.status, shape: shapeOf(r.json) };
+      }
+      return { ok: false, error: "sonde inconnue" };
+    };
+
+    const WRITES = { save, pin, forward, schedule, unschedule };
+    const READS = { translate, languages, scheduled };
+    const run = async (args) => {
+      const kind = String((args && args.kind) || "");
+      const write = WRITES[kind];
+      const read = READS[kind];
+      if (!write && !read) return notSent("action inconnue");
+      const needsThread = kind !== "languages" && !(kind === "scheduled" && !args.thread);
+      if (needsThread && !CONV.test(String(args.thread || ""))) return write ? notSent("conversation sans identifiant Teams") : { ok: false, error: "conversation sans identifiant Teams" };
+      try {
+        return note(kind, await (write || read)(args));
+      } catch (err) {
+        const error = String((err && err.message) || err);
+        // Une lecture qui plante n'a rien écrit ; une écriture qui plante est peut-être partie.
+        return note(kind, write ? uncertain(error) : { ok: false, error });
+      }
+    };
+    return { run, shape: (args) => shape(args || {}).catch((err) => ({ ok: false, error: String((err && err.message) || err) })), state: () => ({ ...last }) };
+  })();
+  /* msgactions:fin */
+
   // --- Sonde des conversations de réunion (découverte, lecture seule) ---
   // Pour câbler les réunions sur le service de chat, il faut savoir quel message porte la carte
   // « La réunion est terminée » de la page. La sonde ne rend que de la STRUCTURE : id et type de
@@ -9093,6 +9618,10 @@
     chatprefs: () => chatPrefs(),
     chatpin: (args) => chatPin(args || {}),
     chatstarred: (args) => chatStarred(args || {}),
+    // Actions sur un message par les services de Teams (enregistrer, épingler, transférer,
+    // traduire, programmer), API seule, et leur sonde de structure (jamais une valeur).
+    msgaction: (args) => msgActions.run(args || {}),
+    msgactionshape: (args) => msgActions.shape(args || {}),
     // Appel authentifié DEPUIS la page : fetch same-origin ou vers un service Teams que la
     // page interroge déjà, avec SES propres credentials. Ne renvoie que le corps métier parsé
     // et borné — jamais d'en-tête de réponse (hors type), jamais d'auth.
@@ -10254,6 +10783,8 @@
       substrate: substrate.state(),
       // Pièces jointes par les services (§ 21) : comptes et dernier essai (étape, résultat) seulement.
       attach: chatAttach.diag(),
+      // Actions sur un message (§ 22) : dernier essai par action (issue et statut) ; ni jeton ni contenu.
+      msgactions: msgActions.state(),
       // Appel entrant ou en cours dans cette page : phase et boutons repérés, jamais un nom.
       call: callWatch.diag(),
       };
@@ -10335,6 +10866,7 @@
         // ne touchent jamais au DOM et ne lisent jamais `late()` : elles tournent en parallèle sans
         // attendre ni écraser le délai d'un geste de page en cours.
         const graphOnly =
+          op === ops.msgaction || op === ops.msgactionshape ||
           op === ops.substratesearch || op === ops.substrateshape ||
           op === ops.chatattach || op === ops.chatattachtest ||
           op === ops.maillist || op === ops.mailfolders || op === ops.mailfiles || op === ops.mailcount ||

@@ -29,6 +29,15 @@ class EditUncertain(RuntimeError):
     """The edit was sent but Teams did not show the new text: it may or may not be there."""
 
 
+class MessageActionUncertain(RuntimeError):
+    """A message action (save, pin, forward, scheduled send) left for Teams' services but could
+    not be proven by rereading: it may or may not have been done. Never replayed."""
+
+
+class MessageActionUnavailable(RuntimeError):
+    """Teams does not offer this message action on this account (HTTP 404 / 403): nothing left."""
+
+
 class NeedsView(RuntimeError):
     """The page can do it only once Teams has shown the item (e.g. a file's preview)."""
 

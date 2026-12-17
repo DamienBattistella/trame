@@ -408,9 +408,103 @@ class MockTeamsDriver(TeamsDriver):
 
     def saved_messages(self, limit: int = 50) -> dict:
         at = (datetime.now() - timedelta(days=2)).isoformat(timespec="seconds")
-        return {"saved": [{"sender": "Sofia Marino", "text": "Le mapping PID final est dans le wiki, section 4.", "at": at,
-                           "message_id": "1", "thread_id": "19:cc33@thread.v2", "conversation": "Équipe Interop"}][:limit],
-                "format": ""}
+        seed = [{"sender": "Sofia Marino", "text": "Le mapping PID final est dans le wiki, section 4.", "at": at,
+                 "message_id": "1", "thread_id": "19:cc33@thread.v2", "conversation": "Équipe Interop"}]
+        return {"saved": (self._saved_rows() + seed)[:limit], "format": ""}
+
+    # --- Actions sur un message, simulées (démo, aperçu et tests) : enregistrer, épingler,
+    # transférer, traduire, programmer un envoi. Mêmes signatures que le pilote « API Teams web ».
+    supports_message_actions = True
+
+    def _msg_state(self) -> dict:
+        state = getattr(self, "_msg", None)
+        if state is None:
+            state = self._msg = {"saved": [], "pinned": [], "forwarded": [], "scheduled": {}, "ids": 0}
+        return state
+
+    def _msg_row(self, thread_id: str, target: MessageRef) -> tuple[str, str, str, str]:
+        mid = self._find(thread_id, target)
+        if mid is None:
+            raise RuntimeError("message introuvable ou différent de celui choisi")
+        if f"{thread_id}/{mid}" in self.deleted:
+            raise RuntimeError("message supprimé")
+        return next(r for r in self._thread(thread_id) if r[0] == mid)
+
+    def _saved_rows(self) -> list[dict]:
+        names = {c.thread_id: c.display_name for c in self._convs}
+        now = datetime.now().isoformat(timespec="seconds")
+        out = []
+        for key in reversed(self._msg_state()["saved"]):
+            thread_id, mid = key.rsplit("/", 1)
+            row = next((r for r in self._thread(thread_id) if r[0] == mid), None)
+            if row:
+                out.append({"sender": row[2], "text": row[3], "at": now, "message_id": mid, "thread_id": thread_id,
+                            "conversation": names.get(thread_id, "")})
+        return out
+
+    def message_actions(self, thread_id: str) -> dict:
+        return {"save": True, "pin": True, "forward": True, "translate": True, "schedule": True}
+
+    def _toggle(self, name: str, thread_id: str, target: MessageRef, on: bool) -> bool:
+        key = f"{thread_id}/{self._msg_row(thread_id, target)[0]}"
+        held = self._msg_state()[name]
+        if on and key not in held:
+            held.append(key)
+        elif not on and key in held:
+            held.remove(key)
+        return True
+
+    def save_message(self, thread_id: str, target: MessageRef, saved: bool) -> bool:
+        _say(f"[mock] {'ENREGISTRÉ' if saved else 'RETIRÉ DES ENREGISTRÉS'} -> {thread_id}")
+        return self._toggle("saved", thread_id, target, saved)
+
+    def pin_message(self, thread_id: str, target: MessageRef, pinned: bool) -> bool:
+        _say(f"[mock] {'ÉPINGLÉ' if pinned else 'DÉSÉPINGLÉ'} -> {thread_id}")
+        return self._toggle("pinned", thread_id, target, pinned)
+
+    def pinned_graph(self, thread_id: str) -> dict:
+        """Les messages épinglés par la démo, dans la forme du pilote de la page."""
+        day = datetime.now().strftime("%Y-%m-%dT")
+        pinned = []
+        for key in reversed(self._msg_state()["pinned"]):
+            tid, mid = key.rsplit("/", 1)
+            row = next((r for r in self._thread(tid) if r[0] == mid), None) if tid == thread_id else None
+            if row:
+                pinned.append({"id": mid, "sender": row[2], "at": f"{day}{row[1]}:00", "text": row[3][:500], "files": 0})
+        return {"ok": True, "pinned": pinned[:20]}
+
+    def forward_messages(self, thread_id: str, targets: list[MessageRef], to_thread_id: str, comment: str = "") -> Optional[str]:
+        if not any(c.thread_id == to_thread_id for c in self._convs):
+            raise RuntimeError("conversation de destination introuvable")
+        rows = [self._msg_row(thread_id, t) for t in targets]
+        state = self._msg_state()
+        state["ids"] += 1
+        state["forwarded"].append((thread_id, [r[0] for r in rows], to_thread_id, comment))
+        _say(f"[mock] TRANSFÉRÉ {len(rows)} message(s) {thread_id} -> {to_thread_id}")
+        return f"f{state['ids']}"
+
+    def translate_message(self, thread_id: str, target: MessageRef, language: str = "fr") -> dict:
+        row = self._msg_row(thread_id, target)
+        return {"text": f"[traduction de démonstration] {row[3]}", "language": language, "same": False}
+
+    def schedule_message(self, thread_id: str, text: str, at_ms: int) -> dict:
+        state = self._msg_state()
+        state["ids"] += 1
+        did = f"s{state['ids']}"
+        state["scheduled"][did] = {"id": did, "thread": thread_id, "at": int(at_ms), "text": text, "state": ""}
+        _say(f"[mock] PROGRAMMÉ -> {thread_id} : {text[:40]}")
+        return {"id": did, "at": int(at_ms)}
+
+    def scheduled_messages(self, thread_id: str) -> list[dict]:
+        rows = [d for d in self._msg_state()["scheduled"].values() if d["thread"] == thread_id]
+        return sorted(rows, key=lambda d: d["at"])
+
+    def cancel_scheduled(self, thread_id: str, draft_id: str) -> bool:
+        held = self._msg_state()["scheduled"]
+        if draft_id in held and held[draft_id]["thread"] != thread_id:
+            raise RuntimeError("ce message programmé n'est pas dans cette conversation")
+        held.pop(draft_id, None)
+        return True
 
     # Préférences Teams fictives : épinglées et réactions récentes (démo et aperçu).
     can_read_preferences = True

@@ -143,9 +143,16 @@ def test_pinned_endpoint_reports_refusals_plainly(make_client):
         assert r["ok"] and r["pinned"] == [] and r["error"] == "Graph refuse (HTTP 403)"
     finally:
         watcher.driver = real
-    # Pilote sans Graph (démo, page seule) : pas pris en charge, sans erreur.
-    r = client.get("/api/threads/title-19:h10@thread.v2/pinned").json()
+    # Pilote sans lecture des épinglés (page seule) : pas pris en charge, sans erreur.
+    watcher.driver = object()
+    try:
+        r = client.get("/api/threads/title-19:h10@thread.v2/pinned").json()
+    finally:
+        watcher.driver = real
     assert r["ok"] and r["supported"] is False and r["pinned"] == []
+    # La démo sait épingler un message (§ 22) : rien d'épinglé au départ.
+    r = client.get("/api/threads/title-19:h10@thread.v2/pinned").json()
+    assert r["ok"] and r["supported"] is True and r["pinned"] == []
 
 
 class FacesPage(RosterPage):

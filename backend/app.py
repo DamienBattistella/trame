@@ -351,6 +351,39 @@ class ReactBody(BaseModel):
     remove: bool = False
 
 
+# --- Actions sur un message par les services de Teams (docs/teams-web-api.md § 22) ---
+class SaveMessageBody(BaseModel):
+    message: MessageRef
+    # L'état voulu, dit explicitement (jamais une bascule).
+    saved: bool = True
+
+
+class PinMessageBody(BaseModel):
+    message: MessageRef
+    pinned: bool = True
+
+
+class ForwardBody(BaseModel):
+    messages: list[MessageRef] = Field(min_length=1, max_length=5)
+    # Une conversation que Trame connaît (son thread_id), jamais un id Teams libre.
+    to_thread_id: str = Field(min_length=1, max_length=400)
+    comment: str = Field(default="", max_length=4000)
+
+
+class TranslateBody(BaseModel):
+    message: MessageRef
+    language: Optional[str] = Field(default=None, pattern=r"^[a-z]{2,3}(-[a-z]{2,4})?$")
+
+
+class ScheduleBody(BaseModel):
+    text: str = Field(min_length=1, max_length=28000)
+    at: datetime
+
+
+class ScheduledCancelBody(BaseModel):
+    id: str = Field(min_length=1, max_length=200)
+
+
 class DeleteBody(BaseModel):
     message: MessageRef
 
@@ -1368,6 +1401,51 @@ def create_app(
         watcher.react(thread_id, body.message, body.reaction, remove=body.remove)
         return {"ok": True}
 
+    # --- Actions sur un message par les services de Teams (docs/teams-web-api.md § 22) ---
+    @app.get("/api/threads/{thread_id:path}/message-actions")
+    def thread_message_actions(thread_id: str):
+        """Ce qui est offert sur les messages de cette conversation (enregistrer, épingler,
+        transférer, traduire, programmer) : une action indisponible n'est pas annoncée."""
+        return {"ok": True, "actions": watcher.message_actions(thread_id)}
+
+    @app.post("/api/threads/{thread_id:path}/save")
+    def thread_save_message(thread_id: str, body: SaveMessageBody):
+        """Enregistre un message dans Teams (« Enregistrés ») ou l'en retire, prouvé par relecture."""
+        watcher.save_message(thread_id, body.message, body.saved)
+        return {"ok": True, "saved": body.saved}
+
+    @app.post("/api/threads/{thread_id:path}/pin")
+    def thread_pin_message(thread_id: str, body: PinMessageBody):
+        """Épingle un message en haut de la conversation dans Teams, ou le désépingle."""
+        watcher.pin_message(thread_id, body.message, body.pinned)
+        return {"ok": True, "pinned": body.pinned}
+
+    @app.post("/api/threads/{thread_id:path}/forward")
+    def thread_forward(thread_id: str, body: ForwardBody):
+        """Transfère 1 à 5 messages vers une conversation connue de Trame, avec un mot facultatif."""
+        return {"ok": True, **watcher.forward_messages(thread_id, body.messages, body.to_thread_id, body.comment)}
+
+    @app.post("/api/threads/{thread_id:path}/translate")
+    def thread_translate(thread_id: str, body: TranslateBody):
+        """Traduction d'un message par Teams (lecture seule), en français sauf demande contraire."""
+        return {"ok": True, **watcher.translate_message(thread_id, body.message, body.language)}
+
+    @app.get("/api/threads/{thread_id:path}/scheduled")
+    def thread_scheduled(thread_id: str):
+        """Messages programmés de la conversation (lecture seule)."""
+        return {"ok": True, **watcher.scheduled_messages(thread_id)}
+
+    @app.post("/api/threads/{thread_id:path}/schedule")
+    def thread_schedule(thread_id: str, body: ScheduleBody):
+        """Programme l'envoi d'un texte par Teams, prouvé par relecture de la liste."""
+        return {"ok": True, "scheduled": watcher.schedule_message(thread_id, body.text, body.at)}
+
+    @app.post("/api/threads/{thread_id:path}/scheduled/cancel")
+    def thread_scheduled_cancel(thread_id: str, body: ScheduledCancelBody):
+        """Annule un message programmé de cette conversation."""
+        watcher.cancel_scheduled(thread_id, body.id)
+        return {"ok": True}
+
     @app.post("/api/undo/{undo_id}")
     def undo_auto(undo_id: str):
         """Take back an automatic reply (deleted in Teams), within its window."""
@@ -1910,6 +1988,17 @@ def create_app(
         conversation de l'utilisateur avec lui-même : statuts et structures seulement ; le message
         et les fichiers d'essai sont supprimés. Sur appel explicite, jamais lancé seul."""
         return {"ok": True, "selftest": watcher.attachments_selftest(body.parts)}
+
+    @app.get("/api/teams-web/message-actions")
+    def teams_web_message_actions(what: str, thread_id: Optional[str] = None):
+        """Sonde de structure des actions sur un message (docs/teams-web-api.md, § 22) : quelle liste
+        des enregistrés répond (48:starred ou 48:saved), forme des brouillons programmés et de la
+        barre d'épinglés. Statuts, comptes, noms de champs et types ; jamais une valeur. Diagnostic."""
+        if what not in ("saved", "drafts", "pinbar"):
+            raise ActionError(400, "what : saved, drafts ou pinbar.")
+        if what == "pinbar" and not thread_id:
+            raise ActionError(400, "thread_id : requis pour pinbar.")
+        return {"ok": True, "probe": _bridge().message_action_shape(what, thread_id)}
 
     @app.get("/api/teams-web/shape")
     def teams_web_shape(what: str):
