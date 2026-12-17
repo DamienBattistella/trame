@@ -136,7 +136,8 @@ TOOLS: list[dict] = [
           "Avec calendar_date, renvoie uniquement le relevé des champs de rappel du calendrier interne de Teams "
           "pour ce jour, sans titre, participant ni identifiant d'événement. "
           "msal ajoute la sonde du cache MSAL de la page (audiences et droits par leur nom, jeton valide ou non, "
-          "durée restante ; jamais un jeton) : « cache » sans appel réseau, « mint » en demandant un jeton par audience.",
+          "durée restante ; jamais un jeton) : « cache » sans appel réseau, « mint » en demandant un jeton par audience. "
+          "page.trouter et teams_web.realtime : temps réel (Trouter), états et comptes par source (own, tap) et par sorte.",
           {"meetings": {"type": "boolean", "default": False},
            "msal": {"type": "string", "enum": ["cache", "mint"]},
            "calendar_date": {"type": "string", "format": "date", "description": "Jour local AAAA-MM-JJ de la sonde."}}),

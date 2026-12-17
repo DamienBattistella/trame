@@ -438,6 +438,8 @@ class TeamsDriver(ABC):
 
     # --- Contrôle des repères de la page Teams (teams_check) ---
     on_page_failure: Optional[Callable[[], None]] = None
+    # Temps réel de Teams (Trouter) : le moteur dit si le pilote peut tenir son propre client.
+    realtime_enabled: Optional[Callable[[], bool]] = None
     """Appelé quand Teams a refusé une opération : le moteur recontrôle la page."""
 
     def probe_page(self) -> Optional[dict]:

@@ -195,6 +195,9 @@ class McpSettings(BaseModel):
 
 class TeamsWebSettings(BaseModel):
     enabled: bool = True
+    # Client temps réel de Trame (Trouter) dans la page Teams : un message est relu dès que Teams
+    # le signale. Désactivé : l'écoute passive et la relecture périodique restent seules.
+    realtime: bool = True
 
 
 class LabsSettings(BaseModel):
@@ -413,6 +416,10 @@ class McpPatch(_Patch):
     remote_servers: Optional[list[RemoteMcpServer]] = None
 
 
+class TeamsWebPatch(_Patch):
+    realtime: Optional[bool] = None
+
+
 class LabsPatch(_Patch):
     my_day: Optional[bool] = None
     reach_times: Optional[bool] = None
@@ -468,6 +475,7 @@ class SettingsPatch(_Patch):
     telemetry: Optional[TelemetryPatch] = None
     mcp: Optional[McpPatch] = None
     labs: Optional[LabsPatch] = None
+    teams_web: Optional[TeamsWebPatch] = None
     ui: Optional[UiPatch] = None
 
 
@@ -533,7 +541,7 @@ def from_config(cfg: dict) -> Settings:
         archive=ArchiveSettings(after_days=archive_after(cfg.get("archive") or {}),
                                 hide_in_teams=bool((cfg.get("archive") or {}).get("hide_in_teams", False))),
         telemetry=_telemetry(cfg.get("telemetry", {})),
-        teams_web=TeamsWebSettings(enabled=True),
+        teams_web=TeamsWebSettings(enabled=True, realtime=teams_web_realtime(cfg)),
         mcp=McpSettings(enabled=bool(cfg.get("mcp", {}).get("enabled", False)), token=str(cfg.get("mcp", {}).get("token", "") or ""),
                         allow_send=bool(cfg.get("mcp", {}).get("allow_send", False)),
                         lan=bool(cfg.get("mcp", {}).get("lan", False)),
@@ -661,6 +669,12 @@ def _remote_servers(value: object) -> list[RemoteMcpServer]:
         except Exception:
             continue
     return out
+
+
+def teams_web_realtime(cfg: dict) -> bool:
+    """Client temps réel de Trame (Trouter) : activé tant que `teams_web.realtime` n'est pas faux."""
+    section = cfg.get("teams_web") if isinstance(cfg, dict) else None
+    return not (isinstance(section, dict) and section.get("realtime") is False)
 
 
 def _labs(value: object) -> LabsSettings:
