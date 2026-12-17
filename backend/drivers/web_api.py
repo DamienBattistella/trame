@@ -30,6 +30,8 @@ from drivers import rail_label
 from drivers.base import DeleteUncertain, EditUncertain, Focus, ReactUncertain, SendUncertain, TeamsDriver, TeamsFavoritesFull
 from drivers.web_bridge import _mentions, clean_msal_probe
 from drivers.web_bridge import clean_trouter_diag
+from attachments import Attachment, inline_image
+from drivers.web_bridge import clean_attach_diag
 from models import IncomingMessage, MessageRef, Surface, WatchEntity
 
 # Attributs propres au wrapper (les autres sont lus/écrits sur le pilote de la page).
@@ -38,6 +40,8 @@ _OWN = {"_inner", "_routes", "_routes_lock", "_chat", "_health_cache", "_watch_w
 
 # Temps réel (Trouter) : état propre au pilote « API Teams web ».
 _OWN |= {"_realtime", "_realtime_thread", "realtime_enabled"}
+# Pièces jointes par les services (§ 21) : interrupteurs posés par le moteur.
+_OWN |= {"attach_flags"}
 
 
 def _live_note(note: object, now: Optional[datetime] = None) -> str:
@@ -255,6 +259,8 @@ ACTIONS = ("list", "read", "watch", "unread", "presence", "my_status", "search_p
            "send", "start_chat", "hide", "meetings", "transcript", "activity", "preferences", "pin", "saved", "mute", "members")
 # Recherche dans tout l'historique (Substrate, § 19), suivie à part de la recherche récente.
 ACTIONS += ("search_history",)
+# Envoi d'un message avec pièces jointes (§ 21), suivi à part de l'envoi d'un texte.
+ACTIONS += ("attach",)
 
 
 class WebApiDriver:
@@ -263,6 +269,7 @@ class WebApiDriver:
                              "presence", "my_status", "set_status", "set_note", "search_people", "start_chat",
                              "search_messages", "hide", "meetings", "activity", "preferences", "pin", "saved", "mute", "members"})
     API_ACTIONS = API_ACTIONS | {"search_history"}
+    API_ACTIONS = API_ACTIONS | {"attach"}
     # Présence des tête-à-tête : relue sur le service au plus toutes les PRESENCE_EVERY secondes.
     PRESENCE_EVERY = 60.0
     # Note de statut sans échéance : « jamais ». Teams écrit minuit le 31/12/9999 en heure locale
@@ -278,6 +285,9 @@ class WebApiDriver:
     # Interrupteur du client Trouter de Trame, posé par le moteur (`teams_web.realtime`) ; sans
     # lui : activé.
     realtime_enabled: Optional[Callable[[], bool]] = None
+    # Interrupteurs des pièces jointes par les services, posés par le moteur (`teams_web.attachments_api`,
+    # `teams_web.files_api`) : {"attachments_api": bool, "files_api": bool}. Sans eux : images oui, fichiers non.
+    attach_flags: Optional[Callable[[], dict]] = None
 
     def __init__(self, inner: TeamsDriver) -> None:
         object.__setattr__(self, "_inner", inner)
@@ -1324,9 +1334,10 @@ class WebApiDriver:
     def type_focused(self, thread_id: str, text: str, send: bool, restore: bool,
                      reply_to: Optional[MessageRef] = None, mentions: Any = (), files: Any = ()) -> Focus:
         """Un envoi de texte, en réponse citée ou non, avec ou sans mentions, part par le service
-        de chat ; une saisie sans envoi ou une pièce jointe passent par la page. Une réponse à
+        de chat ; une saisie sans envoi passe par la page. Une réponse à
         un message sans id Teams, ou une mention que le service ne sait pas relier à une
-        personne de la conversation, passent aussi par la page."""
+        personne de la conversation, passent aussi par la page. Un envoi avec pièce jointe part
+        par les services quand c'est permis (§ 21, `_send_attachments`), sinon par la page."""
         replyable = reply_to is None or bool(reply_to.id)
         if send and replyable and not files and text.strip():
             extra: dict[str, Any] = {}
@@ -1340,6 +1351,11 @@ class WebApiDriver:
                     raise SendUncertain(res.get("error") or "envoi non confirmé")
                 return Focus(ok=bool(res.get("ok")), reason=None if res.get("ok") else res.get("error"),
                              message_id=res.get("id") if res.get("ok") else None)
+        if send and replyable and files:
+            # Pièces jointes : par les services d'abord (§ 21) ; la page quand aucun message n'est parti.
+            sent = self._send_attachments(thread_id, text, files, reply_to, mentions)
+            if sent is not None:
+                return sent
         kwargs: dict[str, Any] = {}
         if reply_to is not None:
             kwargs["reply_to"] = reply_to
@@ -1348,6 +1364,63 @@ class WebApiDriver:
         if files:
             kwargs["files"] = files
         return self._inner.type_focused(thread_id, text, send, restore, **kwargs)
+
+    # --- Message avec pièces jointes par les services (docs/teams-web-api.md, § 21) ---------
+    # Images dans le stockage de Teams, fichiers sur OneDrive, message par le service de chat,
+    # prouvé par relecture ; le tout DANS la page. Même contrat que les gestes : prouvé, ou
+    # « aucun message n'est parti » (la page envoie, comme avant), ou « incertain » (jamais refait).
+    def attach_settings(self) -> dict:
+        """Interrupteurs en vigueur : {"images": bool, "files": bool}. Les fichiers (OneDrive)
+        restent coupés tant que `teams_web.files_api` n'est pas activé ; `attachments_api` faux
+        coupe toute la voie."""
+        flags: Any = None
+        hook = self.attach_flags
+        if hook is not None:
+            try:
+                flags = hook()
+            except Exception:
+                flags = None
+        flags = flags if isinstance(flags, dict) else {}
+        on = flags.get("attachments_api") is not False
+        return {"images": on, "files": on and flags.get("files_api") is True}
+
+    def _send_attachments(self, thread_id: str, text: str, files: Any, reply_to: Optional[MessageRef],
+                          mentions: Any) -> Optional[Focus]:
+        """Focus quand le message est parti et prouvé ; None quand aucun message n'est parti (la
+        page prend le relais) ; SendUncertain quand il est peut-être parti."""
+        attach = getattr(self._inner, "chat_attach", None)
+        if not callable(attach):
+            return None
+        files = list(files)
+        flags = self.attach_settings()
+        if not flags["images"]:
+            self._route("attach", "page", "pièces jointes par l'API désactivées (teams_web.attachments_api)")
+            return None
+        if not flags["files"] and not all(isinstance(f, Attachment) and inline_image(f) for f in files):
+            # Décidé ici pour ne pas envoyer le contenu à la page deux fois ; elle revérifie de toute façon.
+            self._route("attach", "page", "fichier joint : envoi par l'API désactivé (teams_web.files_api), la page l'envoie")
+            return None
+        chat_id = getattr(self._inner, "chat_id", None)
+        if not (callable(chat_id) and chat_id(thread_id)) and thread_id not in self._chat.strong:
+            self._route("attach", "page", "repli sur la page : conversation reliée sans preuve suffisante pour écrire")
+            return None
+        res = attach(thread_id, text, files, reply=self._inner._ref(reply_to) if reply_to is not None else None,
+                     mentions=[str(m) for m in mentions or ()], allow_files=flags["files"])
+        if res.get("ok") is True:
+            self._route("attach", "api")
+            return Focus(ok=True, message_id=res.get("id"))
+        if res.get("attempted") is False:
+            left = " ; un fichier téléversé n'a pas pu être supprimé de OneDrive" if res.get("orphans") else ""
+            self._route("attach", "page", f"repli sur la page : {res.get('error') or 'envoi non tenté'}{left}")
+            return None
+        self._route("attach", "api", res.get("error"))
+        raise SendUncertain(res.get("error") or "envoi non confirmé")
+
+    def attach_status(self) -> dict:
+        """Pièces jointes par les services : interrupteurs en vigueur et ce que dit la page
+        (comptes, dernier essai). Même diagnostic de la page que `health`."""
+        self.health()
+        return {**self.attach_settings(), "page": getattr(self, "_health_attach", None)}
 
     # --- Recherche de messages : les fils récents sur le service --------------------------
     # Première étape de « Chercher aussi dans Teams » : les derniers messages des conversations
@@ -2306,6 +2379,7 @@ class WebApiDriver:
                "msal": msal}
         # Temps réel (Trouter) : états et comptes de la page, revérifiés ici (voir realtime_health).
         object.__setattr__(self, "_health_trouter", clean_trouter_diag(page.get("trouter")))
+        object.__setattr__(self, "_health_attach", clean_attach_diag(page.get("attach")))
         object.__setattr__(self, "_health_cache", (now, out))
         return out
 
@@ -2347,4 +2421,6 @@ class WebApiDriver:
                                      "chatsvc": chat if isinstance(chat, dict) else None,
                                      "msal": clean_msal_probe(msal) if isinstance(msal, dict) else None,
                                      "trouter": clean_trouter_diag(page.get("trouter")) if isinstance(page, dict) else None,
+                                     "attach": {**self.attach_settings(),
+                                                "page": clean_attach_diag(page.get("attach")) if isinstance(page, dict) else None},
                                      "realtime": self.realtime()}}

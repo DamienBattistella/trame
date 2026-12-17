@@ -217,7 +217,7 @@ def test_settings_get(make_client):
         "archive": {"after_days": 0, "hide_in_teams": False},
         "telemetry": {"enabled": False, "endpoint": "", "include_content": False},
         "mcp": {"enabled": False, "token": "", "allow_send": False, "lan": False, "remote_servers": []},
-        "teams_web": {"enabled": True, "realtime": True},
+        "teams_web": {"enabled": True, "realtime": True, "attachments_api": False, "files_api": False},
         "labs": {"my_day": False, "reach_times": False, "morning_brief": False},
         "ui": {"conversation_sort": "recent", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off",
             "conversation_list_width": None, "mail_list_width": None,
@@ -1173,7 +1173,7 @@ def test_teams_web_is_read_only(make_client, fresh_home):
     before = json.loads(path.read_text(encoding="utf-8"))["teams_web"]
     client, _watcher, _driver = make_client()
     assert client.put("/api/settings", json={"teams_web": {"enabled": False}}).status_code == 422
-    assert client.get("/api/settings").json()["settings"]["teams_web"] == {"enabled": True, "realtime": True}
+    assert client.get("/api/settings").json()["settings"]["teams_web"] == {"enabled": True, "realtime": True, "attachments_api": False, "files_api": False}
     assert json.loads(path.read_text(encoding="utf-8"))["teams_web"] == before
     # Un enregistrement ordinaire garde la section et ses clés inconnues.
     assert client.put("/api/settings", json={"ui": {"theme": "light"}}).status_code == 200

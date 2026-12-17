@@ -1681,6 +1681,14 @@
   })();
   /* trouter:fin */
 
+  // Pièces jointes par les services (§ 21, bloc « attach » plus bas) : ce que ce bloc emprunte à
+  // `chatsvc` (stockage des images, AMS) et à `chatGestures` (citation, mentions, preuve), posé
+  // ici par eux. Rien n'en sort vers le moteur. `fetch` est pris AVANT que le pont ne l'enveloppe
+  // (capture réseau, plus bas) : ces appels portent un nom de fichier dans leur chemin (Graph) et
+  // un jeton du chat en `Authorization` (AMS) ; la capture n'en retient ni structure ni jeton.
+  const attachPorts = { ams: null, compose: null, fetch: typeof fetch === "function" ? fetch : null };
+  attachPorts.call = (url, init) => (attachPorts.fetch ? attachPorts.fetch.call(globalThis, url, init) : fetch(url, init));
+
   // --- Service de chat de Teams (chatsvc), appelé DANS la page --------------------------
   // Teams v2 lit et écrit les messages par l'API REST du service de chat
   // (`/v1/users/ME/conversations…`), depuis un Web Worker : le hook fetch/XHR de la fenêtre ne
@@ -1745,6 +1753,7 @@
       }
       const ttl = Number(body.tokens.expiresIn) > 0 ? Number(body.tokens.expiresIn) * 1000 : 60 * 60 * 1000;
       session = { token, exp: Date.now() + ttl, bases, region: String(body.region || ""), me: meOf(token) };
+      session.ams = amsOrigin(gtms); // stockage des images (§ 21) : jamais renvoyé au moteur
       return session;
     };
     // Identifiant Teams (mri « 8:orgid:… ») de l'utilisateur, lu dans la charge du jeton du chat
@@ -1966,6 +1975,66 @@
         return null;
       }
     };
+    // --- Stockage des images de Teams (AMS), pour l'envoi d'une image dans un message (§ 21) ---
+    // L'adresse vient de la réponse d'authz (`regionGtms.ams`, à défaut `amsV2`) : https, port
+    // par défaut, hôte *.asm.skype.com ou *.asyncgw.teams.microsoft.com, rien d'autre. Une table
+    // fermée d'appels, UN essai chacun, signés ici avec le jeton du chat (`Authorization:
+    // skype_token …`, comme Teams) : le jeton ne sort pas de `chatsvc`.
+    // Porté du projet rusty-teams (licence MIT, © 2026 Daniel Däschle) :
+    // crates/chatsvc/assets/ams_upload.js et personal_cookie_fetch.js. NON VÉRIFIÉ EN DIRECT.
+    const amsOrigin = (gtms) => {
+      for (const raw of [gtms && gtms.ams, gtms && gtms.amsV2]) {
+        try {
+          const u = new URL(String(raw || ""));
+          if (u.protocol === "https:" && !u.port && !u.username && !u.password && IMAGE_HOSTS.test(u.hostname)) return u.origin;
+        } catch {}
+      }
+      return "";
+    };
+    const AMS_ID = /^[A-Za-z0-9-]{1,200}$/;
+    const AMS_CALLS = {
+      create: () => ["POST", "/v1/objects"],
+      content: (id) => ["PUT", `/v1/objects/${id}/content/imgpsh`],
+      remove: (id) => ["DELETE", `/v1/objects/${id}`],
+    };
+    // { ok, sent, status, json } ; { sent: false } si rien n'est parti ; { sent: true, unknown:
+    // true } si l'appel est parti sans réponse lisible.
+    const amsCall = async (kind, id, { json, bytes } = {}) => {
+      if (!AMS_CALLS[kind] || (kind !== "create" && !AMS_ID.test(String(id || ""))))
+        return { ok: false, sent: false, status: 0, error: "appel au stockage d'images non autorisé" };
+      let s;
+      try {
+        s = await ensure(false);
+      } catch (err) {
+        return { ok: false, sent: false, status: 0, error: String((err && err.message) || err) };
+      }
+      if (!s.ams) return { ok: false, sent: false, status: 0, error: "adresse du stockage d'images absente de la session Teams" };
+      const [method, path] = AMS_CALLS[kind](id);
+      const headers = { Authorization: `skype_token ${s.token}`, "x-ms-client-version": "1415/1.0.0.2018090100" };
+      if (json) Object.assign(headers, { "Content-Type": "application/json", Accept: "application/json" });
+      if (bytes) Object.assign(headers, { "Content-Type": "application/octet-stream", "Content-Range": `bytes 0-${bytes.length - 1}/${bytes.length}` });
+      try {
+        const res = await attachPorts.call(s.ams + path, { method, credentials: "omit", redirect: "manual", headers, body: json ? JSON.stringify(json) : bytes || undefined });
+        if (res.status === 401) session = null; // la prochaine opération rouvre la session
+        let body = null;
+        try {
+          const t = await res.text();
+          body = t ? JSON.parse(t) : null;
+        } catch {}
+        return { ok: Boolean(res.ok), sent: true, status: Number(res.status) || 0, json: body };
+      } catch (err) {
+        return { ok: false, sent: true, unknown: true, status: 0, error: "réseau coupé pendant l'appel au stockage d'images" };
+      }
+    };
+    // L'origine du stockage (elle figure dans le corps du message envoyé ; « » si inconnue).
+    const amsBase = async () => {
+      try {
+        return (await ensure(false)).ams || "";
+      } catch {
+        return "";
+      }
+    };
+    attachPorts.ams = { call: amsCall, origin: amsBase };
     // Noms affichés de personnes (mri « 8:orgid:… »), demandés au middletier comme le fait Teams
     // (fetchShortProfile), gardés en mémoire de la page. Sert à nommer les tête-à-tête.
     const names = new Map(); // mri -> displayName
@@ -4470,6 +4539,9 @@
       });
       return ok ? { ok: true } : uncertain(`${want ? "sourdine" : "réactivation"} non confirmée par le service de chat`);
     };
+    // Pièces jointes par les services (§ 21) : la citation, les mentions et la preuve d'un envoi
+    // servent aussi au bloc « attach », qui écrit le même message avec ses pièces jointes.
+    attachPorts.compose = { notSent, uncertain, proven, target, quoteHtml, resolveMentions, withMentions, toHtml, clientId, fold, convertOf };
     const run = { markread, react, reactmine, delete: remove, send, edit, hide, mute };
     return async (args) => {
       const kind = String((args && args.kind) || "");
@@ -4483,6 +4555,717 @@
       }
     };
   })();
+
+  /* attach:début */
+  // --- Message avec pièces jointes envoyé par les services, DANS la page (§ 21) ---
+  // Avant : la conversation était ouverte dans la page, le fichier donné au champ fichier de
+  // Teams, et le pont attendait l'interface de téléversement (lent, refusé pendant un appel, cassé
+  // par un changement de l'interface). Ici, sans toucher à la page :
+  //   - image (png, jpeg, gif, reconnue par son extension ET ses premiers octets) : objet AMS
+  //     lisible par la conversation seulement (`POST {ams}/v1/objects`, `PUT …/content/imgpsh`),
+  //     puis une `<img itemtype="http://schema.skype.com/AMSImage">` dans le corps du message ;
+  //   - autre fichier : OneDrive de l'utilisateur, dossier « Microsoft Teams Chat Files » (Graph :
+  //     nom libre, `createUploadSession`, morceaux multiples de 320 Kio avec `Content-Range`,
+  //     reprise sur `nextExpectedRanges`), partage en lecture aux autres membres (`invite`), puis
+  //     `properties.files` dans le message ;
+  //   - le message part par le service de chat, comme un envoi simple (citation et mentions
+  //     comprises), puis il est RELU par son `clientmessageid` : pièces jointes présentes ou rien.
+  // Modèle de sûreté du § 6 : tout est vérifié localement d'abord ; UN essai par écriture ; trois
+  // réponses seulement :
+  //   - `ok` prouvé à la relecture ;
+  //   - `attempted: false` : aucun message n'est parti (ce qui a été téléversé est supprimé, au
+  //     mieux) → la page envoie comme avant ;
+  //   - `uncertain` : le message est peut-être (ou en partie) parti → jamais refait, et les
+  //     fichiers téléversés sont GARDÉS (un message parti ne doit pas pointer sur un fichier supprimé).
+  // PRIVÉ À LA PAGE : jetons, adresse de téléversement (elle porte une autorisation), identifiants
+  // de lecteur et de fichier, liens. Le moteur ne reçoit que { ok, id, images, files } ou une
+  // raison d'une ligne faite de statuts.
+  // Logique portée du projet rusty-teams (licence MIT, © 2026 Daniel Däschle) :
+  // crates/chatsvc/assets/ams_upload.js, crates/graph/src/files.rs (nom libre, morceaux, reprise,
+  // partage, suppression) et crates/core/src/chat_send.rs (`<img>` AMS, `properties.files`).
+  // NON VÉRIFIÉ EN DIRECT : voir docs/teams-web-api.md, § 21 ; l'auto-test `chatattachtest`
+  // (conversation avec soi-même seulement) est fait pour ça.
+  const chatAttach = (() => {
+    // Conversations (jamais un canal : ses fichiers vont dans le dossier du canal, par la page).
+    const CONV = /^(19:[A-Za-z0-9_.:=-]{1,200}@(thread\.(v2|skype)|unq\.gbl\.spaces)|48:notes)$/;
+    const NOTES = "48:notes";
+    // Mêmes limites que backend/attachments.py et ui/src/lib/attachments.ts.
+    const MAX_FILES = 3;
+    const MAX_FILE_BYTES = 10 * 1024 * 1024;
+    const MAX_TOTAL_BYTES = 15 * 1024 * 1024;
+    const MAX_NAME = 180;
+    const MAX_TEXT = 28000;
+    const GRAPH = "https://graph.microsoft.com";
+    const FILES_SCOPE = "Files.ReadWrite";
+    const FOLDER = "Microsoft Teams Chat Files";
+    const CHUNK_UNIT_BYTES = 327680; // 320 Kio : chaque morceau en est un multiple, sauf le dernier
+    const UPLOAD_CHUNK_BYTES = 4 * CHUNK_UNIT_BYTES;
+    const MAX_CHUNK_RETRIES = 3;
+    const MAX_NAME_ATTEMPTS = 50;
+    const MAX_RECIPIENTS = 150;
+    const FILE_TYPE = "http://schema.skype.com/File";
+    const IMAGE_TYPE = "http://schema.skype.com/AMSImage";
+    const ID = /^[A-Za-z0-9!_.-]{1,200}$/; // identifiant de lecteur (« b!… ») ou de fichier
+    const AMS_ID = /^[A-Za-z0-9-]{1,200}$/;
+    // Site SharePoint / OneDrive du locataire : https, port par défaut, sans identifiants.
+    const SITE_HOST = /^[a-z0-9][a-z0-9-]{0,62}\.sharepoint\.com$/i;
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    // --- Logique pure ---
+    // Nom de fichier tel que le moteur le donne (déjà nettoyé) : sinon rien ne part.
+    const nameOk = (name) =>
+      typeof name === "string" && name.length > 0 && name.length <= MAX_NAME && !/[\u0000-\u001f<>:"/\\|?*]/.test(name) && name === name.trim() && !name.endsWith(".");
+    // Taille en octets d'un contenu base64, -1 s'il n'en est pas un. Sans le décoder.
+    const b64Size = (data) => {
+      if (typeof data !== "string" || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) return -1;
+      const pad = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+      return (data.length / 4) * 3 - pad;
+    };
+    // Décodage par tranches, dans un seul tampon de la taille du fichier (jamais une chaîne
+    // binaire de la taille du fichier en plus).
+    const b64Bytes = (data, size) => {
+      const out = new Uint8Array(size);
+      const step = 4 * 65536;
+      let o = 0;
+      for (let i = 0; i < data.length; i += step) {
+        const bin = atob(data.slice(i, i + step));
+        for (let j = 0; j < bin.length; j++) out[o++] = bin.charCodeAt(j);
+      }
+      return out;
+    };
+    // Image envoyée dans le corps du message : png, jpeg ou gif, par son extension ET par ses
+    // premiers octets (un fichier renommé n'est jamais envoyé comme image). « » : fichier.
+    const sniff = (head) => {
+      if (head.startsWith("\x89PNG\r\n\x1a\n")) return "png";
+      if (head.startsWith("\xff\xd8\xff")) return "jpeg";
+      if (head.startsWith("GIF87a") || head.startsWith("GIF89a")) return "gif";
+      return "";
+    };
+    const imageKind = (name, data) => {
+      const ext = (/\.([A-Za-z0-9]{1,8})$/.exec(String(name)) || ["", ""])[1].toLowerCase();
+      const want = ext === "png" ? "png" : ext === "jpg" || ext === "jpeg" ? "jpeg" : ext === "gif" ? "gif" : "";
+      if (!want) return "";
+      let head = "";
+      try {
+        head = atob(String(data).slice(0, 24));
+      } catch {}
+      return sniff(head) === want ? want : "";
+    };
+    // Vérification locale de tout ce que le moteur a donné : { items } ou { error }.
+    const checkFiles = (files) => {
+      if (!Array.isArray(files) || !files.length) return { error: "aucune pièce jointe" };
+      if (files.length > MAX_FILES) return { error: `${MAX_FILES} fichiers au plus par envoi` };
+      const items = [];
+      let total = 0;
+      for (const f of files) {
+        const name = f && f.name;
+        if (!nameOk(name)) return { error: "nom de fichier refusé" };
+        const size = b64Size(f.data);
+        if (size < 0) return { error: `« ${name} » : contenu illisible` };
+        if (!size) return { error: `« ${name} » est vide` };
+        if (size > MAX_FILE_BYTES) return { error: `« ${name} » dépasse 10 Mo` };
+        total += size;
+        if (total > MAX_TOTAL_BYTES) return { error: "les fichiers dépassent 15 Mo au total" };
+        items.push({ name, size, data: f.data, image: imageKind(name, f.data), source: f });
+      }
+      return { items };
+    };
+    // Morceau qui commence à `start` : bornes incluses, multiple de 320 Kio sauf le dernier.
+    const chunkRangeAt = (start, total) => [start, Math.min(start + UPLOAD_CHUNK_BYTES, total) - 1];
+    const chunkRanges = (total) => {
+      const out = [];
+      for (let start = 0; start < total; ) {
+        const r = chunkRangeAt(start, total);
+        out.push(r);
+        start = r[1] + 1;
+      }
+      return out;
+    };
+    const contentRange = (start, end, total) => `bytes ${start}-${end}/${total}`;
+    // Premier octet encore attendu par le serveur (`nextExpectedRanges: ["1310720-"]`), ou null.
+    const nextExpectedStart = (body) => {
+      const first = body && Array.isArray(body.nextExpectedRanges) ? body.nextExpectedRanges[0] : null;
+      const m = typeof first === "string" ? /^(\d{1,15})-/.exec(first) : null;
+      return m ? Number(m[1]) : null;
+    };
+    // « plan.pdf », « plan 1.pdf », « plan 2.pdf »… (conflictBehavior=rename n'est pas honoré
+    // par les sessions de téléversement : un envoi du même nom remplacerait le fichier).
+    const numberedName = (name, n) => {
+      if (!n) return name;
+      const dot = name.lastIndexOf(".");
+      return dot > 0 ? `${name.slice(0, dot)} ${n}${name.slice(dot)}` : `${name} ${n}`;
+    };
+    // « "{GUID},3" » → GUID : l'identifiant de la pièce jointe dans le message.
+    const etagGuid = (etag) => {
+      const m = /\{([^{}]+)\}/.exec(String(etag || ""));
+      return m && /^[A-Za-z0-9-]{1,64}$/.test(m[1]) ? m[1] : "";
+    };
+    // « https://locataire-my.sharepoint.com/personal/ana/ » pour un fichier de ce site.
+    const siteUrl = (url) => {
+      for (const seg of ["/personal/", "/sites/"]) {
+        const at = url.indexOf(seg);
+        if (at < 0) continue;
+        const start = at + seg.length;
+        const end = url.indexOf("/", start);
+        if (end >= 0) return url.slice(0, end + 1);
+      }
+      return "";
+    };
+    const segment = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+    // Une adresse https d'un site SharePoint du locataire, telle quelle ; « » sinon.
+    const siteAddress = (raw) => {
+      const s = typeof raw === "string" ? raw : "";
+      if (!s || s.length > 2000 || /[\s\\]/.test(s)) return "";
+      try {
+        const u = new URL(s);
+        return u.protocol === "https:" && !u.username && !u.password && !u.port && SITE_HOST.test(u.hostname) ? s : "";
+      } catch {
+        return "";
+      }
+    };
+    // L'entrée de `properties.files` que Teams écrit pour un fichier OneDrive partagé. Trame en
+    // relit `fileName`, `objectUrl` et `fileType` (chatMessage, filesFrom).
+    const fileEntry = (f) => {
+      const ext = f.name.includes(".") ? f.name.split(".").pop().toLowerCase() : "";
+      const site = siteUrl(f.url);
+      return {
+        "@type": FILE_TYPE,
+        version: 2,
+        id: f.guid,
+        itemid: f.guid,
+        baseUrl: site,
+        type: ext,
+        fileType: ext,
+        title: f.name,
+        fileName: f.name,
+        state: "active",
+        objectUrl: f.url,
+        fileInfo: { itemId: null, fileUrl: f.url, siteUrl: site, serverRelativeUrl: "", shareUrl: null, shareId: null },
+        fileChicletState: { serviceName: "p2p", state: "active" },
+        permissionScope: "users",
+      };
+    };
+    const imageTag = (img) => `<p><img itemtype="${IMAGE_TYPE}" itemscope="" src="${img.url}" itemid="${img.id}" alt="image"></p>`;
+    // Les autres membres, par leur identifiant d'annuaire : ceux à qui le fichier est partagé.
+    // Un membre hors du locataire : rien ne part (la page partage comme Teams sait le faire).
+    const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const recipientsOf = (conv, me, members) => {
+      const mine = String(me || "").split(":").pop().toLowerCase();
+      if (!GUID.test(mine)) return { error: "identité Teams inconnue" };
+      if (conv === NOTES) return { list: [] };
+      const one = /^19:([0-9a-f-]{36})_([0-9a-f-]{36})@unq\.gbl\.spaces$/i.exec(conv);
+      let ids;
+      if (one) ids = [one[1], one[2]].map((g) => g.toLowerCase());
+      else {
+        if (!Array.isArray(members)) return { error: "membres de la conversation illisibles" };
+        ids = [];
+        for (const m of members) {
+          const mri = String((m && m.id) || "");
+          if (/^28:/.test(mri)) continue; // application (bot) : pas de fichier à lui partager
+          const g = /^8:orgid:(.+)$/i.exec(mri);
+          if (!g || !GUID.test(g[1])) return { error: "un membre de la conversation n'est pas un compte du locataire" };
+          ids.push(g[1].toLowerCase());
+        }
+      }
+      if (ids.some((g) => !GUID.test(g)) || !ids.includes(mine)) return { error: "membres de la conversation illisibles" };
+      const list = Array.from(new Set(ids.filter((g) => g !== mine)));
+      if (!list.length) return { error: "aucun autre membre connu dans la conversation" };
+      if (list.length > MAX_RECIPIENTS) return { error: "trop de membres pour partager le fichier par l'API" };
+      return { list };
+    };
+    // Structure d'une valeur : noms de champs et types, jamais une valeur.
+    const KEY = /^[A-Za-z@_$][A-Za-z0-9@_.$-]{0,59}$/;
+    const shapeOf = (v, depth = 0) => {
+      if (v === null || v === undefined) return "null";
+      if (Array.isArray(v)) return { array: v.length, item: v.length ? shapeOf(v[0], depth + 1) : "null" };
+      if (typeof v !== "object") return typeof v;
+      if (depth > 4) return "object";
+      const out = {};
+      for (const [k, x] of Object.entries(v).slice(0, 60)) if (KEY.test(k)) out[k] = shapeOf(x, depth + 1);
+      return out;
+    };
+    // Ce qui compte dans un message avec pièces jointes : champs du message, noms des propriétés,
+    // forme de `properties.files` (et son encodage), noms des attributs des `<img>`.
+    const messageShape = (m) => {
+      const props = m && m.properties && typeof m.properties === "object" ? m.properties : {};
+      let files = props.files;
+      let encoding = files == null ? "absent" : Array.isArray(files) ? "array" : typeof files === "string" ? "json" : "other";
+      if (typeof files === "string")
+        try {
+          files = JSON.parse(files);
+        } catch {
+          files = null;
+          encoding = "unreadable";
+        }
+      const img = [];
+      for (const tag of String((m && m.content) || "").match(/<img\b[^>]{0,4000}>/gi) || [])
+        for (const a of tag.match(/\s[A-Za-z][A-Za-z0-9:_-]{0,40}(?==)/g) || []) if (!img.includes(a.trim().toLowerCase()) && img.length < 30) img.push(a.trim().toLowerCase());
+      const fields = {};
+      for (const k of ["messagetype", "contenttype", "content", "clientmessageid", "amsreferences"]) fields[k] = shapeOf(m ? m[k] : null);
+      const properties = {};
+      for (const [k, v] of Object.entries(props).slice(0, 60)) if (KEY.test(k)) properties[k] = v === null ? "null" : Array.isArray(v) ? "array" : typeof v;
+      return { fields, properties, files_encoding: encoding, files: shapeOf(Array.isArray(files) ? files : null), img: img.sort() };
+    };
+    const flat = (shape, at, out) => {
+      if (shape && typeof shape === "object" && !Array.isArray(shape)) {
+        if ("array" in shape && "item" in shape) flat(shape.item, `${at}[]`, out);
+        else for (const [k, v] of Object.entries(shape)) flat(v, at ? `${at}.${k}` : k, out);
+      } else if (Array.isArray(shape)) for (const k of shape) out.set(`${at}@${k}`, "attr");
+      else out.set(at, String(shape));
+      return out;
+    };
+    // Ce que le service a gardé par rapport à ce qui a été écrit : chemins seulement.
+    const shapeDiff = (written, stored) => {
+      const w = flat(written, "", new Map());
+      const s = flat(stored, "", new Map());
+      const names = (it) => Array.from(it).sort().slice(0, 80);
+      return {
+        missing: names([...w.keys()].filter((k) => !s.has(k))),
+        added: names([...s.keys()].filter((k) => !w.has(k))),
+        changed: names([...w.keys()].filter((k) => s.has(k) && s.get(k) !== w.get(k))),
+      };
+    };
+
+    // --- Appels ---
+    // Un appel hors du service de chat : jamais de cookies, jamais de redirection suivie (un
+    // jeton ne part que vers l'hôte visé), délai borné, et hors de la capture réseau du pont
+    // (`attachPorts.call`) : le chemin d'un appel Graph porte le nom du fichier.
+    const call = async (url, init, ms) => {
+      const ctl = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = ctl ? setTimeout(() => ctl.abort(), ms) : null;
+      try {
+        return await attachPorts.call(url, { credentials: "omit", redirect: "manual", cache: "no-store", referrerPolicy: "no-referrer", ...init, ...(ctl ? { signal: ctl.signal } : {}) });
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+    const jsonOf = async (res) => {
+      try {
+        const text = await res.text();
+        const json = text && text.length <= 400000 ? JSON.parse(text) : null;
+        return json && typeof json === "object" && !Array.isArray(json) ? json : null;
+      } catch {
+        return null;
+      }
+    };
+    // Un appel Graph signé ici (jeton MSAL de la page, § 17). UN essai ; seule une LECTURE
+    // refusée en 401 est refaite une fois avec un jeton renouvelé de force (rien n'a été écrit).
+    //   { ok, sent, status, json } ; { sent: false } sans jeton ; { unknown: true } sans réponse.
+    const graph = async (st, method, url, body) => {
+      for (let renewed = false; ; ) {
+        if (!st.token) {
+          const t = await msal.token(GRAPH, FILES_SCOPE, renewed ? { force: true } : {});
+          if (!t || !t.token) return { ok: false, sent: false, status: 0, json: null };
+          st.token = t.token;
+        }
+        let res;
+        try {
+          const headers = { Authorization: `Bearer ${st.token}`, Accept: "application/json" };
+          if (body !== undefined) headers["Content-Type"] = "application/json";
+          res = await call(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }, 30000);
+        } catch {
+          return { ok: false, sent: true, unknown: true, status: 0, json: null };
+        }
+        const status = Number(res.status) || 0;
+        if (status === 401) {
+          st.token = null;
+          if (method === "GET" && !renewed) {
+            renewed = true;
+            continue;
+          }
+        }
+        return { ok: Boolean(res.ok), sent: true, status, json: await jsonOf(res) };
+      }
+    };
+    const folderItem = (name) => `${GRAPH}/v1.0/me/drive/root:/${segment(FOLDER)}/${segment(name)}`;
+    const driveItem = (f) => `${GRAPH}/v1.0/drives/${segment(f.drive)}/items/${segment(f.item)}`;
+    // Téléverse un fichier dans « Microsoft Teams Chat Files ». `made` note ce qui existe (pour le
+    // supprimer si le message ne part pas), `tr` les statuts (auto-test).
+    //   { ok, drive, item, guid, url, name } ou { ok: false, error }.
+    const upload = async (st, name, bytes, made, tr) => {
+      const total = bytes.length;
+      let stored = "";
+      for (let n = 0; n < MAX_NAME_ATTEMPTS && !stored; n++) {
+        const candidate = numberedName(name, n);
+        const r = await graph(st, "GET", folderItem(candidate));
+        tr.lookup = r.status;
+        if (!r.sent) return { ok: false, error: "pas de jeton Graph pour OneDrive" };
+        if (r.status === 404) stored = candidate;
+        else if (!r.ok) return { ok: false, error: `OneDrive : recherche d'un nom libre refusée (HTTP ${r.status})` };
+      }
+      if (!stored) return { ok: false, error: "OneDrive : aucun nom libre pour ce fichier" };
+      const created = await graph(st, "POST", `${folderItem(stored)}:/createUploadSession`, { item: { "@microsoft.graph.conflictBehavior": "fail" } });
+      tr.session = created.status;
+      // L'adresse de téléversement porte sa propre autorisation : elle reste ici, et n'est
+      // acceptée que sur un site SharePoint du locataire.
+      const target = created.ok && created.json ? siteAddress(created.json.uploadUrl) : "";
+      if (!target) return { ok: false, error: created.ok ? "OneDrive : adresse de téléversement inattendue" : `OneDrive : téléversement refusé (HTTP ${created.status})` };
+      const pending = { url: target, stored, total };
+      made.pending.push(pending);
+      let offset = 0;
+      let failures = 0;
+      let done = null;
+      while (offset < total && !done) {
+        const [start, end] = chunkRangeAt(offset, total);
+        let res = null;
+        try {
+          // Une vue sur le tampon du fichier : aucun octet copié. Pas d'en-tête d'autorisation.
+          res = await call(target, { method: "PUT", headers: { "Content-Range": contentRange(start, end, total), "Content-Type": "application/octet-stream" }, body: bytes.subarray(start, end + 1) }, 120000);
+        } catch {}
+        const status = res ? Number(res.status) || 0 : 0;
+        tr.chunks = (tr.chunks || 0) + 1;
+        if (status === 200 || status === 201) {
+          done = (await jsonOf(res)) || {};
+        } else if (status === 202) {
+          failures = 0;
+          offset = end + 1;
+        } else if (status >= 400 && status < 500 && ![408, 416, 429].includes(status)) {
+          return { ok: false, error: `OneDrive a refusé le fichier (HTTP ${status})` };
+        } else {
+          // Réseau, 5xx, 408, 416, 429 : le protocole de reprise dit où en est le serveur.
+          if (++failures > MAX_CHUNK_RETRIES) return { ok: false, error: `OneDrive : téléversement interrompu (HTTP ${status || "réseau"})` };
+          tr.resumed = (tr.resumed || 0) + 1;
+          await pause(400 * failures);
+          let next = null;
+          try {
+            const seen = await call(target, { method: "GET", headers: { Accept: "application/json" } }, 30000);
+            next = seen.ok ? nextExpectedStart(await jsonOf(seen)) : null;
+          } catch {}
+          if (next !== null) offset = Math.min(next, total);
+        }
+      }
+      if (!done) return { ok: false, error: "OneDrive : le dernier morceau n'a pas terminé le téléversement" };
+      const drive = done.parentReference && done.parentReference.driveId;
+      if (typeof done.id !== "string" || typeof drive !== "string" || !ID.test(done.id) || !ID.test(drive))
+        return { ok: false, error: "OneDrive : fichier téléversé sans identifiants lisibles" };
+      const file = { drive, item: done.id };
+      made.pending.splice(made.pending.indexOf(pending), 1);
+      made.files.push(file);
+      // Preuve du téléversement : le fichier relu, à la bonne taille, avec son adresse.
+      const seen = await graph(st, "GET", `${driveItem(file)}?$select=id,name,size,eTag,webUrl,webDavUrl,parentReference`);
+      tr.item = seen.status;
+      if (!seen.ok || !seen.json) return { ok: false, error: `OneDrive : fichier téléversé illisible (HTTP ${seen.status})` };
+      if (Number(seen.json.size) !== total) return { ok: false, error: "OneDrive : taille du fichier téléversé inattendue" };
+      const guid = etagGuid(seen.json.eTag) || etagGuid(done.eTag);
+      const url = siteAddress(seen.json.webDavUrl) || siteAddress(seen.json.webUrl);
+      if (!guid || !url) return { ok: false, error: "OneDrive : fichier téléversé sans identifiant de pièce jointe ou sans adresse" };
+      return { ok: true, ...file, guid, url, name };
+    };
+    // Lecture pour les autres membres de la conversation, sans mail d'invitation.
+    const share = async (st, file, recipients, tr) => {
+      if (!recipients.length) {
+        tr.share = 0; // conversation avec soi-même : rien à partager
+        return { ok: true };
+      }
+      const r = await graph(st, "POST", `${driveItem(file)}/invite`, {
+        recipients: recipients.map((id) => ({ objectId: id })),
+        roles: ["read"],
+        requireSignIn: true,
+        sendInvitation: false,
+      });
+      tr.share = r.status;
+      if (r.ok) return { ok: true };
+      const code = String((r.json && r.json.error && r.json.error.code) || "");
+      return { ok: false, error: /^sharingFailed$/i.test(code) ? "le locataire refuse ce partage (sharingFailed)" : `partage du fichier refusé (HTTP ${r.status || "réseau"})` };
+    };
+    // Supprime, au mieux, ce qui a été téléversé pour un message qui n'est pas parti.
+    //   { orphans } : fichiers OneDrive qui n'ont pas pu être supprimés ; { images } : objets AMS
+    //   restés (invisibles : aucun message ne les référence, lisibles par la conversation seule).
+    const cleanup = async (st, made) => {
+      let orphans = 0;
+      let images = 0;
+      for (const f of made.files.splice(0)) {
+        const r = await graph(st, "DELETE", driveItem(f));
+        if (!r.ok && r.status !== 404) orphans++;
+      }
+      for (const p of made.pending.splice(0)) {
+        try {
+          await call(p.url, { method: "DELETE" }, 15000); // session de téléversement abandonnée
+        } catch {}
+        // Téléversement peut-être terminé sans réponse : le fichier retrouvé par son nom (libre
+        // un instant plus tôt), à la même taille et créé à l'instant, est supprimé.
+        const r = await graph(st, "GET", folderItem(p.stored));
+        if (r.status === 404) continue;
+        const j = r.ok && r.json ? r.json : null;
+        const mine = j && typeof j.id === "string" && ID.test(j.id) && Number(j.size) === p.total && Date.now() - Date.parse(String(j.createdDateTime || "")) < 15 * 60 * 1000;
+        const gone = mine ? await graph(st, "DELETE", `${GRAPH}/v1.0/me/drive/items/${segment(j.id)}`) : null;
+        if (!gone || (!gone.ok && gone.status !== 404)) orphans++;
+      }
+      for (const id of made.images.splice(0)) {
+        const r = await attachPorts.ams.call("remove", id);
+        if (!r.ok && r.status !== 404) images++;
+      }
+      return { orphans, images };
+    };
+
+    // --- L'envoi ---
+    // `trace` (auto-test) reçoit les statuts, ce qui a été écrit et ce que le service a gardé.
+    const pipeline = async ({ thread, text, files, reply, mentions, allow_files, budget_s } = {}, trace, flags = {}) => {
+      const P = attachPorts.compose;
+      const AMS = attachPorts.ams;
+      const tr = trace || {};
+      const notSent = (stage, error, extra = {}) => ({ ...P.notSent(error, extra), stage });
+      const uncertain = (stage, error, extra = {}) => ({ ...P.uncertain(error), ...extra, stage });
+      const until = Date.now() + Math.max(20, Math.min(600, Number(budget_s) || 120)) * 1000;
+      // 1. Tout ce qui se vérifie ici, avant le moindre appel.
+      const conv = String(thread || "");
+      if (!CONV.test(conv)) return notSent("check", "conversation sans identifiant Teams (ou canal) : la page envoie");
+      const body = String(text || "").trim();
+      if (body.length > MAX_TEXT) return notSent("check", "message trop long");
+      const checked = checkFiles(files);
+      if (checked.error) return notSent("check", checked.error);
+      const items = checked.items;
+      const docs = items.filter((f) => !f.image);
+      const pictures = items.filter((f) => f.image);
+      if (docs.length && allow_files !== true) return notSent("check", "fichiers par l'API désactivés (réglage teams_web.files_api) : la page les envoie");
+      // 2. Lectures seulement : mentions, message cité, identité, stockage, membres, jeton.
+      const wanted = Array.isArray(mentions) ? mentions.slice(0, 20) : [];
+      if (wanted.length && !body) return notSent("check", "mention sans texte : rien n'a été envoyé");
+      let content = "";
+      let mentioned = [];
+      if (wanted.length) {
+        const m = await P.resolveMentions(conv, wanted);
+        if (m.error) return notSent("verify", `${m.error} : rien n'a été envoyé`);
+        const w = P.withMentions(body, m.people);
+        if (w.list.length === 0) return notSent("verify", "aucune mention « @Nom » dans le texte : rien n'a été envoyé");
+        content = w.html;
+        mentioned = w.list;
+      } else if (body) content = P.toHtml(body);
+      let quote = "";
+      if (reply) {
+        const t = await P.target(conv, reply);
+        if (t.error) return notSent("verify", `${t.error} : rien n'a été envoyé`);
+        if ((t.raw.properties || {}).deletetime) return notSent("verify", "message cité supprimé : rien n'a été envoyé");
+        quote = P.quoteHtml(t);
+      }
+      const me = await chatsvc.whoami();
+      if (!me) return notSent("verify", "identité Teams inconnue");
+      const names = await chatsvc.people([me]);
+      let origin = "";
+      if (pictures.length) {
+        origin = await AMS.origin();
+        if (!origin) return notSent("verify", "stockage d'images de Teams inconnu de la session");
+      }
+      const st = { token: null };
+      let recipients = [];
+      if (docs.length) {
+        let members = null;
+        if (conv !== NOTES && !/@unq\.gbl\.spaces$/.test(conv)) {
+          const r = await chatsvc.get({ path: `/v1/threads/${encodeURIComponent(conv)}`, query: { view: "msnp24Equivalent" } });
+          members = r.ok && r.json ? r.json.members : null;
+        }
+        const who = recipientsOf(conv, me, members);
+        if (who.error) return notSent("verify", `${who.error} : la page envoie le fichier`);
+        recipients = who.list;
+        const t = await msal.token(GRAPH, FILES_SCOPE);
+        if (!t || !t.token) return notSent("token", "pas de jeton Graph pour OneDrive");
+        st.token = t.token;
+      }
+      // 3. Téléversements. Rien n'est visible de personne tant que le message n'est pas parti :
+      //    au moindre échec, ce qui a été téléversé est supprimé et la page prend le relais.
+      const made = { files: [], pending: [], images: [] };
+      flags.wrote = true;
+      const abort = async (stage, error) => {
+        const left = await cleanup(st, made);
+        if (trace) trace.cleaned = left;
+        return notSent(stage, error, { ...(left.orphans ? { orphans: left.orphans } : {}), ...(left.images ? { images_left: left.images } : {}) });
+      };
+      const sentFiles = [];
+      const sentImages = [];
+      for (const f of items) {
+        if (until - Date.now() < 15000) return abort("upload", "délai dépassé avant la fin des téléversements : rien n'a été envoyé");
+        const bytes = b64Bytes(f.data, f.size);
+        f.data = f.source.data = null; // le contenu base64 n'est plus retenu une fois décodé
+        if (f.image) {
+          const t = (tr.image = tr.image || {});
+          const created = await AMS.call("create", null, { json: { type: "pish/image", permissions: { [conv]: ["read"] }, sharingMode: "Inline", filename: f.name } });
+          t.create = created.status;
+          const id = created.ok && created.json && typeof created.json.id === "string" && AMS_ID.test(created.json.id) ? created.json.id : "";
+          if (!id) return abort("image", created.sent ? `stockage d'images : création refusée (HTTP ${created.status || "réseau"})` : created.error);
+          made.images.push(id);
+          const put = await AMS.call("content", id, { bytes });
+          t.content = put.status;
+          if (!put.ok) return abort("image", `stockage d'images : contenu refusé (HTTP ${put.status || "réseau"})`);
+          sentImages.push({ id, url: `${origin}/v1/objects/${id}/views/imgo` });
+        } else {
+          const t = (tr.file = tr.file || {});
+          const up = await upload(st, f.name, bytes, made, t);
+          if (!up.ok) return abort("upload", up.error);
+          const shared = await share(st, up, recipients, t);
+          if (!shared.ok) return abort("share", shared.error);
+          sentFiles.push(up);
+        }
+      }
+      // 4. Le message, écrit comme un envoi simple, avec ses images et ses fichiers.
+      const cid = P.clientId();
+      const payload = {
+        content: quote + content + sentImages.map(imageTag).join(""),
+        messagetype: "RichText/Html",
+        contenttype: "text",
+        amsreferences: sentImages.map((i) => i.id),
+        clientmessageid: cid,
+        imdisplayname: names[me] || "",
+        properties: {
+          importance: "",
+          subject: "",
+          ...(mentioned.length ? { mentions: JSON.stringify(mentioned) } : {}),
+          ...(sentFiles.length ? { files: JSON.stringify(sentFiles.map(fileEntry)) } : {}),
+        },
+      };
+      const shows = (seen) =>
+        sentImages.every((i) => seen.images.includes(i.url)) &&
+        sentFiles.every((f) => seen.files.some((x) => x.name === f.name && x.url === f.url)) &&
+        seen.files.length === sentFiles.length;
+      // Ce que Trame lirait de ce message : s'il n'y retrouve pas les pièces jointes, rien ne part.
+      const expected = P.convertOf({ ...payload, id: "0" });
+      if (!shows(expected)) return abort("check", "forme du message illisible par Trame : rien n'a été envoyé");
+      if (until - Date.now() < 8000) return abort("send", "délai dépassé avant l'envoi : rien n'a été envoyé");
+      if (trace) Object.assign(trace, { written: payload, made: { files: sentFiles, images: sentImages, st } });
+      const w = await chatsvc.write("send", conv, null, payload);
+      tr.message = { status: w.status || 0, proven: false };
+      if (!w.sent) return abort("send", w.error);
+      // 5. Preuve : le message relu sur le service par son clientmessageid.
+      const hit = await P.proven(async () => {
+        const v = await chatsvc.get({ path: `/v1/users/ME/conversations/${encodeURIComponent(conv)}/messages`, query: { view: "msnp24Equivalent", pageSize: 20 } });
+        return (v.ok && ((v.json && v.json.messages) || []).find((m) => m && m.clientmessageid === cid)) || null;
+      }, w.ok ? [0, 700, 1500, 3000] : [0, 1500]);
+      if (!hit) {
+        // Refusé net par le service et absent à la relecture : aucun message n'est parti.
+        if (!w.ok && !w.unknown && w.status >= 400 && w.status < 500) return abort("send", `envoi refusé par le service de chat (HTTP ${w.status})`);
+        return uncertain("proof", "envoi non confirmé : vérifie dans Teams avant de renvoyer");
+      }
+      if (trace) trace.stored = hit;
+      const id = /^\d{1,20}$/.test(String(hit.id || "")) ? String(hit.id) : "";
+      const seen = P.convertOf(hit);
+      const textOk =
+        seen.text === expected.text &&
+        (!quote || chatMessage.quoteSource(hit.content) === quote) &&
+        wanted.every((name) => seen.mentions.map(P.fold).includes(P.fold(name)));
+      if (!shows(seen)) return uncertain("proof", "message parti, mais pièce jointe absente à la relecture : vérifie dans Teams", id ? { id } : {});
+      if (!textOk || !id) return uncertain("proof", "message parti, mais différent à la relecture : vérifie dans Teams", id ? { id } : {});
+      tr.message.proven = true;
+      return { ok: true, id, images: sentImages.length, files: sentFiles.length, stage: "ok" };
+    };
+    // État pour `diagnose` : des comptes et le dernier essai (étape, résultat), rien d'autre.
+    const counts = { sent: 0, not_sent: 0, uncertain: 0, orphans: 0 };
+    let last = null;
+    const outcome = (r) => (r.ok ? "ok" : r.uncertain ? "uncertain" : "not_sent");
+    const note = (r) => {
+      const kind = outcome(r);
+      counts[kind === "ok" ? "sent" : kind]++;
+      counts.orphans += Number(r.orphans) || 0;
+      last = { result: kind, stage: String(r.stage || ""), images: Number(r.images) || 0, files: Number(r.files) || 0, at: Date.now() };
+    };
+    const send = async (args) => {
+      const flags = { wrote: false };
+      let r;
+      try {
+        r = await pipeline(args || {}, null, flags);
+      } catch (err) {
+        // Panne imprévue : avant le premier téléversement, rien n'est parti ; après, on ne sait pas.
+        r = flags.wrote
+          ? { ok: false, attempted: true, uncertain: true, error: "envoi interrompu dans la page : vérifie dans Teams avant de renvoyer", stage: "error" }
+          : { ok: false, attempted: false, error: "envoi par l'API interrompu avant tout appel", stage: "error" };
+      }
+      note(r);
+      return r;
+    };
+
+    // --- Auto-test, dans la conversation avec soi-même SEULEMENT (visible de personne d'autre) ---
+    // Une petite image et un petit fichier texte suivent tout le chemin, puis le message et les
+    // fichiers sont supprimés. Rend des statuts et des STRUCTURES (noms de champs, types) : ce
+    // que le service a gardé face à ce qui a été écrit, et ce que le lecteur de Trame y retrouve.
+    // Jamais lancé seul : un appel explicite du moteur (outil MCP), jamais d'autre conversation.
+    const TEST_PNG = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mPQz39LEmIY1TCqYfhqAABAdIsQLLZWiwAAAABJRU5ErkJggg=="; // 16 × 16, uni
+    let testing = false;
+    const selftest = async ({ parts } = {}) => {
+      const what = parts === "image" || parts === "file" ? parts : "all";
+      if (testing) return { ok: false, parts: what, error: "auto-test déjà en cours" };
+      testing = true;
+      const trace = {};
+      const report = { ok: false, parts: what, conversation: "notes" };
+      try {
+        const stamp = Date.now();
+        const files = [];
+        if (what !== "file") files.push({ name: `trame-autotest-${stamp}.png`, type: "image/png", data: TEST_PNG });
+        if (what !== "image") files.push({ name: `trame-autotest-${stamp}.txt`, type: "text/plain", data: btoa("Trame : auto-test des pieces jointes.\n") });
+        let r;
+        try {
+          r = await pipeline({ thread: NOTES, text: "Trame : auto-test des pièces jointes (message supprimé automatiquement).", files, allow_files: true, budget_s: 90 }, trace);
+        } catch {
+          r = { ok: false, attempted: true, uncertain: true, stage: "error", error: "auto-test interrompu dans la page" };
+        }
+        report.result = outcome(r);
+        report.stage = String(r.stage || "");
+        if (!r.ok) report.error = String(r.error || "");
+        report.upload = { ...(trace.image ? { image: trace.image } : {}), ...(trace.file ? { file: trace.file } : {}) };
+        report.message = trace.message || { status: 0, proven: false };
+        if (trace.written) report.written = messageShape(trace.written);
+        if (trace.stored) {
+          report.stored = messageShape(trace.stored);
+          report.diff = shapeDiff(report.written, report.stored);
+          const seen = attachPorts.compose.convertOf(trace.stored);
+          const wrote = attachPorts.compose.convertOf({ ...trace.written, id: "0" });
+          report.reader = {
+            // Ce que le lecteur de Trame attend : `fileName` ou `title`, `objectUrl` ou
+            // `fileInfo.shareUrl`, `fileType` ; une `<img>` d'itemtype AMSImage avec `src`.
+            images: { written: wrote.images.length, read: seen.images.length, same: wrote.images.every((u) => seen.images.includes(u)) },
+            files: {
+              written: wrote.files.length,
+              read: seen.files.length,
+              same_name: wrote.files.every((f) => seen.files.some((x) => x.name === f.name)),
+              same_url: wrote.files.every((f) => seen.files.some((x) => x.url === f.url)),
+            },
+            text: seen.text === wrote.text,
+          };
+        }
+        // Ménage : le message d'abord (prouvé par sa date de suppression), puis ce qu'il référençait.
+        const clean = { message: null, file: null, image: null };
+        const mid = trace.stored && /^\d{1,20}$/.test(String(trace.stored.id || "")) ? String(trace.stored.id) : "";
+        if (mid) {
+          const d = await chatsvc.write("delete", NOTES, mid, null);
+          clean.message = Boolean(
+            d.sent &&
+              (await attachPorts.compose.proven(async () => {
+                const v = await chatsvc.get({ path: `/v1/users/ME/conversations/${encodeURIComponent(NOTES)}/messages/${mid}` });
+                return v.ok && Boolean(((v.json && v.json.properties) || {}).deletetime);
+              })),
+          );
+        }
+        if (trace.cleaned) {
+          // Le message n'est pas parti : le ménage a déjà été fait par l'envoi.
+          if (trace.file) clean.file = trace.cleaned.orphans === 0;
+          if (trace.image) clean.image = trace.cleaned.images === 0;
+        } else if (trace.made) {
+          // Message parti (ou peut-être parti) : ici, dans la conversation avec soi-même, les
+          // fichiers d'essai sont supprimés quand même.
+          const made = trace.made;
+          for (const f of made.files) {
+            const g = await graph(made.st, "DELETE", driveItem(f));
+            clean.file = clean.file !== false && (g.ok || g.status === 404);
+          }
+          for (const i of made.images) {
+            const a = await attachPorts.ams.call("remove", i.id);
+            clean.image = clean.image !== false && (a.ok || a.status === 404);
+          }
+        }
+        report.cleanup = clean;
+        report.ok = Boolean(r.ok && report.reader && report.reader.images.same && report.reader.files.same_name && report.reader.files.same_url);
+        return report;
+      } catch {
+        return { ...report, error: "auto-test interrompu dans la page" };
+      } finally {
+        testing = false;
+      }
+    };
+    return {
+      send,
+      selftest,
+      diag: () => ({ ...counts, last }),
+      pure: { nameOk, b64Size, b64Bytes, imageKind, checkFiles, chunkRangeAt, chunkRanges, contentRange, nextExpectedStart, numberedName, etagGuid, siteUrl, segment, siteAddress, fileEntry, imageTag, recipientsOf, shapeOf, messageShape, shapeDiff },
+    };
+  })();
+  /* attach:fin */
 
   // --- Tête-à-tête avec quelqu'un, trouvé ou créé sur le service de chat ---
   // L'id d'un tête-à-tête se calcule comme Teams le fait : « 19:{guid A}_{guid B}@unq.gbl.spaces »,
@@ -8257,6 +9040,10 @@
     teamspeople: (args) => teamsPeople(args || {}),
     // Un geste sur le service de chat (lu, réaction, suppression, envoi), vérifié puis prouvé.
     chatgesture: (args) => chatGestures(args || {}),
+    // Un message avec pièces jointes par les services (images AMS, fichiers OneDrive), vérifié puis
+    // prouvé comme un geste (§ 21) ; et son auto-test, dans la conversation avec soi-même seulement.
+    chatattach: (args) => chatAttach.send(args || {}),
+    chatattachtest: (args) => chatAttach.selftest(args || {}),
     chatdm: (args) => chatDm(args || {}),
     meetingshapes: (args) => meetingShapes(args || {}),
     chatmeetings: (args) => chatMeetings(args || {}),
@@ -9465,6 +10252,8 @@
       trouter: trouter.diag(),
       // Recherche Substrate : dernier essai (étape, statut, comptes) et pause en cours ; ni jeton ni contenu.
       substrate: substrate.state(),
+      // Pièces jointes par les services (§ 21) : comptes et dernier essai (étape, résultat) seulement.
+      attach: chatAttach.diag(),
       // Appel entrant ou en cours dans cette page : phase et boutons repérés, jamais un nom.
       call: callWatch.diag(),
       };
@@ -9547,6 +10336,7 @@
         // attendre ni écraser le délai d'un geste de page en cours.
         const graphOnly =
           op === ops.substratesearch || op === ops.substrateshape ||
+          op === ops.chatattach || op === ops.chatattachtest ||
           op === ops.maillist || op === ops.mailfolders || op === ops.mailfiles || op === ops.mailcount ||
           op === ops.mailthread || op === ops.mailsearch || op === ops.mailgesture || op === ops.maildraftattachment || op === ops.mailattachment ||
           op === ops.mailanalysisfiles || op === ops.chatread || op === ops.chatlist || op === ops.teamspeople ||

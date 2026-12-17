@@ -198,6 +198,13 @@ class TeamsWebSettings(BaseModel):
     # Client temps réel de Trame (Trouter) dans la page Teams : un message est relu dès que Teams
     # le signale. Désactivé : l'écoute passive et la relecture périodique restent seules.
     realtime: bool = True
+    # Pièces jointes envoyées par les services plutôt que par la page (docs/teams-web-api.md, § 21).
+    # Les deux sont désactivés tant que l'auto-test (conversation avec soi-même) n'a pas été vérifié
+    # sur le locataire : rien de cette voie n'a encore été essayé sur un vrai Teams.
+    # `attachments_api` : la voie entière (images dans le corps du message).
+    # `files_api` : en plus, les fichiers par OneDrive.
+    attachments_api: bool = False
+    files_api: bool = False
 
 
 class LabsSettings(BaseModel):
@@ -418,6 +425,8 @@ class McpPatch(_Patch):
 
 class TeamsWebPatch(_Patch):
     realtime: Optional[bool] = None
+    attachments_api: Optional[bool] = None
+    files_api: Optional[bool] = None
 
 
 class LabsPatch(_Patch):
@@ -541,7 +550,7 @@ def from_config(cfg: dict) -> Settings:
         archive=ArchiveSettings(after_days=archive_after(cfg.get("archive") or {}),
                                 hide_in_teams=bool((cfg.get("archive") or {}).get("hide_in_teams", False))),
         telemetry=_telemetry(cfg.get("telemetry", {})),
-        teams_web=TeamsWebSettings(enabled=True, realtime=teams_web_realtime(cfg)),
+        teams_web=TeamsWebSettings(enabled=True, realtime=teams_web_realtime(cfg), **teams_web_attachments(cfg)),
         mcp=McpSettings(enabled=bool(cfg.get("mcp", {}).get("enabled", False)), token=str(cfg.get("mcp", {}).get("token", "") or ""),
                         allow_send=bool(cfg.get("mcp", {}).get("allow_send", False)),
                         lan=bool(cfg.get("mcp", {}).get("lan", False)),
@@ -675,6 +684,14 @@ def teams_web_realtime(cfg: dict) -> bool:
     """Client temps réel de Trame (Trouter) : activé tant que `teams_web.realtime` n'est pas faux."""
     section = cfg.get("teams_web") if isinstance(cfg, dict) else None
     return not (isinstance(section, dict) and section.get("realtime") is False)
+
+
+def teams_web_attachments(cfg: dict) -> dict:
+    """Pièces jointes par les services : `teams_web.attachments_api` et `teams_web.files_api`
+    (fichiers par OneDrive) ne sont activés que s'ils sont vrais."""
+    section = cfg.get("teams_web") if isinstance(cfg, dict) else None
+    section = section if isinstance(section, dict) else {}
+    return {"attachments_api": section.get("attachments_api") is True, "files_api": section.get("files_api") is True}
 
 
 def _labs(value: object) -> LabsSettings:

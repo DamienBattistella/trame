@@ -440,6 +440,143 @@ def clean_sp_shapes(res: Any) -> dict:
     return out
 
 
+# --- Message avec pièces jointes envoyé par les services dans la page (ops `chatattach`, `chatattachtest`) ---
+# docs/teams-web-api.md, § 21. La page ne rend que {ok, id, images, files}, « rien n'est parti »
+# ou « incertain », et pour l'auto-test des statuts et des structures. Défense en profondeur : le
+# moteur ne garde que cette forme, champ par champ. Tout ce qui n'est ni un succès complet ni un
+# « rien n'est parti » explicite devient « incertain » : jamais renvoyé sans l'utilisateur.
+ATTACH_STAGES = frozenset({"check", "verify", "token", "upload", "share", "image", "send", "proof", "error", "ok"})
+ATTACH_RESULTS = frozenset({"ok", "not_sent", "uncertain"})
+_ATTACH_URL = re.compile(r"https?://\S+", re.I)
+_ATTACH_PATH = re.compile(r"[A-Za-z@_$][A-Za-z0-9@_.$\[\]-]{0,119}")
+_ATTACH_TYPE = re.compile(r"null|string|number|boolean|object|undefined|bigint")
+_ATTACH_UNCERTAIN = "envoi non confirmé : vérifie dans Teams avant de renvoyer"
+
+
+def _attach_error(value: Any) -> str:
+    return _sp_error(_ATTACH_URL.sub("{lien}", (str(value or "").splitlines() or [""])[0]))
+
+
+def _attach_stage(value: Any) -> str:
+    return value if isinstance(value, str) and value in ATTACH_STAGES else ""
+
+
+def clean_attach_result(res: Any, expected: Optional[int] = None) -> dict:
+    """La réponse de `chatattach`, réduite à l'une de ses trois formes : {ok, id, images, files},
+    {attempted: False} (aucun message n'est parti, la page peut envoyer) ou {uncertain: True}.
+    `expected` : nombre de pièces jointes données ; un succès qui n'en compte pas autant est incertain."""
+    def uncertain(error: str, **more: Any) -> dict:
+        return {"ok": False, "attempted": True, "uncertain": True, "error": error, **more}
+
+    if not isinstance(res, dict):
+        return uncertain("réponse illisible de la page")
+    mid = res.get("id") if isinstance(res.get("id"), str) and re.fullmatch(r"\d{1,20}", res["id"]) else None
+    stage = _attach_stage(res.get("stage"))
+    if res.get("ok") is True:
+        images, files = _msal_count(res.get("images"), 10), _msal_count(res.get("files"), 10)
+        if mid and res.get("uncertain") is not True and (expected is None or images + files == expected):
+            return {"ok": True, "id": mid, "images": images, "files": files, "stage": "ok"}
+        return uncertain("réponse inattendue de la page après l'envoi : vérifie dans Teams avant de renvoyer",
+                         **({"id": mid} if mid else {}), stage=stage)
+    error = _attach_error(res.get("error"))
+    if res.get("attempted") is False and res.get("uncertain") is not True:
+        out: dict = {"ok": False, "attempted": False, "error": error or "envoi par l'API non tenté", "stage": stage}
+        for key in ("orphans", "images_left"):
+            if _msal_count(res.get(key), 10):
+                out[key] = _msal_count(res.get(key), 10)
+        return out
+    return uncertain(error or _ATTACH_UNCERTAIN, **({"id": mid} if mid else {}), stage=stage)
+
+
+def _attach_shape(value: Any, depth: int = 0) -> Any:
+    """Une structure rendue par l'auto-test : noms de champs et noms de types. Le reste tombe."""
+    if isinstance(value, str):
+        return value if _ATTACH_TYPE.fullmatch(value) else None
+    if isinstance(value, bool) or value is None or depth > 8:
+        return None
+    if isinstance(value, (int, float)):
+        return _msal_count(value, 1000)
+    if isinstance(value, list):  # noms d'attributs
+        return [k for k in value[:30] if isinstance(k, str) and _SP_NAME.fullmatch(k)]
+    if isinstance(value, dict):
+        return {k: _attach_shape(v, depth + 1) for k, v in list(value.items())[:60] if isinstance(k, str) and _SP_KEY.fullmatch(k)}
+    return None
+
+
+def _attach_message_shape(value: Any) -> Optional[dict]:
+    if not isinstance(value, dict):
+        return None
+    encoding = value.get("files_encoding")
+    return {"fields": _attach_shape(value.get("fields")) if isinstance(value.get("fields"), dict) else {},
+            "properties": _attach_shape(value.get("properties")) if isinstance(value.get("properties"), dict) else {},
+            "files_encoding": encoding if encoding in ("absent", "array", "json", "other", "unreadable") else "",
+            "files": _attach_shape(value.get("files")),
+            "img": _attach_shape(value.get("img")) if isinstance(value.get("img"), list) else []}
+
+
+def clean_attach_selftest(res: Any) -> dict:
+    """L'auto-test `chatattachtest`, réduit à sa forme permise : résultat, étape, statuts HTTP,
+    booléens, comptes, noms de champs et de types. Jamais un texte, un nom de fichier, un lien,
+    un identifiant ni rien qui ressemble à un jeton."""
+    if not isinstance(res, dict):
+        return {"ok": False, "error": "réponse illisible de la page"}
+    flag = lambda v: v if isinstance(v, bool) else None  # noqa: E731
+    out: dict = {"ok": res.get("ok") is True,
+                 "parts": res.get("parts") if res.get("parts") in ("image", "file", "all") else "",
+                 "conversation": "notes",
+                 "result": res.get("result") if res.get("result") in ATTACH_RESULTS else "",
+                 "stage": _attach_stage(res.get("stage"))}
+    if res.get("error"):
+        out["error"] = _attach_error(res.get("error"))
+    upload = res.get("upload") if isinstance(res.get("upload"), dict) else {}
+    out["upload"] = {
+        kind: {k: _msal_count(upload[kind].get(k), 999) for k in keys if k in upload[kind]}
+        for kind, keys in (("image", ("create", "content")), ("file", ("lookup", "session", "chunks", "resumed", "item", "share")))
+        if isinstance(upload.get(kind), dict)}
+    message = res.get("message") if isinstance(res.get("message"), dict) else {}
+    out["message"] = {"status": _msal_count(message.get("status"), 999), "proven": message.get("proven") is True}
+    for key in ("written", "stored"):
+        shape = _attach_message_shape(res.get(key))
+        if shape is not None:
+            out[key] = shape
+    diff = res.get("diff")
+    if isinstance(diff, dict):
+        out["diff"] = {k: [x for x in (diff.get(k) if isinstance(diff.get(k), list) else [])[:80]
+                           if isinstance(x, str) and _ATTACH_PATH.fullmatch(x)] for k in ("missing", "added", "changed")}
+    reader = res.get("reader")
+    if isinstance(reader, dict):
+        images = reader.get("images") if isinstance(reader.get("images"), dict) else {}
+        files = reader.get("files") if isinstance(reader.get("files"), dict) else {}
+        out["reader"] = {
+            "images": {"written": _msal_count(images.get("written"), 10), "read": _msal_count(images.get("read"), 10),
+                       "same": images.get("same") is True},
+            "files": {"written": _msal_count(files.get("written"), 10), "read": _msal_count(files.get("read"), 10),
+                      "same_name": files.get("same_name") is True, "same_url": files.get("same_url") is True},
+            "text": reader.get("text") is True}
+    cleanup = res.get("cleanup")
+    if isinstance(cleanup, dict):
+        out["cleanup"] = {k: flag(cleanup.get(k)) for k in ("message", "file", "image")}
+    # Un succès se prouve : envoi prouvé, lecteur d'accord, sinon ce n'en est pas un.
+    proven = out["result"] == "ok" and out["message"]["proven"] and "reader" in out
+    out["ok"] = bool(out["ok"] and proven)
+    return out
+
+
+def clean_attach_diag(res: Any) -> Optional[dict]:
+    """État des envois avec pièces jointes dans `diagnose` : comptes et dernier essai (résultat,
+    étape). Des nombres et des noms d'étape seulement."""
+    if not isinstance(res, dict):
+        return None
+    out: dict = {k: _msal_count(res.get(k)) for k in ("sent", "not_sent", "uncertain", "orphans")}
+    last = res.get("last") if isinstance(res.get("last"), dict) else None
+    out["last"] = None if last is None else {
+        "result": last.get("result") if last.get("result") in ATTACH_RESULTS else "",
+        "stage": _attach_stage(last.get("stage")),
+        "images": _msal_count(last.get("images"), 10), "files": _msal_count(last.get("files"), 10),
+        "at": _msal_count(last.get("at"), 10 ** 14)}
+    return out
+
+
 def _one_line(value: Any, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
@@ -660,6 +797,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
     _QUIET_OPS = _QUIET_OPS | {"chatevents"}
     # Recherche Substrate et sa sonde (API seule) : sur leur propre ligne.
     _QUIET_OPS = _QUIET_OPS | {"substratesearch", "substrateshape"}
+    # Pièces jointes par les services (API seule) : « rien n'est parti » ne dit rien des repères.
+    _QUIET_OPS = _QUIET_OPS | {"chatattach", "chatattachtest"}
 
     def _page_failed(self) -> None:
         hook = self.on_page_failure
@@ -1520,6 +1659,56 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         return res if isinstance(res, dict) else {"ok": False, "attempted": True, "uncertain": True,
                                                   "error": "réponse illisible de la page"}
 
+    # Débit le plus lent prévu pour un téléversement (octets par seconde), et bornes de l'attente.
+    ATTACH_API_SLOW_BYTES = 128 * 1024
+    ATTACH_API_BUDGET = (60.0, 300.0)
+    ATTACH_SELFTEST_TIMEOUT = 120.0
+    _ATTACH_SELFTEST = threading.Lock()
+
+    def chat_attach(self, thread_id: str, text: str, files: Iterable[Any], reply: Optional[dict] = None,
+                    mentions: Iterable[str] = (), allow_files: bool = False) -> dict:
+        """Un message avec pièces jointes envoyé par les services, DANS la page (§ 21) : images
+        dans le stockage de Teams (AMS), fichiers sur OneDrive (seulement si `allow_files`),
+        message par le service de chat, prouvé par relecture. Seuls les octets choisis par
+        l'utilisateur voyagent, comme pour la page. {ok, id} prouvé ; {attempted: False} aucun
+        message n'est parti (la page peut envoyer) ; {uncertain: True} peut-être parti."""
+        chat = self.chat_aliases.get(thread_id) or self.chat_id(thread_id)
+        if not chat:
+            return {"ok": False, "attempted": False, "error": "conversation sans identifiant Teams"}
+        if not self.relay_connected():
+            return {"ok": False, "attempted": False, "error": "la fenêtre Teams de Trame n'est pas prête"}
+        files = list(files)
+        low, high = self.ATTACH_API_BUDGET
+        budget = min(high, low + sum(f.size for f in files) / self.ATTACH_API_SLOW_BYTES)
+        args: dict = {"thread": chat, "text": text, "files": [f.wire() for f in files],
+                      "allow_files": bool(allow_files), "budget_s": int(budget)}
+        if reply is not None:
+            args["reply"] = reply
+        if list(mentions):
+            args["mentions"] = [str(m) for m in mentions]
+        try:
+            res = self._rpc("chatattach", timeout=budget + 15.0, **args)
+        except Exception as e:
+            # Refus rendu avant que l'opération ne commence : rien n'est parti.
+            if isinstance(e, BridgeUnavailable) and any(s in str(e) for s in self._GESTURE_NOT_RUN):
+                return {"ok": False, "attempted": False, "error": str(e)}
+            # Sans réponse de la page, on ne sait pas si le message est parti.
+            return {"ok": False, "attempted": True, "uncertain": True, "error": _attach_error(e)}
+        return clean_attach_result(res, expected=len(files))
+
+    def attach_selftest(self, parts: str = "all") -> dict:
+        """Auto-test des pièces jointes par les services (§ 21), dans la conversation avec
+        soi-même SEULEMENT : une petite image et un petit fichier suivent tout le chemin, puis le
+        message et les fichiers sont supprimés. Statuts et structures seulement. Jamais lancé
+        seul : un appel explicite (outil MCP, `POST /api/teams-web/attach-selftest`)."""
+        parts = parts if parts in ("image", "file", "all") else "all"
+        if not self._ATTACH_SELFTEST.acquire(blocking=False):
+            return {"ok": False, "parts": parts, "error": "auto-test déjà en cours"}
+        try:
+            return clean_attach_selftest(self._rpc("chatattachtest", parts=parts, timeout=self.ATTACH_SELFTEST_TIMEOUT))
+        finally:
+            self._ATTACH_SELFTEST.release()
+
     def teams_people(self, kind: str, timeout: float = 15.0, **args: Any) -> dict:
         """Présence (« me », « of »), note de statut (« note ») ou recherche de personnes
         (« search »), faites DANS la page sur le middletier et le service de présence de Teams.
@@ -1805,6 +1994,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                 page = {**page, "trouter": clean_trouter_diag(page["trouter"])}
             if isinstance(page, dict) and page.get("substrate") is not None:
                 page = {**page, "substrate": clean_substrate_state(page["substrate"])}
+            if isinstance(page, dict) and "attach" in page:
+                page = {**page, "attach": clean_attach_diag(page["attach"])}
             report["diagnose"] = page
         except Exception as e:
             report["diagnose"] = repr(e)

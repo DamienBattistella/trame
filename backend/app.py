@@ -626,6 +626,11 @@ class MorningTaskPatchBody(BaseModel):
     priority: Optional[Literal["urgent", "normal", "low"]] = None
 
 
+class AttachSelftestBody(BaseModel):
+    """Auto-test des pièces jointes par les services : l'image, le fichier, ou les deux."""
+    parts: Literal["image", "file", "all"] = "all"
+
+
 class SoulBody(BaseModel):
     filename: str
     content: str
@@ -1798,6 +1803,8 @@ def create_app(
             "msal": h.get("msal"),
             # Temps réel (Trouter) : états et comptes de la page, et ce qu'en fait le moteur.
             **(rt() if callable(rt := getattr(d, "realtime_health", None)) else {"trouter": None, "realtime": None}),
+            # Pièces jointes par les services (§ 21) : interrupteurs et dernier essai ; None sans page Teams.
+            "attach": att() if callable(att := getattr(d, "attach_status", None)) else None,
         }}
 
     def _feedback_gh() -> Optional[feedbackmod.FeedbackGithub]:
@@ -1896,6 +1903,13 @@ def create_app(
         if len("".join((q or "").split())) < 2:
             raise ActionError(400, "q : au moins deux caractères.")
         return {"ok": True, "substrate": _bridge().substrate_shape(q)}
+
+    @app.post("/api/teams-web/attach-selftest")
+    def teams_web_attach_selftest(body: AttachSelftestBody):
+        """Auto-test des pièces jointes par les services (docs/teams-web-api.md, § 21), dans la
+        conversation de l'utilisateur avec lui-même : statuts et structures seulement ; le message
+        et les fichiers d'essai sont supprimés. Sur appel explicite, jamais lancé seul."""
+        return {"ok": True, "selftest": watcher.attachments_selftest(body.parts)}
 
     @app.get("/api/teams-web/shape")
     def teams_web_shape(what: str):
