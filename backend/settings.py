@@ -199,12 +199,12 @@ class TeamsWebSettings(BaseModel):
     # le signale. Désactivé : l'écoute passive et la relecture périodique restent seules.
     realtime: bool = True
     # Pièces jointes envoyées par les services plutôt que par la page (docs/teams-web-api.md, § 21).
-    # Les deux sont désactivés tant que l'auto-test (conversation avec soi-même) n'a pas été vérifié
-    # sur le locataire : rien de cette voie n'a encore été essayé sur un vrai Teams.
+    # Activées par défaut (auto-test image et fichier réussi sur un vrai Teams le 18/12/2026) ; la
+    # page reste le repli quand aucun message n'est parti.
     # `attachments_api` : la voie entière (images dans le corps du message).
     # `files_api` : en plus, les fichiers par OneDrive.
-    attachments_api: bool = False
-    files_api: bool = False
+    attachments_api: bool = True
+    files_api: bool = True
     # « En train d'écrire » : quand tu écris dans la zone de saisie de Trame, Teams le montre à
     # tes interlocuteurs, comme son propre client (qui n'a pas d'interrupteur pour cela).
     typing: bool = True
@@ -693,10 +693,10 @@ def teams_web_realtime(cfg: dict) -> bool:
 
 def teams_web_attachments(cfg: dict) -> dict:
     """Pièces jointes par les services : `teams_web.attachments_api` et `teams_web.files_api`
-    (fichiers par OneDrive) ne sont activés que s'ils sont vrais."""
+    (fichiers par OneDrive) sont activés tant qu'ils ne sont pas faux."""
     section = cfg.get("teams_web") if isinstance(cfg, dict) else None
     section = section if isinstance(section, dict) else {}
-    return {"attachments_api": section.get("attachments_api") is True, "files_api": section.get("files_api") is True}
+    return {"attachments_api": section.get("attachments_api") is not False, "files_api": section.get("files_api") is not False}
 
 
 def teams_web_typing(cfg: dict) -> bool:
@@ -772,8 +772,13 @@ def apply(cfg: dict, patch: SettingsPatch) -> tuple[dict, Settings]:
     # another version) must survive a settings save, so an update never drops an option.
     for name in ("brief", "follow_ups", "archive", "telemetry", "mcp", "teams_web", "labs", "ui"):
         section = out.get(name)
+        section = section if isinstance(section, dict) else {}
         values = getattr(merged, name).model_dump(exclude={"mail_source"} if name == "ui" else None)
-        out[name] = {**(section if isinstance(section, dict) else {}), **values}
+        if name == "teams_web":
+            # Un défaut n'est pas un choix : il n'est pas écrit, sinon il resterait figé sur le
+            # disque quand une version suivante le change.
+            values = {k: v for k, v in values.items() if k in section or k in raw.get(name, {})}
+        out[name] = {**section, **values}
     out["ui"][UPDATE_NOTIFICATION_SOUND_MIGRATED] = True
     # Le sélecteur a disparu. Un ancien choix est conservé sur disque, mais seul
     # un choix explicite fait après ce changement (outil MCP) sert au diagnostic.

@@ -300,7 +300,7 @@ class WebApiDriver:
     # lui : activé.
     realtime_enabled: Optional[Callable[[], bool]] = None
     # Interrupteurs des pièces jointes par les services, posés par le moteur (`teams_web.attachments_api`,
-    # `teams_web.files_api`) : {"attachments_api": bool, "files_api": bool}. Sans eux : images oui, fichiers non.
+    # `teams_web.files_api`) : {"attachments_api": bool, "files_api": bool}. Sans eux : activés.
     attach_flags: Optional[Callable[[], dict]] = None
 
     def __init__(self, inner: TeamsDriver) -> None:
@@ -1390,9 +1390,9 @@ class WebApiDriver:
     # prouvé par relecture ; le tout DANS la page. Même contrat que les gestes : prouvé, ou
     # « aucun message n'est parti » (la page envoie, comme avant), ou « incertain » (jamais refait).
     def attach_settings(self) -> dict:
-        """Interrupteurs en vigueur : {"images": bool, "files": bool}. Les fichiers (OneDrive)
-        restent coupés tant que `teams_web.files_api` n'est pas activé ; `attachments_api` faux
-        coupe toute la voie."""
+        """Interrupteurs en vigueur : {"images": bool, "files": bool}. Les deux sont
+        activés par défaut ; `teams_web.files_api` faux coupe les fichiers (OneDrive),
+        `attachments_api` faux coupe toute la voie."""
         flags: Any = None
         hook = self.attach_flags
         if hook is not None:
@@ -1402,7 +1402,7 @@ class WebApiDriver:
                 flags = None
         flags = flags if isinstance(flags, dict) else {}
         on = flags.get("attachments_api") is not False
-        return {"images": on, "files": on and flags.get("files_api") is True}
+        return {"images": on, "files": on and flags.get("files_api") is not False}
 
     def _send_attachments(self, thread_id: str, text: str, files: Any, reply_to: Optional[MessageRef],
                           mentions: Any) -> Optional[Focus]:

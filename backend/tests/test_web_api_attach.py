@@ -65,7 +65,7 @@ def test_an_image_goes_through_the_services_and_never_touches_the_page():
     focus = d.type_focused(TID, "Regarde", True, restore=True, files=[PNG], reply_to=REF, mentions=["Ana Martin"])
     assert focus.ok and focus.message_id == "1795777999001"
     assert page.page == []
-    assert page.calls == [{"thread_id": TID, "text": "Regarde", "files": ["capture.png"], "allow_files": False,
+    assert page.calls == [{"thread_id": TID, "text": "Regarde", "files": ["capture.png"], "allow_files": True,
                            "reply": {"id": "1795777000001", "sender": "Ana Martin", "text": "Bonjour"},
                            "mentions": ["Ana Martin"]}]
     route = d.routes()["attach"]
@@ -107,8 +107,8 @@ def test_anything_that_is_not_an_explicit_nothing_sent_is_uncertain(answer):
     assert page.page == []
 
 
-def test_files_stay_on_the_page_by_default_without_sending_their_content_to_the_services():
-    d, page = driver({"ok": True, "id": "1", "images": 0, "files": 1})
+def test_files_stay_on_the_page_when_switched_off_without_sending_their_content_to_the_services():
+    d, page = driver({"ok": True, "id": "1", "images": 0, "files": 1}, files_api=False)
     for files in ([PDF], [PNG, PDF], [att.Attachment("faux.png", "image/png", b"%PDF-1.7 pas une image")]):
         assert d.type_focused(TID, "ci-joint", True, restore=True, files=files).ok
     assert page.calls == [] and len(page.page) == 3
@@ -116,8 +116,8 @@ def test_files_stay_on_the_page_by_default_without_sending_their_content_to_the_
     assert d.attach_settings() == {"images": True, "files": False}
 
 
-def test_files_go_through_the_services_once_the_switch_is_on():
-    d, page = driver({"ok": True, "id": "1795777999002", "images": 1, "files": 1}, attachments_api=True, files_api=True)
+def test_files_go_through_the_services_by_default():
+    d, page = driver({"ok": True, "id": "1795777999002", "images": 1, "files": 1})
     assert d.type_focused(TID, "ci-joint", True, restore=True, files=[PNG, PDF]).ok
     assert page.page == [] and page.calls[0]["allow_files"] is True and page.calls[0]["files"] == ["capture.png", "plan.pdf"]
     assert d.attach_settings() == {"images": True, "files": True}
@@ -131,14 +131,14 @@ def test_the_whole_path_can_be_switched_off():
     assert d.attach_settings() == {"images": False, "files": False}
 
 
-def test_a_broken_switch_hook_means_images_only():
+def test_a_broken_switch_hook_means_the_defaults():
     d, _page = driver({"ok": True})
     d.attach_flags = lambda: 1 / 0
-    assert d.attach_settings() == {"images": True, "files": False}
+    assert d.attach_settings() == {"images": True, "files": True}
     d.attach_flags = lambda: "oui"
-    assert d.attach_settings() == {"images": True, "files": False}
-    d.attach_flags = lambda: {"files_api": "true"}
-    assert d.attach_settings() == {"images": True, "files": False}
+    assert d.attach_settings() == {"images": True, "files": True}
+    d.attach_flags = lambda: {"files_api": "oui"}
+    assert d.attach_settings() == {"images": True, "files": True}
 
 
 def test_page_keeps_what_the_services_cannot_do():
@@ -311,16 +311,30 @@ def test_bridge_selftest_is_one_at_a_time_and_cleaned():
 
 
 # --- Réglages : défauts, survie à un enregistrement ---------------------------------------------
-def test_switch_defaults_are_off():
-    assert settingsmod.teams_web_attachments({}) == {"attachments_api": False, "files_api": False}
-    assert settingsmod.teams_web_attachments({"teams_web": "x"}) == {"attachments_api": False, "files_api": False}
-    assert settingsmod.teams_web_attachments({"teams_web": {"attachments_api": False, "files_api": True}}) == {
-        "attachments_api": False, "files_api": True}
-    # Seul un vrai booléen compte : « true » écrit à la main n'active pas les fichiers.
-    assert settingsmod.teams_web_attachments({"teams_web": {"attachments_api": 0, "files_api": "true"}}) == {
+def test_switch_defaults_are_on_and_a_saved_false_wins():
+    on = {"attachments_api": True, "files_api": True}
+    assert settingsmod.teams_web_attachments({}) == on
+    assert settingsmod.teams_web_attachments({"teams_web": "x"}) == on
+    assert settingsmod.teams_web_attachments({"teams_web": {"attachments_api": None}}) == on
+    assert settingsmod.teams_web_attachments({"teams_web": {"attachments_api": False, "files_api": False}}) == {
         "attachments_api": False, "files_api": False}
     web = settingsmod.from_config({}).teams_web
-    assert (web.attachments_api, web.files_api, web.realtime) == (False, False, True)
+    assert (web.attachments_api, web.files_api, web.realtime) == (True, True, True)
+
+
+def test_a_settings_save_does_not_freeze_the_defaults(make_client, fresh_home):
+    """Un enregistrement sans rapport n'écrit pas les défauts de `teams_web` : seuls un choix et
+    une clé déjà présente sont sur le disque."""
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg["teams_web"] = {"files_api": False, "future_option": "x"}
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    client, _watcher, _driver = make_client()
+    assert client.put("/api/settings", json={"ui": {"theme": "light"}}).status_code == 200
+    assert json.loads(path.read_text(encoding="utf-8"))["teams_web"] == {"files_api": False, "future_option": "x"}
+    assert client.put("/api/settings", json={"teams_web": {"typing": True}}).status_code == 200
+    assert json.loads(path.read_text(encoding="utf-8"))["teams_web"] == {
+        "files_api": False, "future_option": "x", "typing": True}
 
 
 def test_switches_survive_a_settings_save_and_keep_unknown_keys(make_client, fresh_home):
@@ -344,12 +358,12 @@ def test_switches_survive_a_settings_save_and_keep_unknown_keys(make_client, fre
     assert watcher.driver.attach_flags() == {"attachments_api": True, "files_api": True}
 
 
-def test_files_switch_is_off_on_a_fresh_install_and_can_be_turned_on(make_client, fresh_home):
+def test_switches_are_on_on_a_fresh_install_and_can_be_turned_off(make_client, fresh_home):
     client, watcher, _driver = make_client()
-    assert watcher.driver.attach_flags() == {"attachments_api": False, "files_api": False}
-    assert client.put("/api/settings", json={"teams_web": {"attachments_api": True, "files_api": True}}).status_code == 200
     assert watcher.driver.attach_flags() == {"attachments_api": True, "files_api": True}
-    assert json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))["teams_web"]["files_api"] is True
+    assert client.put("/api/settings", json={"teams_web": {"files_api": False}}).status_code == 200
+    assert watcher.driver.attach_flags() == {"attachments_api": True, "files_api": False}
+    assert json.loads((fresh_home / "config.json").read_text(encoding="utf-8"))["teams_web"]["files_api"] is False
     assert client.put("/api/settings", json={"teams_web": {"files_api": "peut-être"}}).status_code == 422
 
 
