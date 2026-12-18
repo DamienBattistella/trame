@@ -106,6 +106,9 @@ def extract_office_text(data: bytes, ext: str) -> str:
                         if cell.tag.split("}")[-1] != "c":
                             continue
                         cell_type = cell.attrib.get("t", "")
+                        if cell_type == "inlineStr":
+                            vals.append("".join(node.text or "" for node in cell.iter() if node.tag.split("}")[-1] == "t"))
+                            continue
                         val_el = next((ch for ch in cell if ch.tag.split("}")[-1] == "v"), None)
                         if val_el is None or val_el.text is None:
                             vals.append("")

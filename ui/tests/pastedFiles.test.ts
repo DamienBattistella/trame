@@ -47,6 +47,11 @@ test("un texte collé reste un texte, même accompagné d'une image", () => {
   assert.deepEqual(pastedFiles(null, at), []);
 });
 
+test("la discussion avec l’agent peut joindre une image collée avec du texte", () => {
+  const files = pastedFiles(clip([png()], "Voici la capture"), at, true);
+  assert.deepEqual(files.map((file) => file.name), ["capture-20261201-101500.png"]);
+});
+
 test("presse-papiers qui ne remplit que items : la capture est prise quand même", () => {
   assert.deepEqual(pastedFiles(clip([], "", [png()]), at).map((f) => f.name), ["capture-20261201-101500.png"]);
 });

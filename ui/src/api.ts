@@ -3266,6 +3266,7 @@ export function useTrame() {
     question: string,
     history: { question: string; answer: string }[],
     requestId: string,
+    files: PendingFile[] = [],
   ): Promise<Result<{
     answer: string;
     attachment_note?: string;
@@ -3279,6 +3280,7 @@ export function useTrame() {
     }
     return request("POST", "/api/mail/discuss", {
       conversation_id: conversationId, message_id: messageId, question, history, request_id: requestId,
+      ...(files.length ? { attachments: wireFiles(files) } : {}),
     });
   };
   const confirmCalendarAction = async (proposalId: string): Promise<Result<{}>> => {
@@ -3292,14 +3294,19 @@ export function useTrame() {
     history: { question: string; answer: string }[],
     requestId: string,
     screen?: AgentScreen,
+    files: PendingFile[] = [],
   ): ReturnType<typeof discussMail> => {
-    if (screen?.mail) return discussMail(screen.mail.conversationId, screen.mail.id, question, history, requestId);
+    if (files.length && !connectedRef.current && demoRef.current) {
+      return { ok: false, error: "L’analyse des fichiers nécessite une connexion au moteur Trame." };
+    }
+    if (screen?.mail) return discussMail(screen.mail.conversationId, screen.mail.id, question, history, requestId, files);
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       return demo(700, { answer: "Le moteur et le calendrier Outlook seront accessibles une fois Trame connecté." });
     }
     return request("POST", "/api/agent/discuss", {
       question, history, request_id: requestId,
+      ...(files.length ? { attachments: wireFiles(files) } : {}),
       screen: screen && { section: screen.section, label: screen.label.slice(0, 400),
         text: screen.text, meeting_id: screen.meetingId },
     });

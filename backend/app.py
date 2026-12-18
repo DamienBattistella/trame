@@ -500,6 +500,13 @@ class DiscussionBody(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     history: list[MailDiscussionTurn] = Field(default_factory=list, max_length=4)
     request_id: Optional[str] = Field(default=None, min_length=1, max_length=64, pattern=r"^[a-f0-9]+$")
+    attachments: list[attachmod.AttachmentIn] = Field(default_factory=list, max_length=attachmod.MAX_FILES)
+
+    def discussion_files(self) -> list[attachmod.Attachment]:
+        try:
+            return attachmod.parse(self.attachments)
+        except attachmod.AttachmentError as e:
+            raise ActionError(422, str(e)) from e
 
 
 class MailDiscussionBody(DiscussionBody, MailDiscussionTarget):
@@ -507,7 +514,7 @@ class MailDiscussionBody(DiscussionBody, MailDiscussionTarget):
 
 
 class AgentScreenContext(BaseModel):
-    section: Literal["inbox", "mail", "meetings", "calendar", "organigram", "calls", "presence", "settings"]
+    section: Literal["morning", "inbox", "mail", "meetings", "calendar", "organigram", "calls", "presence", "settings"]
     label: str = Field(max_length=400)
     text: str = Field(default="", max_length=7200)
     meeting_id: str | None = Field(default=None, max_length=700)
@@ -1325,7 +1332,8 @@ def create_app(
         """Une question privée à propos d'un mail, avec propositions d’agenda à confirmer."""
         return {"ok": True, **watcher.mail_discuss(body.conversation_id, body.message_id, body.question,
                                                   [turn.model_dump() for turn in body.history],
-                                                  request_id=body.request_id, data=mcp_router.agent_data)}
+                                                  request_id=body.request_id, data=mcp_router.agent_data,
+                                                  attachments=body.discussion_files())}
 
     @app.post("/api/mail/discuss/calendar/confirm")
     def confirm_calendar_action(body: CalendarActionConfirmation):
@@ -1336,7 +1344,7 @@ def create_app(
     def agent_discuss(body: AgentDiscussionBody):
         return {"ok": True, **watcher.agent_discuss(
             body.question, [turn.model_dump() for turn in body.history],
-            data=mcp_router.agent_data,
+            data=mcp_router.agent_data, attachments=body.discussion_files(),
             screen=body.screen.model_dump() if body.screen else None, request_id=body.request_id,
         )}
 
