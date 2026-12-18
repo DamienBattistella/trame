@@ -832,7 +832,7 @@ class Watcher:
 
     # --- Mails Outlook : lus sur Graph dans la page Teams, en lecture seule ---------------------
     MAIL_CONVERSATION = re.compile(r"[A-Za-z0-9+/=_-]{8,400}")
-    MAIL_STATUS = {"forbidden": 403, "no_graph_token": 503, "expired": 503, "not_ready": 503, "uncertain": 409,
+    MAIL_STATUS = {"throttled": 429, "forbidden": 403, "no_graph_token": 503, "expired": 503, "not_ready": 503, "uncertain": 409,
                    "recipients_changed": 409, "preview_changed": 409}
     # Lire un fil puis demander s'il était tronqué se fait en deux appels au pilote : un verrou
     # garde la paire entière, sinon deux lectures simultanées échangeraient leurs réponses.

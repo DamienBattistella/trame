@@ -5,6 +5,7 @@ export const mailNeedsOutlookSignIn = (code?: string) => code === "no_graph_toke
 
 /** Ce qu'on peut faire selon la réponse de la source des mails. */
 export function mailHint(f: { status?: number; code?: string }, source: MailSource = "teams"): string {
+  if (f.code === "throttled") return "Outlook reçoit trop de demandes : réessaie dans un instant.";
   if (source === "outlook") {
     if (mailNeedsOutlookSignIn(f.code)) return "Connecte-toi dans la fenêtre Outlook de Trame.";
     if (f.code === "not_ready") return "Outlook démarre dans Trame.";
@@ -23,6 +24,26 @@ export function mailHint(f: { status?: number; code?: string }, source: MailSour
 
 /** La boîte n'est pas lisible pour l'instant mais le sera sans rien faire : on attend, puis on relit. */
 export const mailWaiting = (code?: string) => mailNeedsOutlookSignIn(code) || code === "not_ready";
+/**
+ * Une lecture ratée qui passera sans rien faire (Outlook saturé, réseau, délai dépassé) : Trame la
+ * refait seule. Un refus net (droit, dossier inconnu, pilote) reste affiché tout de suite.
+ */
+export const mailTransient = (f: { status?: number; code?: string }) =>
+  f.code === "throttled" || ((!f.code || f.code === "error") && (f.status === undefined || [502, 503, 504].includes(f.status)));
+/** Échecs de suite avant d'en parler. */
+export const MAIL_QUIET_TRIES = 3;
+const MAIL_RETRY_MS = [15_000, 30_000, 60_000, 120_000, 300_000];
+/** L'attente avant de refaire une lecture ratée `attempts` fois de suite. */
+export const mailRetryDelay = (attempts: number) => MAIL_RETRY_MS[Math.min(Math.max(attempts, 1), MAIL_RETRY_MS.length) - 1];
+/**
+ * Ce que l'écran dit d'une lecture ratée : `quiet` rien (la liste reste, ou « Lecture… »), `note`
+ * une ligne discrète (Outlook saturé, la liste affichée date), `alert` le bandeau.
+ */
+export function mailFailureView(f: { status?: number; code?: string; attempts?: number }, shown: boolean): "quiet" | "note" | "alert" {
+  if (!mailTransient(f)) return "alert";
+  if ((f.attempts ?? 1) < MAIL_QUIET_TRIES) return "quiet";
+  return f.code === "throttled" && shown ? "note" : "alert";
+}
 /** Ce qu'on attend, dit à l'utilisateur pendant cette attente. */
 export const waitingLine = (code?: string, source: MailSource = "teams") =>
   source === "outlook"
