@@ -1092,12 +1092,11 @@ l'hôte, les bornes, les codes de raison et la sonde.
 
 ### 21. Pièces jointes par les services — ops `chatattach`, `chatattachtest`
 
-**Non vérifié en direct** : ni l'envoi d'une image au stockage de Teams (AMS), ni le téléversement
-sur OneDrive par Graph, ni le partage, ni surtout **la forme du message** que le service de chat
-accepte et garde pour une pièce jointe. La logique est portée d'un autre client et testée ici face à
-de faux services. D'où deux précautions : les fichiers (OneDrive) sont **coupés par défaut**, et un
-**auto-test** suit tout le chemin dans la conversation de l'utilisateur avec lui-même avant qu'on
-les active. La page reste le repli de tout envoi dont aucun message n'est parti.
+**Vérifié en direct le 18/12/2026** par l'auto-test (conversation avec soi-même), image et fichier :
+téléversement, message prouvé, relecture identique, ménage complet. Images et fichiers sont donc
+**activés par défaut**. **Pas encore vérifiés** : le partage d'un fichier avec les membres (l'auto-test
+n'a personne à qui partager) et l'affichage chez un destinataire. La page reste le repli de tout
+envoi dont aucun message n'est parti.
 
 **Pourquoi.** L'envoi d'un message avec pièce jointe était l'un des derniers gestes faits dans le
 DOM : la conversation était ouverte dans la page, le fichier donné au champ fichier de Teams, et
@@ -1214,13 +1213,14 @@ structure (le chemin d'un appel Graph porte le nom du fichier) ni jeton.
 **Interrupteurs** (`config.json`, section `teams_web`, `PUT /api/settings` ; pas encore dans
 l'interface) :
 
-- `attachments_api` (défaut : **faux**, tant que l'auto-test n'a pas été vérifié sur le locataire) : la
-  voie entière. Faux : tout repasse par la page, comme avant ;
-- `files_api` (défaut : **faux**) : les fichiers par OneDrive. Faux : seuls les messages dont
+- `attachments_api` (défaut : **vrai**) : la voie entière. Faux : tout repasse par la page, comme avant ;
+- `files_api` (défaut : **vrai**) : les fichiers par OneDrive. Faux : seuls les messages dont
   toutes les pièces jointes sont des images passent par les services.
 
 Une valeur enregistrée l'emporte sur le défaut et survit à un enregistrement
-(`test_switches_survive_a_settings_save_and_keep_unknown_keys`).
+(`test_switches_survive_a_settings_save_and_keep_unknown_keys`). Un défaut n'est plus écrit sur le
+disque ; les versions 0.255.0 à 0.257.2 l'écrivaient à chaque enregistrement des réglages : un `false`
+présent dans `config.json` y est gardé tel quel, à remettre à `true` à la main.
 
 **Côté moteur.** `WebBridgeDriver.chat_attach(thread_id, text, files, reply, mentions, allow_files)`
 envoie l'op (attente : 60 s plus le temps du téléversement à 128 Kio/s, 300 s au plus ; la page
@@ -1289,23 +1289,21 @@ client de référence) :
 - la création du dossier « Microsoft Teams Chat Files » s'il n'existe pas encore, et la
   suppression d'un objet AMS (`DELETE {ams}/v1/objects/{id}`) : supposées, jamais observées.
 
-**À vérifier après la mise en production**, dans l'ordre :
+**À vérifier après la mise en production** (2 et 4 faits le 18/12/2026) :
 
 1. `diagnose_teams` avec `msal: "mint"` : un jeton Graph s'obtient-il, avec un droit `Files.ReadWrite`
    (ou `Files.ReadWrite.All`) ?
 2. `diagnose_teams` avec `attachments_selftest: "image"`, `attachments_selftest_confirm: true` :
    `upload.image` en 2xx, `message.proven`, `reader.images.same`, `cleanup` tout à vrai ? Regarder
    `diff` : ce que le service ajoute ou retire à l'`<img>` et à `amsreferences`.
-3. Seulement alors, activer `teams_web.attachments_api` (`PUT /api/settings` `{"teams_web":
-   {"attachments_api": true}}`) et envoyer une vraie image à un collègue prévenu : s'affiche-t-elle dans Teams (bureau, web,
+3. Envoyer une vraie image à un collègue prévenu : s'affiche-t-elle dans Teams (bureau, web,
    mobile), à une taille normale ? La carte « API Teams web » (ou `GET /api/teams-web` →
    `routes.attach`) doit dire « api ».
 4. `attachments_selftest: "file"` : `upload.file` en 2xx / 404 pour le nom, `stored.files_encoding`,
    `diff` vide ou compris, `reader.files.same_name` et `same_url`, fichier supprimé du dossier
    « Microsoft Teams Chat Files ». Il n'existe pas encore de sonde de la structure d'un vrai
    message de fichier envoyé par Teams : à ajouter si `diff` ne suffit pas à trancher.
-5. Seulement alors, activer `teams_web.files_api` (`PUT /api/settings` `{"teams_web": {"files_api":
-   true}}`) et envoyer un fichier à un collègue prévenu : peut-il l'ouvrir (le partage n'est pas
+5. Envoyer un fichier à un collègue prévenu : peut-il l'ouvrir (le partage n'est pas
    couvert par l'auto-test) ? La carte du fichier s'affiche-t-elle dans Teams comme celle d'un
    fichier joint à la main ?
 6. Cas à regarder : groupe avec un invité ou un bot, tête-à-tête avec une personne d'un autre
@@ -1644,8 +1642,8 @@ ouverte : l'id Teams vient du service, jamais de l'interface.
    dans l'interface.
 10. Transcriptions par SharePoint / Stream (§ 20) : à vérifier en direct avec la sonde
    `sptranscriptshape`, puis ajuster la lecture des messages d'enregistrement et des réponses.
-11. Pièces jointes par les services (§ 21) : à vérifier en direct avec l'auto-test
-   (`attachments_selftest`), puis activer `teams_web.files_api` ; ensuite, interrupteur et pastille
+11. Pièces jointes par les services (§ 21) : vérifier le partage et l'affichage chez un
+   destinataire ; ensuite, interrupteur et pastille
    « Pièces jointes » dans la carte « API Teams web », fichiers d'un canal, progression du
    téléversement.
 12. Actions sur un message (§ 22) : à vérifier en direct avec la sonde `msgactionshape`
