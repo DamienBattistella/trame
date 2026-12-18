@@ -39,6 +39,7 @@ import teams_check as teamscheck
 import transcripts as transcriptsmod
 import autoreport as autoreportmod
 from drivers import rail_label
+from drivers.relay import RelayChannel
 import settings as settingsmod
 from github import context as gh
 from github import knowledge as ghknow
@@ -291,16 +292,51 @@ class Watcher:
         self._outbox_restore()
 
     # --- lifecycle ---
-    def teams_ready(self, ready: bool) -> None:
+    # Un contrôle sans réponse ne prouve rien (page occupée, poste chargé) : il en faut plusieurs
+    # de suite pour annoncer Teams perdu. Une réponse « pas prêt », elle, compte tout de suite.
+    READY_MISSES = 3
+    _ready_misses = 0
+
+    def note_teams_status(self, status: Optional[dict], counts: bool = True) -> bool:
+        """Retient un contrôle de Teams et dit si Teams est tenu pour prêt. `counts` : seul le
+        contrôle régulier du moteur compte les silences, pas ceux que l'interface demande."""
+        status = status or {}
+        ready = bool(status.get("ready"))
+        if ready:
+            self._ready_misses = 0
+        elif status.get("silent") and self.state.selftest_ok:
+            self._ready_misses += int(counts)
+            if self._ready_misses < self.READY_MISSES:
+                return True
+        self.teams_ready(ready, str(status.get("error") or ""))
+        return ready
+
+    def restart_silent_pages(self) -> None:
+        """Rouvre la fenêtre Teams ou Outlook restée muette. L'interface le fait, et le refuse
+        pendant un appel ou si la fenêtre est affichée."""
+        teams = getattr(self.driver, "inner", self.driver)
+        if isinstance(teams, RelayChannel) and teams.should_restart():
+            self.log("warn", f"Teams : la fenêtre cachée ne répond plus depuis {teams.silent_for():.0f} s, Trame la relance")
+            teams.request_restart()
+        outlook = getattr(self, "outlook_mail", None)
+        if isinstance(outlook, RelayChannel) and outlook.should_restart() and outlook.page_is_silent():
+            self.log("warn", f"Outlook : la fenêtre cachée ne répond plus depuis {outlook.silent_for():.0f} s, Trame la relance")
+            outlook.request_restart()
+
+    _teams_lost_at: Optional[float] = None
+
+    def teams_ready(self, ready: bool, why: str = "") -> None:
         """Teams web signed in after the engine started (the usual case): mark Teams as
         checked and read its conversations, which were unknown until then."""
         if ready == self.state.selftest_ok:
             return
         self.state.selftest_ok = ready
         if not ready:
-            self.log("warn", "Teams : connexion perdue, tout reste en brouillon")
+            self._teams_lost_at = time.monotonic()
+            self.log("warn", "Teams : connexion perdue, tout reste en brouillon" + (f" ({why})" if why else ""))
             return
-        self.log("info", "Teams connecté")
+        lost, self._teams_lost_at = self._teams_lost_at, None
+        self.log("info", "Teams connecté" + (f" (après {time.monotonic() - lost:.0f} s de coupure)" if lost is not None else ""))
         self._outbox_wake.set()
         self._check_wake.set()
         if getattr(self.driver, "list_all_conversations", None) is None:
@@ -445,14 +481,14 @@ class Watcher:
             self._set_readiness("ready" if self.state.selftest_ok else "waiting")
             return
         while True:
-            ready = False
             try:
-                ready = bool((status() or {}).get("ready"))
-            except Exception:
-                ready = False
-            self.teams_ready(ready)
+                seen = status() or {}
+            except Exception as e:
+                seen = {"ready": False, "error": str(e)}
+            ready = self.note_teams_status(seen)
             self._set_readiness("ready" if ready else "waiting")
-            if self._stop.wait(self.READY_POLL_READY if ready else self.READY_POLL_WAITING):
+            self.restart_silent_pages()
+            if self._stop.wait(self.READY_POLL_READY if seen.get("ready") else self.READY_POLL_WAITING):
                 return
 
     def _set_readiness(self, page: str) -> None:
