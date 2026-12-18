@@ -37,7 +37,7 @@ def kind(file: dict) -> str:
     return ""
 
 
-def read(file: dict, file_kind: str) -> tuple[str, bool]:
+def read(file: dict, file_kind: str, *, max_chars: int = TEXT_CHARS) -> tuple[str, bool]:
     """Extrait textuel ou data URL, et indicateur de coupure du texte."""
     data = str(file.get("data") or "")
     limit = IMAGE_LIMIT if file_kind == "image" else TEXT_LIMIT
@@ -65,21 +65,25 @@ def read(file: dict, file_kind: str) -> tuple[str, bool]:
         if encoding != "utf-8-sig":
             return "", False
         text = raw.decode("cp1252", errors="replace")
+    return text_excerpt(text, max_chars)
+
+
+def text_excerpt(text: str, max_chars: int = TEXT_CHARS) -> tuple[str, bool]:
     if _CONTROL.search(text):
         return "", False
     text = _TOKEN.sub("[masqué]", _CREDENTIAL.sub(r"\1[masqué]", _KEY_BLOCK.sub("[clé masquée]", text))).strip()
     text = re.sub(r"\n{3,}", "\n\n", text.replace("\r\n", "\n").replace("\r", "\n"))
-    if len(text) <= TEXT_CHARS:
+    if len(text) <= max_chars:
         return text, False
-    head, tail = TEXT_CHARS // 5, TEXT_CHARS // 3
+    head, tail = max_chars // 5, max_chars // 3
     marker = "\n[…]\n"
     middle = text[head:-tail]
     # Garder les dernières lignes d'erreur qui auraient disparu entre le début et la fin.
     errors = [line.strip()[:160] for line in middle.splitlines() if _ERROR.search(line)]
     if errors:
-        sample = "\n".join(dict.fromkeys(errors[-3:]))[-(TEXT_CHARS - head - tail - 2 * len(marker)):]
+        sample = "\n".join(dict.fromkeys(errors[-3:]))[-(max_chars - head - tail - 2 * len(marker)):]
         return f"{text[:head]}{marker}{sample}{marker}{text[-tail:]}", True
-    return f"{text[:head]}{marker}{text[-(TEXT_CHARS - head - len(marker)):]}", True
+    return f"{text[:head]}{marker}{text[-(max_chars - head - len(marker)):]}", True
 
 
 def source(mail: dict, name: str) -> str:

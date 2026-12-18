@@ -65,11 +65,12 @@ function readBase64(file: File): Promise<string> {
 
 /** Fichiers d'un collage (Ctrl+V) : une capture d'écran, ou des fichiers copiés dans
  *  l'Explorateur. Rien quand le presse-papiers porte aussi du texte : un copier depuis
- *  Word ou une page web garde son texte, l'image qui l'accompagne n'est pas jointe.
+ *  Word ou une page web garde son texte. La discussion avec l’agent peut demander
+ *  aussi les fichiers qui accompagnent ce texte.
  *  Une capture s'appelle « image.png » : elle est renommée par l'heure, pour que deux
  *  captures successives ne se confondent pas. */
-export function pastedFiles(data: DataTransfer | null, now: Date = new Date()): File[] {
-  if (!data || data.getData("text/plain").trim()) return [];
+export function pastedFiles(data: DataTransfer | null, now: Date = new Date(), includeWithText = false): File[] {
+  if (!data || (!includeWithText && data.getData("text/plain").trim())) return [];
   let files = Array.from(data.files ?? []);
   // Certains presse-papiers ne remplissent que `items` : la capture y est quand même.
   if (!files.length) {
@@ -221,7 +222,16 @@ export async function filledData(f: PendingFile): Promise<PendingFile> {
   if (f.data) return f;
   const reading = readings.get(f.id);
   if (!reading) throw new Error(`« ${f.name} » : illisible`);
-  return { ...f, data: await reading };
+  try {
+    return { ...f, data: await reading };
+  } catch {
+    throw new Error(`« ${f.name} » : illisible`);
+  }
+}
+
+export function releaseStagedFile(file: PendingFile): void {
+  readings.delete(file.id);
+  if (file.url) URL.revokeObjectURL(file.url);
 }
 
 // Dernières limites connues : une autre conversation, ouverte ensuite, joint sans attendre le moteur.

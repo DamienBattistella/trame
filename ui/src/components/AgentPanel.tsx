@@ -1,26 +1,35 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ChevronRight, Loader2, PanelRightClose, Plus, Send, Sparkles, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ChevronRight, Loader2, PanelRightClose, Paperclip, Plus, Send, Sparkles, X } from "lucide-react";
+import { toast } from "sonner";
 import { StickToBottom } from "use-stick-to-bottom";
 import type { Trame } from "@/api";
-import type { MailCalendarAction, MailCalendarEvent, ReflectionRun } from "@/types";
+import type { MailCalendarAction, MailCalendarEvent, PendingFile, ReflectionRun } from "@/types";
 import { openExternal } from "@/desktop";
 import { StepLine } from "@/components/ReflectionPanel";
+import { IconAction } from "@/components/IconAction";
+import { PendingFiles } from "@/components/PendingFiles";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Markdown } from "@/lib/markdown";
 import { useAgentContext, type AgentScreen } from "@/lib/agentContext";
 import { agentHistory } from "@/lib/agentHistory";
+import { failedAgentDraft, type AgentComposer, type AgentDraft } from "@/lib/agentDraft";
+import { DEFAULT_LIMITS, filledData, limitsText, pastedFiles, releaseStagedFile, stageFiles } from "@/lib/attachments";
+import { cn } from "@/lib/utils";
 
 type Turn = {
   question: string;
   answer: string;
   context?: string;
+  fileNames?: string[];
   attachmentNote?: string;
   run?: ReflectionRun;
   calendarAction?: MailCalendarAction;
   issueForm?: { url: string; prefilled: boolean };
   calendarState?: { status: "saving" | "done" | "dismissed" | "failed"; message?: string };
 };
+const EMPTY_DRAFT: AgentDraft = { question: "", files: [] };
+const FILE_QUESTION = "Analyse les fichiers joints.";
 
 const LABELS: Record<AgentScreen["section"], string> = {
   morning: "Matin",
@@ -64,13 +73,15 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
   const registered = useSyncExternalStore(store?.subscribe ?? emptySubscription, store?.get ?? emptyScreen);
   const screen: AgentScreen = registered?.section === tab ? registered : { section: tab, label: LABELS[tab] };
   const [turns, setTurns] = useState<Turn[]>([]);
-  const [question, setQuestion] = useState("");
-  const [pending, setPending] = useState<{ id: string; question: string; context?: string } | null>(null);
-  const [error, setError] = useState<{ question: string; message: string } | null>(null);
+  const [{ draft, error }, setComposer] = useState<AgentComposer>({ draft: EMPTY_DRAFT });
+  const [pending, setPending] = useState<(AgentDraft & { id: string; context?: string }) | null>(null);
+  const [dragging, setDragging] = useState(false);
   const [suggestions, setSuggestions] = useState<{ key: string; questions: string[] } | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const inFlight = useRef(false);
   const input = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const staged = useRef(new Map<string, PendingFile>());
   const liveRun = pending && trame.reflections.find((run) => run.requestId === pending.id);
   const attachedScreen = attach && !screen.unavailable ? screen : undefined;
   const available = trame.connected || trame.demoMode;
@@ -81,7 +92,25 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
 
   useEffect(() => {
     if (open) input.current?.focus();
+    else setDragging(false);
   }, [open, focusRequest]);
+
+  useLayoutEffect(() => {
+    const active = new Set([...draft.files, ...(pending?.files ?? []), ...(error?.previous?.files ?? [])].map((file) => file.id));
+    for (const [id, file] of staged.current) {
+      if (active.has(id)) continue;
+      releaseStagedFile(file);
+      staged.current.delete(id);
+    }
+  }, [draft.files, pending, error]);
+
+  useEffect(() => {
+    const files = staged.current;
+    return () => {
+      files.forEach(releaseStagedFile);
+      files.clear();
+    };
+  }, []);
 
   useEffect(() => {
     if (!open || pending || turns.length || !trame.connected || !conversationId || !messageId) return;
@@ -92,27 +121,40 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
     return () => { active = false; };
   }, [open, pending, turns.length, trame.connected, conversationId, messageId, suggestionKey, mailDiscussionSuggestions]);
 
-  const ask = async (text = question.trim()) => {
-    if (!available || !text || inFlight.current) return;
+  const updateDraft = (update: (current: AgentDraft) => AgentDraft) => setComposer(({ draft, error }) => ({
+    draft: update(draft), error: error?.previous ? error : undefined,
+  }));
+  const setQuestion = (question: string) => updateDraft((current) => ({ ...current, question }));
+  const pick = (files: File[]) => {
+    const result = stageFiles(draft.files, files, DEFAULT_LIMITS);
+    result.staged.forEach((file) => staged.current.set(file.id, file));
+    if (result.staged.length) updateDraft((current) => ({ ...current, files: [...current.files, ...result.staged] }));
+    if (result.refused.length) toast.error(result.refused.join(" · "));
+  };
+  const ask = async (submitted = draft) => {
+    const text = submitted.question.trim();
+    if (!available || (!text && !submitted.files.length) || inFlight.current) return;
     inFlight.current = true;
     const id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
       (byte) => byte.toString(16).padStart(2, "0")).join("");
     const context = attachedScreen?.label;
-    setQuestion((draft) => draft.trim() === text ? "" : draft);
-    setPending({ id, question: text, context });
-    setError(null);
-    const result = await trame.discussAgent(text, agentHistory(turns), id, attachedScreen);
-    if (result.ok) {
-      setTurns((old) => [...old, { question: text, answer: result.answer, context,
-        attachmentNote: result.attachment_note, run: result.run, calendarAction: result.calendar_action,
-        issueForm: result.issue_form }]);
-    } else {
-      setQuestion((draft) => draft || text);
-      setError({ question: text, message: result.error });
+    setComposer({ draft: submitted === draft ? EMPTY_DRAFT : draft });
+    setPending({ ...submitted, id, question: text, context });
+    try {
+      const files = await Promise.all(submitted.files.map(filledData));
+      const result = await trame.discussAgent(text || FILE_QUESTION, agentHistory(turns), id, attachedScreen, files);
+      if (!result.ok) throw new Error(result.error);
+      setTurns((old) => [...old, { question: text || FILE_QUESTION, answer: result.answer, context,
+        fileNames: files.map((file) => file.name), attachmentNote: result.attachment_note, run: result.run,
+        calendarAction: result.calendar_action, issueForm: result.issue_form }]);
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : "La question n’a pas pu être envoyée.";
+      setComposer(({ draft }) => failedAgentDraft(draft, submitted, message));
+    } finally {
+      inFlight.current = false;
+      setPending(null);
+      setCancelling(false);
     }
-    inFlight.current = false;
-    setPending(null);
-    setCancelling(false);
   };
 
   if (!open) return null;
@@ -125,6 +167,22 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
       id={AGENT_PANEL_ID}
       aria-labelledby="agent-panel-title"
       className="absolute inset-y-0 right-0 left-14 z-20 flex min-w-0 shrink-0 flex-col border-l bg-sidebar shadow-xl sm:left-auto sm:w-[25rem] xl:static xl:w-[clamp(23rem,28vw,31rem)] xl:shadow-none"
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        setDragging(true);
+      }}
+      onDragLeave={(event) => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false);
+      }}
+      onDrop={(event) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        setDragging(false);
+        pick(Array.from(event.dataTransfer.files));
+        input.current?.focus();
+      }}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
         event.stopPropagation();
@@ -138,7 +196,7 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
         <h2 id="agent-panel-title" className="flex-1 text-sm font-semibold">Agent Trame</h2>
         <Button variant="ghost" size="icon-sm" aria-label="Nouvelle discussion" title="Nouvelle discussion"
           disabled={Boolean(pending) || turns.some((turn) => turn.calendarState?.status === "saving")}
-          onClick={() => { setTurns([]); setQuestion(""); setError(null); input.current?.focus(); }}>
+          onClick={() => { setTurns([]); setComposer({ draft: EMPTY_DRAFT }); input.current?.focus(); }}>
           <Plus className="size-4" aria-hidden />
         </Button>
         <Button variant="ghost" size="icon-sm" aria-label="Fermer le panneau de l’agent" title="Fermer le panneau" onClick={onClose}>
@@ -173,6 +231,7 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
           {turns.map(({ issueForm, ...turn }, index) => (
             <div key={index} className="space-y-2.5">
               <p className={QUESTION_STYLE}>{turn.question}</p>
+              <AttachedFileNames names={turn.fileNames} />
               {turn.context && <p className="text-right text-xs text-muted-foreground">{turn.context}</p>}
               {turn.run && <DiscussionSteps run={turn.run} />}
               <Markdown text={turn.answer} className="px-1 wrap-anywhere" />
@@ -202,7 +261,8 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
           ))}
           {pending && (
             <div className="space-y-2.5">
-              <p className={QUESTION_STYLE}>{pending.question}</p>
+              <p className={QUESTION_STYLE}>{pending.question || FILE_QUESTION}</p>
+              <AttachedFileNames names={pending.files.map((file) => file.name)} />
               {pending.context && <p className="text-right text-xs text-muted-foreground">{pending.context}</p>}
               {liveRun ? <DiscussionSteps run={liveRun} live /> : (
                 <p role="status" className="flex items-center gap-2 text-muted-foreground">
@@ -213,28 +273,51 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
           )}
         </StickToBottom.Content>
       </StickToBottom>
-      <form className="shrink-0 space-y-2 border-t p-3"
+      <form className={cn("shrink-0 space-y-2 border-t p-3", dragging && "border-dashed border-primary bg-primary/5")}
         onSubmit={(event) => { event.preventDefault(); void ask(); }}>
+        {dragging && <p role="status" className="text-xs text-link">Dépose les fichiers pour les joindre.</p>}
         {attach && screen.unavailable && <p role="status" className="text-xs text-muted-foreground">{screen.unavailable}</p>}
         {!trame.connected && !trame.demoMode && <p role="status" className="text-xs text-muted-foreground">Moteur injoignable.</p>}
         {error && (
           <div className="space-y-1">
             <p role="alert" className="text-sm text-destructive">{error.message}</p>
-            {question.trim() !== error.question && (
-              <Button type="button" variant="outline" size="xs" disabled={!available} onClick={() => void ask(error.question)}>
-                Réessayer la question précédente
-              </Button>
-            )}
+            {error.previous && (draft.question || draft.files.length
+              ? <Button type="button" variant="outline" size="xs" disabled={!available || Boolean(pending)}
+                  onClick={() => void ask(error.previous)}>
+                  Réessayer la question précédente
+                </Button>
+              : <Button type="button" variant="outline" size="xs"
+                  onClick={() => { setComposer({ draft: error.previous ?? EMPTY_DRAFT }); input.current?.focus(); }}>
+                  Remettre la question précédente dans la saisie
+                </Button>)}
           </div>
         )}
+        <PendingFiles files={draft.files} onRemove={(id) => {
+          updateDraft((current) => ({ ...current, files: current.files.filter((file) => file.id !== id) }));
+        }} />
         <div className="flex items-end gap-2">
+          <input ref={picker} type="file" multiple hidden onChange={(event) => {
+            pick(Array.from(event.currentTarget.files ?? []));
+            event.currentTarget.value = "";
+            input.current?.focus();
+          }} />
+          <IconAction type="button" label="Joindre un fichier" hint={`Joindre un fichier · ${limitsText(DEFAULT_LIMITS)}`}
+            onClick={() => picker.current?.click()}>
+            <Paperclip aria-hidden />
+          </IconAction>
           <Textarea
             ref={input}
             className="max-h-32 min-h-10 resize-none"
             aria-label="Ta question à l’agent"
             placeholder="Écris à ton agent…"
-            value={question}
+            value={draft.question}
             onChange={(event) => setQuestion(event.target.value)}
+            onPaste={(event) => {
+              const files = pastedFiles(event.clipboardData, undefined, true);
+              if (!files.length) return;
+              if (!event.clipboardData.getData("text/plain").trim()) event.preventDefault();
+              pick(files);
+            }}
             onKeyDown={(event) => {
               if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
               event.preventDefault();
@@ -254,7 +337,8 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
               <X className="size-4" aria-hidden />
             </Button>
           ) : (
-            <Button type="submit" size="icon" aria-label="Envoyer la question" title="Envoyer la question" disabled={!available || !question.trim()}>
+            <Button type="submit" size="icon" aria-label="Envoyer la question" title="Envoyer la question"
+              disabled={!available || (!draft.question.trim() && !draft.files.length)}>
               <Send className="size-4" aria-hidden />
             </Button>
           )}
@@ -262,6 +346,14 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
       </form>
     </aside>
   );
+}
+
+function AttachedFileNames({ names }: { names?: string[] }) {
+  if (!names?.length) return null;
+  return <p className="flex items-start justify-end gap-1 text-right text-xs text-muted-foreground wrap-anywhere">
+    <Paperclip aria-hidden className="size-3.5 shrink-0" />
+    <span>{names.join(", ")}</span>
+  </p>;
 }
 
 const CALENDAR_LABELS = {

@@ -1,4 +1,7 @@
+import base64
+import io
 import json
+import zipfile
 from datetime import date, datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
@@ -6,6 +9,54 @@ import pytest
 
 import transcripts
 from conftest import FakeBrain
+
+
+def attachment(name, content, mime=None):
+    return {"name": name, "data": base64.b64encode(content).decode("ascii"), "type": mime}
+
+
+def test_agent_discussion_reads_attached_documents_and_images(make_client):
+    class ImageBrain(FakeBrain):
+        supports_images = True
+
+        def complete(self, prompt, timeout=None, images=()):
+            self.images = images
+            return super().complete(prompt, timeout)
+
+    workbook = io.BytesIO()
+    with zipfile.ZipFile(workbook, "w") as archive:
+        archive.writestr("xl/worksheets/sheet1.xml", "<worksheet><sheetData><row>"
+                         '<c t="inlineStr"><is><t>Atelier mardi</t></is></c>'
+                         "</row></sheetData></worksheet>")
+    image = attachment("capture.png", b"\x89PNG\r\n\x1a\nexample", "image/png")
+    brain = ImageBrain(completion="L’atelier est mardi.")
+    client, _, _ = make_client(brain=brain)
+    response = client.post("/api/agent/discuss", json={
+        "question": "Analyse les fichiers joints.",
+        "screen": {"section": "morning", "label": "Matin"},
+        "attachments": [image, attachment("agenda.xlsx", workbook.getvalue()),
+                        attachment("note.md", b"Salle B\npassword=faux-parametre")],
+    })
+    assert response.status_code == 200
+    assert brain.images == [f"data:image/png;base64,{image['data']}"]
+    prompt = brain.prompts[-1]
+    for value in ("agenda.xlsx", "Atelier mardi", "note.md", "Salle B", "capture.png", "[masqué]"):
+        assert value in prompt
+    assert "faux-parametre" not in prompt
+
+
+@pytest.mark.parametrize(("file", "error"), [
+    (attachment("capture.png", b"\x89PNG\r\n\x1a\nexample"), "le modèle choisi ne lit pas les images"),
+    (attachment("archive.zip", b"PK"), "format non pris en charge"),
+    ({"name": "note.txt", "data": "!"}, "contenu illisible"),
+])
+def test_agent_discussion_explains_file_errors_before_calling_model(make_client, file, error):
+    brain = FakeBrain(completion="Réponse de test")
+    client, _, _ = make_client(brain=brain)
+    response = client.post("/api/agent/discuss", json={"question": "Lis ce fichier.", "attachments": [file]})
+    assert response.status_code == 422
+    assert error in response.json()["error"]
+    assert not brain.prompts
 
 
 def test_agent_discussion_keeps_context_and_history_between_screens(make_client):
@@ -164,6 +215,7 @@ def read(*calls):
 def test_agent_counts_the_inbox_from_settings_or_detached(make_client, monkeypatch, attached, complete):
     brain = FakeBrain()
     client, watcher, _ = make_client(brain=brain)
+    monkeypatch.setattr(watcher.skills, "active", lambda: [])
     watcher.cfg["ui"]["mail_knowledge"] = False  # Le réglage concerne les brouillons Teams.
     answer = "Il y a 67 mails." if complete else "Au moins 67 mails."
     scripted_brain(monkeypatch, brain, read(("count_inbox_mails", {"start": "2026-12-08"})), answer)
@@ -257,8 +309,10 @@ def test_agent_consults_the_calendar_with_a_mail_attached(make_client, monkeypat
     monkeypatch.setattr(watcher, "calendar", lambda start, end: {"events": []})
     response = client.post("/api/mail/discuss", json={
         "question": "Mon agenda est-il libre ?", "conversation_id": "mailconv01", "message_id": "message01",
+        "attachments": [attachment("note.txt", b"Confirmer la salle B")],
     })
     assert response.status_code == 200
     assert response.json()["answer"] == "Le créneau est libre."
     assert "Dispo pour 14 h ?" in brain.prompts[-1]
+    assert "Confirmer la salle B" in brain.prompts[-1]
     assert 'get_calendar : {"start": "2026-12-08", "end": "2026-12-08", "events": []}' in brain.prompts[-1]
