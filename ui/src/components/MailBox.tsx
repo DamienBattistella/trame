@@ -73,7 +73,7 @@ import { useMedia } from "@/lib/useMedia";
 import { clearMailRequest, pendingMail } from "@/lib/shortcuts";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailWatch, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
-import { announcesAttachment, applyConfirmedMailReactions, reactOnMail, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, mailWaiting, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
+import { announcesAttachment, applyConfirmedMailReactions, reactOnMail, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, mailWaiting, mailTransient, mailFailureView, mailRetryDelay, MAIL_QUIET_TRIES, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
 import { MAIL_TEXT, MailLegal, MailRichBody, renderMailMarkdown, TeamsDetails } from "@/components/MailRichBody";
@@ -141,7 +141,8 @@ const memory: {
   files: new Map(),
 };
 
-type Failure = { message: string; status?: number; code?: string };
+/** `attempts` : lectures ratées de suite. */
+type Failure = { message: string; status?: number; code?: string; attempts?: number };
 
 const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
 function when(d: Date | null, now: Date): string {
@@ -294,15 +295,21 @@ export function MailBox({ trame }: { trame: Trame }) {
       setChildren(res.children);
     }
   };
-  const load = async (again = true): Promise<void> => {
+  // `asked` : l'utilisateur a demandé la relecture, un échec lui est dit sans attendre.
+  const load = async (again = true, asked = false): Promise<void> => {
     const target = folderRef.current;
+    const failed = (res: { error: string; status?: number; code?: string }) =>
+      setFailure((prev) => ({
+        message: res.error, status: res.status, code: res.code,
+        attempts: Math.max((prev?.attempts ?? 0) + 1, asked ? MAIL_QUIET_TRIES : 1),
+      }));
     setLoading(true);
     void loadCounts();
     if (target !== "inbox") {
       const gen = mailWatchState().gen;
       const res = await trame.mailInbox(target);
       // Un geste fait pendant la lecture la rend périmée : relue une fois.
-      if (res.ok && gen !== mailWatchState().gen && again) return load(false);
+      if (res.ok && gen !== mailWatchState().gen && again) return load(false, asked);
       if (res.ok) {
         memory.folders.set(target, { messages: res.messages, readAt: Date.now() });
         if (!mailWatchState().me && res.me.address) setMailWatch({ me: res.me, canSend: res.canSend });
@@ -313,16 +320,17 @@ export function MailBox({ trame }: { trame: Trame }) {
       if (res.ok) {
         setFolderMail(res.messages);
         setFailure(null);
-      } else setFailure({ message: res.error, status: res.status, code: res.code });
+      } else failed(res);
       return;
     }
     const gen = mailWatchState().gen;
     const res = await trame.mailInbox();
     // Un geste fait pendant la lecture : elle est périmée (elle ferait revenir un mail archivé), on relit une fois.
-    if (res.ok && !setMailInbox(res.messages, res.me, res.canSend, gen) && again) return load(false);
+    if (res.ok && !setMailInbox(res.messages, res.me, res.canSend, gen) && again) return load(false, asked);
     if (folderRef.current !== "inbox") return;
     setLoading(false);
-    if (!res.ok) setFailure({ message: res.error, status: res.status, code: res.code });
+    if (res.ok) setFailure(null);
+    else failed(res);
   };
   const freshFolder = (f: MailFolder) => {
     const s = mailWatchState();
@@ -339,7 +347,7 @@ export function MailBox({ trame }: { trame: Trame }) {
   // de suite s'il a déjà été lu, et il est relu quand sa lecture date. Le dossier ouvert : relu.
   const chooseFolder = (next: MailFolder) => {
     if (next === folder) {
-      void load();
+      void load(true, true);
       return;
     }
     folderRef.current = next;
@@ -367,7 +375,8 @@ export function MailBox({ trame }: { trame: Trame }) {
   }, [trame.mailSource]); // eslint-disable-line react-hooks/exhaustive-deps
   // Une boîte vient d'être lue (par la veille aussi) : l'échec affiché n'a plus cours.
   useEffect(() => {
-    if (readAt) setFailure(null);
+    // La réception relue ne dit rien d'un autre dossier, que Trame relit de son côté.
+    if (readAt) setFailure((f) => (f && folderRef.current !== "inbox" && mailTransient(f) ? f : null));
   }, [readAt]);
 
   /**
@@ -397,7 +406,7 @@ export function MailBox({ trame }: { trame: Trame }) {
       // Le fil en cache reste lisible, même quand Outlook demande une reconnexion.
       if (known && (trame.mailSource !== "outlook" || !mailNeedsOutlookSignIn(res.code))) return null;
       setThreadState("error");
-      setThreadError({ message: res.error, status: res.status, code: res.code });
+      setThreadError((prev) => ({ message: res.error, status: res.status, code: res.code, attempts: fresh ? (prev?.attempts ?? 0) + 1 : 1 }));
       return null;
     }
     const next: Thread = { id: conversationId, messages: res.messages, truncated: res.truncated };
@@ -405,6 +414,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     if (wanted.current !== conversationId) return null;
     setLoaded(next);
     setThreadState("idle");
+    setThreadError(null);
     return res.messages;
   };
   const outlookSource = trame.mailSource === "outlook";
@@ -432,6 +442,24 @@ export function MailBox({ trame }: { trame: Trame }) {
       window.clearInterval(timer);
     };
   }, [waiting, canReconnect, outlookSource, threadNeedsSignIn]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Une lecture ratée pour un temps (Outlook saturé, réseau) est refaite seule, de plus en plus
+  // espacée : la liste et le fil affichés restent en place pendant ce temps.
+  useEffect(() => {
+    if (!failure || !mailTransient(failure)) return;
+    const timer = window.setTimeout(() => void load(), mailRetryDelay(failure.attempts ?? 1));
+    return () => window.clearTimeout(timer);
+  }, [failure]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (threadState !== "error" || !open || !threadError || !mailTransient(threadError)) return;
+    const timer = window.setTimeout(() => {
+      if (wanted.current === open) void readThread(open, true);
+    }, mailRetryDelay(threadError.attempts ?? 1));
+    return () => window.clearTimeout(timer);
+  }, [threadState, threadError, open]); // eslint-disable-line react-hooks/exhaustive-deps
+  const failureView = failure ? mailFailureView(failure, Boolean(list)) : null;
+  const threadFailureView = threadState === "error" && threadError ? mailFailureView(threadError, Boolean(thread)) : null;
+  const listReadAt = folder === "inbox" ? readAt : memory.folders.get(folder)?.readAt ?? 0;
 
   // La boîte a changé (ma lecture, celle de la veille) : seuls les fils où elle montre un mail
   // qu'ils n'ont pas sont oubliés ; le fil ouvert est relu sans toucher à la réponse en cours.
@@ -840,14 +868,19 @@ export function MailBox({ trame }: { trame: Trame }) {
               Se reconnecter à Outlook
             </Button>
           )}
-          <Button variant="ghost" size="sm" onClick={() => void load()} disabled={loading} aria-label={`Relire ${folder === "inbox" ? "la boîte de réception" : `le dossier ${labelOf(folder)}`}`}>
+          {failureView === "note" && (
+            <span role="status" className="text-xs text-muted-foreground">
+              Outlook est très sollicité{listReadAt ? ` : liste lue à ${new Date(listReadAt).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}` : ""}, nouvel essai automatique
+            </span>
+          )}
+          <Button variant="ghost" size="sm" onClick={() => void load(true, true)} disabled={loading} aria-label={`Relire ${folder === "inbox" ? "la boîte de réception" : `le dossier ${labelOf(folder)}`}`}>
             {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
             Relire
           </Button>
         </div>
       </header>
 
-      {failure && (
+      {failure && failureView === "alert" && (
         <div role="alert" className="m-4 flex gap-3 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm">
           <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden />
           <div className="flex flex-col gap-1">
@@ -912,7 +945,7 @@ export function MailBox({ trame }: { trame: Trame }) {
             </div>
           )}
           <ul aria-label={labelOf(folder)} {...listHold.handlers} className="min-h-0 flex-1 overflow-auto">
-            {!list && loading && (
+            {!list && (loading || failureView === "quiet") && (
               <li className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
                 <Loader2 className="size-4 animate-spin" /> Lecture {folder === "inbox" ? "de la boîte" : `du dossier ${labelOf(folder)}`}…
               </li>
@@ -1174,12 +1207,12 @@ export function MailBox({ trame }: { trame: Trame }) {
                 </header>
                 <div key={`${trame.mailSource}:${open}`} className="relative min-h-0 flex-1 overflow-y-auto">
                 <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-3 p-3 @sm/reader:gap-4 @sm/reader:p-4">
-                {threadState === "loading" && !thread && (
+                {(threadState === "loading" || threadFailureView === "quiet") && !thread && (
                   <p className="flex items-center gap-2 text-sm text-muted-foreground">
                     <Loader2 className="size-4 animate-spin" /> Lecture du fil…
                   </p>
                 )}
-                {threadState === "error" && (
+                {threadFailureView === "alert" && (
                   <p role="alert" className="text-sm text-destructive">
                     {threadError?.message}
                   </p>

@@ -1088,3 +1088,51 @@ test("voie B : réactions emoji lues dans le fil, posées et retirées avec vér
   });
   assert.equal(bad.ok, false);
 });
+
+const reply = (o: any, status = 200, retryAfter: string | null = null) => ({
+  status, ok: status < 300,
+  headers: { get: (k: string) => (k.toLowerCase() === "retry-after" ? retryAfter : "application/json") },
+  text: async () => JSON.stringify(o),
+});
+
+test("voie B : les lectures de fond passent trois à la fois au plus, toutes aboutissent", async () => {
+  const p = await signedPage();
+  let running = 0, peak = 0;
+  p.ctx.fetch = async (url: string) => {
+    peak = Math.max(peak, ++running);
+    await new Promise((r) => setImmediate(r));
+    running--;
+    return reply(url.includes("childFolders") ? { value: [] } : { UnreadItemCount: 1, TotalItemCount: 2 });
+  };
+  const ops = p.ctx.window.__trameOutlookOps;
+  const [a, b] = await Promise.all([ops.mailfolders({}), ops.mailfolders({})]);
+  assert.equal(Object.keys(a.folders).length, 6);
+  assert.equal(Object.keys(b.folders).length, 6);
+  assert.equal(peak, 3);
+});
+
+test("voie B : un 429 bref est relu une fois sans échec", async () => {
+  const p = await signedPage();
+  p.ctx.setTimeout = (f: Function, ms: number) => (ms >= 5000 ? 0 : f());
+  let refused = 0;
+  p.ctx.fetch = async (url: string) => (url.includes("/messages?") && !refused++ ? reply({}, 429) : reply({ value: [] }));
+  const r = await p.ctx.window.__trameOutlookOps.maillist({ folder: "archive" });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(refused, 2);
+});
+
+test("voie B : un 429 avec Retry-After met les lectures de fond en pause, pas un geste ; compteurs jamais partiels", async () => {
+  const p = await signedPage();
+  let calls = 0;
+  p.ctx.fetch = async () => (calls++, reply({}, 429, "60"));
+  const ops = p.ctx.window.__trameOutlookOps;
+  const list = await ops.maillist({ folder: "archive" });
+  assert.equal(list.reason, "throttled");
+  assert.equal(calls, 1);
+  const counts = await ops.mailfolders({});
+  assert.equal(counts.ok, false);
+  assert.equal(counts.reason, "throttled");
+  assert.equal(calls, 1, "aucun appel pendant la pause");
+  await ops.mailgesture({ action: "read", id: "AAMk00001", conversationId: "AAQkCONV0001", read: true });
+  assert.ok(calls > 1, "un geste n'attend pas la fin de la pause");
+});

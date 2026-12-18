@@ -2,7 +2,7 @@
 // annoncée, mail secret, cible d'une proposition, issue d'un brouillon ou d'un envoi.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailConversationAfterMove, mailMatches, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, unwrapSafeLink, mailHint, mailNeedsOutlookSignIn, mailWaiting, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, reactOnMail, applyConfirmedMailReactions, withOwnMailReaction } from "../src/lib/mail.ts";
+import { announcesAttachment, expectedAddresses, gestureFailure, gestureTarget, isSecret, lostAnswer, mailBody, mailConversationAfterMove, mailMatches, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, unwrapSafeLink, mailHint, mailNeedsOutlookSignIn, mailWaiting, mailTransient, mailFailureView, mailRetryDelay, outsiders, replyRecipients, replyTarget, threadFor, waitingLine, confirmationHolds, forwardAddresses, forwardTarget, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, reactOnMail, applyConfirmedMailReactions, withOwnMailReaction } from "../src/lib/mail.ts";
 import type { MailFolder, MailMessage } from "../src/types.ts";
 
 const me = { name: "Damien", address: "damien@dedalus.fr" };
@@ -342,4 +342,21 @@ test("réactions sur un mail : ajout optimiste, retrait, retour arrière et conf
   // Confirmation serveur remplace les comptes
   const confirmed = applyConfirmedMailReactions(added, "m1", [{ key: "like", emoji: "👍", count: 2, mine: true, people: ["Ana"] }]);
   assert.deepEqual(confirmed[0].reaction_counts, [{ key: "like", emoji: "👍", count: 2, mine: true, people: ["Ana"] }]);
+});
+
+test("une lecture ratée pour un temps reste silencieuse, puis discrète ; un refus net s'affiche tout de suite", () => {
+  const busy = { status: 429, code: "throttled" };
+  assert.ok(mailTransient(busy));
+  assert.ok(mailTransient({ status: 502, code: "error" }));
+  assert.ok(mailTransient({})); // moteur injoignable
+  for (const f of [{ status: 403, code: "forbidden" }, { status: 501 }, { status: 422 }, { status: 503, code: "expired" }, { status: 503, code: "not_ready" }]) {
+    assert.ok(!mailTransient(f), JSON.stringify(f));
+    assert.equal(mailFailureView({ ...f, attempts: 1 }, true), "alert");
+  }
+  assert.equal(mailFailureView({ ...busy, attempts: 1 }, true), "quiet");
+  assert.equal(mailFailureView({ ...busy, attempts: 2 }, false), "quiet");
+  assert.equal(mailFailureView({ ...busy, attempts: 3 }, true), "note");
+  assert.equal(mailFailureView({ ...busy, attempts: 3 }, false), "alert");
+  assert.equal(mailFailureView({ status: 502, code: "error", attempts: 3 }, true), "alert");
+  assert.deepEqual([1, 2, 3, 4, 5, 50].map(mailRetryDelay), [15_000, 30_000, 60_000, 120_000, 300_000, 300_000]);
 });

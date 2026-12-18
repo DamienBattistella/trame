@@ -175,6 +175,11 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 **Interface**
 
 - Section **Mails** du rail (Ctrl+2).
+- **Lecture ratée pour un temps** (Outlook saturé, réseau, délai dépassé) : la liste et le fil
+  affichés restent en place et Trame relit seule, de 15 s à 5 min d'intervalle. Rien n'est dit
+  avant trois échecs de suite (ou si l'utilisateur a cliqué « Relire ») ; ensuite, une ligne
+  discrète donne l'heure de la liste affichée si Outlook est saturé, sinon le bandeau d'erreur.
+  Un refus net (droit, reconnexion nécessaire) s'affiche toujours tout de suite.
 - Onglets Prioritaire / Autres / Tous, enregistrés dans `config.json` (`ui.mail_focus`).
 - **Rechercher dans la boîte** : un champ en tête de liste filtre les fils déjà lus (objet,
   expéditeur, aperçu ; chaque mot, sans casse ni accents ; Échap efface). Rien n'est demandé à
@@ -271,6 +276,12 @@ brouillon dans la fenêtre) : choisir les appels, puis écrire les ops `maillist
 montre `workers` > 0 ou `service_worker` = true, lire les appels de mail dans `native`.
 
 ## 9. Voie B : lecture, gestes et réponse par Outlook web
+
+**Rythme des lectures.** Outlook refuse par un 429 les lectures trop nombreuses en même temps. La
+page fait donc ses lectures de fond (listes, compteurs, pièces jointes, photos, agenda) trois à la
+fois au plus. Un 429 bref est relu une fois ; sinon les lectures de fond s'arrêtent le temps
+demandé (`Retry-After`, 2 min au plus) et rendent `throttled` (HTTP 429 côté moteur). Les lectures
+d'un geste (cible, preuve) ne passent ni par cette file ni par cette pause.
 
 Outlook web est la source par défaut. L’outil MCP `set_mail_source` permet de choisir Teams pour un diagnostic. Les ops Outlook passent par la fenêtre Outlook web de Trame (`/api/outlook-web/op-poll` puis
 `op-reply`), sur l'API REST d'Outlook (`/api/beta/me`, champs en PascalCase), signées avec le

@@ -645,6 +645,21 @@ def test_a_repeated_read_failure_is_logged_once_until_it_changes_or_succeeds(mak
     assert client.get("/api/mail").status_code == 502 and lines() == 3
 
 
+def test_inbox_throttled_is_named_for_the_interface(make_client):
+    driver = mail_driver(inbox=[], thread=[])
+
+    def mail_list(*_a, **_k):
+        err = WebBridgeDriver.ApiError("Outlook limite les lectures")
+        err.reason = "throttled"
+        raise err
+
+    driver.mail_list = mail_list
+    client, _w, _d = make_client(driver=driver)
+    r = client.get("/api/mail")
+    assert r.status_code == 429 and r.json()["code"] == "throttled"
+    assert "throttled" in WebBridgeDriver.MAIL_REASONS
+
+
 # --- Le prompt : cible nommée, mes mails marqués, pas de brouillon, pas de structure forgée ------
 def test_prompt_names_the_target_marks_my_mails_and_leaves_drafts_out(make_client):
     thread = [raw(body="Peux-tu valider le lot 2 ?"),

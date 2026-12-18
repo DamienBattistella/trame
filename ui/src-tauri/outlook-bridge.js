@@ -70,6 +70,57 @@
     if (!o || typeof o !== "object") return [];
     return Object.keys(o).filter((k) => KEYNAME.test(k)).slice(0, 60).sort();
   };
+  // Outlook limite les lectures simultanées d'une boîte (429 au-delà de quelques-unes). Les
+  // lectures de fond (`calm` : listes, compteurs, pièces jointes, photos, agenda) passent donc
+  // trois à la fois et se taisent pendant la pause demandée (Retry-After, 2 min au plus). Les
+  // lectures d'un geste (cible, preuve) ne passent jamais par cette file ni par cette pause.
+  const CALM_MAX = 3;
+  let calmBusy = 0;
+  let calmUntil = 0;
+  const calmQueue = [];
+  const calmSlot = async () => {
+    if (calmBusy < CALM_MAX) calmBusy++;
+    else await new Promise((r) => calmQueue.push(r)); // la place est transmise, pas rendue
+    let held = true;
+    const release = () => {
+      if (!held) return;
+      held = false;
+      const next = calmQueue.shift();
+      if (next) next();
+      else calmBusy--;
+    };
+    // Une lecture restée sans réponse ne bloque pas les suivantes.
+    setTimeout(release, 20_000);
+    return release;
+  };
+  const retryAfterMs = (res) => {
+    const raw = String((res.headers && res.headers.get && res.headers.get("retry-after")) || "").trim();
+    const ms = /^\d+$/.test(raw) ? Number(raw) * 1000 : raw ? Date.parse(raw) - Date.now() : NaN;
+    return Number.isFinite(ms) ? Math.max(0, Math.min(ms, 120_000)) : null;
+  };
+  // Une lecture refusée par un 429 bref est refaite une fois ; au-delà, la pause est notée.
+  const readFetch = async (url, init) => {
+    let res = await fetch(url, init);
+    if (res.status !== 429) return res;
+    let wait = retryAfterMs(res);
+    if (wait === null || wait <= 3000) {
+      await sleep(Math.max(1000, wait || 0));
+      res = await fetch(url, init);
+      if (res.status !== 429) return res;
+      wait = retryAfterMs(res);
+    }
+    calmUntil = Math.max(calmUntil, Date.now() + (wait || 10_000));
+    return res;
+  };
+  const calmly = async (read) => {
+    const release = await calmSlot();
+    try {
+      return Date.now() < calmUntil ? { status: 429 } : await read();
+    } finally {
+      release();
+    }
+  };
+  const calmGet = (path, options) => calmly(() => signedGet(path, options));
   const signedGet = async (path, { readBody = false, shape = false, headers: extra = null } = {}) => {
     const url = location.origin + path;
     const c = credsFor(url);
@@ -81,7 +132,7 @@
     if (c && c.anchor) headers["X-AnchorMailbox"] = c.anchor;
     let res;
     try {
-      res = await fetch(url, { method: "GET", credentials: "include", cache: "no-store", headers });
+      res = await readFetch(url, { method: "GET", credentials: "include", cache: "no-store", headers });
     } catch {
       return { status: 0, signed: Boolean(c && c.authorization) };
     }
@@ -459,6 +510,7 @@
     const status = (r && r.status) || 0;
     if (status === 403) return { ok: false, reason: "forbidden", status, error: `${what} : Outlook refuse (403)${owaDetail(r)}` };
     if (status === 401) return { ok: false, reason: "expired", status, error: `${what} : le jeton d'Outlook a expiré${owaDetail(r)}` };
+    if (status === 429) return { ok: false, reason: "throttled", status, error: `${what} : Outlook limite les lectures pour l'instant (429)` };
     return { ok: false, reason: "error", status, error: `${what} : ${owaDetail(r) || (status && `HTTP ${status}`) || "réponse illisible"}` };
   };
   // Mon adresse (celle de la boîte) : tirée de l'ancre que Teams/Outlook pose (« SMTP:moi@… »),
@@ -505,11 +557,11 @@
       ? `${OWA_REST}/messages?$filter=${encodeURIComponent("Flag/FlagStatus eq 'Flagged'")}&$select=${fields}${OWA_EXPAND}&$top=${n}`
       : `${OWA_REST}/${f === "all" ? "" : folderSeg}messages?$select=${fields}${OWA_EXPAND}${order}&$top=${n}`;
     if (!credsFor(location.origin + pathFor(OWA_FIELDS))) return OWA_NO_TOKEN;
-    let r = await signedGet(pathFor(owaListFields()), { readBody: true });
+    let r = await calmGet(pathFor(owaListFields()), { readBody: true });
     // Le champ propre aux invitations refusé (400) : relu sans lui, et plus jamais demandé.
     if (r && r.status === 400 && !owaNoDerived) {
       owaNoDerived = true;
-      r = await signedGet(pathFor(OWA_FIELDS), { readBody: true });
+      r = await calmGet(pathFor(OWA_FIELDS), { readBody: true });
     }
     if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return owaFailure(r, f === "inbox" ? "boîte de réception illisible" : "dossier de mails illisible");
     const messages = r.json.value.filter((m) => m && typeof m === "object").map(owaItem);
@@ -522,14 +574,17 @@
     if (!credsFor(location.origin + `${OWA_REST}/mailFolders/inbox?$select=UnreadItemCount,TotalItemCount`)) return OWA_NO_TOKEN;
     const folders = {};
     let children = [];
+    let throttled = null;
     await Promise.all([
       ...OWA_FOLDERS.map(async (f) => {
-        const r = await signedGet(`${OWA_REST}/mailFolders/${f}?$select=UnreadItemCount,TotalItemCount`, { readBody: true });
+        const r = await calmGet(`${OWA_REST}/mailFolders/${f}?$select=UnreadItemCount,TotalItemCount`, { readBody: true });
+        if (r.status === 429) throttled = r;
         const j = r && r.status === 200 && r.json;
         if (j && Number.isInteger(j.UnreadItemCount) && Number.isInteger(j.TotalItemCount)) folders[f] = { unread: j.UnreadItemCount, total: j.TotalItemCount };
       }),
       (async () => {
-        const r = await signedGet(`${OWA_REST}/mailFolders/inbox/childFolders?$select=Id,DisplayName,UnreadItemCount,TotalItemCount&$top=50`, { readBody: true });
+        const r = await calmGet(`${OWA_REST}/mailFolders/inbox/childFolders?$select=Id,DisplayName,UnreadItemCount,TotalItemCount&$top=50`, { readBody: true });
+        if (r.status === 429) throttled = r;
         const rows = r && r.status === 200 && r.json && Array.isArray(r.json.value) ? r.json.value : [];
         children = rows
           .filter((c) => c && typeof c === "object" && owaConv.test(String(c.Id || "")) && owaCut(c.DisplayName, 120))
@@ -541,6 +596,8 @@
           }));
       })(),
     ]);
+    // Des compteurs partiels effaceraient ceux déjà affichés : l'interface garde les anciens.
+    if (throttled) return owaFailure(throttled, "compteurs des dossiers non lus");
     return { ok: true, folders, children };
   };
   // Décompte par date : seuls les identifiants de la boîte de réception sont lus.
@@ -1351,7 +1408,8 @@
     ];
     let event = null;
     for (const [path, pick] of tries) {
-      const r = await signedGet(path, { readBody: true, headers: OWA_UTC });
+      const r = await (fresh ? signedGet : calmGet)(path, { readBody: true, headers: OWA_UTC });
+      if (r && r.status === 429) return null; // pas une réponse : rien à retenir
       if (r && r.status === 200 && r.json) {
         const e = pick(r.json);
         if (e && typeof e === "object" && owaMid.test(String(e.Id || ""))) event = e;
@@ -1366,7 +1424,7 @@
   const owaCalendar = async (from, to, metadata = false) => {
     const q = `startDateTime=${encodeURIComponent(from)}&endDateTime=${encodeURIComponent(to)}`;
     const fields = `Id,Subject,Start,End,ShowAs,IsCancelled,IsAllDay${metadata ? ",Sensitivity,Categories" : ""}`;
-    const r = await signedGet(`${OWA_REST}/calendarview?${q}&$select=${fields}&$orderby=${encodeURIComponent("Start/DateTime")}&$top=50`,
+    const r = await calmGet(`${OWA_REST}/calendarview?${q}&$select=${fields}&$orderby=${encodeURIComponent("Start/DateTime")}&$top=50`,
       { readBody: true, headers: OWA_UTC });
     if (!r || r.status !== 200 || !r.json || !Array.isArray(r.json.value)) return null;
     return r.json.value.filter((e) => e && typeof e === "object");
@@ -1894,7 +1952,7 @@
   let owaNoAttachmentCid = false;
   const owaRawAttachments = async (mid) => {
     if (!owaMid.test(String(mid || ""))) return null;
-    const list = (fields) => signedGet(`${owaAttachmentsUrl(mid)}?$select=${fields}&$top=50`, { readBody: true });
+    const list = (fields) => calmGet(`${owaAttachmentsUrl(mid)}?$select=${fields}&$top=50`, { readBody: true });
     let r = owaNoAttachmentCid ? null : await list(`${OWA_ATTACHMENT_FIELDS},${OWA_ATTACHMENT_CID}`);
     if (r && r.status === 400) owaNoAttachmentCid = true;
     if (owaNoAttachmentCid && (!r || r.status === 400)) r = await list(OWA_ATTACHMENT_FIELDS);
@@ -1941,7 +1999,7 @@
       return cid && cids.has(cid);
     });
     const read = await Promise.all(
-      wanted.slice(0, OWA_INLINE_PER_MAIL).map((a) => signedGet(`${owaAttachmentsUrl(mid)}/${encodeURIComponent(String(a.Id))}`, { readBody: true }))
+      wanted.slice(0, OWA_INLINE_PER_MAIL).map((a) => calmGet(`${owaAttachmentsUrl(mid)}/${encodeURIComponent(String(a.Id))}`, { readBody: true }))
     );
     read.forEach((r, i) => {
       const a = wanted[i];
@@ -2078,7 +2136,7 @@
     if (c && c.anchor) headers["X-AnchorMailbox"] = c.anchor;
     let res;
     try {
-      res = await fetch(url, { method: "GET", credentials: "include", cache: "no-store", headers });
+      res = await readFetch(url, { method: "GET", credentials: "include", cache: "no-store", headers });
     } catch {
       return { status: 0 };
     }
@@ -2099,10 +2157,10 @@
   };
   const owaPhoto = async (address, mine) => {
     const rest = mine ? `${OWA_REST}/photos('64x64')/$value` : `/api/beta/Users('${encodeURIComponent(address)}')/photos('64x64')/$value`;
-    const first = await owaImage(rest, true);
+    const first = await calmly(() => owaImage(rest, true));
     if (first.url) return first.url;
     if (first.status === 404 || first.none) return null;
-    const svc = await owaImage(`/owa/service.svc/userphoto?email=${encodeURIComponent(address)}&UA=0&size=HR64x64`, false);
+    const svc = await calmly(() => owaImage(`/owa/service.svc/userphoto?email=${encodeURIComponent(address)}&UA=0&size=HR64x64`, false));
     if (svc.url) return svc.url;
     if (svc.status === 404 || svc.none) return null;
     return undefined;

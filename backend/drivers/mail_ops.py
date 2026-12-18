@@ -21,7 +21,7 @@ class MailOps:
             super().__init__(message)
             self.status = status
 
-    MAIL_REASONS = ("no_graph_token", "forbidden", "expired", "uncertain", "recipients_changed")
+    MAIL_REASONS = ("no_graph_token", "forbidden", "expired", "uncertain", "recipients_changed", "throttled")
     MAIL_ACTIONS = ("read", "archive", "delete", "flag", "draft", "preview", "cancel_preview", "send", "respond", "react")
     # Réponse à une invitation : accepter, provisoire, refuser.
     MAIL_RESPONSES = ("accept", "tentative", "decline")
