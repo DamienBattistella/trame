@@ -1,3 +1,4 @@
+import { backgroundLane, isBackground } from "@/lib/requestLane";
 import { demoHistory } from "@/demoThread";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentScreen } from "@/lib/agentContext";
@@ -1161,7 +1162,12 @@ const DEMO_TEAMS_API: TeamsApiStatus = {
   chatsvc: { ok: true, status: 200, stage: "ok", region: "emea" },
 };
 
-export async function request<T = {}>(method: string, path: string, body?: unknown): Promise<Result<T>> {
+export function request<T = {}>(method: string, path: string, body?: unknown): Promise<Result<T>> {
+  const send = () => requestNow<T>(method, path, body);
+  return isBackground(method, path) ? backgroundLane(send) : send();
+}
+
+async function requestNow<T>(method: string, path: string, body?: unknown): Promise<Result<T>> {
   try {
     const res = await fetch(HTTP + path, {
       method,

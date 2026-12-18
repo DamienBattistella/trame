@@ -1,81 +1,38 @@
 from __future__ import annotations
-import itertools
-import queue
 import threading
 import time
 from typing import Any, Optional
 
 from drivers.mail_ops import MailOps
+from drivers.relay import RelayChannel
 
 
 class OutlookBridgeUnavailable(RuntimeError):
     """Une op mail n'a pas pu passer à la fenêtre Outlook web (pas prête, pas de réponse)."""
 
 
-class OutlookMailBridge(MailOps):
+class OutlookMailBridge(RelayChannel, MailOps):
     """« Outlook intégré » (voie B) : lit la boîte dans la fenêtre Outlook web de Trame, avec le
     jeton qu'Outlook y pose lui-même (il ne quitte jamais la page). Même protocole que « Teams
-    intégré » : les ops vont à la page par l'interface (/api/outlook-web/op-poll) qui en renvoie
-    les réponses (/api/outlook-web/op-reply). Partage les ops mail de MailOps ; seul le canal change."""
+    intégré » : les ops vont à la page par l'interface, sur un WebSocket à part (/ws/relay/outlook,
+    voir drivers/relay.py ; op-poll et op-reply restent en secours). Partage les ops mail de MailOps ; seul le canal change."""
 
     can_read_mail = True
     RPC_TIMEOUT = 30.0
     # Toutes les ops mail sont « quiet » : un échec ne dit rien de repères à recontrôler.
     _QUIET_OPS = frozenset({"maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailready", "mailme", "mailgesture", "maildraft", "maildraftattachment", "mailempty", "mailattachment", "mailanalysisfiles", "mailphotos", "calendarrespond", "calendarcreate", "calendarschedule", "calendarupdate", "calendarcancel", "calendarcategories", "calendarmetadata", "calendareventbody"})
+    _READ_OPS = frozenset({"maillist", "mailfolders", "mailfiles", "mailcount", "mailthread", "mailsearch", "mailready", "mailme", "mailattachment", "mailmime", "mailanalysisfiles", "mailphotos", "calendarcategories", "calendarmetadata", "calendareventbody"})
+    # Aucun contrôle régulier ici, contrairement à Teams : deux lectures perdues suffisent à
+    # poser la question à la page (`page_is_silent`).
+    RESTART_MISSES = 2
+    RESTART_AFTER = 30.0
     # Gestes faits en voie B, ouvrir une pièce jointe reçue, transférer et répondre à une invitation compris.
     GESTURES = ("read", "archive", "delete", "flag", "draft", "preview", "cancel_preview", "send", "forward", "attachment", "draft_attachment", "mime", "respond", "empty", "react")
     # L'API REST d'Outlook prend un fichier joint en un seul POST : 3 Mo au plus par fichier.
     MAIL_FILE_MAX = 3 * 1024 * 1024
 
     def __init__(self) -> None:
-        self._commands: "queue.Queue[dict]" = queue.Queue()
-        self._pending: dict[int, dict] = {}
-        self._lock = threading.Lock()
-        self._ids = itertools.count(1)
-        self._last_poll = 0.0
-
-    # --- canal (points d'entrée HTTP, appelés par l'interface) ---
-    def _is_live(self, cmd: dict) -> bool:
-        with self._lock:
-            live = cmd["id"] in self._pending
-        return live and time.time() < cmd["deadline"]
-
-    def next_command(self, wait: float = 20.0) -> Optional[dict]:
-        self._last_poll = time.monotonic()
-        end = time.monotonic() + wait
-        while True:
-            try:
-                cmd = self._commands.get(timeout=max(0.0, end - time.monotonic()))
-            except queue.Empty:
-                return None
-            if self._is_live(cmd):
-                return cmd
-            self._last_poll = time.monotonic()
-
-    def next_commands(self, wait: float = 20.0, limit: int = 8) -> list[dict]:
-        first = self.next_command(wait)
-        if first is None:
-            return []
-        batch = [first]
-        cap = max(1, min(16, int(limit)))
-        while len(batch) < cap:
-            try:
-                cmd = self._commands.get_nowait()
-            except queue.Empty:
-                break
-            if self._is_live(cmd):
-                batch.append(cmd)
-        return batch
-
-    def deliver(self, cid: int, ok: bool, result: Any = None, error: Optional[str] = None) -> None:
-        with self._lock:
-            slot = self._pending.get(cid)
-        if slot is not None:
-            slot.update(ok=ok, result=result, error=error)
-            slot["event"].set()
-
-    def relay_connected(self) -> bool:
-        return time.monotonic() - self._last_poll < 30.0
+        self._init_relay()
 
     @staticmethod
     def _dispatched(message: str) -> OutlookBridgeUnavailable:
@@ -90,7 +47,7 @@ class OutlookMailBridge(MailOps):
             err.reason = "not_ready"
             raise err
         cid = next(self._ids)
-        slot = {"event": threading.Event()}
+        slot = {"event": threading.Event(), "op": op}
         with self._lock:
             self._pending[cid] = slot
         wait = timeout or self.RPC_TIMEOUT
@@ -98,13 +55,22 @@ class OutlookMailBridge(MailOps):
                             "deadline_ms": int((time.time() + wait - 1.0) * 1000)})
         try:
             if not slot["event"].wait(wait):
-                raise self._dispatched(f"Outlook intégré : pas de réponse à « {op} ».")
+                raise self._dispatched(f"Outlook intégré : pas de réponse à « {op} » ({self._no_answer(slot)}).")
             if not slot.get("ok"):
                 raise self._dispatched(f"Outlook intégré : {slot.get('error') or op + ' a échoué'}")
             return slot.get("result")
         finally:
             with self._lock:
                 self._pending.pop(cid, None)
+
+    def page_is_silent(self) -> bool:
+        """Une lecture lente n'est pas une page morte : avant de relancer, une question à laquelle
+        la page répond sans réseau."""
+        try:
+            self._rpc("mailready", timeout=5)
+        except Exception:
+            pass
+        return self.should_restart()
 
     # --- noms « pilote » attendus par le watcher (délèguent aux ops de MailOps) ---
     def mail_list(self, top: int = 50, folder: str = "inbox") -> list[dict]:

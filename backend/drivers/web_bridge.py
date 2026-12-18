@@ -1,9 +1,7 @@
 from __future__ import annotations
 import base64
 import binascii
-import itertools
 import re
-import queue
 import threading
 import time
 from datetime import datetime
@@ -15,6 +13,7 @@ from drivers import rail_label
 from drivers.base import DeleteUncertain, EditUncertain, NeedsView, ReactUncertain, SendUncertain, TeamsDriver
 from drivers.mail_ops import MailOps
 from drivers.preview_watch import PreviewWatcher
+from drivers.relay import RelayChannel
 from drivers import readside as readsidemod
 from models import (DELETED_TEXT, REACTION_KEY, CardRef, ReactionCount, reaction_emoji, FileRef, ImageRef, IncomingMessage, LinkRef, MessageRef, QuoteRef, ForwardRef, Surface,
                     WatchEntity)
@@ -24,6 +23,8 @@ class BridgeUnavailable(RuntimeError):
     # Vrai quand la commande est partie vers la page avant l'échec : elle a pu y être exécutée
     # (un envoi dont la réponse se perd n'est pas un envoi refusé).
     dispatched = False
+    # Vrai quand personne n'a répondu (à distinguer d'une page qui répond « pas prête »).
+    silent = False
 
 
 # Received attachments: what the page reports is checked before it reaches the UI.
@@ -814,7 +815,7 @@ def _seen(status: Any) -> Optional[bool]:
     return {"seen": True, "sent": False}.get(status) if isinstance(status, str) else None
 
 
-class WebBridgeDriver(MailOps, TeamsDriver):
+class WebBridgeDriver(RelayChannel, MailOps, TeamsDriver):
     waits_for_relay = True
     supports_reactions = True
     supports_reply = True
@@ -826,7 +827,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
 
     """« Teams intégré » (expérimental) : Teams web (teams.microsoft.com) in a hidden
     WebView2 window of Trame. Commands go to that page through the Trame UI, which
-    relays them (/api/teams-web/poll) and returns the answers (/api/teams-web/reply).
+    relays them and returns the answers over its own WebSocket (/ws/relay/teams, see
+    drivers/relay.py ; /api/teams-web/poll and /reply remain as a fallback).
     The page is read and typed into through its DOM: no mouse, no foreground window,
     the user's own Teams window is never touched."""
 
@@ -840,11 +842,7 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         # Conversation de Trame → id Teams, quand la liste de la page ne le montre pas (tête-à-tête
         # repéré par son nom) : tenu à jour par le pilote « API Teams web » depuis le service de chat.
         self.chat_aliases: dict[str, str] = {}
-        self._commands: "queue.Queue[dict]" = queue.Queue()
-        self._pending: dict[int, dict] = {}
-        self._lock = threading.Lock()
-        self._ids = itertools.count(1)
-        self._last_poll = 0.0
+        self._init_relay()
         self._names: dict[str, str] = {}
         # Thread id -> the id Teams gives its row in the chat list (photos already read).
         self._row_ids: dict[str, str] = {}
@@ -853,51 +851,6 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         self._previews = PreviewWatcher()
         self._favorites: Optional[list[str]] = None
 
-    # --- relay side (HTTP endpoints) ---
-    def _is_live(self, cmd: dict) -> bool:
-        with self._lock:
-            live = cmd["id"] in self._pending
-        return live and time.time() < cmd["deadline"]
-
-    def next_command(self, wait: float = 20.0) -> Optional[dict]:
-        self._last_poll = time.monotonic()
-        end = time.monotonic() + wait
-        while True:
-            try:
-                cmd = self._commands.get(timeout=max(0.0, end - time.monotonic()))
-            except queue.Empty:
-                return None
-            # A command whose caller already gave up must never run late: a "type"
-            # that timed out was reported as not sent and must stay unsent.
-            if self._is_live(cmd):
-                return cmd
-            self._last_poll = time.monotonic()
-
-    def next_commands(self, wait: float = 20.0, limit: int = 8) -> list[dict]:
-        first = self.next_command(wait)
-        if first is None:
-            return []
-        batch = [first]
-        cap = max(1, min(16, int(limit)))
-        while len(batch) < cap:
-            try:
-                cmd = self._commands.get_nowait()
-            except queue.Empty:
-                break
-            if self._is_live(cmd):
-                batch.append(cmd)
-        return batch
-
-    def deliver(self, cid: int, ok: bool, result: Any = None, error: Optional[str] = None) -> None:
-        with self._lock:
-            slot = self._pending.get(cid)
-        if slot is not None:
-            slot.update(ok=ok, result=result, error=error)
-            slot["event"].set()
-
-    def relay_connected(self) -> bool:
-        return time.monotonic() - self._last_poll < 30.0
-
     def _rpc(self, op: str, timeout: Optional[float] = None, **args: Any) -> Any:
         if not self.relay_connected():
             # Rien n'est parti vers la page : un échec net, que l'interface peut relancer seule.
@@ -905,7 +858,7 @@ class WebBridgeDriver(MailOps, TeamsDriver):
             err.reason = "not_ready"
             raise err
         cid = next(self._ids)
-        slot = {"event": threading.Event()}
+        slot = {"event": threading.Event(), "op": op}
         with self._lock:
             self._pending[cid] = slot
         wait = timeout or self.RPC_TIMEOUT
@@ -915,7 +868,9 @@ class WebBridgeDriver(MailOps, TeamsDriver):
                             "deadline_ms": int((time.time() + wait - 1.0) * 1000)})
         try:
             if not slot["event"].wait(wait):
-                raise self._dispatched(f"Teams intégré : pas de réponse à « {op} ».")
+                err = self._dispatched(f"Teams intégré : pas de réponse à « {op} » ({self._no_answer(slot)}).")
+                err.silent = True
+                raise err
             result = slot.get("result")
             # Teams a refusé (ou l'opération a planté dans la page) : un repère a peut-être
             # changé, le moteur recontrôle la page plutôt que d'attendre l'heure suivante.
@@ -951,6 +906,15 @@ class WebBridgeDriver(MailOps, TeamsDriver):
     # Lecture enrichie (§ 23, API seule) : un refus du service ne dit rien des repères de la page.
     _QUIET_OPS = _QUIET_OPS | {"chatfeedread", "chatreceipts", "chattyping", "chatwindow"}
 
+    _READ_OPS = frozenset({
+        "ping", "title", "probe", "diagnose", "msalprobe", "list", "read", "open", "recaps", "transcript",
+        "photos", "myphoto", "mystatus", "search", "calltargets", "chatevents", "chatlist", "chatread",
+        "chatmembers", "chatroster", "chatactivity", "chatprefs", "chatstarred", "chatsearch", "chatmeetings",
+        "chatreceipts", "chatwindow", "chatsvc", "chatdm", "meetingshapes", "graphpins", "graphtranscript",
+        "sptranscript", "sptranscriptshape", "substratesearch", "substrateshape", "msgactionshape",
+        "calendarevents", "calendareventbody", "calendarreminderprobe", "maillist", "mailfolders", "mailfiles",
+        "mailcount", "mailthread", "mailsearch", "mailready", "mailattachment", "mailanalysisfiles"})
+
     def _page_failed(self) -> None:
         hook = self.on_page_failure
         if hook is not None:
@@ -969,7 +933,8 @@ class WebBridgeDriver(MailOps, TeamsDriver):
         try:
             ping = self._rpc("ping", timeout=4)
         except Exception as e:
-            return {"relay": self.relay_connected(), "ready": False, "error": str(e)}
+            return {"relay": self.relay_connected(), "ready": False, "error": str(e),
+                    "silent": bool(getattr(e, "silent", False))}
         self._title = ping.get("title")
         return {"relay": True, "ready": bool(ping.get("ready")), "title": ping.get("title")}
 

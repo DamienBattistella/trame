@@ -37,7 +37,8 @@ C'est la contrainte qui conditionne tout le reste.
 ## Mécanisme
 
 L'« appel API » n'est pas émis par le moteur : c'est une **commande envoyée à la page** via la
-file de commandes existante du pont (`/api/teams-web/poll` + `/api/teams-web/reply`). La page
+file de commandes existante du pont, relayée par l'interface sur un WebSocket à part
+(`/ws/relay/teams`, voir `backend/drivers/relay.py` ; `/api/teams-web/poll` et `/reply` en secours). La page
 l'exécute avec sa session et ne renvoie que le corps parsé.
 
 ### 1. Appel authentifié depuis la page — op `webfetch`

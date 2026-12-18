@@ -129,6 +129,8 @@ class LocalOnly:
         await self.app(scope, receive, send)
 
 
+# Fermeture du relais : ce pilote n'a pas de fenêtre à relayer, inutile d'insister.
+RELAY_OFF = 4409
 WS_POLL = 0.25
 WS_KEEPALIVE = 15.0
 # While the model thinks, the reflection panel is fed this often.
@@ -2052,7 +2054,7 @@ def create_app(
         if not isinstance(d, WebBridgeDriver):
             return {"ok": True, "status": {"enabled": False}}
         status = d.status()
-        watcher.teams_ready(bool(status.get("ready")))
+        watcher.note_teams_status(status, counts=False)
         return {"ok": True, "status": {"enabled": True, **status}}
 
     @app.get("/api/logs")
@@ -2103,6 +2105,73 @@ def create_app(
             ok = False
         watcher.teams_ready(ok)
         return {"ok": True, "selftest_ok": watcher.state.selftest_ok}
+
+    def _relay_channel(name: str):
+        if name == "outlook":
+            return watcher.outlook_mail
+        if name == "teams":
+            try:
+                return _bridge()
+            except ActionError:
+                return None
+        return None
+
+    @app.websocket("/ws/relay/{name}")
+    async def relay_ws(socket: WebSocket, name: str):
+        """Le relais d'une fenêtre cachée (Teams web, Outlook web), hors des 6 connexions HTTP que
+        WebView2 partage entre toutes les requêtes de l'interface (voir drivers/relay.py)."""
+        await socket.accept()
+        channel = _relay_channel(name)
+        if channel is None:
+            await socket.close(RELAY_OFF)
+            return
+        closed = asyncio.Event()
+
+        async def replies():
+            try:
+                while True:
+                    text = await socket.receive_text()
+                    try:
+                        data = json.loads(text)
+                        if isinstance(data, dict) and data.get("control") == "restart":
+                            label = "Outlook" if name == "outlook" else "Teams"
+                            why = " ".join(str(data.get("why") or "").split())[:200]
+                            watcher.log("info" if data.get("done") else "warn",
+                                        f"{label} : fenêtre cachée relancée" if data.get("done")
+                                        else f"{label} : fenêtre cachée non relancée ({why or 'raison inconnue'})")
+                            continue
+                        body = BridgeReply.model_validate(data)
+                    except ValueError:
+                        continue
+                    channel.deliver(body.id, body.ok, body.result, body.error)
+            except (WebSocketDisconnect, RuntimeError, KeyError):
+                pass
+            finally:
+                closed.set()
+
+        reader = asyncio.create_task(replies())
+        channel.relay_attached()
+        try:
+            await socket.send_text(json.dumps({"hello": name}))
+            while not closed.is_set():
+                # Par tranches d'une seconde : une interface partie ne garde pas la file, et un
+                # ordre arrivé entre-temps revient à la connexion suivante.
+                cmds = await asyncio.to_thread(channel.next_commands, 1.0)
+                if closed.is_set():
+                    channel.requeue(cmds)
+                    break
+                if cmds:
+                    await socket.send_text(json.dumps({"commands": cmds}, ensure_ascii=False))
+                if channel.take_restart():
+                    await socket.send_text(json.dumps({"control": "restart"}))
+                if _relay_channel(name) is not channel:
+                    await socket.close(RELAY_OFF)
+                    break
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            channel.relay_detached()
+            reader.cancel()
 
     @app.websocket("/ws")
     async def ws(socket: WebSocket):
