@@ -85,8 +85,8 @@ class OutlookMailBridge(RelayChannel, MailOps):
     def mail_count(self, start: str, end: str) -> dict:
         return self.mail_count_api(start, end)
 
-    def mail_thread(self, conversation_id: str, *, rich: bool = False) -> list[dict]:
-        return self.mail_thread_api(conversation_id, rich=rich)
+    def mail_thread(self, conversation_id: str, *, rich: bool = False, calm: bool = False) -> list[dict]:
+        return self.mail_thread_api(conversation_id, rich=rich, calm=calm)
 
     def mail_search(self, query: str, top: int = 10, bodies: int = 4) -> list[dict]:
         return self.mail_search_api(query, top, bodies)

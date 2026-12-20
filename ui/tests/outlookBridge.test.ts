@@ -1136,3 +1136,30 @@ test("voie B : un 429 avec Retry-After met les lectures de fond en pause, pas un
   await ops.mailgesture({ action: "read", id: "AAMk00001", conversationId: "AAQkCONV0001", read: true });
   assert.ok(calls > 1, "un geste n'attend pas la fin de la pause");
 });
+
+test("voie B : un fil lu d'avance passe par la file de fond et cède pendant la pause, un fil ouvert non", async () => {
+  const p = await signedPage();
+  const mails = Array.from({ length: 12 }, (_, i) => ({ Id: `AAMkMSG000${10 + i}`, ConversationId: "AAQkCONV0001", Subject: "s", Body: { ContentType: "Text", Content: "x" } }));
+  let running = 0, peak = 0, calls = 0, limited = false;
+  p.ctx.fetch = async (url: string) => {
+    calls++;
+    peak = Math.max(peak, ++running);
+    await new Promise((r) => setImmediate(r));
+    running--;
+    if (limited) return reply({}, 429, "60");
+    return reply({ value: url.includes("ConversationId") ? mails : [] });
+  };
+  const ops = p.ctx.window.__trameOutlookOps;
+  const ask = { conversationId: "AAQkCONV0001", rich: true };
+  const early = await ops.mailthread({ ...ask, calm: true });
+  assert.equal(early.ok, true, early.error);
+  assert.equal(early.messages.length, 12);
+  assert.ok(peak <= 3, `${peak} lectures à la fois`);
+  limited = true;
+  assert.equal((await ops.mailthread({ ...ask, calm: true })).reason, "throttled");
+  limited = false;
+  calls = 0;
+  assert.equal((await ops.mailthread({ ...ask, calm: true })).reason, "throttled");
+  assert.equal(calls, 0, "aucun appel pendant la pause");
+  assert.equal((await ops.mailthread(ask)).ok, true);
+});

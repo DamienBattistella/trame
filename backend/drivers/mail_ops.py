@@ -659,12 +659,14 @@ class MailOps:
                 out[cid.lower()] = data
         return out
 
-    def mail_thread_api(self, conversation_id: str, *, rich: bool = False) -> list[dict]:
+    def mail_thread_api(self, conversation_id: str, *, rich: bool = False, calm: bool = False) -> list[dict]:
         """Les mails d'une conversation, du plus ancien au plus récent.
         La lecture riche affiche le corps complet, citations comprises."""
         out = []
         # En lecture riche, la page lit aussi les images insérées : un peu plus de temps.
         options: dict[str, Any] = {"rich": True, "timeout": 60} if rich else {}
+        if calm:
+            options["calm"] = True
         for m in self._mail_rpc("mailthread", conversationId=str(conversation_id), **options):
             item = self._mail_item(m)
             item["body"] = str(m.get("body") or "")[:20000]

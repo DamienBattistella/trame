@@ -692,16 +692,16 @@
     return Array.from(byKey.values()).filter((r) => r.count > 0);
   };
   let owaNoReactionsRead = false;
-  const owaReadReactions = async (mid, myAddress = "") => {
+  const owaReadReactions = async (mid, myAddress = "", get = signedGet) => {
     if (owaNoReactionsRead || !owaMid.test(String(mid || ""))) return null;
     const base = `${OWA_REST}/messages/${encodeURIComponent(mid)}`;
-    const r = await signedGet(`${base}/Reactions`, { readBody: true });
+    const r = await get(`${base}/Reactions`, { readBody: true });
     if (r && r.status === 200 && r.json) {
       const rows = Array.isArray(r.json.value) ? r.json.value : Array.isArray(r.json.Reactions) ? r.json.Reactions : Array.isArray(r.json) ? r.json : [];
       return owaNormalizeReactions(rows, myAddress);
     }
     if (r && (r.status === 400 || r.status === 404 || r.status === 501)) {
-      const fallback = await signedGet(`${base}?$select=ReactionSummary,Reactions`, { readBody: true });
+      const fallback = await get(`${base}?$select=ReactionSummary,Reactions`, { readBody: true });
       if (fallback && fallback.status === 200 && fallback.json) {
         const rows = fallback.json.ReactionSummary || fallback.json.Reactions || [];
         return owaNormalizeReactions(rows, myAddress);
@@ -713,8 +713,10 @@
     return null;
   };
   // Le volet de lecture affiche le corps complet, citations comprises. Les autres
-  // lecteurs du fil utilisent le texte propre à chaque mail.
-  const owaThread = async ({ conversationId = "", rich = false } = {}) => {
+  // lecteurs du fil utilisent le texte propre à chaque mail. `calm` : fil lu d'avance, que
+  // personne n'attend : toutes ses lectures passent par la file de fond.
+  const owaThread = async ({ conversationId = "", rich = false, calm = false } = {}) => {
+    const get = calm ? calmGet : signedGet;
     const id = String(conversationId || "");
     if (!owaConv.test(id)) return { ok: false, reason: "error", error: "conversation de mail illisible" };
     const filter = encodeURIComponent(`ConversationId eq '${id}'`);
@@ -724,7 +726,7 @@
     const all = [];
     let truncated = false;
     let remainingHtml = 2_000_000;
-    const readPage = (type) => signedGet(path, { readBody: true, headers: { Prefer: `outlook.body-content-type="${type}"` } });
+    const readPage = (type) => get(path, { readBody: true, headers: { Prefer: `outlook.body-content-type="${type}"` } });
     for (let page = 0; page < 4; page++) {
       let r = await readPage(rich ? "html" : "text");
       if (page === 0 && r && r.status === 400 && !owaNoDerived) {
@@ -810,7 +812,7 @@
         if (owaNoReactionsRead) break;
         await Promise.all(
           targets.slice(i, i + 6).map(async (m) => {
-            const counts = await owaReadReactions(m.id, myAddr);
+            const counts = await owaReadReactions(m.id, myAddr, get);
             if (counts && counts.length) m.reaction_counts = counts;
           })
         );
@@ -819,6 +821,8 @@
     // Pièces jointes/images, invitations/agenda et identité en parallèle, puis réactions.
     const [, , me] = await Promise.all([readFilesAndInline(), owaMeetings(all, { agenda: true }), owaMe()]);
     await readReactions(me);
+    // Outlook a limité pendant la lecture : pièces jointes, images ou réactions peuvent manquer.
+    if (calm && Date.now() < calmUntil) return owaFailure({ status: 429 }, "fil de mails illisible");
     return { ok: true, messages: all, me, truncated };
   };
   // --- Gestes sur un mail (voie B) --------------------------------------------------------------

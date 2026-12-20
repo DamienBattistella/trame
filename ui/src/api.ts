@@ -3355,14 +3355,15 @@ export function useTrame() {
   };
   /**
    * Les mails d'une conversation Outlook pour le volet de lecture. `truncated` :
-   * le fil dépasse ce que la page lit (200 mails), il en manque donc.
+   * le fil dépasse ce que la page lit (200 mails), il en manque donc. `calm` : lecture d'avance,
+   * que personne n'attend ; elle passe par les files de fond et cède si Outlook limite.
    */
-  const mailThread = async (conversationId: string): Promise<Result<{ messages: MailMessage[]; truncated: boolean }>> => {
+  const mailThread = async (conversationId: string, calm = false): Promise<Result<{ messages: MailMessage[]; truncated: boolean }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       return demo(200, { messages: demoMailThread(conversationId), truncated: false });
     }
-    const res = await request<{ messages: any[]; truncated?: boolean }>("GET", `/api/mail/thread?id=${encodeURIComponent(conversationId)}&rich=true`);
+    const res = await request<{ messages: any[]; truncated?: boolean }>("GET", `/api/mail/thread?id=${encodeURIComponent(conversationId)}&rich=true${calm ? "&calm=true" : ""}`);
     return res.ok ? { ok: true, messages: res.messages.map(mapMail), truncated: res.truncated === true } : res;
   };
   /** Les photos de profil des adresses des mails (data URL ; null : pas de photo), lues par Outlook web. */

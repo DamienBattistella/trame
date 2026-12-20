@@ -324,6 +324,11 @@ jeton qu'Outlook pose lui-même ; ce jeton ne quitte jamais la page.
   non lu, Assurer un suivi (indicateur), Ouvrir dans Outlook.
 - **Supprimer, indicateur, réagir (emoji), transférer, répondre à une invitation** : voie B seulement. Avec la source Teams, le moteur les
   refuse avant tout appel (501 `voie_b_only`).
+- **Lecture d'avance** (`ui/src/lib/mailPrefetch.ts`) : section Mails ouverte, le fil suivant et les
+  4 premiers non lus sont lus un par un et gardés en mémoire pour la session, jamais sur le disque.
+  Rien n'est marqué comme lu ; l'ouverture affiche le fil gardé puis le relit. Ces lectures
+  (`calm`) passent par la file de fond de la page ; un fil ouvert par l'utilisateur passe d'abord, et
+  un refus d'Outlook met la lecture d'avance en pause 5 minutes.
 - **Photos** (`POST /api/mail/photos`, 40 adresses au plus) : gardées en mémoire par le moteur
   (une journée ; « pas de photo » six heures ; une lecture ratée est redemandée après dix
   minutes), jamais écrites sur le disque ni journalisées.
