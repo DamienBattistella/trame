@@ -74,6 +74,7 @@ import { clearMailRequest, pendingMail } from "@/lib/shortcuts";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailWatch, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
 import { announcesAttachment, applyConfirmedMailReactions, reactOnMail, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, mailWaiting, mailTransient, mailFailureView, mailRetryDelay, MAIL_QUIET_TRIES, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
+import { PREFETCH_DELAY_MS, PREFETCH_PAUSE_MS, prefetchTargets, runPrefetch } from "@/lib/mailPrefetch";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
 import { MAIL_TEXT, MailLegal, MailRichBody, renderMailMarkdown, TeamsDetails } from "@/components/MailRichBody";
@@ -140,6 +141,9 @@ const memory: {
   drafts: new Map(),
   files: new Map(),
 };
+
+/** Lecture d'avance des fils : ce qui a déjà été demandé, et jusqu'à quand attendre après un refus. */
+const prefetch = { tried: new Set<string>(), pausedUntil: 0 };
 
 /** `attempts` : lectures ratées de suite. */
 type Failure = { message: string; status?: number; code?: string; attempts?: number };
@@ -232,6 +236,7 @@ export function MailBox({ trame }: { trame: Trame }) {
   // Le fil voulu maintenant : une lecture lente qui aboutit après un changement de fil ne s'affiche pas.
   const wanted = useRef<string | null>(null);
   const inflightThreads = useRef<Map<string, ReturnType<Trame["mailThread"]>>>(new Map());
+  const earlyThreads = useRef<Set<string>>(new Set());
   const selection = useRef(0);
   const setOpen = (conversationId: string | null) => {
     if (conversationId !== wanted.current) {
@@ -379,6 +384,20 @@ export function MailBox({ trame }: { trame: Trame }) {
     if (readAt) setFailure((f) => (f && folderRef.current !== "inbox" && mailTransient(f) ? f : null));
   }, [readAt]);
 
+  /** Demande un fil à Outlook ; une lecture déjà en route est partagée. `early` : lecture d'avance. */
+  const requestThread = (conversationId: string, early = false) => {
+    let req = inflightThreads.current.get(conversationId);
+    if (!req) {
+      req = trame.mailThread(conversationId, early).finally(() => {
+        if (inflightThreads.current.get(conversationId) === req) inflightThreads.current.delete(conversationId);
+        earlyThreads.current.delete(conversationId);
+      });
+      inflightThreads.current.set(conversationId, req);
+      if (early) earlyThreads.current.add(conversationId);
+    }
+    return req;
+  };
+
   /**
    * Lit un fil et rend ses mails (null si la lecture a échoué ou si un autre fil a été choisi
    * entre-temps). Un fil déjà lu s'affiche tout de suite, puis est relu en fond : un mail arrivé
@@ -393,14 +412,10 @@ export function MailBox({ trame }: { trame: Trame }) {
       if (!fresh) setLoaded(null);
       if (!fresh || threadState !== "error") setThreadState("loading");
     }
-    let req = inflightThreads.current.get(conversationId);
-    if (!req) {
-      req = trame.mailThread(conversationId).finally(() => {
-        if (inflightThreads.current.get(conversationId) === req) inflightThreads.current.delete(conversationId);
-      });
-      inflightThreads.current.set(conversationId, req);
-    }
-    const res = await req;
+    const early = earlyThreads.current.has(conversationId);
+    let res = await requestThread(conversationId);
+    // La lecture d'avance cède devant un Outlook saturé ; un fil ouvert est alors demandé pour de bon.
+    if (!res.ok && early && wanted.current === conversationId) res = await requestThread(conversationId);
     if (!res.ok) {
       if (wanted.current !== conversationId) return null;
       // Le fil en cache reste lisible, même quand Outlook demande une reconnexion.
@@ -486,6 +501,30 @@ export function MailBox({ trame }: { trame: Trame }) {
   useLayoutEffect(() => {
     mailView.current = { focus: listFocus, query, source: trame.mailSource, folder };
   }, [listFocus, query, trame.mailSource, folder]);
+  // Le fil suivant et les premiers non lus sont lus d'avance, en silence et un par un : ils s'ouvrent
+  // alors tout de suite. Rien n'est marqué comme lu, et l'ouverture relit toujours le fil. Un fil que
+  // l'utilisateur attend passe d'abord ; un refus met la lecture d'avance en pause, sans rien afficher.
+  useEffect(() => {
+    if (!outlookSource || failure || threadState !== "idle") return;
+    let stopped = false;
+    const timer = window.setTimeout(async () => {
+      await Promise.allSettled([...inflightThreads.current.values()]);
+      if (stopped || Date.now() < prefetch.pausedUntil) return;
+      const ok = await runPrefetch(prefetchTargets(rows, open, memory.threads, prefetch.tried), prefetch.tried, () => stopped, async (conv) => {
+        const res = await requestThread(conv, true);
+        if (!res.ok) return false;
+        // Gardé seulement s'il est encore à jour : même source, pas déjà relu, aucun mail arrivé depuis.
+        const next: Thread = { id: conv, messages: res.messages, truncated: res.truncated };
+        if (sourceSeen.current === "outlook" && !memory.threads.has(conv) && !staleThreads(liveList(), [[conv, next]]).length) memory.threads.set(conv, next);
+        return true;
+      });
+      if (!ok) prefetch.pausedUntil = Date.now() + PREFETCH_PAUSE_MS;
+    }, PREFETCH_DELAY_MS);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [rows, open, threadState, failure, outlookSource]); // eslint-disable-line react-hooks/exhaustive-deps
   // Les pastilles des pièces jointes : les noms des fichiers des lignes visibles, lus une fois par
   // mail (30 au plus par lecture), jamais leur contenu.
   const [rowFiles, setRowFiles] = useState(() => new Map(memory.rowFiles));

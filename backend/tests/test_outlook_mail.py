@@ -914,3 +914,19 @@ def test_mail_react_gesture_and_thread_reactions(make_client, monkeypatch):
         "action": "react", "message_id": MID, "conversation_id": CONV, "reaction": "like",
     })
     assert voie_a.status_code == 501 and voie_a.json()["code"] == "voie_b_only"
+
+
+def test_early_thread_read_is_flagged_calm_for_outlook_only(make_client):
+    from tests.test_mail import CONV
+
+    client, watcher, _ = make_client()
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    bridge = watcher.outlook_mail
+    _ready(bridge)
+    for query, calm in (("&rich=true&calm=true", True), ("&rich=true", None)):
+        served = {}
+        t = threading.Thread(target=lambda: served.update(cmd=_serve(bridge, lambda c: {"ok": True, "messages": []})))
+        t.start()
+        assert client.get(f"/api/mail/thread?id={CONV}{query}").status_code == 200
+        t.join()
+        assert served["cmd"]["args"].get("calm") is calm

@@ -1313,9 +1313,9 @@ def create_app(
         return {"ok": True, **watcher.mail_ready()}
 
     @app.get("/api/mail/thread")
-    def mail_thread(id: str, rich: bool = False):
-        """Les mails d'une conversation Outlook : lecture seule."""
-        return {"ok": True, **watcher.mail_thread(id, rich=rich)}
+    def mail_thread(id: str, rich: bool = False, calm: bool = False):
+        """Les mails d'une conversation Outlook : lecture seule. `calm` : lue d'avance, sans urgence."""
+        return {"ok": True, **watcher.mail_thread(id, rich=rich, calm=calm)}
 
     @app.post("/api/mail/propose")
     def mail_propose(body: MailProposeBody):

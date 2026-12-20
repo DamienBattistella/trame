@@ -1095,8 +1095,9 @@ class Watcher:
         return {**result, "start": start, "end": end, "source": "Outlook",
                 "scope": "Boîte de réception actuelle, Prioritaire et Autres, y compris les mails lus."}
 
-    def mail_thread(self, conversation_id: str, *, rich: bool = False) -> dict:
-        """Les mails d'une conversation, du plus ancien au plus récent."""
+    def mail_thread(self, conversation_id: str, *, rich: bool = False, calm: bool = False) -> dict:
+        """Les mails d'une conversation, du plus ancien au plus récent.
+        `calm` : lue d'avance ; seul Outlook web a une file pour ces lectures."""
         if not self.MAIL_CONVERSATION.fullmatch(str(conversation_id or "")):
             raise ActionError(422, "Conversation de mail illisible.")
         d = self._mail_driver()
@@ -1104,7 +1105,10 @@ class Watcher:
             raise ActionError(501, "Mails indisponibles avec ce pilote Teams.")
         try:
             with telemetry.span("outlook.thread", source=self._mail_source()) as sp:
-                messages = d.mail_thread(conversation_id, rich=True) if rich else d.mail_thread(conversation_id)
+                options = {"rich": True} if rich else {}
+                if calm and d is self.outlook_mail:
+                    options["calm"] = True
+                messages = d.mail_thread(conversation_id, **options)
                 telemetry.set_attrs(sp, messages=len(messages))
         except Exception as e:
             raise self._mail_failed(e, "Fil de mails non lu", once=True)

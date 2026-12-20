@@ -16,6 +16,8 @@ const BACKGROUND: RegExp[] = [
 
 /** Une lecture que personne n'attend devant l'écran, et qui peut durer. */
 export function isBackground(method: string, path: string): boolean {
+  // Un fil de mails lu d'avance ; le même fil ouvert par l'utilisateur ne passe pas par ici.
+  if (method === "GET" && /^\/api\/mail\/thread\?.*&calm=true$/.test(path)) return true;
   const key = `${method} ${path.split("?")[0]}`;
   return BACKGROUND.some((re) => re.test(key));
 }

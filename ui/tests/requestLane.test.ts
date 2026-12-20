@@ -5,6 +5,7 @@ import { isBackground, makeLane } from "../src/lib/requestLane.ts";
 test("file d'ambiance : les clics de l'utilisateur n'y passent jamais", () => {
   assert.ok(isBackground("GET", "/api/threads/19%3Aa%40thread.v2/members?fresh=true"));
   assert.ok(isBackground("POST", "/api/mail/photos"));
+  assert.ok(isBackground("GET", "/api/mail/thread?id=1&rich=true&calm=true"));
   for (const [m, p] of [["GET", "/api/threads/x/messages?limit=30"], ["POST", "/api/threads/x/send"], ["GET", "/api/mail/thread?id=1"], ["POST", "/api/mail/gesture"], ["GET", "/api/mail"]])
     assert.equal(isBackground(m, p), false, `${m} ${p}`);
 });
