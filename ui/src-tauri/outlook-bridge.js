@@ -2227,14 +2227,15 @@
     return out;
   };
   // --- Recherche dans les mails (voie B), pour répondre sur Teams avec ce que disent les mails ---
-  // Toute la boîte (reçus, envoyés, archivés) par $search, au plus 15 résultats, brouillons
+  // Toute la boîte (reçus, envoyés, archivés) par $search, au plus 15 résultats (50 sans lire de texte : la recherche de la section Mails), brouillons
   // écartés. Le texte propre (UniqueBody, sans la citation) n'est lu que pour les `bodies`
   // premiers mails ouverts : ni confidentiel, ni privé, ni de sensibilité inconnue. Lecture seule.
   const owaSearchTerms = (q) => owaCut(String(q == null ? "" : q).replace(/["\\]/g, " "), 200);
   const owaSearch = async ({ query = "", top = 10, bodies = 4 } = {}) => {
     const q = owaSearchTerms(query);
     if (!q) return { ok: false, reason: "error", error: "recherche vide" };
-    const n = Math.max(1, Math.min(15, Math.floor(Number(top)) || 10));
+    const k = Math.max(0, Math.min(6, Math.floor(Number(bodies)) || 0));
+    const n = Math.max(1, Math.min(k ? 15 : 50, Math.floor(Number(top)) || 10));
     const pathFor = (expand) => `${OWA_REST}/messages?$search=${encodeURIComponent(`"${q}"`)}&$select=${OWA_FIELDS}${expand ? OWA_EXPAND : ""}&$top=${n}`;
     if (!credsFor(location.origin + pathFor(true))) return OWA_NO_TOKEN;
     let r = await signedGet(pathFor(true), { readBody: true });
@@ -2248,7 +2249,6 @@
     const messages = r.json.value
       .filter((m) => m && typeof m === "object" && m.IsDraft !== true)
       .map((m) => ({ ...owaItem(m), ...(blind ? { sensitivity: "unknown" } : {}) }));
-    const k = Math.max(0, Math.min(6, Math.floor(Number(bodies)) || 0));
     const open = messages.filter((m) => (m.sensitivity === "normal" || m.sensitivity === "personal") && owaMid.test(m.id)).slice(0, k);
     await Promise.all(
       open.map(async (m) => {

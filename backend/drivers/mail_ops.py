@@ -623,6 +623,7 @@ class MailOps:
         return {"count": count, "complete": complete}
 
     MAIL_SEARCH_MAX = 15
+    MAIL_SEARCH_LIST_MAX = 50  # sans texte de mail : la recherche de la section Mails
 
     def mail_search_api(self, query: str, top: int = 10, bodies: int = 4) -> list[dict]:
         """Les mails de TOUTE la boîte (reçus, envoyés, archivés) que la recherche d'Outlook trouve
@@ -632,8 +633,9 @@ class MailOps:
         if not q:
             return []
         out = []
-        for m in self._mail_rpc("mailsearch", query=q, top=max(1, min(self.MAIL_SEARCH_MAX, int(top))),
-                                bodies=max(0, min(6, int(bodies)))):
+        bodies = max(0, min(6, int(bodies)))
+        most = self.MAIL_SEARCH_MAX if bodies else self.MAIL_SEARCH_LIST_MAX
+        for m in self._mail_rpc("mailsearch", query=q, top=max(1, min(most, int(top))), bodies=bodies):
             item = self._mail_item(m)
             if item["draft"]:
                 continue

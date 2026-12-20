@@ -79,6 +79,24 @@ def test_bridge_search_is_bounded_and_keeps_bodies_of_open_mails_only():
     assert Page({}).mail_search_api("   ") == []
 
 
+def test_search_without_bodies_returns_a_longer_list():
+    page = Page({"mailsearch": {"ok": True, "messages": [raw()]}})
+    page.mail_search_api("devis", top=99, bodies=0)
+    assert page.calls == [("mailsearch", {"query": "devis", "top": 50, "bodies": 0})]
+
+
+def test_mail_section_searches_the_whole_mailbox_without_reading_bodies(make_client):
+    client, watcher, _ = make_client()
+    page = Page({"mailsearch": {"ok": True, "messages": [raw()]}})
+    page.can_read_mail, page.mail_search = True, page.mail_search_api
+    watcher._mail_driver = lambda: page
+    res = client.post("/api/mail/search", json={"query": " devis  allée "})
+    assert res.status_code == 200 and [m["id"] for m in res.json()["messages"]] == ["m1"]
+    assert page.calls == [("mailsearch", {"query": "devis allée", "top": 50, "bodies": 0})]
+    assert client.post("/api/mail/search", json={"query": "d"}).status_code == 422
+    assert client.post("/api/mail/search", json={"query": "d" * 201}).status_code == 422
+
+
 def test_both_drivers_expose_the_search_and_keep_it_quiet():
     assert "mailsearch" in OutlookMailBridge._QUIET_OPS and "mailsearch" in WebBridgeDriver._QUIET_OPS
     bridge = OutlookMailBridge()

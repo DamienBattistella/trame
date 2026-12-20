@@ -614,6 +614,10 @@ class CalendarScheduleBody(BaseModel):
     interval: Literal[15, 30, 60] = 30
 
 
+class MailSearchBody(BaseModel):
+    query: str = Field(max_length=200)
+
+
 class MailPhotosBody(BaseModel):
     addresses: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=40)
 
@@ -1276,6 +1280,12 @@ def create_app(
     def mail_folders():
         """Non lus et total de chaque dossier Outlook : lecture seule."""
         return {"ok": True, **watcher.mail_folders()}
+
+    @app.post("/api/mail/search")
+    def mail_search(body: MailSearchBody):
+        """Les mails de toute la boîte Outlook qui répondent au texte : lecture seule. En POST : le
+        texte cherché ne se retrouve pas dans une adresse journalisée."""
+        return {"ok": True, "messages": watcher.mail_search(body.query, 50, bodies=False)["messages"]}
 
     @app.post("/api/mail/files")
     def mail_list_files(body: dict = Body(...)):

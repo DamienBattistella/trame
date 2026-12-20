@@ -181,9 +181,13 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
   discrète donne l'heure de la liste affichée si Outlook est saturé, sinon le bandeau d'erreur.
   Un refus net (droit, reconnexion nécessaire) s'affiche toujours tout de suite.
 - Onglets Prioritaire / Autres / Tous, enregistrés dans `config.json` (`ui.mail_focus`).
-- **Rechercher dans la boîte** : un champ en tête de liste filtre les fils déjà lus (objet,
-  expéditeur, aperçu ; chaque mot, sans casse ni accents ; Échap efface). Rien n'est demandé à
-  Outlook, et la recherche n'est pas enregistrée (ce n'est pas une préférence).
+- **Rechercher dans la boîte** : un champ en tête de liste filtre tout de suite les fils déjà lus
+  (objet, expéditeur, aperçu ; chaque mot, sans casse ni accents ; Échap efface). À partir de trois
+  caractères, et 450 ms après la dernière frappe, Outlook cherche aussi dans toute la boîte
+  (`POST /api/mail/search`, op `mailsearch` sans lire de texte, 50 mails au plus) : les fils que la
+  liste ne montre pas suivent sous « Dans toute la boîte ». Ils s'ouvrent et se lisent ; archiver,
+  suivre ou marquer comme lu restent réservés aux mails du dossier affiché. La recherche n'est pas
+  enregistrée (ce n'est pas une préférence) ; ses résultats sont gardés une minute en mémoire.
 - Fil en texte ; barre d'actions du fil : « Répondre », « Répondre à tous », « Transférer »,
   « Indicateur », « Marquer comme lu / non lu », « Archiver », « Supprimer » (le fil va dans
   Éléments supprimés, récupérable depuis Outlook), « Ouvrir dans Outlook » (transférer, indicateur

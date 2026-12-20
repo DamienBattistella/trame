@@ -118,7 +118,7 @@ import { playDemoReflection, type DemoPlan } from "@/lib/demoReflection";
 import { demoSkills } from "@/lib/demoSkills";
 import { demoCreateIssues, demoOutcome, demoPrompt, demoSession, demoTurn } from "@/lib/demoReport";
 import { setPhotos } from "@/lib/photos";
-import { lostAnswer } from "@/lib/mail";
+import { lostAnswer, mailMatches } from "@/lib/mail";
 import { DiscussionHistoryCache, type DiscussionHistory } from "@/lib/discussionHistory";
 import type { MessageReceipt, ThreadReceipts } from "@/lib/receipts";
 import type { WindowPage } from "@/lib/threadWindow";
@@ -3178,6 +3178,16 @@ export function useTrame() {
       return { ok: false, code: "uncertain", error: "Le moteur n'a pas répondu : regarde le dossier avant de recommencer, il est peut-être déjà vidé en partie." };
     return res;
   };
+  /** Les mails de toute la boîte (tous dossiers, 50 au plus) trouvés par Outlook : lecture seule. */
+  const mailSearch = async (query: string): Promise<Result<{ messages: MailMessage[] }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      const all = [...new Map(MAIL_FOLDERS.flatMap(demoMailFolder).map((m) => [m.id, m])).values()];
+      return demo(700, { messages: all.filter((m) => mailMatches(m, query)) });
+    }
+    const res = await request<{ messages: any[] }>("POST", "/api/mail/search", { query });
+    return res.ok ? { ok: true, messages: res.messages.map(mapMail) } : res;
+  };
   /** Les pièces jointes (noms, types, tailles) de quelques mails de la liste, pour les pastilles. */
   const mailListFiles = async (ids: string[]): Promise<Result<{ files: Record<string, MailAttachment[]> }>> => {
     const wanted = [...new Set(ids)].slice(0, 30);
@@ -4530,6 +4540,7 @@ export function useTrame() {
     setMailFolder,
     mailFolders,
     mailListFiles,
+    mailSearch,
     mailSource,
     mailWatch,
     setMailWatch,

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import {
   AlertTriangle,
   Archive,
@@ -74,6 +74,8 @@ import { clearMailRequest, pendingMail } from "@/lib/shortcuts";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailWatch, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
 import { announcesAttachment, applyConfirmedMailReactions, reactOnMail, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, mailWaiting, mailTransient, mailFailureView, mailRetryDelay, MAIL_QUIET_TRIES, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
+import { outlookRows, SEARCH_MAX } from "@/lib/mailSearch";
+import { useMailSearch } from "@/lib/useMailSearch";
 import { PREFETCH_DELAY_MS, PREFETCH_PAUSE_MS, prefetchTargets, runPrefetch } from "@/lib/mailPrefetch";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
 import { MessageText } from "@/components/MessageText";
@@ -195,6 +197,56 @@ function MailPeopleLine({ label, persons: list, me, myPhoto, people }: { label: 
         </span>
       ))}
     </span>
+  );
+}
+
+/** ↑ / ↓ : passer au fil voisin et l'ouvrir, comme dans Outlook, d'une partie de la liste à l'autre. */
+function stepRow(e: KeyboardEvent<HTMLButtonElement>) {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const all = [...(e.currentTarget.closest("ul")?.querySelectorAll<HTMLButtonElement>("button[data-conv]") ?? [])];
+  const next = all[all.indexOf(e.currentTarget) + (e.key === "ArrowDown" ? 1 : -1)];
+  if (!next) return;
+  e.preventDefault();
+  next.focus();
+  next.click();
+}
+
+/**
+ * Un fil trouvé par Outlook hors de la liste : il s'ouvre et se lit. Pas d'actions de ligne, Trame
+ * ne sait agir que sur les mails du dossier affiché.
+ */
+function FoundRow({ m, me, myPhoto, now, open, onOpen }: { m: MailMessage; me: MailPerson | null; myPhoto: string | null; now: Date; open: boolean; onOpen: () => void }) {
+  const recipients = m.to.filter((p) => p.name || p.address);
+  const mine = samePerson(m.from, me) && recipients.length > 0;
+  return (
+    <li className={cn(
+      "relative border-b transition-colors hover:bg-accent has-[button:focus-visible]:bg-accent",
+      m.read && "bg-muted/40",
+      open && "bg-accent before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-primary",
+    )}>
+      <button type="button" onClick={onOpen} onKeyDown={stepRow} data-conv={m.conversationId} aria-current={open ? "true" : undefined}
+        className="flex w-full gap-3 py-2.5 pr-4 pl-3 text-left outline-none">
+        <MailAvatar person={mine ? recipients[0] : m.from} me={me} myPhoto={myPhoto} className="mt-0.5 size-8 shrink-0 rounded-lg *:rounded-lg" />
+        <span className="w-5 shrink-0" aria-hidden />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex items-baseline gap-2">
+            <span className={cn("truncate text-sm", m.read ? "text-muted-foreground" : "font-semibold text-foreground")}>
+              {mine ? `À : ${recipients.map(who).join(", ")}` : who(m.from)}
+            </span>
+            <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+              {m.attachments && <Paperclip className="size-3.5" aria-label="Pièce jointe" />}
+              {when(m.received, now)}
+            </span>
+          </span>
+          <span className={cn("flex items-center gap-1.5 text-sm", m.read ? "text-muted-foreground" : "font-semibold")}>
+            {!m.read && <span className="size-2 shrink-0 rounded-full bg-primary" aria-label="Non lu" />}
+            <span className="truncate">{m.subject || "(sans objet)"}</span>
+            {isSecret(m) && m.sensitivity !== "unknown" && <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-label="Confidentiel" />}
+          </span>
+          <span className="truncate text-xs text-muted-foreground">{mailPreview(m.preview)}</span>
+        </span>
+      </button>
+    </li>
   );
 }
 
@@ -496,6 +548,9 @@ export function MailBox({ trame }: { trame: Trame }) {
   );
   const listHold = useListHold();
   const shownRows = useHeldList(rows, mailConversation, listHold.frozen, `${folder}\n${listFocus}\n${query}`);
+  // Sous les fils déjà lus, ceux qu'Outlook trouve dans toute la boîte (autres dossiers, plus anciens).
+  const search = useMailSearch(trame, query);
+  const foundRows = useMemo(() => (search.status === "done" ? outlookRows(search.messages, shownRows) : []), [search, shownRows]);
   // Les filtres peuvent changer pendant qu'Outlook déplace le fil.
   const mailView = useRef({ focus: listFocus, query, source: trame.mailSource, folder });
   useLayoutEffect(() => {
@@ -877,7 +932,7 @@ export function MailBox({ trame }: { trame: Trame }) {
   // Les photos des personnes visibles (expéditeurs de la liste, du fil, moi), lues par Outlook web.
   useWantMailPhotos(
     trame.mailPhotos,
-    [...rows.map((m) => m.from.address), ...(thread?.messages ?? []).map((m) => m.from.address), me?.address ?? ""],
+    [...rows.map((m) => m.from.address), ...foundRows.map((m) => m.from.address), ...(thread?.messages ?? []).map((m) => m.from.address), me?.address ?? ""],
     trame.mailSource === "outlook"
   );
   const voieB = trame.mailSource === "outlook";
@@ -952,7 +1007,7 @@ export function MailBox({ trame }: { trame: Trame }) {
             width={trame.paneWidths.mailListWidth}
             onResize={(width) => trame.setPaneWidth("mailListWidth", width)}
           >
-          {list && list.length > 0 && (
+          {list && (
             <div className="border-b p-2">
               <div className="relative">
                 <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
@@ -966,8 +1021,8 @@ export function MailBox({ trame }: { trame: Trame }) {
                       setQuery("");
                     }
                   }}
-                  placeholder={folder === "inbox" ? "Rechercher dans la boîte" : `Rechercher dans ${labelOf(folder)}`}
-                  aria-label="Rechercher dans la boîte : objet, expéditeur, aperçu"
+                  placeholder={folder === "inbox" ? "Rechercher dans la boîte" : `Rechercher dans ${labelOf(folder)} et toute la boîte`}
+                  aria-label="Rechercher dans toute la boîte"
                   className="h-9 rounded-full pr-9 pl-9 [&::-webkit-search-cancel-button]:hidden"
                 />
                 {query && (
@@ -989,11 +1044,11 @@ export function MailBox({ trame }: { trame: Trame }) {
                 <Loader2 className="size-4 animate-spin" /> Lecture {folder === "inbox" ? "de la boîte" : `du dossier ${labelOf(folder)}`}…
               </li>
             )}
-            {list && rows.length === 0 && (
+            {list && rows.length === 0 && (search.status === "off" || (search.status === "done" && !foundRows.length)) && (
               <li className="flex flex-col items-center gap-2 p-8 text-center text-sm text-muted-foreground">
                 {query.trim() ? (
                   <>
-                    <Search className="size-6" aria-hidden /> Aucun mail ne correspond à « {query.trim()} » dans les {list.length} derniers.
+                    <Search className="size-6" aria-hidden /> Aucun mail ne correspond à « {query.trim()} » dans {search.status === "done" ? "toute la boîte" : `les ${list.length} derniers`}.
                   </>
                 ) : (
                   <>
@@ -1028,16 +1083,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                   <button
                     type="button"
                     onClick={() => openThread(conv)}
-                    onKeyDown={(e) => {
-                      // ↑ / ↓ : passer au fil voisin et l'ouvrir, comme dans Outlook.
-                      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-                      const li = e.currentTarget.closest("li");
-                      const next = (e.key === "ArrowDown" ? li?.nextElementSibling : li?.previousElementSibling)?.querySelector<HTMLButtonElement>("button[data-conv]");
-                      if (!next) return;
-                      e.preventDefault();
-                      next.focus();
-                      next.click();
-                    }}
+                    onKeyDown={stepRow}
                     data-conv={conv}
                     aria-current={isOpen ? "true" : undefined}
                     className="flex w-full gap-3 py-2.5 pr-4 pl-3 text-left outline-none"
@@ -1195,6 +1241,26 @@ export function MailBox({ trame }: { trame: Trame }) {
                 </ContextMenu>
               );
             })}
+            {list && search.status === "loading" && (
+              <li role="status" className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" aria-hidden /> Recherche dans toute la boîte…
+              </li>
+            )}
+            {list && search.status === "error" && (
+              <li role="alert" className="flex flex-col items-start gap-2 p-4 text-sm text-muted-foreground">
+                <span>Recherche dans toute la boîte impossible : {search.error} {mailHint({ status: search.httpStatus, code: search.code }, trame.mailSource)}</span>
+                <Button variant="outline" size="sm" onClick={search.retry}><RefreshCw className="size-4" /> Réessayer</Button>
+              </li>
+            )}
+            {list && foundRows.length > 0 && (
+              <li className="border-b px-4 py-2 text-xs font-medium text-muted-foreground">Dans toute la boîte</li>
+            )}
+            {list && foundRows.map((m) => (
+              <FoundRow key={`found:${m.conversationId}`} m={m} me={me} myPhoto={myPhoto} now={now} open={open === m.conversationId} onOpen={() => openThread(m.conversationId)} />
+            ))}
+            {list && search.status === "done" && search.messages.length >= SEARCH_MAX && (
+              <li className="p-4 text-xs text-muted-foreground">Outlook rend {SEARCH_MAX} mails au plus : précise la recherche pour en voir d’autres.</li>
+            )}
           </ul>
           </ResizableListPane>
         )}
