@@ -216,7 +216,7 @@ def test_settings_get(make_client):
         "follow_ups": {"enabled": True, "delay_hours": 24},
         "archive": {"after_days": 0, "hide_in_teams": False},
         "telemetry": {"enabled": False, "endpoint": "", "include_content": False},
-        "mcp": {"enabled": False, "token": "", "allow_send": False, "lan": False, "remote_servers": []},
+        "mcp": {"enabled": False, "token": "", "allow_send": False, "lan": False, "remote_servers": [], "agents": []},
         "teams_web": {"enabled": True, "realtime": True, "attachments_api": True, "files_api": True, "typing": True},
         "labs": {"my_day": False, "reach_times": False, "morning_brief": False},
         "ui": {"conversation_sort": "recent", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off",

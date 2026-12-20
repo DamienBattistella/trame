@@ -1,4 +1,5 @@
 import { backgroundLane, isBackground } from "@/lib/requestLane";
+import { agentPatchToWire, applyAgentPatch, toAgents, type McpCall } from "@/lib/mcp";
 import { demoHistory } from "@/demoThread";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentScreen } from "@/lib/agentContext";
@@ -504,6 +505,7 @@ function mapSettings(s: any): Settings {
       allowSend: Boolean(s?.mcp?.allow_send),
       lan: Boolean(s?.mcp?.lan),
       remoteServers: toRemoteServers(s?.mcp?.remote_servers),
+      agents: toAgents(s?.mcp?.agents),
     },
     teamsWeb: { enabled: Boolean(s?.teams_web?.enabled), typing: s?.teams_web?.typing !== false },
     labs: {
@@ -805,7 +807,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     out.telemetry = t;
   }
   if (p.mcp) {
-    const m: Record<string, unknown> = {};
+    const m: Record<string, unknown> = agentPatchToWire(p.mcp);
     if (p.mcp.enabled !== undefined) m.enabled = p.mcp.enabled;
     if (p.mcp.regenerateToken) m.regenerate_token = true;
     if (p.mcp.allowSend !== undefined) m.allow_send = p.mcp.allowSend;
@@ -880,6 +882,7 @@ export function mergeSettings(s: Settings, p: SettingsPatch): Settings {
       allowSend: p.mcp?.allowSend ?? s.mcp.allowSend,
       lan: p.mcp?.lan ?? s.mcp.lan,
       remoteServers: p.mcp?.remoteServers ?? s.mcp.remoteServers,
+      agents: applyAgentPatch(s.mcp.agents, p.mcp ?? {}),
     },
   };
 }
@@ -949,7 +952,7 @@ let localSettings: Settings = {
   followUps: { enabled: true, delayHours: 24 },
   archive: { afterDays: 0, hideInTeams: false },
   telemetry: { enabled: false, endpoint: "", includeContent: false },
-  mcp: { enabled: false, token: "", allowSend: false, lan: false, remoteServers: [] },
+  mcp: { enabled: false, token: "", allowSend: false, lan: false, remoteServers: [], agents: [] },
   teamsWeb: { enabled: false, typing: true },
   labs: { myDay: false, reachTimes: false, morningBrief: false },
   ui: {
@@ -1216,6 +1219,12 @@ export async function fetchMcpNetwork(): Promise<McpNetwork | null> {
   const res = await request<McpNetwork>("GET", "/api/mcp/network");
   if (!res.ok) return null;
   return { listening: Boolean(res.listening), addresses: Array.isArray(res.addresses) ? res.addresses.map(String) : [] };
+}
+
+/** Les derniers appels d'un assistant ; null : le moteur ne répond pas. */
+export async function fetchMcpCalls(agent: string): Promise<McpCall[] | null> {
+  const res = await request<{ calls: McpCall[] }>("GET", `/api/mcp/history?agent=${encodeURIComponent(agent)}`);
+  return res.ok && Array.isArray(res.calls) ? res.calls : null;
 }
 
 export type DiscoveredMcpServer = { name: string; url: string };
@@ -2201,6 +2210,7 @@ export function useTrame() {
     if (!connectedRef.current) {
       await wait(350);
       localSettings = mergeSettings(localSettings, patch);
+      localSettings.mcp.agents = localSettings.mcp.agents.map((a) => (a.token ? a : { ...a, id: `demo-${a.name}`, token: `demo-cle-${a.name}` }));
       applyPrefs(localSettings);
       return { ok: true, settings: localSettings };
     }

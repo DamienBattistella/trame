@@ -1,14 +1,15 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { AlertTriangle, Check, ChevronRight, Copy, Eye, EyeOff, Plug, RefreshCw, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AlertTriangle, Check, ChevronRight, Eye, EyeOff, Plug, RefreshCw, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { IconAction } from "@/components/IconAction";
 import { GroupList, SectionLabel, Segment } from "@/components/kit";
 import { cn } from "@/lib/utils";
-import { claudeCommand, lanUrls, masked, mcpStatus, mcpUrl, restartNeeded, vscodeConfig } from "@/lib/mcp";
-import { RemoteMcpServer, Settings } from "@/types";
+import { lanUrls, mcpStatus, mcpUrl, restartNeeded } from "@/lib/mcp";
+import { Settings, SettingsPatch } from "@/types";
+import { Block, ConnectBlocks, CopyBlock } from "@/components/McpConnect";
+import { McpAgents } from "@/components/McpAgents";
 import { McpEnvironmentsMap } from "@/components/McpEnvironmentsMap";
 import { ENGINE, fetchMcpNetwork, McpNetwork } from "@/api";
 import { restartBackend } from "@/desktop";
@@ -113,44 +114,7 @@ const ABILITIES: { label: string; send?: boolean }[] = [
   { label: "Envoyer en ton nom, réagir, répondre aux invitations, passer une discussion en Auto", send: true },
 ];
 
-type McpPatch = { enabled?: boolean; regenerateToken?: boolean; allowSend?: boolean; lan?: boolean; remoteServers?: RemoteMcpServer[] };
-
-/** Un texte à copier : affiché tel quel (jeton masqué par l'appelant), copié en entier. */
-function CopyBlock({ label, display, value }: { label: string; display: string; value: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      toast.error("Copie impossible", { description: "Sélectionne le texte et copie-le à la main." });
-    }
-  };
-  return (
-    <div className="flex items-start gap-2">
-      <code className="min-w-0 flex-1 rounded-lg bg-muted px-3 py-2 font-mono text-xs break-all select-all">
-        {display}
-      </code>
-      <IconAction label={copied ? "Copié" : label} onClick={copy}>
-        {copied ? <Check className="text-success" strokeWidth={3} /> : <Copy />}
-      </IconAction>
-    </div>
-  );
-}
-
-/** Une étape ou un client : titre, une phrase, puis le contenu. */
-function Block({ title, hint, children }: { title: string; hint?: ReactNode; children?: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-2 px-4 py-3">
-      <div className="flex flex-col">
-        <span className="text-sm">{title}</span>
-        {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
-      </div>
-      {children}
-    </div>
-  );
-}
+type McpPatch = NonNullable<SettingsPatch["mcp"]>;
 
 /** Réglages › MCP : laisser Claude Code, Copilot ou Jarvis accéder à Trame. */
 export function McpSettings({ value, view = "map", onViewChange, onChange }: { value: Settings["mcp"]; view?: "map" | "list"; onViewChange?: (v: "map" | "list") => void; onChange: (p: McpPatch) => void }) {
@@ -189,8 +153,7 @@ export function McpSettings({ value, view = "map", onViewChange, onChange }: { v
   const status = mcpStatus(value, network);
   const pending = restartNeeded(value, network);
   const lan = lanUrls(value, network, PORT);
-  const command = claudeCommand(URL, token);
-  const vscode = vscodeConfig(URL, token);
+  const sends = value.allowSend || value.agents.some((a) => a.access === "send");
   const ready = value.enabled && !!token;
 
   return (
@@ -227,19 +190,12 @@ export function McpSettings({ value, view = "map", onViewChange, onChange }: { v
 
       {ready && (
         <>
+          <McpAgents agents={value.agents} url={URL} onChange={onChange} />
+
           <section className="flex flex-col">
-            <SectionLabel>Connecter un assistant</SectionLabel>
+            <SectionLabel>Clé commune</SectionLabel>
             <GroupList>
-              <Block title="Claude Code" hint="Colle cette commande dans un terminal, une seule fois.">
-                <CopyBlock label="Copier la commande" display={masked(command, token, shown)} value={command} />
-              </Block>
-              <Block title="Copilot dans VS Code" hint={<>Colle ce bloc dans <code className="font-mono">.vscode/mcp.json</code>.</>}>
-                <CopyBlock label="Copier la configuration" display={masked(vscodeConfig(URL, token, true), token, shown)} value={vscode} />
-              </Block>
-              <Block title="Autre assistant" hint="Donne-lui l'adresse, et le jeton dans l'en-tête Authorization: Bearer.">
-                <CopyBlock label="Copier l'adresse" display={URL} value={URL} />
-                <CopyBlock label="Copier le jeton" display={masked(token, token, shown)} value={token} />
-              </Block>
+              <ConnectBlocks url={URL} token={token} shown={shown} />
               <div className="flex items-center justify-between gap-3 px-4 py-2.5">
                 <Button variant="ghost" size="sm" className="-ml-2 rounded-full text-muted-foreground" aria-pressed={shown} onClick={() => setShown((v) => !v)}>
                   {shown ? <EyeOff className="size-4" /> : <Eye className="size-4" />} {shown ? "Masquer le jeton" : "Afficher le jeton"}
@@ -250,17 +206,17 @@ export function McpSettings({ value, view = "map", onViewChange, onChange }: { v
               </div>
             </GroupList>
             <p className="mt-1.5 px-1 text-xs text-muted-foreground">
-              Le jeton est la clé d'accès : garde-le pour toi. Un nouveau jeton coupe les assistants branchés avec l'ancien.
+              Partagée par les assistants qui n'ont pas leur propre clé. Garde-la pour toi. Un nouveau jeton coupe ceux branchés avec l'ancien.
             </p>
           </section>
 
           <section className="flex flex-col">
-            <SectionLabel>Ce qu'ils peuvent faire</SectionLabel>
+            <SectionLabel>Ce que permet la clé commune</SectionLabel>
             <GroupList>
               <div className="px-4 py-3">
                 <Segment
                   fill
-                  label="Ce que les assistants peuvent faire"
+                  label="Ce que permet la clé commune"
                   value={value.allowSend ? "send" : "prepare"}
                   onChange={(v) => onChange({ allowSend: v === "send" })}
                   options={[
@@ -354,9 +310,9 @@ export function McpSettings({ value, view = "map", onViewChange, onChange }: { v
                 <div key={g.title} className="flex flex-col gap-1.5">
                   <span className="px-1 text-xs font-medium text-muted-foreground">
                     {g.title}
-                    {g.send && !value.allowSend && " · désactivé"}
+                    {g.send && !sends && " · désactivé"}
                   </span>
-                  <GroupList className={cn(g.send && !value.allowSend && "opacity-50")}>
+                  <GroupList className={cn(g.send && !sends && "opacity-50")}>
                     {g.tools.map(([name, desc]) => (
                       <div key={name} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2.5">
                         <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
