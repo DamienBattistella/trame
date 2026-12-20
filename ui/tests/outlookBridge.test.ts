@@ -1174,3 +1174,43 @@ test("voie B : la recherche de la section Mails rend 50 lignes au plus, sans lir
   assert.match(decodeURIComponent(urls.find((u) => u.includes("$search")) || ""), /\$top=50\b/);
   assert.ok(!urls.some((u) => u.includes("UniqueBody")));
 });
+
+test("voie B : annuler un archivage remet le mail dans son dossier d'origine, prouvé", async () => {
+  const p = await signedPage();
+  const moves: any[] = [];
+  let parent = "FOLDER-CLIENTS";
+  p.ctx.fetch = async (url: string, init: any) => {
+    if (url.endsWith("/mailFolders/archive?$select=Id")) return reply({ Id: "FOLDER-ARCHIVE" });
+    if (url.includes("/move")) {
+      moves.push(JSON.parse(init.body).DestinationId);
+      parent = moves[moves.length - 1];
+      return reply({ Id: `AAMkMOVED${moves.length}`, ParentFolderId: parent }, 201);
+    }
+    return reply({ Id: "AAMk00001", ConversationId: "AAQkCONV0001", IsRead: true, ParentFolderId: parent });
+  };
+  const ops = p.ctx.window.__trameOutlookOps;
+  const mail = { id: "AAMk00001", conversationId: "AAQkCONV0001" };
+  const gone = await ops.mailgesture({ ...mail, action: "archive" });
+  assert.equal(gone.moved_to, "AAMkMOVED1");
+  assert.equal(gone.moved_from, "FOLDER-CLIENTS");
+  // Déjà dans Archive : rien à déplacer, donc rien à annuler.
+  const again = await ops.mailgesture({ ...mail, action: "archive" });
+  assert.equal(again.ok, true);
+  assert.equal(again.moved_from, undefined);
+  assert.equal(moves.length, 1);
+  const back = await ops.mailgesture({ ...mail, id: gone.moved_to, action: "restore", folder: gone.moved_from });
+  assert.equal(back.ok, true, back.error);
+  assert.equal(back.moved_to, "AAMkMOVED2");
+  assert.deepEqual(moves, ["FOLDER-ARCHIVE", "FOLDER-CLIENTS"]);
+  for (const folder of [undefined, "", "../x"]) assert.equal((await ops.mailgesture({ ...mail, action: "restore", folder })).ok, false);
+  assert.equal((await ops.mailgesture({ ...mail, conversationId: "AAQkOTHER001", action: "restore", folder: "FOLDER-CLIENTS" })).ok, false);
+  assert.equal(moves.length, 2);
+});
+
+test("voie B : une annulation qu'Outlook ne montre pas reste incertaine", async () => {
+  const p = await signedPage();
+  p.ctx.fetch = async (url: string) => (url.includes("/move") ? reply({ Id: "AAMkMOVED2" }, 201) : reply({ Id: "AAMk00001", ConversationId: "AAQkCONV0001", ParentFolderId: "FOLDER-ARCHIVE" }));
+  const r = await p.ctx.window.__trameOutlookOps.mailgesture({ action: "restore", id: "AAMk00001", conversationId: "AAQkCONV0001", folder: "FOLDER-CLIENTS" });
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "uncertain");
+});

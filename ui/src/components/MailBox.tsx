@@ -70,11 +70,12 @@ import { doneFlashes } from "@/lib/doneFlash";
 import { DoneIcon } from "@/components/ui/done-check";
 import { addFiles, DEFAULT_LIMITS, downloadBase64, OUTLOOK_WEB_LIMITS, humanSize, imageMime, isImageFile, limitsText, pastedFiles } from "@/lib/attachments";
 import { useMedia } from "@/lib/useMedia";
-import { clearMailRequest, pendingMail } from "@/lib/shortcuts";
+import { clearMailRequest, mailActionFromKey, overlayOpen, pendingMail, type MailAction } from "@/lib/shortcuts";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailWatch, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
 import { announcesAttachment, applyConfirmedMailReactions, reactOnMail, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, mailWaiting, mailTransient, mailFailureView, mailRetryDelay, MAIL_QUIET_TRIES, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
 import { outlookRows, SEARCH_MAX } from "@/lib/mailSearch";
+import { foundTargets, insertMails, mailIds, neighborConversation, replaceMail, undoStack, type MovedThread } from "@/lib/mailUndo";
 import { useMailSearch } from "@/lib/useMailSearch";
 import { PREFETCH_DELAY_MS, PREFETCH_PAUSE_MS, prefetchTargets, runPrefetch } from "@/lib/mailPrefetch";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
@@ -147,6 +148,11 @@ const memory: {
 /** Lecture d'avance des fils : ce qui a déjà été demandé, et jusqu'à quand attendre après un refus. */
 const prefetch = { tried: new Set<string>(), pausedUntil: 0 };
 
+/** Les déplacements qui peuvent encore être annulés, et les identifiants qu'ils ont changés. */
+const undos = undoStack();
+const knownIds = mailIds();
+const UNDO_TOAST = "mail-undo";
+
 /** `attempts` : lectures ratées de suite. */
 type Failure = { message: string; status?: number; code?: string; attempts?: number };
 
@@ -209,45 +215,6 @@ function stepRow(e: KeyboardEvent<HTMLButtonElement>) {
   e.preventDefault();
   next.focus();
   next.click();
-}
-
-/**
- * Un fil trouvé par Outlook hors de la liste : il s'ouvre et se lit. Pas d'actions de ligne, Trame
- * ne sait agir que sur les mails du dossier affiché.
- */
-function FoundRow({ m, me, myPhoto, now, open, onOpen }: { m: MailMessage; me: MailPerson | null; myPhoto: string | null; now: Date; open: boolean; onOpen: () => void }) {
-  const recipients = m.to.filter((p) => p.name || p.address);
-  const mine = samePerson(m.from, me) && recipients.length > 0;
-  return (
-    <li className={cn(
-      "relative border-b transition-colors hover:bg-accent has-[button:focus-visible]:bg-accent",
-      m.read && "bg-muted/40",
-      open && "bg-accent before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-primary",
-    )}>
-      <button type="button" onClick={onOpen} onKeyDown={stepRow} data-conv={m.conversationId} aria-current={open ? "true" : undefined}
-        className="flex w-full gap-3 py-2.5 pr-4 pl-3 text-left outline-none">
-        <MailAvatar person={mine ? recipients[0] : m.from} me={me} myPhoto={myPhoto} className="mt-0.5 size-8 shrink-0 rounded-lg *:rounded-lg" />
-        <span className="w-5 shrink-0" aria-hidden />
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex items-baseline gap-2">
-            <span className={cn("truncate text-sm", m.read ? "text-muted-foreground" : "font-semibold text-foreground")}>
-              {mine ? `À : ${recipients.map(who).join(", ")}` : who(m.from)}
-            </span>
-            <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-              {m.attachments && <Paperclip className="size-3.5" aria-label="Pièce jointe" />}
-              {when(m.received, now)}
-            </span>
-          </span>
-          <span className={cn("flex items-center gap-1.5 text-sm", m.read ? "text-muted-foreground" : "font-semibold")}>
-            {!m.read && <span className="size-2 shrink-0 rounded-full bg-primary" aria-label="Non lu" />}
-            <span className="truncate">{m.subject || "(sans objet)"}</span>
-            {isSecret(m) && m.sensitivity !== "unknown" && <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-label="Confidentiel" />}
-          </span>
-          <span className="truncate text-xs text-muted-foreground">{mailPreview(m.preview)}</span>
-        </span>
-      </button>
-    </li>
-  );
 }
 
 /**
@@ -423,6 +390,8 @@ export function MailBox({ trame }: { trame: Trame }) {
     if (sourceSeen.current === trame.mailSource) return;
     sourceSeen.current = trame.mailSource;
     setDiscussion(null);
+    undos.clear();
+    toast.dismiss(UNDO_TOAST);
     selection.current += 1;
     setFailure(null);
     memory.folders.clear();
@@ -549,7 +518,7 @@ export function MailBox({ trame }: { trame: Trame }) {
   const listHold = useListHold();
   const shownRows = useHeldList(rows, mailConversation, listHold.frozen, `${folder}\n${listFocus}\n${query}`);
   // Sous les fils déjà lus, ceux qu'Outlook trouve dans toute la boîte (autres dossiers, plus anciens).
-  const search = useMailSearch(trame, query);
+  const { search, change: changeFound, found } = useMailSearch(trame, query);
   const foundRows = useMemo(() => (search.status === "done" ? outlookRows(search.messages, shownRows) : []), [search, shownRows]);
   // Les filtres peuvent changer pendant qu'Outlook déplace le fil.
   const mailView = useRef({ focus: listFocus, query, source: trame.mailSource, folder });
@@ -610,16 +579,21 @@ export function MailBox({ trame }: { trame: Trame }) {
     }
     return { unread, unreadConvs, convCounts };
   }, [list, listFocus]);
-  const unreadOf = (conv: string) => unreadConvs.has(conv);
   // Le nombre de mails d'un fil dans le dossier : « [2] » devant l'objet, comme Proton Mail.
   const countOf = (conv: string) => convCounts.get(conv) ?? 0;
 
   // Lu / non lu et archive portent sur les mails du dossier de ce fil (pas sur mes envoyés).
-  const inboxOf = (conv: string) => (list ?? []).filter((m) => m.conversationId === conv);
+  // Un fil que seule la recherche montre : les mails qu'elle a trouvés.
+  const ofThread = (mails: readonly MailMessage[], conv: string) => {
+    const own = mails.filter((m) => m.conversationId === conv);
+    return own.length ? own : foundTargets(found(), conv, me);
+  };
+  const inboxOf = (conv: string) => ofThread(list ?? [], conv);
+  const unreadOf = (conv: string) => unreadConvs.has(conv) || inboxOf(conv).some((m) => !m.read);
   // Le dossier du moment, pas celui du dernier rendu : la réception partagée, ou le dossier lu ici.
   const liveList = () => (folderRef.current === "inbox" ? mailWatchState().inbox : memory.folders.get(folderRef.current)?.messages) ?? [];
   // Les cibles d'un geste se prennent dans la boîte du moment, pas dans celle du dernier rendu.
-  const liveOf = (conv: string) => liveList().filter((m) => m.conversationId === conv);
+  const liveOf = (conv: string) => ofThread(liveList(), conv);
   // Un dossier autre que la réception change au clic comme elle (gestes optimistes) : `undo` remet
   // comme avant les mails dont le geste a échoué. Un déplacement rend les autres dossiers périmés.
   const setFolderList = (f: MailFolder, change: (list: MailMessage[]) => MailMessage[]) => {
@@ -632,8 +606,14 @@ export function MailBox({ trame }: { trame: Trame }) {
     const token = startMailGesture(ids, patch);
     const wanted = new Set(ids);
     const before = new Map((memory.folders.get(f)?.messages ?? []).filter((m) => wanted.has(m.id)).map((m) => [m.id, m]));
-    if (f !== "inbox") setFolderList(f, (l) => (patch === null ? l.filter((m) => !wanted.has(m.id)) : l.map((m) => (wanted.has(m.id) ? { ...m, ...patch } : m))));
+    const apply = (l: MailMessage[]) => (patch === null ? l.filter((m) => !wanted.has(m.id)) : l.map((m) => (wanted.has(m.id) ? { ...m, ...patch } : m)));
+    if (f !== "inbox") setFolderList(f, apply);
+    // Les mails trouvés par la recherche changent avec les autres.
+    const foundBefore = new Map(found().filter((m) => wanted.has(m.id)).map((m) => [m.id, m]));
+    changeFound(apply);
     const undo = (failed: Set<string>) => {
+      const back = [...foundBefore.values()].filter((m) => failed.has(m.id));
+      if (back.length) changeFound((l) => insertMails(l.filter((m) => !back.some((b) => b.id === m.id)), back));
       if (f !== "inbox" && failed.size) {
         setFolderList(f, (l) => {
           const out = l.map((m) => (failed.has(m.id) && before.has(m.id) ? before.get(m.id)! : m));
@@ -694,7 +674,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     return runGestures(
       beginGesture(targets.map((m) => m.id), { read }),
       targets,
-      (m) => trame.mailGesture({ action: "read", messageId: m.id, conversationId: conv, read, subject: m.subject }),
+      (m) => trame.mailGesture({ action: "read", messageId: knownIds.current(m.id), conversationId: conv, read, subject: m.subject }),
       (res) => void toast.error(read ? "Pas marqué comme lu" : "Pas marqué comme non lu", { description: `${res.error} ${mailHint(res, trame.mailSource)}` }),
       // Lecture automatique à l'ouverture : abandonnée si tu es passé à un autre fil.
       () => !opened || selection.current === opened.selection
@@ -731,7 +711,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     void runGestures(
       beginGesture(targets.map((m) => m.id), { flagged }),
       targets,
-      (m) => trame.mailGesture({ action: "flag", messageId: m.id, conversationId: conv, flagged, subject: m.subject }),
+      (m) => trame.mailGesture({ action: "flag", messageId: knownIds.current(m.id), conversationId: conv, flagged, subject: m.subject }),
       (res) => void toast.error(flagged ? "Suivi impossible" : "Retrait du suivi impossible", { description: `${res.error} ${mailHint(res, trame.mailSource)}` })
     );
   };
@@ -755,7 +735,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     const ok = await runGestures(
       beginGesture(targets.map((m) => m.id), { read: true }, f),
       targets,
-      (m) => trame.mailGesture({ action: "read", messageId: m.id, conversationId: mailConversation(m), read: true, subject: m.subject }),
+      (m) => trame.mailGesture({ action: "read", messageId: knownIds.current(m.id), conversationId: mailConversation(m), read: true, subject: m.subject }),
       (res, done) => void toast.error("Pas tout marqué comme lu", {
         description: `${res.error} ${mailHint(res, trame.mailSource)}${done ? ` ${done} sur ${n} ${done > 1 ? "sont" : "est"} lu${done > 1 ? "s" : ""} dans Outlook.` : ""} Les autres sont revenus en non lus.`,
       })
@@ -818,26 +798,105 @@ export function MailBox({ trame }: { trame: Trame }) {
     if (!targets.length) return;
     const words = MOVES[action];
     const opened = wanted.current === conv ? selection.current : null;
+    const before = [...shownRows, ...foundRows];
+    const ids = new Set(targets.map((m) => m.id));
+    const seenIn = (l: readonly MailMessage[] | null | undefined) => new Set((l ?? []).filter((m) => ids.has(m.id)).map((m) => m.id));
+    const entry: MovedThread = {
+      conv, folder: folderRef.current, targets, inInbox: seenIn(mailWatchState().inbox),
+      inFolder: folderRef.current === "inbox" ? new Set() : seenIn(liveList()), inFound: seenIn(found()),
+      moved: new Map(), settled: false, cancelled: false,
+    };
+    const gesture = beginGesture([...ids], null);
+    if (voieB) {
+      undos.push(entry);
+      pendingMoves.current.set(entry, gesture);
+    }
     void runGestures(
-      beginGesture(targets.map((m) => m.id), null),
+      gesture,
       targets,
-      (m) => trame.mailGesture({ action, messageId: m.id, conversationId: conv, subject: m.subject }),
+      async (m) => {
+        const res = await trame.mailGesture({ action, messageId: knownIds.current(m.id), conversationId: conv, subject: m.subject });
+        if (res.ok && res.movedTo) {
+          knownIds.moved(m.id, res.movedTo);
+          if (res.movedFrom) entry.moved.set(m.id, { id: res.movedTo, from: res.movedFrom });
+        }
+        return res;
+      },
       (res, n) => {
         const already = n ? ` ${n} mail${n > 1 ? "s" : ""} du fil ${n > 1 ? "sont" : "est"} déjà ${words.moved}${n > 1 ? "s" : ""}.` : "";
         toast.error(words.failed, { description: `${res.error} ${mailHint(res, trame.mailSource)}${already} Le reste du fil est revenu dans la liste.` });
-      }
+      },
+      () => !entry.cancelled
     ).then((ok) => {
+      entry.settled = true;
+      pendingMoves.current.delete(entry);
+      if (entry.cancelled) return;
+      // Annulable seulement si Outlook a dit d'où vient chaque mail.
+      if (!ok || entry.moved.size < targets.length) undos.take(entry);
       if (!ok) return;
       const view = mailView.current;
-      if (selection.current === opened && view.source === trame.mailSource && view.folder === folderRef.current && !liveOf(conv).length) {
+      if (selection.current === opened && view.source === trame.mailSource && view.folder === folderRef.current && !liveList().some((m) => m.conversationId === conv)) {
         const remaining = mailRows(liveList(), view.focus, view.query);
-        const next = mailConversationAfterMove(shownRows, remaining, conv);
+        const next = mailConversationAfterMove(before, [...remaining, ...outlookRows(found(), remaining)], conv);
         if (next) openThread(next);
         else setOpen(null);
       }
-      // Prouvé : le dossier de destination montre une coche, sans toast à lire.
+      // Prouvé : le dossier de destination montre une coche ; le toast ne sert qu'à annuler.
       doneFlashes.flash(folderDone(action === "archive" ? "archive" : "deleteditems"), words.done + (action === "delete" ? ", récupérable depuis Outlook" : ""));
+      if (entry.moved.size === targets.length && voieB)
+        toast.success(action === "archive" ? "Archivé" : "Supprimé", {
+          id: UNDO_TOAST, description: targets[0].subject || "(sans objet)", action: { label: "Annuler", onClick: () => undoMove(entry) },
+        });
     });
+  };
+
+  // Annuler un déplacement : le fil revient à l'écran au geste, là où il était ; Outlook le remet
+  // ensuite dans son dossier d'origine. Demandé avant la fin du déplacement, ce qui n'est pas encore
+  // parti ne part pas. Un refus retire de nouveau les mails concernés, en le disant.
+  const pendingMoves = useRef(new Map<MovedThread, ReturnType<typeof beginGesture>>());
+  const eachList = (entry: MovedThread, mails: MailMessage[], change: (l: MailMessage[], mails: MailMessage[]) => MailMessage[]) => {
+    const there = (where: ReadonlySet<string>) => mails.filter((m) => where.has(m.id));
+    const [inbox, inFolder, inFound] = [there(entry.inInbox), there(entry.inFolder), there(entry.inFound)];
+    if (inbox.length) changeMailInbox((l) => change(l, inbox));
+    if (inFolder.length) setFolderList(entry.folder, (l) => change(l, inFolder));
+    if (inFound.length) changeFound((l) => change(l, inFound));
+  };
+  const undoMove = (entry: MovedThread) => {
+    if (!undos.take(entry)) return;
+    toast.dismiss(UNDO_TOAST);
+    const pending = pendingMoves.current.get(entry);
+    if (pending) {
+      entry.cancelled = true;
+      const all = new Set(entry.targets.map((m) => m.id));
+      endMailGesture(pending.token, all);
+      pending.undo(all);
+    }
+    eachList(entry, entry.targets, insertMails);
+    const run = gestures.current.then(async () => {
+      const left = entry.targets.filter((m) => entry.moved.has(m.id));
+      while (left.length) {
+        const m = left[0];
+        const at = entry.moved.get(m.id)!;
+        const res = await trame.mailGesture({ action: "restore", messageId: at.id, conversationId: entry.conv, folderId: at.from, subject: m.subject });
+        if (!res.ok) {
+          reportMailFailure(res);
+          const gone = new Set(left.map((x) => x.id));
+          eachList(entry, left, (l) => l.filter((x) => !gone.has(x.id)));
+          toast.error("Annulation impossible", { description: `${res.error} ${mailHint(res, trame.mailSource)} Le mail reste où tu l'avais mis.` });
+          break;
+        }
+        const id = res.movedTo ?? at.id;
+        knownIds.moved(at.id, id);
+        eachList(entry, [m], (l) => replaceMail(l, m, id));
+        left.shift();
+      }
+      // Les identifiants ont changé : le fil gardé est à relire, les autres dossiers aussi.
+      memory.threads.delete(entry.conv);
+      for (const k of [...memory.folders.keys()]) if (k !== entry.folder) memory.folders.delete(k);
+      void loadCounts();
+      if (wanted.current === entry.conv) void readThread(entry.conv, true);
+    });
+    gestures.current = run.catch(() => {});
   };
 
   // Répondre à une invitation (accepter, provisoire, refuser) : une seule réponse à la fois, jamais
@@ -936,15 +995,244 @@ export function MailBox({ trame }: { trame: Trame }) {
     trame.mailSource === "outlook"
   );
   const voieB = trame.mailSource === "outlook";
-  const flaggedOf = (conv: string) => (list ?? []).some((m) => m.conversationId === conv && m.flagged);
+  const flaggedOf = (conv: string) => inboxOf(conv).some((m) => m.flagged);
   // Ni archiver ce qui est dans Archive, ni mettre à la corbeille ce qui y est déjà.
-  const canArchive = folder !== "archive";
-  const canDelete = voieB && folder !== "deleteditems";
-  const archiveInList = wide && canArchive && shownRows.some((m) => mailConversation(m) === open);
+  // Un fil que seule la recherche montre n'est pas dans le dossier affiché.
+  const inList = (conv: string) => (list ?? []).some((m) => m.conversationId === conv);
+  const canArchive = (conv: string) => (folder !== "archive" || !inList(conv)) && inboxOf(conv).length > 0;
+  const canDelete = (conv: string) => voieB && (folder !== "deleteditems" || !inList(conv)) && inboxOf(conv).length > 0;
+  const archiveInList = wide && open !== null && canArchive(open) && [...shownRows, ...foundRows].some((m) => mailConversation(m) === open);
   const lastLink = thread ? [...thread.messages].reverse().find((m) => m.webLink)?.webLink ?? "" : "";
   const lastMessage = thread?.messages[thread.messages.length - 1];
   // L'invitation du fil ouvert : sa carte se montre sur ce mail-là seulement.
   const threadInvite = thread ? inviteOf(thread.messages) : null;
+
+  // Les raccourcis de la section (voir lib/shortcuts) visent la ligne qui a le focus, sinon le fil ouvert.
+  const onKeyRef = useRef<(e: globalThis.KeyboardEvent) => void>(() => {});
+  onKeyRef.current = (e) => {
+    const action = e.defaultPrevented || overlayOpen() ? null : mailActionFromKey(e);
+    if (action && runMailAction(action)) e.preventDefault();
+  };
+  const runMailAction = (action: MailAction): boolean => {
+    if (action === "undo") {
+      const last = undos.last();
+      if (last) undoMove(last);
+      return last !== null;
+    }
+    const conv = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("button[data-conv]")?.dataset.conv ?? open;
+    if (action === "next" || action === "previous" || action === "nextUnread" || action === "previousUnread") {
+      const order = [...shownRows, ...foundRows].map(mailConversation);
+      const to = neighborConversation(order, conv, action.startsWith("next") ? 1 : -1, action.endsWith("Unread") ? unreadOf : undefined);
+      if (!to) return true;
+      openThread(to);
+      const row = document.querySelector<HTMLElement>(`button[data-conv="${CSS.escape(to)}"]`);
+      row?.focus();
+      row?.scrollIntoView({ block: "nearest" });
+      return true;
+    }
+    if (!conv || answering) return false;
+    if (action === "reply") composeFrom(conv, "reply");
+    else if (action === "replyAll") composeFrom(conv, "all");
+    else if (action === "archive" && canArchive(conv)) move(conv, "archive");
+    else if (action === "delete" && canDelete(conv)) move(conv, "delete");
+    else if (action === "read") void setRead(conv, unreadOf(conv));
+    else if (action === "flag" && voieB) setFlag(conv, !flaggedOf(conv));
+    else return false;
+    return true;
+  };
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => onKeyRef.current(e);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Une ligne de la liste : un fil du dossier, ou (`elsewhere`) un fil que la recherche a trouvé ailleurs.
+  const mailRow = (m: MailMessage, elsewhere = false) => {
+      const conv = mailConversation(m);
+      const isOpen = open === conv;
+      const canArchiveRow = canArchive(conv);
+      const isUnread = unreadOf(conv);
+      const invite = inviteInInbox(conv);
+      const busy = answering !== null;
+      const several = m.to.length + m.cc.length > 1;
+      const flagged = flaggedOf(conv);
+      const count = countOf(conv);
+      // Envoyés, Brouillons (et mes mails ailleurs) : la ligne montre à qui, comme Proton Mail.
+      const outgoingRow = (outgoing && !elsewhere) || m.draft || ((elsewhere || folder === "all") && samePerson(m.from, me));
+      const recipients = m.to.filter((p) => p.name || p.address);
+      const shown = outgoingRow && recipients[0] ? recipients[0] : m.from;
+      return (
+        <ContextMenu key={m.id}>
+        <ContextMenuTrigger asChild>
+        <li className={cn(
+          "group/row relative border-b transition-colors hover:bg-accent has-[button:focus-visible]:bg-accent",
+          // Proton Mail : un mail lu se fond dans le fond, un non lu ressort.
+          !isUnread && "bg-muted/40",
+          isOpen && "bg-accent before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-primary",
+        )}>
+          <button
+            type="button"
+            onClick={() => openThread(conv)}
+            onKeyDown={stepRow}
+            data-conv={conv}
+            aria-current={isOpen ? "true" : undefined}
+            className="flex w-full gap-3 py-2.5 pr-4 pl-3 text-left outline-none"
+          >
+            <MailAvatar person={shown} me={me} myPhoto={myPhoto} className="mt-0.5 size-8 shrink-0 rounded-lg *:rounded-lg" />
+            {/* La place de l'étoile : le vrai bouton est posé par-dessus, hors du bouton de la ligne. */}
+            <span className="w-5 shrink-0" aria-hidden />
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="flex items-baseline gap-2">
+                <span className={cn("truncate text-sm", isUnread ? "font-semibold text-foreground" : "text-muted-foreground")}>
+                  {outgoingRow ? (recipients.length ? `À : ${recipients.map(who).join(", ")}` : "(Aucun destinataire)") : who(m.from)}
+                </span>
+                {m.draft && folder !== "drafts" && <span className="shrink-0 text-xs font-medium text-destructive">Brouillon</span>}
+                <span className={cn(
+                  "ml-auto flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground",
+                  // Les actions de survol prennent la place de la date le temps du survol.
+                  !isOpen && "group-focus-within/row:invisible group-hover/row:invisible",
+                  isOpen && canArchiveRow && "pr-6",
+                )}>
+                  {invite?.meeting && <CalendarDays className="size-3.5" aria-label="Invitation" />}
+                  {m.attachments && <Paperclip className="size-3.5" aria-label="Pièce jointe" />}
+                  <span className={cn(isUnread && "font-semibold text-foreground")}>{when(m.received, now)}</span>
+                </span>
+              </span>
+              <span className={cn("flex items-center gap-1.5 truncate text-sm", isUnread ? "font-semibold" : "text-muted-foreground")}>
+                {isUnread && <span className="size-2 shrink-0 rounded-full bg-primary" aria-label="Non lu" />}
+                {m.importance === "high" && <span className="shrink-0 font-semibold text-destructive" aria-label="Importance haute">!</span>}
+                {count > 1 && <span className="shrink-0 tabular-nums" aria-label={`${count} mails dans le fil`}>[{count}]</span>}
+                <span className="truncate">{m.subject || "(sans objet)"}</span>
+                {isSecret(m) && !(elsewhere && m.sensitivity === "unknown") && <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-label="Confidentiel" />}
+              </span>
+              <span className="truncate text-xs text-muted-foreground">{mailPreview(m.preview)}</span>
+            </span>
+          </button>
+          {/* Le suivi d'Outlook (drapeau). Sur le fil ouvert, il se règle dans l'en-tête : ici, simple marque. */}
+          {voieB && !(wide && open === conv) ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void setFlag(conv, !flagged)}
+                  aria-pressed={flagged}
+                  aria-label={flagged ? "Retirer le suivi" : "Assurer un suivi"}
+                  className={cn(
+                    "absolute top-3 left-13 flex size-6 items-center justify-center rounded-full hover:bg-background focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-60",
+                    flagged ? "text-warning" : "text-muted-foreground/60 hover:text-foreground",
+                  )}
+                >
+                  <Flag className={cn("size-4", flagged && "fill-current")} />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>{flagged ? "Retirer le suivi" : "Assurer un suivi"}</TooltipContent>
+            </Tooltip>
+          ) : flagged ? (
+            <Flag className="absolute top-4 left-14 size-4 fill-current text-warning" aria-label="Suivi" />
+          ) : null}
+          {/* L'archivage reste visible sur le fil ouvert ; les autres lignes affichent leurs actions au survol. */}
+          {(!isOpen || canArchiveRow) && (
+            <div
+              role="toolbar"
+              aria-label={`Actions rapides sur « ${m.subject || "(sans objet)"} »`}
+              className={cn(
+                "absolute top-2 right-3 items-center gap-0.5 rounded-full bg-accent",
+                isOpen ? "flex" : [
+                  "hidden pl-2 opacity-0 linger",
+                  "group-focus-within/row:flex group-focus-within/row:opacity-100 group-focus-within/row:delay-0 group-hover/row:flex group-hover/row:opacity-100 group-hover/row:delay-0",
+                ],
+              )}
+            >
+              {canArchive(conv) && (
+                <IconAction label="Archiver" size="sm" className="hover:bg-background" disabled={busy} onClick={() => void move(conv, "archive")}><Archive /></IconAction>
+              )}
+              {!isOpen && (
+                <IconAction label="Plus d'actions" size="sm" className="hover:bg-background" aria-haspopup="menu" onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  e.currentTarget.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: r.left, clientY: r.bottom + 2 }));
+                }}><EllipsisVertical /></IconAction>
+              )}
+            </div>
+          )}
+          {m.attachments && rowFiles.get(m.id) && (
+            <MailRowFiles trame={trame} message={{ ...m, files: rowFiles.get(m.id)! }} conversationId={conv} onOpenThread={() => openThread(conv)} />
+          )}
+          {invite?.meeting && (
+            // Un clic sur le bandeau ouvre le fil, comme la ligne ; le bouton RSVP garde le sien.
+            <div className="-mt-1 cursor-pointer pr-4 pb-3 pl-22" onClick={() => openThread(conv)}>
+              <MeetingStrip meeting={invite.meeting} now={now} busy={busy} answerHere={!(wide && open === conv)}
+                onAnswer={(a) => void respond(conv, invite, a)} />
+            </div>
+          )}
+        </li>
+        </ContextMenuTrigger>
+        <ContextMenuContent className="min-w-56" aria-label={`Actions sur « ${m.subject || "(sans objet)"} »`}>
+          {invite?.meeting && answerable(invite.meeting) && !(invite.meeting.end && invite.meeting.end < now) && (
+            <>
+              {ANSWERS.map((a) => (
+                <ContextMenuItem key={a.answer} disabled={busy || invite.meeting!.response === a.response}
+                  onSelect={() => void respond(conv, invite, { answer: a.answer, send: invite.meeting!.responseRequested, comment: "" })}>
+                  {ANSWER_ICON[a.answer]}
+                  {a.label}
+                </ContextMenuItem>
+              ))}
+              <ContextMenuSeparator />
+            </>
+          )}
+          {invite?.meeting?.joinUrl && !invite.meeting.cancelled && (
+            <>
+              <ContextMenuItem onSelect={() => void joinMeeting(invite.meeting!.joinUrl)}>
+                <Video /> Rejoindre
+              </ContextMenuItem>
+              <ContextMenuSeparator />
+            </>
+          )}
+          <ContextMenuItem onSelect={() => composeFrom(conv, "reply")}>
+            <Reply /> Répondre
+          </ContextMenuItem>
+          {several && (
+            <ContextMenuItem onSelect={() => composeFrom(conv, "all")}>
+              <ReplyAll /> Répondre à tous
+            </ContextMenuItem>
+          )}
+          {voieB && (
+            <ContextMenuItem onSelect={() => composeFrom(conv, "forward")}>
+              <Forward /> Transférer
+            </ContextMenuItem>
+          )}
+          <ContextMenuSeparator />
+          {voieB && (
+            <ContextMenuItem disabled={busy} onSelect={() => void setFlag(conv, !flagged)}>
+              {flagged ? <FlagOff /> : <Flag />} {flagged ? "Retirer le suivi" : "Assurer un suivi"}
+            </ContextMenuItem>
+          )}
+          <ContextMenuItem disabled={busy} onSelect={() => void setRead(conv, isUnread)}>
+            {isUnread ? <MailCheck /> : <MailOpen />} {isUnread ? "Marquer comme lu" : "Marquer comme non lu"}
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          {canArchive(conv) && (
+            <ContextMenuItem disabled={busy} onSelect={() => void move(conv, "archive")}>
+              <Archive /> Archiver
+            </ContextMenuItem>
+          )}
+          {canDelete(conv) && (
+            <ContextMenuItem disabled={busy} onSelect={() => void move(conv, "delete")}>
+              <Trash2 /> Supprimer
+            </ContextMenuItem>
+          )}
+          {m.webLink && (
+            <>
+              <ContextMenuSeparator />
+              <ContextMenuItem onSelect={() => void openExternal(m.webLink)}>
+                <ExternalLink /> Ouvrir dans Outlook
+              </ContextMenuItem>
+            </>
+          )}
+        </ContextMenuContent>
+        </ContextMenu>
+      );
+  };
 
   // Coyote time : les lignes ne bougent pas sous la souris (un mail arrivé attend la fin du geste).
 
@@ -1048,7 +1336,10 @@ export function MailBox({ trame }: { trame: Trame }) {
               <li className="flex flex-col items-center gap-2 p-8 text-center text-sm text-muted-foreground">
                 {query.trim() ? (
                   <>
-                    <Search className="size-6" aria-hidden /> Aucun mail ne correspond à « {query.trim()} » dans {search.status === "done" ? "toute la boîte" : `les ${list.length} derniers`}.
+                    <Search className="size-6" aria-hidden />{" "}
+                    {search.status === "done" && search.emptied
+                      ? `Tous les mails trouvés pour « ${query.trim()} » sont rangés.`
+                      : `Aucun mail ne correspond à « ${query.trim()} » dans ${search.status === "done" ? "toute la boîte" : `les ${list.length} derniers`}.`}
                   </>
                 ) : (
                   <>
@@ -1057,190 +1348,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                 )}
               </li>
             )}
-            {shownRows.map((m) => {
-              const conv = mailConversation(m);
-              const isOpen = open === conv;
-              const canArchiveRow = canArchive && inboxOf(conv).length > 0;
-              const isUnread = unreadOf(conv);
-              const invite = inviteInInbox(conv);
-              const busy = answering !== null;
-              const several = m.to.length + m.cc.length > 1;
-              const flagged = flaggedOf(conv);
-              const count = countOf(conv);
-              // Envoyés, Brouillons (et mes mails ailleurs) : la ligne montre à qui, comme Proton Mail.
-              const outgoingRow = outgoing || m.draft || (folder === "all" && samePerson(m.from, me));
-              const recipients = m.to.filter((p) => p.name || p.address);
-              const shown = outgoingRow && recipients[0] ? recipients[0] : m.from;
-              return (
-                <ContextMenu key={m.id}>
-                <ContextMenuTrigger asChild>
-                <li className={cn(
-                  "group/row relative border-b transition-colors hover:bg-accent has-[button:focus-visible]:bg-accent",
-                  // Proton Mail : un mail lu se fond dans le fond, un non lu ressort.
-                  !isUnread && "bg-muted/40",
-                  isOpen && "bg-accent before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-primary",
-                )}>
-                  <button
-                    type="button"
-                    onClick={() => openThread(conv)}
-                    onKeyDown={stepRow}
-                    data-conv={conv}
-                    aria-current={isOpen ? "true" : undefined}
-                    className="flex w-full gap-3 py-2.5 pr-4 pl-3 text-left outline-none"
-                  >
-                    <MailAvatar person={shown} me={me} myPhoto={myPhoto} className="mt-0.5 size-8 shrink-0 rounded-lg *:rounded-lg" />
-                    {/* La place de l'étoile : le vrai bouton est posé par-dessus, hors du bouton de la ligne. */}
-                    <span className="w-5 shrink-0" aria-hidden />
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="flex items-baseline gap-2">
-                        <span className={cn("truncate text-sm", isUnread ? "font-semibold text-foreground" : "text-muted-foreground")}>
-                          {outgoingRow ? (recipients.length ? `À : ${recipients.map(who).join(", ")}` : "(Aucun destinataire)") : who(m.from)}
-                        </span>
-                        {m.draft && folder !== "drafts" && <span className="shrink-0 text-xs font-medium text-destructive">Brouillon</span>}
-                        <span className={cn(
-                          "ml-auto flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground",
-                          // Les actions de survol prennent la place de la date le temps du survol.
-                          !isOpen && "group-focus-within/row:invisible group-hover/row:invisible",
-                          isOpen && canArchiveRow && "pr-6",
-                        )}>
-                          {invite?.meeting && <CalendarDays className="size-3.5" aria-label="Invitation" />}
-                          {m.attachments && <Paperclip className="size-3.5" aria-label="Pièce jointe" />}
-                          <span className={cn(isUnread && "font-semibold text-foreground")}>{when(m.received, now)}</span>
-                        </span>
-                      </span>
-                      <span className={cn("flex items-center gap-1.5 truncate text-sm", isUnread ? "font-semibold" : "text-muted-foreground")}>
-                        {isUnread && <span className="size-2 shrink-0 rounded-full bg-primary" aria-label="Non lu" />}
-                        {m.importance === "high" && <span className="shrink-0 font-semibold text-destructive" aria-label="Importance haute">!</span>}
-                        {count > 1 && <span className="shrink-0 tabular-nums" aria-label={`${count} mails dans le fil`}>[{count}]</span>}
-                        <span className="truncate">{m.subject || "(sans objet)"}</span>
-                        {isSecret(m) && <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-label="Confidentiel" />}
-                      </span>
-                      <span className="truncate text-xs text-muted-foreground">{mailPreview(m.preview)}</span>
-                    </span>
-                  </button>
-                  {/* Le suivi d'Outlook (drapeau). Sur le fil ouvert, il se règle dans l'en-tête : ici, simple marque. */}
-                  {voieB && !(wide && open === conv) ? (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void setFlag(conv, !flagged)}
-                          aria-pressed={flagged}
-                          aria-label={flagged ? "Retirer le suivi" : "Assurer un suivi"}
-                          className={cn(
-                            "absolute top-3 left-13 flex size-6 items-center justify-center rounded-full hover:bg-background focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-60",
-                            flagged ? "text-warning" : "text-muted-foreground/60 hover:text-foreground",
-                          )}
-                        >
-                          <Flag className={cn("size-4", flagged && "fill-current")} />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent>{flagged ? "Retirer le suivi" : "Assurer un suivi"}</TooltipContent>
-                    </Tooltip>
-                  ) : flagged ? (
-                    <Flag className="absolute top-4 left-14 size-4 fill-current text-warning" aria-label="Suivi" />
-                  ) : null}
-                  {/* L'archivage reste visible sur le fil ouvert ; les autres lignes affichent leurs actions au survol. */}
-                  {(!isOpen || canArchiveRow) && (
-                    <div
-                      role="toolbar"
-                      aria-label={`Actions rapides sur « ${m.subject || "(sans objet)"} »`}
-                      className={cn(
-                        "absolute top-2 right-3 items-center gap-0.5 rounded-full bg-accent",
-                        isOpen ? "flex" : [
-                          "hidden pl-2 opacity-0 linger",
-                          "group-focus-within/row:flex group-focus-within/row:opacity-100 group-focus-within/row:delay-0 group-hover/row:flex group-hover/row:opacity-100 group-hover/row:delay-0",
-                        ],
-                      )}
-                    >
-                      {canArchiveRow && (
-                        <IconAction label="Archiver" size="sm" className="hover:bg-background" disabled={busy} onClick={() => void move(conv, "archive")}><Archive /></IconAction>
-                      )}
-                      {!isOpen && (
-                        <IconAction label="Plus d'actions" size="sm" className="hover:bg-background" aria-haspopup="menu" onClick={(e) => {
-                          const r = e.currentTarget.getBoundingClientRect();
-                          e.currentTarget.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: r.left, clientY: r.bottom + 2 }));
-                        }}><EllipsisVertical /></IconAction>
-                      )}
-                    </div>
-                  )}
-                  {m.attachments && rowFiles.get(m.id) && (
-                    <MailRowFiles trame={trame} message={{ ...m, files: rowFiles.get(m.id)! }} conversationId={conv} onOpenThread={() => openThread(conv)} />
-                  )}
-                  {invite?.meeting && (
-                    // Un clic sur le bandeau ouvre le fil, comme la ligne ; le bouton RSVP garde le sien.
-                    <div className="-mt-1 cursor-pointer pr-4 pb-3 pl-22" onClick={() => openThread(conv)}>
-                      <MeetingStrip meeting={invite.meeting} now={now} busy={busy} answerHere={!(wide && open === conv)}
-                        onAnswer={(a) => void respond(conv, invite, a)} />
-                    </div>
-                  )}
-                </li>
-                </ContextMenuTrigger>
-                <ContextMenuContent className="min-w-56" aria-label={`Actions sur « ${m.subject || "(sans objet)"} »`}>
-                  {invite?.meeting && answerable(invite.meeting) && !(invite.meeting.end && invite.meeting.end < now) && (
-                    <>
-                      {ANSWERS.map((a) => (
-                        <ContextMenuItem key={a.answer} disabled={busy || invite.meeting!.response === a.response}
-                          onSelect={() => void respond(conv, invite, { answer: a.answer, send: invite.meeting!.responseRequested, comment: "" })}>
-                          {ANSWER_ICON[a.answer]}
-                          {a.label}
-                        </ContextMenuItem>
-                      ))}
-                      <ContextMenuSeparator />
-                    </>
-                  )}
-                  {invite?.meeting?.joinUrl && !invite.meeting.cancelled && (
-                    <>
-                      <ContextMenuItem onSelect={() => void joinMeeting(invite.meeting!.joinUrl)}>
-                        <Video /> Rejoindre
-                      </ContextMenuItem>
-                      <ContextMenuSeparator />
-                    </>
-                  )}
-                  <ContextMenuItem onSelect={() => composeFrom(conv, "reply")}>
-                    <Reply /> Répondre
-                  </ContextMenuItem>
-                  {several && (
-                    <ContextMenuItem onSelect={() => composeFrom(conv, "all")}>
-                      <ReplyAll /> Répondre à tous
-                    </ContextMenuItem>
-                  )}
-                  {voieB && (
-                    <ContextMenuItem onSelect={() => composeFrom(conv, "forward")}>
-                      <Forward /> Transférer
-                    </ContextMenuItem>
-                  )}
-                  <ContextMenuSeparator />
-                  {voieB && (
-                    <ContextMenuItem disabled={busy} onSelect={() => void setFlag(conv, !flagged)}>
-                      {flagged ? <FlagOff /> : <Flag />} {flagged ? "Retirer le suivi" : "Assurer un suivi"}
-                    </ContextMenuItem>
-                  )}
-                  <ContextMenuItem disabled={busy} onSelect={() => void setRead(conv, isUnread)}>
-                    {isUnread ? <MailCheck /> : <MailOpen />} {isUnread ? "Marquer comme lu" : "Marquer comme non lu"}
-                  </ContextMenuItem>
-                  <ContextMenuSeparator />
-                  <ContextMenuItem disabled={busy} onSelect={() => void move(conv, "archive")}>
-                    <Archive /> Archiver
-                  </ContextMenuItem>
-                  {voieB && (
-                    <ContextMenuItem disabled={busy} onSelect={() => void move(conv, "delete")}>
-                      <Trash2 /> Supprimer
-                    </ContextMenuItem>
-                  )}
-                  {m.webLink && (
-                    <>
-                      <ContextMenuSeparator />
-                      <ContextMenuItem onSelect={() => void openExternal(m.webLink)}>
-                        <ExternalLink /> Ouvrir dans Outlook
-                      </ContextMenuItem>
-                    </>
-                  )}
-                </ContextMenuContent>
-                </ContextMenu>
-              );
-            })}
+            {shownRows.map((m) => mailRow(m))}
             {list && search.status === "loading" && (
               <li role="status" className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
                 <Loader2 className="size-4 animate-spin" aria-hidden /> Recherche dans toute la boîte…
@@ -1255,9 +1363,7 @@ export function MailBox({ trame }: { trame: Trame }) {
             {list && foundRows.length > 0 && (
               <li className="border-b px-4 py-2 text-xs font-medium text-muted-foreground">Dans toute la boîte</li>
             )}
-            {list && foundRows.map((m) => (
-              <FoundRow key={`found:${m.conversationId}`} m={m} me={me} myPhoto={myPhoto} now={now} open={open === m.conversationId} onOpen={() => openThread(m.conversationId)} />
-            ))}
+            {list && foundRows.map((m) => mailRow(m, true))}
             {list && search.status === "done" && search.messages.length >= SEARCH_MAX && (
               <li className="p-4 text-xs text-muted-foreground">Outlook rend {SEARCH_MAX} mails au plus : précise la recherche pour en voir d’autres.</li>
             )}
@@ -1297,10 +1403,10 @@ export function MailBox({ trame }: { trame: Trame }) {
                         ) : (
                           <IconAction label="Marquer comme non lu" onClick={() => void setRead(open, false)}><MailOpen /></IconAction>
                         )}
-                        {!archiveInList && (
+                        {!archiveInList && canArchive(open) && (
                           <IconAction label="Archiver" onClick={() => void move(open, "archive")}><Archive /></IconAction>
                         )}
-                        {voieB && (
+                        {canDelete(open) && (
                           <IconAction label="Supprimer" danger onClick={() => void move(open, "delete")}><Trash2 /></IconAction>
                         )}
                       </>

@@ -40,6 +40,13 @@ export function searchMemory(now: () => number = Date.now) {
       kept.set(query, { messages, at: now() });
       if (kept.size > KEEP) kept.delete(kept.keys().next().value!);
     },
-    clear: () => kept.clear(),
+    /** Un geste fait sur un mail trouvé vaut pour toutes les recherches gardées ; une recherche vidée est oubliée. */
+    change(fn: (messages: MailMessage[]) => MailMessage[]) {
+      for (const [query, hit] of kept) {
+        const messages = fn(hit.messages);
+        if (hit.messages.length && !messages.length) kept.delete(query);
+        else kept.set(query, { ...hit, messages });
+      }
+    },
   };
 }

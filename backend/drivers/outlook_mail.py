@@ -27,7 +27,7 @@ class OutlookMailBridge(RelayChannel, MailOps):
     RESTART_MISSES = 2
     RESTART_AFTER = 30.0
     # Gestes faits en voie B, ouvrir une pièce jointe reçue, transférer et répondre à une invitation compris.
-    GESTURES = ("read", "archive", "delete", "flag", "draft", "preview", "cancel_preview", "send", "forward", "attachment", "draft_attachment", "mime", "respond", "empty", "react")
+    GESTURES = ("read", "archive", "delete", "restore", "flag", "draft", "preview", "cancel_preview", "send", "forward", "attachment", "draft_attachment", "mime", "respond", "empty", "react")
     # L'API REST d'Outlook prend un fichier joint en un seul POST : 3 Mo au plus par fichier.
     MAIL_FILE_MAX = 3 * 1024 * 1024
 
@@ -111,7 +111,7 @@ class OutlookMailBridge(RelayChannel, MailOps):
         if action not in self.GESTURES or action in ("attachment", "mime", "forward"):
             raise ValueError(f"geste non disponible par Outlook web : {action}")
         return self.mail_gesture_api(action, message_id, conversation_id, text, reply_all, read,
-                                     expect=more.get("expect"), files=more.get("files"),
+                                     expect=more.get("expect"), files=more.get("files"), folder_id=more.get("folder_id") or "",
                                      forward_to=more.get("forward_to"), flagged=more.get("flagged", True),
                                      response=more.get("response", ""), send_response=more.get("send_response", True),
                                      reply_html=more.get("reply_html", ""), preview_id=more.get("preview_id", ""),

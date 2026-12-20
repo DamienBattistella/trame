@@ -293,6 +293,8 @@ def test_delete_refused_with_teams_source(make_client):
     client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
     r = client.post("/api/mail/gesture", json={"action": "delete", "message_id": MID, "conversation_id": CONV})
     assert r.status_code == 501 and driver.gestures == []
+
+
 def test_engine_deletes_and_flags_through_outlook(make_client):
     """Voie B : supprimer (Éléments supprimés) et l'indicateur de suivi passent par Outlook web ;
     avec la source Teams, ces gestes sont refusés avant tout appel."""
@@ -930,3 +932,27 @@ def test_early_thread_read_is_flagged_calm_for_outlook_only(make_client):
         assert client.get(f"/api/mail/thread?id={CONV}{query}").status_code == 200
         t.join()
         assert served["cmd"]["args"].get("calm") is calm
+
+
+def test_engine_undoes_a_move_through_outlook(make_client):
+    """Annuler un archivage : le mail repart dans le dossier d'origine qu'Outlook a donné ; sans ce
+    dossier, ou avec la source Teams, refus avant tout appel."""
+    from tests.test_mail import full_driver, raw, CONV, MID
+    driver = full_driver([raw()])
+    client, w, _d = make_client(driver=driver)
+    body = {"action": "restore", "message_id": MID, "conversation_id": CONV, "folder_id": "FOLDER-CLIENTS"}
+    client.put("/api/settings", json={"ui": {"mail_source": "teams"}})
+    assert client.post("/api/mail/gesture", json=body).status_code == 501
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    b = w.outlook_mail
+    _ready(b)
+    r, _cmd = _gesture_via_outlook(client, b, {"action": "archive", "message_id": MID, "conversation_id": CONV},
+                                   {"ok": True, "moved_to": "AAMkMOVED1", "moved_from": "FOLDER-CLIENTS"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["moved_to"], r.json()["moved_from"]) == ("AAMkMOVED1", "FOLDER-CLIENTS")
+    r, cmd = _gesture_via_outlook(client, b, body, {"ok": True, "moved_to": "AAMkMOVED2"})
+    assert r.status_code == 200 and r.json()["moved_to"] == "AAMkMOVED2", r.text
+    assert cmd["args"]["action"] == "restore" and cmd["args"]["folder"] == "FOLDER-CLIENTS"
+    assert client.post("/api/mail/gesture", json={**body, "folder_id": ""}).status_code == 422
+    assert client.post("/api/mail/gesture", json={**body, "action": "archive"}).status_code == 422
+    assert driver.gestures == []

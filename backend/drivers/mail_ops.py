@@ -22,7 +22,7 @@ class MailOps:
             self.status = status
 
     MAIL_REASONS = ("no_graph_token", "forbidden", "expired", "uncertain", "recipients_changed", "throttled")
-    MAIL_ACTIONS = ("read", "archive", "delete", "flag", "draft", "preview", "cancel_preview", "send", "respond", "react")
+    MAIL_ACTIONS = ("read", "archive", "delete", "restore", "flag", "draft", "preview", "cancel_preview", "send", "respond", "react")
     # Réponse à une invitation : accepter, provisoire, refuser.
     MAIL_RESPONSES = ("accept", "tentative", "decline")
     # Réactions emoji d'Outlook sur un mail.
@@ -301,7 +301,7 @@ class MailOps:
                          reply_all: bool = False, read: bool = True, expect: Optional[list] = None,
                          files: Optional[list] = None, forward_to: Optional[list] = None, flagged: bool = True,
                          response: str = "", send_response: bool = True, reply_html: str = "", preview_id: str = "",
-                         signature: str = "", reaction: str = "", remove: bool = False) -> dict:
+                         signature: str = "", reaction: str = "", remove: bool = False, folder_id: str = "") -> dict:
         """Un geste sur un mail, fait DANS la page : le mail est vérifié (même conversation) avant,
         le résultat relu après. Lève ApiError (`reason` « uncertain » quand on ne peut pas prouver).
         expect : pour un envoi, les adresses que l'utilisateur a confirmées ; la page n'envoie
@@ -322,6 +322,10 @@ class MailOps:
             args["signature"] = signature
         if action == "flag":
             args["flagged"] = bool(flagged)
+        if action == "restore":
+            if not self.MAIL_REF.fullmatch(str(folder_id or "")):
+                raise ValueError("dossier d'origine illisible : rien n'est fait")
+            args["folder"] = folder_id
         if action == "react":
             if reaction not in self.MAIL_REACTIONS:
                 raise ValueError("réaction inconnue : rien n'est fait")
@@ -355,6 +359,11 @@ class MailOps:
             out["read"] = res.get("read") is True
         if action == "flag":
             out["flagged"] = res.get("flagged") is True
+        if action in ("archive", "delete", "restore"):
+            # De quoi annuler : le nouvel identifiant du mail et le dossier d'où il vient.
+            for key in ("moved_to", "moved_from"):
+                if self.MAIL_REF.fullmatch(ref := str(res.get(key) or "")):
+                    out[key] = ref
         if action == "react":
             out["reaction"] = r if (r := _one_line(res.get("reaction"), 20).lower()) in self.MAIL_REACTIONS else reaction
             out["removed"] = res.get("removed") is True
@@ -622,6 +631,7 @@ class MailOps:
             raise self.ApiError("décompte illisible")
         return {"count": count, "complete": complete}
 
+    MAIL_REF = re.compile(r"[A-Za-z0-9+/=_-]{8,400}")
     MAIL_SEARCH_MAX = 15
     MAIL_SEARCH_LIST_MAX = 50  # sans texte de mail : la recherche de la section Mails
 

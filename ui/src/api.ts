@@ -1560,7 +1560,7 @@ const DEMO_MAIL: { conv: string; from: MailPerson; subject: string; body: string
 const DEMO_ME: MailPerson = { name: "Damien", address: "damien@exemple.fr" };
 /** Un geste sur un mail, côté interface. */
 export type MailGesture = {
-  action: "read" | "archive" | "delete" | "flag" | "draft" | "preview" | "cancel_preview" | "send" | "respond" | "react";
+  action: "read" | "archive" | "delete" | "restore" | "flag" | "draft" | "preview" | "cancel_preview" | "send" | "respond" | "react";
   previewId?: string;
   messageId: string;
   conversationId: string;
@@ -1579,6 +1579,8 @@ export type MailGesture = {
   /** Invitation : la réponse, et prévenir (ou non) l'organisateur ; `text` porte le mot facultatif. */
   response?: MeetingAnswer;
   sendResponse?: boolean;
+  /** Annuler un déplacement : le dossier d'origine (`movedFrom` de l'archivage ou de la suppression). */
+  folderId?: string;
   /** Réaction emoji Outlook : clé de réaction et retrait éventuel. */
   reaction?: MailReactionKey;
   remove?: boolean;
@@ -3322,7 +3324,7 @@ export function useTrame() {
     });
   };
   /** Un geste sur un mail dans Outlook (lu / non lu, archive, brouillon de réponse, envoi), vérifié puis prouvé. */
-  const mailGesture = async (g: MailGesture): Promise<Result<{ previewId?: string; bodyHtml?: string; images?: Record<string, string>; webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string; responseRequested?: boolean; reaction?: MailReactionKey; removed?: boolean; reactionCounts?: ReactionCount[] }>> => {
+  const mailGesture = async (g: MailGesture): Promise<Result<{ previewId?: string; bodyHtml?: string; images?: Record<string, string>; webLink?: string; to?: MailPerson[]; cc?: MailPerson[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string; responseRequested?: boolean; reaction?: MailReactionKey; removed?: boolean; reactionCounts?: ReactionCount[]; movedTo?: string; movedFrom?: string }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       await wait(700);
@@ -3331,15 +3333,18 @@ export function useTrame() {
         demoInviteResponse = g.response === "accept" ? "accepted" : g.response === "tentative" ? "tentative" : "declined";
         return { ok: true, response: demoInviteResponse };
       }
+      if (g.action === "archive" || g.action === "delete") return { ok: true, movedTo: `${g.messageId}-parti`, movedFrom: "demo-folder" };
+      if (g.action === "restore") return { ok: true, movedTo: g.messageId.replace(/-parti$/, "") };
       return { ok: true };
     }
-    const res = await request<{ draft_id?: string; body_html?: string; images?: Record<string, string>; web_link?: string; to?: any[]; cc?: any[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string; response_requested?: boolean; reaction?: MailReactionKey; removed?: boolean; reaction_counts?: any[] }>("POST", "/api/mail/gesture", {
+    const res = await request<{ draft_id?: string; body_html?: string; images?: Record<string, string>; web_link?: string; to?: any[]; cc?: any[]; sent?: boolean; files?: string[]; flagged?: boolean; response?: string; response_requested?: boolean; reaction?: MailReactionKey; removed?: boolean; reaction_counts?: any[]; moved_to?: string; moved_from?: string }>("POST", "/api/mail/gesture", {
       action: g.action, message_id: g.messageId, conversation_id: g.conversationId, text: g.text ?? null,
       reply_all: Boolean(g.replyAll), read: g.read ?? true, subject: g.subject ?? null,
       ...(g.previewId ? { preview_id: g.previewId } : {}),
       ...(g.expect ? { expect: g.expect } : {}),
       ...(g.files?.length ? { attachments: g.files.map((f) => ({ name: f.name, type: f.type || null, data: f.data })) } : {}),
       ...(g.forwardTo ? { forward_to: g.forwardTo } : {}),
+      ...(g.folderId ? { folder_id: g.folderId } : {}),
       ...(g.action === "flag" ? { flagged: g.flagged !== false } : {}),
       ...(g.action === "respond" ? { response: g.response, send_response: g.sendResponse !== false } : {}),
       ...(g.action === "react" ? { reaction: g.reaction, remove: Boolean(g.remove) } : {}),
@@ -3348,6 +3353,7 @@ export function useTrame() {
       ? { ok: true, previewId: res.draft_id, bodyHtml: res.body_html, images: res.images, webLink: res.web_link || undefined, to: (res.to || []).map(mailPerson), cc: (res.cc || []).map(mailPerson), sent: res.sent,
           files: Array.isArray(res.files) ? res.files.map(String) : [], flagged: res.flagged === true, response: typeof res.response === "string" ? res.response : undefined,
           responseRequested: res.response_requested,
+          movedTo: res.moved_to || undefined, movedFrom: res.moved_from || undefined,
           reaction: res.reaction,
           removed: res.removed,
           reactionCounts: Array.isArray(res.reaction_counts)

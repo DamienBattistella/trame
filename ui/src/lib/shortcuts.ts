@@ -50,6 +50,26 @@ export function conversationActionFromKey(e: KeyboardEvent): ConversationAction 
   return l && l in CONVERSATION_KEYS ? CONVERSATION_KEYS[l as keyof typeof CONVERSATION_KEYS] : null;
 }
 
+export type MailAction = "archive" | "read" | "flag" | "reply" | "replyAll" | "delete" | "undo" | "next" | "previous" | "nextUnread" | "previousUnread";
+const MAIL_ALT: Record<string, MailAction> = { a: "archive", m: "read", f: "flag" };
+/**
+ * Le geste demandé dans Mails ; null pendant la saisie. Mêmes touches que dans Discussions pour les
+ * mêmes gestes. Une touche tenue ne répète que le passage d'un fil à l'autre : jamais un déplacement.
+ */
+export function mailActionFromKey(e: KeyboardEvent): MailAction | null {
+  if (isTyping(e)) return null;
+  const ctrl = e.ctrlKey || e.metaKey;
+  if (e.altKey && !ctrl && (e.key === "ArrowDown" || e.key === "ArrowUp"))
+    return e.key === "ArrowDown" ? (e.shiftKey ? "next" : "nextUnread") : e.shiftKey ? "previous" : "previousUnread";
+  if (e.repeat) return null;
+  if (e.altKey) return MAIL_ALT[altLetter(e) ?? ""] ?? null;
+  const k = e.key.toLowerCase();
+  if (k === "z" && !e.shiftKey) return "undo";
+  if (ctrl) return null;
+  if (k === "r") return e.shiftKey ? "replyAll" : "reply";
+  return e.key === "Delete" && !e.shiftKey ? "delete" : null;
+}
+
 /** Ouvre l'aide des raccourcis depuis ailleurs que le clavier (la palette, par exemple). */
 export const SHORTCUTS_HELP_EVENT = "trame:shortcuts-help";
 export const openShortcutsHelp = () => window.dispatchEvent(new Event(SHORTCUTS_HELP_EVENT));
@@ -134,6 +154,19 @@ export const SHORTCUTS: ShortcutGroup[] = [
       { keys: [["Alt", "A"]], label: "Archiver ou désarchiver la conversation" },
       { keys: [["Ctrl", "Maj", "↑"], ["Ctrl", "Maj", "↓"]], label: "Monter / descendre le favori (dans la liste)" },
       { keys: [["Maj", "F10"]], label: "Menu de la conversation : favoris, marquer comme lu, archiver" },
+    ],
+  },
+  {
+    title: "Mails",
+    items: [
+      { keys: [["Alt", "↓"], ["Alt", "↑"]], label: "Fil non lu suivant / précédent" },
+      { keys: [["Alt", "Maj", "↓"], ["Alt", "Maj", "↑"]], label: "Fil suivant / précédent dans la liste" },
+      { keys: [["R"], ["Maj", "R"]], label: "Répondre / Répondre à tous" },
+      { keys: [["Alt", "A"]], label: "Archiver" },
+      { keys: [["Suppr"]], label: "Supprimer" },
+      { keys: [["Z"], ["Ctrl", "Z"]], label: "Annuler le dernier archivage ou la dernière suppression" },
+      { keys: [["Alt", "M"]], label: "Marquer comme lu / non lu" },
+      { keys: [["Alt", "F"]], label: "Assurer ou retirer un suivi" },
     ],
   },
   {

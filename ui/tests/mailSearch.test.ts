@@ -29,9 +29,20 @@ test("une recherche est gardée une minute, et les plus anciennes partent", () =
   memory.set("devis", [mail("1", "a", 1)]);
   assert.equal(memory.get("devis")?.length, 1);
   assert.equal(memory.get("autre"), null);
+  memory.change((l) => l.map((m) => ({ ...m, read: false })));
+  assert.equal(memory.get("devis")?.[0].read, false);
   now = 60_000;
   assert.equal(memory.get("devis"), null);
   for (let i = 0; i < 21; i++) memory.set(`q${i}`, []);
   assert.equal(memory.get("q0"), null);
   assert.deepEqual(memory.get("q20"), []);
+});
+
+test("une recherche vidée par un geste est oubliée : Outlook sera interrogé à nouveau", () => {
+  const memory = searchMemory();
+  memory.set("a", [{ id: "1" } as any]);
+  memory.set("b", []);
+  memory.change(() => []);
+  assert.equal(memory.get("a"), null);
+  assert.deepEqual(memory.get("b"), []);
 });
