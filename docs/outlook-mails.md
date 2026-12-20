@@ -185,8 +185,8 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
   (objet, expéditeur, aperçu ; chaque mot, sans casse ni accents ; Échap efface). À partir de trois
   caractères, et 450 ms après la dernière frappe, Outlook cherche aussi dans toute la boîte
   (`POST /api/mail/search`, op `mailsearch` sans lire de texte, 50 mails au plus) : les fils que la
-  liste ne montre pas suivent sous « Dans toute la boîte ». Ils s'ouvrent et se lisent ; archiver,
-  suivre ou marquer comme lu restent réservés aux mails du dossier affiché. La recherche n'est pas
+  liste ne montre pas suivent sous « Dans toute la boîte ». Ils se traitent comme
+  les autres : archiver, supprimer, suivre, marquer comme lu, répondre. La recherche n'est pas
   enregistrée (ce n'est pas une préférence) ; ses résultats sont gardés une minute en mémoire.
 - Fil en texte ; barre d'actions du fil : « Répondre », « Répondre à tous », « Transférer »,
   « Indicateur », « Marquer comme lu / non lu », « Archiver », « Supprimer » (le fil va dans
@@ -326,7 +326,15 @@ jeton qu'Outlook pose lui-même ; ce jeton ne quitte jamais la page.
 - **Clic droit sur un mail de la liste** : Accepter / Provisoire / Refuser (invitation), Rejoindre
   la réunion Teams, Répondre, Répondre à tous, Transférer, Supprimer, Archiver, Marquer comme lu /
   non lu, Assurer un suivi (indicateur), Ouvrir dans Outlook.
-- **Supprimer, indicateur, réagir (emoji), transférer, répondre à une invitation** : voie B seulement. Avec la source Teams, le moteur les
+- **Annuler un archivage ou une suppression** : le message « Archivé » ou « Supprimé » propose
+  **Annuler** (touche `Z` ou `Ctrl+Z`, dix derniers gestes). Chaque mail repart dans le dossier d'où
+  il vient : le geste rend `moved_to` et `moved_from`, et `restore` (avec `folder_id`) n'est dit fait
+  que si Outlook montre le mail dans ce dossier. La pile est en mémoire : elle s'efface à la
+  fermeture et au changement de source.
+- **Raccourcis** (hors d'un champ de saisie) : `Alt+A` archiver, `Suppr` supprimer, `Alt+M` lu /
+  non lu, `Alt+F` suivi, `R` répondre, `Maj+R` répondre à tous, `Alt+↓` / `Alt+↑` mail non lu
+  suivant / précédent, `Alt+Maj+↓` / `Alt+Maj+↑` mail suivant / précédent.
+- **Supprimer, annuler, indicateur, réagir (emoji), transférer, répondre à une invitation** : voie B seulement. Avec la source Teams, le moteur les
   refuse avant tout appel (501 `voie_b_only`).
 - **Lecture d'avance** (`ui/src/lib/mailPrefetch.ts`) : section Mails ouverte, le fil suivant et les
   4 premiers non lus sont lus un par un et gardés en mémoire pour la session, jamais sur le disque.

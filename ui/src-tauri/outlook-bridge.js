@@ -929,11 +929,12 @@
     return folder;
   };
   const owaSendPreviews = new Map();
-  const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, forward = false, to = null, flagged = true, response = "", sendResponse = true, renderedHtml = "", previewId = "", signature = "", reaction = "", remove = false } = {}) => {
+  const owaGesture = async ({ action = "", id = "", conversationId = "", text = "", all = false, read = true, expect = null, files = null, forward = false, to = null, flagged = true, response = "", sendResponse = true, renderedHtml = "", previewId = "", signature = "", reaction = "", remove = false, folder: backTo = "" } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     if (!owaMid.test(mid) || !owaConv.test(conv)) return { ok: false, reason: "error", error: "mail illisible" };
-    if (!["read", "archive", "delete", "flag", "draft", "preview", "cancel_preview", "send", "respond", "react"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
+    if (action === "restore" && !owaConv.test(String(backTo || ""))) return { ok: false, reason: "error", error: "dossier d'origine illisible" };
+    if (!["read", "archive", "delete", "restore", "flag", "draft", "preview", "cancel_preview", "send", "respond", "react"].includes(action)) return { ok: false, reason: "error", error: "geste inconnu" };
     const reply = action === "draft" || action === "preview" || (action === "send" && !previewId);
     if (reply && !String(text || "").trim()) return { ok: false, reason: "error", error: forward ? "message de transfert vide" : "réponse vide" };
     // Un transfert vise les adresses saisies, et seulement elles : illisibles, rien n'est fait.
@@ -965,7 +966,7 @@
     }
     const target = `${OWA_REST}/messages/${encodeURIComponent(mid)}`;
     if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
-    const seen = await signedGet(`${target}?$select=Id,ConversationId,IsRead`, { readBody: true });
+    const seen = await signedGet(`${target}?$select=Id,ConversationId,IsRead${action === "archive" || action === "delete" ? ",ParentFolderId" : ""}`, { readBody: true });
     if (!seen || seen.status !== 200 || !seen.json) return owaFailure(seen, "mail introuvable");
     if (String(seen.json.ConversationId || "") !== conv) return { ok: false, reason: "error", error: "ce mail n'est plus dans cette conversation" };
     if (action === "read") {
@@ -1010,17 +1011,31 @@
       if (!back || back.status !== 200 || !back.json || now !== want) return { ok: false, reason: "uncertain", error: "Outlook ne montre pas encore le changement" };
       return { ok: true, flagged: want };
     }
+    // Annuler un déplacement : le mail retourne dans le dossier d'où Trame l'a sorti.
+    if (action === "restore") {
+      const r = await signedWrite(`${target}/move`, "POST", { DestinationId: backTo });
+      if (!owaOk(r) || !r.json || !r.json.Id) return owaFailure(r, "mail non remis à sa place");
+      if (String(r.json.ParentFolderId || "") !== backTo) {
+        const check = await signedGet(`${OWA_REST}/messages/${encodeURIComponent(r.json.Id)}?$select=ParentFolderId`, { readBody: true });
+        if (String((check && check.json && check.json.ParentFolderId) || "") !== backTo)
+          return { ok: false, reason: "uncertain", error: "Outlook ne montre pas encore le mail à sa place" };
+      }
+      return { ok: true, moved_to: owaCut(r.json.Id, 400) };
+    }
     if (action === "archive" || action === "delete") {
       // L'identifiant du dossier (nom bien connu : Archive, Éléments supprimés), gardé en cache court, puis le déplacement.
       const wellKnown = action === "archive" ? "archive" : "deleteditems";
       const folder = await owaWellKnownFolder(wellKnown);
       if (!folder.id) return owaFailure(folder.response, action === "archive" ? "dossier Archive introuvable" : "dossier Éléments supprimés introuvable");
+      const from = String(seen.json.ParentFolderId || "");
+      // Un mail trouvé par la recherche peut déjà y être : rien à déplacer, rien à annuler.
+      if (from && from === folder.id) return { ok: true, moved_to: mid };
       const r = await signedWrite(`${target}/move`, "POST", { DestinationId: folder.id });
       if (!owaOk(r) || !r.json || !r.json.Id) {
         owaDestFolders.delete(wellKnown);
         return owaFailure(r, action === "archive" ? "mail non archivé" : "mail non supprimé");
       }
-      return { ok: true, moved_to: owaCut(r.json.Id, 400) };
+      return { ok: true, moved_to: owaCut(r.json.Id, 400), ...(owaConv.test(from) ? { moved_from: from } : {}) };
     }
     let draftId = previewId;
     let draft = previewId ? `${OWA_REST}/messages/${encodeURIComponent(previewId)}` : "";
