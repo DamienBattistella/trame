@@ -1163,3 +1163,14 @@ test("voie B : un fil lu d'avance passe par la file de fond et cède pendant la 
   assert.equal(calls, 0, "aucun appel pendant la pause");
   assert.equal((await ops.mailthread(ask)).ok, true);
 });
+
+test("voie B : la recherche de la section Mails rend 50 lignes au plus, sans lire un seul corps", async () => {
+  const p = await signedPage();
+  const urls: string[] = [];
+  p.ctx.fetch = async (url: string) => (urls.push(url), reply({ value: url.includes("$search") ? [{ Id: "AAMkMSG00001", ConversationId: "AAQkCONV0001", Subject: "Devis" }] : [] }));
+  const r = await p.ctx.window.__trameOutlookOps.mailsearch({ query: "devis", top: 99, bodies: 0 });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.messages.length, 1);
+  assert.match(decodeURIComponent(urls.find((u) => u.includes("$search")) || ""), /\$top=50\b/);
+  assert.ok(!urls.some((u) => u.includes("UniqueBody")));
+});

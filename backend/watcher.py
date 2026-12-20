@@ -5513,9 +5513,10 @@ class Watcher:
             self.log("warn", f"Recherche dans les mails impossible : {e}")
             return ""
 
-    def mail_search(self, query: str, limit: int = 10) -> dict:
-        """Chercher dans toute la boîte (reçus, envoyés), à la demande (MCP). Lecture seule ; le
-        texte d'un mail confidentiel ou privé n'en sort pas."""
+    def mail_search(self, query: str, limit: int = 10, *, bodies: bool = True) -> dict:
+        """Chercher dans toute la boîte (reçus, envoyés), à la demande. Lecture seule ; le texte
+        d'un mail confidentiel ou privé n'en sort pas. MCP lit le texte de quelques mails (15 mails
+        au plus) ; la section Mails ne lit que des lignes (`bodies=False`, 50 au plus)."""
         q = " ".join(str(query or "").split())[:200]
         if len(q) < 2:
             raise ActionError(422, "Recherche trop courte.")
@@ -5524,7 +5525,7 @@ class Watcher:
             raise ActionError(501, "Recherche dans les mails indisponible avec ce pilote.")
         try:
             with telemetry.span("outlook.search", source=self._mail_source()):
-                found = d.mail_search(q, max(1, min(15, int(limit))), mailknow.BODIES)
+                found = d.mail_search(q, max(1, min(15 if bodies else 50, int(limit))), mailknow.BODIES if bodies else 0)
         except Exception as e:
             raise self._mail_failed(e, "Recherche dans les mails impossible")
         return {"messages": found, "source": self._mail_source()}
