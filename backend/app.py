@@ -1031,6 +1031,11 @@ def create_app(
         the engine listens beyond loopback: a change of `mcp.lan` applies at the next start."""
         return {"ok": True, "listening": bool(app.state.lan_listening), "addresses": lanmod.addresses()}
 
+    @app.get("/api/mcp/history")
+    def mcp_history(agent: str = "", limit: int = 20):
+        """Les derniers appels d'un assistant (clé commune si `agent` est vide) : outil, date, abouti ou non."""
+        return {"ok": True, "calls": mcp_router.history.last(agent, max(1, min(200, limit)))}
+
     def _normalize_remote_url(raw: str) -> str:
         u = raw.strip().rstrip("/")
         if not (u.startswith("http://") or u.startswith("https://")):
@@ -1875,6 +1880,7 @@ def create_app(
     @app.post("/api/reset")
     def reset(body: ResetBody):
         watcher.factory_reset()
+        mcp_router.history.clear()
         return {"ok": True}
 
     mcp_router = make_mcp_router(watcher, google)

@@ -1,7 +1,7 @@
 // node --test tests/ : Réglages › MCP, ce que l'écran affiche.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { claudeCommand, lanUrls, masked, mcpStatus, mcpUrl, restartNeeded, TOKEN_MASK, vscodeConfig } from "../src/lib/mcp.ts";
+import { agentNameError, agentPatchToWire, applyAgentPatch, claudeCommand, lanUrls, masked, mcpStatus, mcpUrl, restartNeeded, toAgents, TOKEN_MASK, vscodeConfig } from "../src/lib/mcp.ts";
 
 const on = { enabled: true, token: "secret-123", allowSend: false, lan: false };
 const url = mcpUrl("127.0.0.1", "8731");
@@ -49,4 +49,40 @@ test("état en une phrase", () => {
 test("le bloc VS Code compact (affiché) et indenté (copié) disent la même chose", () => {
   assert.deepEqual(JSON.parse(vscodeConfig(url, "t", true)), JSON.parse(vscodeConfig(url, "t")));
   assert.ok(!vscodeConfig(url, "t", true).includes("\n"));
+});
+
+const bot = { id: "a1", name: "Copilot", token: "cle-copilot", access: "read" as const };
+
+test("un assistant ajouté se voit tout de suite, sans clé tant que le moteur n'a pas répondu", () => {
+  const out = applyAgentPatch([bot], { addAgent: { name: "Jarvis", access: "read" } });
+  assert.deepEqual(out.map((a) => [a.name, a.token]), [["Copilot", "cle-copilot"], ["Jarvis", ""]]);
+});
+
+test("droits, nouvelle clé et suppression ne touchent que l'assistant visé", () => {
+  const two = [bot, { ...bot, id: "a2", name: "Jarvis", token: "cle-jarvis" }];
+  assert.deepEqual(applyAgentPatch(two, { updateAgent: { id: "a2", access: "send" } }), [bot, { ...two[1], access: "send" }]);
+  assert.equal(applyAgentPatch(two, { updateAgent: { id: "a1", regenerateToken: true } })[0].token, "");
+  assert.deepEqual(applyAgentPatch(two, { removeAgent: "a1" }), [two[1]]);
+  assert.equal(applyAgentPatch(two, {}), two);
+});
+
+test("ce qui part au moteur : seulement le geste", () => {
+  assert.deepEqual(agentPatchToWire({ updateAgent: { id: "a1", access: "prepare" } }), { update_agent: { id: "a1", access: "prepare" } });
+  assert.deepEqual(agentPatchToWire({ updateAgent: { id: "a1", regenerateToken: true } }), { update_agent: { id: "a1", regenerate_token: true } });
+  assert.deepEqual(agentPatchToWire({ removeAgent: "a1" }), { remove_agent: "a1" });
+  assert.deepEqual(agentPatchToWire({}), {});
+});
+
+test("assistants lus du moteur : un droit inconnu vaut lecture seule, une entrée sans clé est ignorée", () => {
+  assert.deepEqual(toAgents([{ id: "a1", name: "Copilot", token: "cle-copilot", access: "admin" }, { id: "x" }, null]), [bot]);
+  assert.deepEqual(toAgents(undefined), []);
+});
+
+test("nom déjà pris refusé sur place, sans casse ni espaces", () => {
+  assert.ok(agentNameError("  copilot ", [bot]));
+  assert.equal(agentNameError("Jarvis", [bot]), null);
+});
+
+test("l'état compte les assistants qui ont leur clé", () => {
+  assert.equal(mcpStatus({ ...on, agents: [bot] }, null).label, "Actif · ce poste seulement · 1 assistant avec sa clé");
 });

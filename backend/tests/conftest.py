@@ -88,6 +88,7 @@ def fresh_home(monkeypatch):
     shutil.copyfile(REPO / "SOUL.md", home / "SOUL.md")
     (home / "ENTOURAGE.json").unlink(missing_ok=True)
     (home / "journal.jsonl").unlink(missing_ok=True)
+    (home / "mcp-history.jsonl").unlink(missing_ok=True)
     shutil.rmtree(home / "outbox", ignore_errors=True)
     (home / "follow_ups.json").unlink(missing_ok=True)
     (home / "meetings.json").unlink(missing_ok=True)

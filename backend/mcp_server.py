@@ -27,6 +27,7 @@ import transcripts as transcriptsmod
 from brain.agent_data import AgentData
 from brain.mail_design import render_dedalus_mail
 from google_calendar import GoogleCalendar, GoogleCalendarClient
+from mcp_history import McpHistory
 from models import MessageRef
 import attachments as attachmod
 from watcher import ActionError, Watcher
@@ -825,13 +826,14 @@ class Context:
 
     def __init__(self, session: dict, emit: Optional[Callable[[dict], None]] = None,
                  progress_token: Any = None, ask: Optional[Callable[[dict, float], Optional[dict]]] = None,
-                 sid: Optional[str] = None, *, local_request: bool = False):
+                 sid: Optional[str] = None, *, local_request: bool = False, agent: str = ""):
         self.session = session
         self.sid = sid
         self.emit = emit
         self.progress_token = progress_token
         self.ask = ask
         self.local_request = local_request
+        self.agent = agent  # identifiant de la clé de l'assistant, vide pour la clé commune
 
     def notify(self, method: str, params: dict) -> None:
         if self.emit is not None:
@@ -886,13 +888,23 @@ def make_router(
     cancelled: set = set()  # (session, id de requête) annulés pendant leur flux
     active: set = set()  # (session, id de requête) des appels en flux en cours
     ids = itertools.count(1)
+    history = McpHistory(cfgmod.HOME / "mcp-history.jsonl")
+    router.history = history  # type: ignore[attr-defined]
     router.pending = pending  # type: ignore[attr-defined]  # questions en attente, lisibles par les tests
 
     def ctx() -> Context:
         return getattr(local, "ctx", None) or Context(anonymous)
 
+    def access() -> str:
+        """Les droits de la clé utilisée, relus à chaque fois : un droit retiré l'est tout de suite,
+        même pour un appel qui attend une confirmation."""
+        agent = ctx().agent
+        if not agent:
+            return "send" if watcher.cfg.get("mcp", {}).get("allow_send") else "prepare"
+        return next((a.access for a in watcher.get_settings().mcp.agents if a.id == agent), "none")
+
     def send_allowed() -> bool:
-        return bool(watcher.cfg.get("mcp", {}).get("allow_send"))
+        return access() == "send"
 
     def resolve(args: dict) -> str:
         tid = str(args.get("thread_id") or "").strip()
@@ -1035,6 +1047,8 @@ def make_router(
     def tool_settings(_args: dict) -> Any:
         out = watcher.get_settings().model_dump()
         out.get("mcp", {}).pop("token", None)
+        for agent in out.get("mcp", {}).get("agents", []):
+            agent.pop("token", None)
         return out
 
     def tool_skills(_args: dict) -> Any:
@@ -1792,23 +1806,49 @@ def make_router(
 
     SEND_TOOLS = {t["name"] for t in TOOLS if t["_send"]}
 
-    def visible_tools() -> list[dict]:
-        allowed = send_allowed()
-        return [{k: v for k, v in t.items() if k != "_send"} for t in TOOLS
-                if (allowed or not t["_send"]) and (ctx().local_request or t["name"] not in LOCAL_GOOGLE_TOOLS)]
+    READ_TOOLS = {t["name"] for t in TOOLS if t["annotations"].get("readOnlyHint")}
 
-    def authorized(request: Request) -> bool:
-        cfg = watcher.cfg.get("mcp", {})
-        token = str(cfg.get("token") or "")
-        given = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
-        return bool(cfg.get("enabled")) and bool(token) and hmac.compare_digest(given.encode("utf-8"), token.encode("utf-8"))
+    def permitted(name: str, level: str) -> bool:
+        return level == "send" or (level == "prepare" and name not in SEND_TOOLS) or (level == "read" and name in READ_TOOLS)
+
+    def visible_tools() -> list[dict]:
+        level = access()
+        return [{k: v for k, v in t.items() if k != "_send"} for t in TOOLS
+                if permitted(t["name"], level) and (ctx().local_request or t["name"] not in LOCAL_GOOGLE_TOOLS)]
+
+    def identify(request: Request) -> Optional[str]:
+        """La clé présentée : "" pour la clé commune, l'identifiant de l'assistant pour la sienne, None sinon."""
+        mcp = watcher.get_settings().mcp
+        given = request.headers.get("authorization", "").removeprefix("Bearer ").strip().encode("utf-8")
+        if not mcp.enabled or not given:
+            return None
+        found = None
+        for agent, token in [("", mcp.token), *((a.id, a.token) for a in mcp.agents)]:
+            if token and hmac.compare_digest(given, token.encode("utf-8")):
+                found = agent
+        return found
 
     def call(name: str, args: dict) -> dict:
+        if name not in handlers:
+            raise LookupError(name)
+        ok = False
+        try:
+            result = run_tool(name, args)
+            ok = not result["isError"]
+            return result
+        finally:
+            history.record(ctx().agent, name, ok)
+
+    def run_tool(name: str, args: dict) -> dict:
         handler = handlers.get(name)
         if handler is None:
             raise LookupError(name)
         if name in LOCAL_GOOGLE_TOOLS and not ctx().local_request:
             return _error("Ce réglage Google Agenda est accessible depuis le poste Trame.")
+        level = access()
+        if not permitted(name, level) and level in ("read", "none"):
+            return _error("Refusé : cet assistant est en lecture seule (Réglages › MCP)." if level == "read" else
+                          "Refusé : l'accès de cet assistant a été retiré (Réglages › MCP).")
         if name in SEND_TOOLS and not send_allowed():
             alternative = ("Envoie le brouillon depuis Outlook." if name == "send_mail_draft"
                            else "Utilise propose_reply : il enverra lui-même.")
@@ -1839,7 +1879,8 @@ def make_router(
         c.log("warning" if result["isError"] else "info",
               f"{name} : " + (result["content"][0]["text"] if result["isError"] else "terminé"))
         c.progress(1, 1, title)
-        watcher.log("sent" if name in SEND_TOOLS and not result["isError"] else "info", f"MCP : {name}")
+        who = next((f" ({a.name})" for a in watcher.get_settings().mcp.agents if a.id == c.agent), "") if c.agent else ""
+        watcher.log("sent" if name in SEND_TOOLS and not result["isError"] else "info", f"MCP : {name}{who}")
         return result
 
     # --- ressources ---
@@ -1970,6 +2011,8 @@ def make_router(
                                     (" L'envoi direct est autorisé : n'envoie qu'à sa demande explicite ; si ton client "
                                      "sait poser une question, Trame lui demande de confirmer chaque envoi."
                                      if send_allowed() else
+                                     " Accès en lecture seule : tu ne peux ni préparer, ni ranger, ni envoyer."
+                                     if access() == "read" else
                                      " Tu ne peux pas envoyer : propose_reply dépose une réponse qu'il enverra lui-même.")}
         if method == "ping":
             return {}
@@ -2008,7 +2051,10 @@ def make_router(
         if method == "resources/read":
             uri = str(params.get("uri") or "")
             try:
-                return read_resource(uri)
+                found = read_resource(uri)
+                # La nature de la ressource, sans dire quelle discussion ni quelle personne.
+                history.record(c.agent, "trame://" + uri.removeprefix("trame://").split("/")[0], True)
+                return found
             except LookupError:
                 raise RpcError(-32002, f"Ressource introuvable : {uri}")
             except ActionError as e:
@@ -2029,9 +2075,10 @@ def make_router(
         raise RpcError(-32601, f"Méthode inconnue : {method}")
 
     # --- sessions et flux ---
-    def session_of(request: Request) -> tuple[Optional[str], dict]:
+    def session_of(request: Request, agent: str) -> tuple[Optional[str], dict]:
         sid = request.headers.get("mcp-session-id")
-        if sid and sid in sessions:
+        # La session d'une autre clé ne vaut rien ici : elle est traitée comme inconnue.
+        if sid and sid in sessions and sessions[sid]["agent"] == agent:
             sessions.move_to_end(sid)  # la plus anciennement utilisée part la première
             return sid, sessions[sid]
         # Session inconnue (Trame redémarré) : on sert quand même, sans état, plutôt que de couper le client.
@@ -2041,9 +2088,9 @@ def make_router(
             return sid, {**anonymous, "stale": True}
         return None, anonymous
 
-    def new_session() -> tuple[str, dict]:
+    def new_session(agent: str) -> tuple[str, dict]:
         sid = secrets.token_urlsafe(18)
-        sessions[sid] = {"client_capabilities": {}, "level": None, "protocol": PROTOCOL}
+        sessions[sid] = {"agent": agent, "client_capabilities": {}, "level": None, "protocol": PROTOCOL}
         while len(sessions) > MAX_SESSIONS:
             sessions.popitem(last=False)
         return sid, sessions[sid]
@@ -2059,7 +2106,7 @@ def make_router(
         sends = params.get("name") in SEND_TOOLS and "elicitation" in (session.get("client_capabilities") or {})
         return token is not None or session.get("level") is not None or sends
 
-    def stream(msg: dict, session: dict, sid: Optional[str], *, local_request: bool) -> StreamingResponse:
+    def stream(msg: dict, session: dict, sid: Optional[str], *, local_request: bool, agent: str) -> StreamingResponse:
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
 
@@ -2068,7 +2115,7 @@ def make_router(
 
         def ask(params: dict, timeout: float) -> Optional[dict]:
             rid = f"trame-{next(ids)}"
-            slot = {"event": threading.Event(), "reply": None}
+            slot = {"event": threading.Event(), "reply": None, "agent": agent}
             pending[rid] = slot
             emit({"jsonrpc": "2.0", "id": rid, "method": "elicitation/create", "params": params})
             try:
@@ -2082,7 +2129,7 @@ def make_router(
         p = msg.get("params")
         meta = p.get("_meta") if isinstance(p, dict) else None
         token = meta.get("progressToken") if isinstance(meta, dict) else None
-        c = Context(session, emit, token, ask, sid, local_request=local_request)
+        c = Context(session, emit, token, ask, sid, local_request=local_request, agent=agent)
         key = (sid, str(msg.get("id")))
         active.add(key)
         task = asyncio.ensure_future(run_in_threadpool(rpc, msg, c))
@@ -2114,38 +2161,40 @@ def make_router(
     def is_client_reply(m: Any) -> bool:
         return isinstance(m, dict) and "method" not in m and "id" in m and ("result" in m or "error" in m)
 
-    def deliver(m: dict) -> None:
+    def deliver(m: dict, agent: str) -> None:
         slot = pending.get(str(m.get("id")))
-        if slot is not None:
+        # Seul l'assistant à qui la question est posée y répond.
+        if slot is not None and slot["agent"] == agent:
             slot["reply"] = m
             slot["event"].set()
 
     @router.post("/mcp")
     async def mcp(request: Request):
-        if not authorized(request):
+        agent = identify(request)
+        if agent is None:
             return JSONResponse({"error": "Serveur MCP désactivé ou jeton invalide."}, status_code=401)
         try:
             body = await request.json()
         except Exception:
             return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "JSON invalide"}}, status_code=400)
-        sid, session = session_of(request)
+        sid, session = session_of(request, agent)
         local_request = lanmod.remote_ip(request.scope) is None
         # Réponses du client à nos questions (elicitation).
         if is_client_reply(body):
-            deliver(body)
+            deliver(body, agent)
             return Response(status_code=202)
         headers: dict = {}
         if isinstance(body, dict) and body.get("method") == "initialize":
-            sid, session = new_session()
+            sid, session = new_session(agent)
             headers["Mcp-Session-Id"] = sid
         if isinstance(body, dict) and wants_stream(request, body, session):
-            return stream(body, session, sid, local_request=local_request)
+            return stream(body, session, sid, local_request=local_request, agent=agent)
         # Tools read Teams and call the brain (seconds): never on the event loop.
-        context = Context(session, sid=sid, local_request=local_request)
+        context = Context(session, sid=sid, local_request=local_request, agent=agent)
         if isinstance(body, list):
             for m in body:
                 if is_client_reply(m):
-                    deliver(m)
+                    deliver(m, agent)
             replies = [r for r in [await run_in_threadpool(rpc, m, context) for m in body
                                    if isinstance(m, dict) and not is_client_reply(m)] if r]
             return JSONResponse(replies) if replies else Response(status_code=202)
@@ -2159,9 +2208,12 @@ def make_router(
 
     @router.delete("/mcp")
     async def mcp_delete(request: Request):
-        if not authorized(request):
+        agent = identify(request)
+        if agent is None:
             return JSONResponse({"error": "Serveur MCP désactivé ou jeton invalide."}, status_code=401)
-        sessions.pop(request.headers.get("mcp-session-id") or "", None)
+        sid = request.headers.get("mcp-session-id") or ""
+        if sid in sessions and sessions[sid]["agent"] == agent:
+            del sessions[sid]
         return Response(status_code=204)
 
     return router

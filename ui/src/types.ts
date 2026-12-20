@@ -12,6 +12,7 @@ export type RemoteMcpServer = {
 };
 
 import type { SkinTone } from "@/lib/emoji";
+import type { McpAgent, McpAgentPatch } from "@/lib/mcp";
 
 export type Surface = "dm" | "group" | "channel";
 export type Mode = "draft" | "auto";
@@ -153,7 +154,7 @@ export interface Settings {
   /** Archivage : sans activité depuis afterDays jours (0 : jamais), et masquer aussi dans Teams (service de chat). */
   archive: { afterDays: number; hideInTeams: boolean };
   telemetry: { enabled: boolean; endpoint: string; includeContent: boolean };
-  mcp: { enabled: boolean; token: string; allowSend: boolean; lan: boolean; remoteServers: RemoteMcpServer[] };
+  mcp: { enabled: boolean; token: string; allowSend: boolean; lan: boolean; remoteServers: RemoteMcpServer[]; agents: McpAgent[] };
   /** typing : montrer à tes interlocuteurs que tu écris (« en train d'écrire »), comme Teams. */
   teamsWeb: { enabled: boolean; typing: boolean };
   /** Réglages › Labs : essais désactivés par défaut. */
@@ -360,7 +361,7 @@ export interface SettingsPatch {
   followUps?: Partial<Settings["followUps"]>;
   archive?: Partial<Settings["archive"]>;
   telemetry?: Partial<Settings["telemetry"]>;
-  mcp?: { enabled?: boolean; regenerateToken?: boolean; allowSend?: boolean; lan?: boolean; remoteServers?: RemoteMcpServer[] };
+  mcp?: { enabled?: boolean; regenerateToken?: boolean; allowSend?: boolean; lan?: boolean; remoteServers?: RemoteMcpServer[] } & McpAgentPatch;
   labs?: Partial<Settings["labs"]>;
   ui?: Partial<Settings["ui"]>;
   teamsWeb?: { typing?: boolean };

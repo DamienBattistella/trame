@@ -1,6 +1,6 @@
 // Réglages › MCP : ce que l'écran montre, calculé sans React (testé dans tests/mcp.test.ts).
 
-export type McpValue = { enabled: boolean; token: string; allowSend: boolean; lan: boolean };
+export type McpValue = { enabled: boolean; token: string; allowSend: boolean; lan: boolean; agents?: unknown[] };
 export type McpNetworkState = { listening: boolean; addresses: string[] } | null;
 
 /** Ce qui remplace le jeton tant qu'il est masqué. */
@@ -39,6 +39,66 @@ export function mcpStatus(value: McpValue, network: McpNetworkState): McpStatus 
   if (!value.enabled) return { tone: "off", label: "Désactivé : aucun assistant n'a accès à Trame." };
   if (restartNeeded(value, network)) return { tone: "warn", label: "Actif · redémarrage du moteur à faire pour appliquer l'accès réseau" };
   const where = value.lan ? "ce poste et le réseau local" : "ce poste seulement";
-  const what = value.allowSend ? "lecture, préparation et envoi" : "lecture et préparation";
+  // Chaque assistant a ses droits : une phrase unique sur ce qu'ils peuvent faire serait fausse.
+  const n = value.agents?.length ?? 0;
+  const what = n ? `${n} assistant${n > 1 ? "s" : ""} avec ${n > 1 ? "leur" : "sa"} clé` : value.allowSend ? "lecture, préparation et envoi" : "lecture et préparation";
   return { tone: "ok", label: `Actif · ${where} · ${what}` };
+}
+
+// --- un assistant, une clé ---
+
+export type McpAccess = "read" | "prepare" | "send";
+/** `token` vide : le moteur n'a pas encore créé la clé. */
+export type McpAgent = { id: string; name: string; token: string; access: McpAccess };
+export type McpAgentPatch = {
+  addAgent?: { name: string; access: McpAccess };
+  updateAgent?: { id: string; access?: McpAccess; regenerateToken?: boolean };
+  removeAgent?: string;
+};
+/** Un appel passé : l'outil, jamais son contenu. */
+export type McpCall = { at: string; tool: string; ok: boolean };
+
+export const ACCESS: Record<McpAccess, { label: string; can: string }> = {
+  read: { label: "Lire", can: "Lit tes discussions, tes mails et ton agenda, sans rien changer." },
+  prepare: { label: "Lire et préparer", can: "Prépare aussi des réponses et des brouillons, range, change ton statut. Il n'envoie rien." },
+  send: { label: "Aussi envoyer", can: "Envoie aussi en ton nom, réagit, répond aux invitations, peut passer une discussion en Auto." },
+};
+
+export function toAgents(raw: unknown): McpAgent[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((a) => a && typeof a === "object" && a.id && a.token)
+    .map((a) => ({ id: String(a.id), name: String(a.name ?? ""), token: String(a.token), access: a.access === "send" || a.access === "prepare" ? a.access : "read" }));
+}
+
+/** Le geste vu tout de suite, avant la réponse du moteur ; une clé à créer ou à changer reste vide. */
+export function applyAgentPatch(agents: McpAgent[], p: McpAgentPatch): McpAgent[] {
+  let out = agents;
+  if (p.addAgent) out = [...out, { id: `pending-${p.addAgent.name}`, name: p.addAgent.name, access: p.addAgent.access, token: "" }];
+  const u = p.updateAgent;
+  if (u) out = out.map((a) => (a.id === u.id ? { ...a, access: u.access ?? a.access, token: u.regenerateToken ? "" : a.token } : a));
+  if (p.removeAgent) out = out.filter((a) => a.id !== p.removeAgent);
+  return out;
+}
+
+export function agentPatchToWire(p: McpAgentPatch): Record<string, unknown> {
+  return {
+    ...(p.addAgent && { add_agent: p.addAgent }),
+    ...(p.updateAgent && {
+      update_agent: {
+        id: p.updateAgent.id,
+        ...(p.updateAgent.access && { access: p.updateAgent.access }),
+        ...(p.updateAgent.regenerateToken && { regenerate_token: true }),
+      },
+    }),
+    ...(p.removeAgent && { remove_agent: p.removeAgent }),
+  };
+}
+
+/** Pourquoi ce nom ne convient pas, ou null : vérifié ici, sans attendre le moteur. */
+export function agentNameError(name: string, agents: McpAgent[]): string | null {
+  const clean = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+  if (agents.some((a) => clean(a.name) === clean(name))) return "Un assistant porte déjà ce nom.";
+  if (agents.length >= 20) return "20 assistants au plus : retires-en un d'abord.";
+  return null;
 }

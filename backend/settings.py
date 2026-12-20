@@ -2,6 +2,7 @@ from __future__ import annotations
 import copy
 import re
 import secrets
+import time
 from typing import Annotated, Literal, Optional
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
@@ -184,6 +185,19 @@ class RemoteMcpServer(BaseModel):
     outlook_authenticated: bool = False
 
 
+MCP_ACCESS = ("read", "prepare", "send")
+MAX_MCP_AGENTS = 20
+
+
+class McpAgent(BaseModel):
+    """Un assistant et sa propre clé : ses droits se règlent, et se retirent, sans toucher aux autres."""
+    id: str = Field(min_length=1)
+    name: str
+    token: str = Field(min_length=16)
+    access: Literal["read", "prepare", "send"] = "read"
+    created_at: Optional[float] = None
+
+
 class McpSettings(BaseModel):
     enabled: bool = False
     token: str = ""
@@ -191,6 +205,7 @@ class McpSettings(BaseModel):
     # Reachable from the local network (private addresses, /mcp only), not just this machine.
     lan: bool = False
     remote_servers: list[RemoteMcpServer] = Field(default_factory=list)
+    agents: list[McpAgent] = Field(default_factory=list)
 
 
 class TeamsWebSettings(BaseModel):
@@ -418,12 +433,27 @@ class TelemetryPatch(_Patch):
     include_content: Optional[bool] = None
 
 
+class McpAgentAdd(_Patch):
+    name: str = Field(min_length=1, max_length=60)
+    access: Literal["read", "prepare", "send"] = "read"
+
+
+class McpAgentUpdate(_Patch):
+    id: str
+    access: Optional[Literal["read", "prepare", "send"]] = None
+    regenerate_token: Optional[bool] = None
+
+
 class McpPatch(_Patch):
     enabled: Optional[bool] = None
     allow_send: Optional[bool] = None
     lan: Optional[bool] = None
     regenerate_token: Optional[bool] = None
     remote_servers: Optional[list[RemoteMcpServer]] = None
+    # Un geste par assistant, jamais la liste entière : une fenêtre en retard n'efface pas une clé.
+    add_agent: Optional[McpAgentAdd] = None
+    update_agent: Optional[McpAgentUpdate] = None
+    remove_agent: Optional[str] = None
 
 
 class TeamsWebPatch(_Patch):
@@ -559,7 +589,8 @@ def from_config(cfg: dict) -> Settings:
         mcp=McpSettings(enabled=bool(cfg.get("mcp", {}).get("enabled", False)), token=str(cfg.get("mcp", {}).get("token", "") or ""),
                         allow_send=bool(cfg.get("mcp", {}).get("allow_send", False)),
                         lan=bool(cfg.get("mcp", {}).get("lan", False)),
-                        remote_servers=_remote_servers(cfg.get("mcp", {}).get("remote_servers"))),
+                        remote_servers=_remote_servers(cfg.get("mcp", {}).get("remote_servers")),
+                        agents=_mcp_agents(cfg.get("mcp", {}).get("agents"))),
         labs=_labs(cfg.get("labs")),
         ui=_ui(cfg.get("ui", {})),
     )
@@ -685,6 +716,43 @@ def _remote_servers(value: object) -> list[RemoteMcpServer]:
     return out
 
 
+def _mcp_agents(value: object) -> list[McpAgent]:
+    out: list[McpAgent] = []
+    for item in value if isinstance(value, list) else []:
+        try:
+            out.append(McpAgent.model_validate(item))
+        except ValueError:
+            continue  # illisible : sans accès, mais gardé tel quel dans config.json
+    return out
+
+
+def _edit_mcp_agents(value: object, ops: dict) -> list:
+    """Applique un geste à la liste de config.json ; ce qu'elle contient d'autre reste tel quel."""
+    items = copy.deepcopy(value) if isinstance(value, list) else []
+    if add := ops.get("add_agent"):
+        name = " ".join(add["name"].split())
+        known = _mcp_agents(items)
+        if not name:
+            raise ValueError("Donne un nom à cet assistant.")
+        if any(a.name.casefold() == name.casefold() for a in known):
+            raise ValueError(f"Un assistant s'appelle déjà « {name} ».")
+        if len(known) >= MAX_MCP_AGENTS:
+            raise ValueError(f"{MAX_MCP_AGENTS} assistants au plus : retires-en un d'abord.")
+        items.append({"id": f"agent-{secrets.token_hex(4)}", "name": name, "token": secrets.token_urlsafe(24),
+                      "access": add.get("access", "read"), "created_at": time.time()})
+    if change := ops.get("update_agent"):
+        item = next((i for i in items if isinstance(i, dict) and i.get("id") == change["id"]), None)
+        if item is None:
+            raise ValueError("Cet assistant n'existe plus.")
+        if "access" in change:
+            item["access"] = change["access"]
+        if change.get("regenerate_token"):
+            item["token"] = secrets.token_urlsafe(24)
+    if gone := ops.get("remove_agent"):
+        items = [i for i in items if not (isinstance(i, dict) and i.get("id") == gone)]
+    return items
+
+
 def teams_web_realtime(cfg: dict) -> bool:
     """Client temps réel de Trame (Trouter) : activé tant que `teams_web.realtime` n'est pas faux."""
     section = cfg.get("teams_web") if isinstance(cfg, dict) else None
@@ -734,6 +802,7 @@ def apply(cfg: dict, patch: SettingsPatch) -> tuple[dict, Settings]:
     """Deep-merge a partial settings patch and map it back onto the config.json keys."""
     raw = patch.model_dump(exclude_unset=True, exclude_none=True)
     regenerate = bool(raw.get("mcp", {}).pop("regenerate_token", False))
+    agent_ops = {k: raw["mcp"].pop(k) for k in ("add_agent", "update_agent", "remove_agent") if k in raw.get("mcp", {})}
     merged = Settings.model_validate(_merge(from_config(cfg).model_dump(), raw))
     if merged.mcp.enabled and (regenerate or not merged.mcp.token):
         merged.mcp.token = secrets.token_urlsafe(24)
@@ -774,6 +843,12 @@ def apply(cfg: dict, patch: SettingsPatch) -> tuple[dict, Settings]:
         section = out.get(name)
         section = section if isinstance(section, dict) else {}
         values = getattr(merged, name).model_dump(exclude={"mail_source"} if name == "ui" else None)
+        if name == "mcp":
+            # Les clés des assistants ne changent que par un geste explicite.
+            del values["agents"]
+            if agent_ops:
+                values["agents"] = _edit_mcp_agents(section.get("agents"), agent_ops)
+                merged.mcp.agents = _mcp_agents(values["agents"])
         if name == "teams_web":
             # Un défaut n'est pas un choix : il n'est pas écrit, sinon il resterait figé sur le
             # disque quand une version suivante le change.
