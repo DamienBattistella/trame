@@ -130,6 +130,9 @@ class RetryError(Exception):
         self.status, self.message = status, message
 
 
+_VTT_DAY = re.compile(r"^(\d{4}-\d{2}-\d{2})\b")
+
+
 class AutoReporter:
     """Génération et publication à la demande ou depuis la boucle planifiée."""
 
@@ -382,6 +385,40 @@ class AutoReporter:
         pub = out["published"]
         kind = "PR brouillon" if pub.get("draft", repo is None) else "PR prête pour revue"
         return {"status": "published", "message": f"{kind} sur {pub['repo']}", "repo": pub["repo"], "url": pub["url"]}
+
+    # --- un compte-rendu rédigé ou régénéré à la main ---
+    def on_report_ready(self, s) -> None:
+        """Appelé par `Reports` quand un compte-rendu est prêt. Celui de la chaîne automatique a
+        déjà ses actions ; un compte-rendu rédigé ou régénéré depuis Réunions lance ici le
+        récapitulatif et l'export (régénéré : l'export existant est mis à jour). La PR reste
+        un clic : un compte-rendu écrit à la main n'est jamais publié seul."""
+        mid = str(getattr(s, "meeting_id", "") or "")
+        if not mid or getattr(s, "automatic", False):
+            return
+        kinds = [k for k in self.actions() if k != "report_pr"]
+        if not kinds:
+            return
+        with self._lock:
+            if mid in self._active:
+                return
+        threading.Thread(target=self._report_ready, args=(s, kinds), daemon=True, name="trame-report-ready").start()
+
+    def _report_ready(self, s, kinds: list[str]) -> None:
+        mid, title = str(s.meeting_id), str(s.title or "Réunion")
+        rec = self.load()["meetings"].get(mid)
+        date = (rec or {}).get("date") or (m.group(1) if (m := _VTT_DAY.match(Path(str(s.vtt_path)).stem)) else None)
+        meeting = {"meeting_id": mid, "title": title, "date": date}
+        if rec is None:
+            self._run_actions(meeting, title, s.id, s.report, kinds, None, {"reportId": s.id})
+            return
+        for kind in (k for k in autos.ACTION_ORDER if k in kinds):
+            self._set_action(meeting, kind, self._act(meeting, title, s.id, s.report, kind, None))
+        with self._lock:
+            data = self.load()
+            if mid in data["meetings"]:
+                # Un nouvel essai part du compte-rendu le plus récent.
+                data["meetings"][mid]["reportId"] = s.id
+                self._store(data)
 
     # --- relancer une seule action ---
     def retry(self, meeting_id: str, kind: str, background: bool = True) -> dict:

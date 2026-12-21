@@ -302,6 +302,8 @@ class Reports:
         self._lock = threading.Lock()
         self._sessions: list[Session] = []
         self._ids = itertools.count(1)
+        # Appelé quand un compte-rendu est rédigé ou régénéré (déclencheur « compte-rendu prêt »).
+        self.on_report: Optional[Callable[[Session], None]] = None
 
     # --- reading ---
     def get(self, sid: str) -> Session:
@@ -577,6 +579,11 @@ class Reports:
                     s.rules = followups.merge(s.rules, rules, "r")
                 s.status = "waiting" if question else "done"
                 s.rev += 1
+            if report and s.status == "done" and s.meeting_id and self.on_report is not None:
+                try:
+                    self.on_report(s)
+                except Exception as e:  # noqa: BLE001 - une automatisation ne casse pas le compte-rendu
+                    self._log("warn", f"Automatisations du compte-rendu de « {s.title} » : {e}")
         except Exception as e:
             with self._lock:
                 s.pending_prompt = ""

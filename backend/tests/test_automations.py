@@ -196,3 +196,48 @@ def test_recap_lands_in_to_review_and_is_never_sent(tmp_path):
     assert draft.mode == "draft" and draft.thread_id == thread
     assert any(d.id == draft.id for d in real.state.drafts)
     assert driver.typed == typed_before and driver.sent_files == []  # rien tapé ni envoyé dans Teams
+
+
+# --- un compte-rendu rédigé ou régénéré à la main ------------------------------------------
+
+def manual(report=GOOD, sid="cr5", mid="t1#1"):
+    from pathlib import Path
+    from types import SimpleNamespace
+    return SimpleNamespace(id=sid, meeting_id=mid, title="Point hebdo", report=report, automatic=False,
+                           vtt_path=Path("2026-11-26 Point hebdo.vtt"))
+
+
+def test_a_manual_report_runs_recap_and_export_but_never_publishes(tmp_path):
+    r, w = runner(tmp_path)
+    r._report_ready(manual(), [k for k in r.actions() if k != "report_pr"])
+    rec = r.jobs()["t1#1"]
+    assert set(rec["actions"]) == {"teams_recap", "markdown_export"} and w.published == []
+    assert len(w.recaps) == 1
+    first = rec["actions"]["markdown_export"]["path"]
+    assert first.endswith("2026-11-26-point-hebdo.md")
+    # Régénéré : le même export est mis à jour, le nouvel essai repart de ce compte-rendu.
+    r._report_ready(manual(GOOD + "\n## Ajout\n\nNouveau point.\n", sid="cr6"), ["markdown_export"])
+    rec = r.jobs()["t1#1"]
+    assert rec["actions"]["markdown_export"]["path"] == first and rec["reportId"] == "cr6"
+    assert "Nouveau point." in open(first, encoding="utf-8").read()
+    assert len(list((tmp_path / "export").iterdir())) == 1
+
+
+def test_a_manual_report_keeps_the_pr_state_of_the_meeting(tmp_path):
+    r, w = runner(tmp_path)
+    r.process(meeting())
+    r._report_ready(manual(sid="cr9"), ["markdown_export"])
+    rec = r.jobs()["t1#1"]
+    assert rec["status"] == "published" and rec["actions"]["report_pr"]["status"] == "published"
+    assert len(w.published) == 1
+
+
+def test_the_automatic_chain_does_not_run_its_actions_twice(tmp_path, monkeypatch):
+    r, _w = runner(tmp_path)
+    started = []
+    monkeypatch.setattr(r, "_report_ready", lambda s, kinds: started.append(kinds))
+    auto = manual()
+    auto.automatic = True
+    r.on_report_ready(auto)
+    r.on_report_ready(manual(mid=""))
+    assert started == []
