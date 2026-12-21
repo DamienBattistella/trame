@@ -3,7 +3,7 @@ import type { PaletteCommand } from "@/lib/commandPalette";
 import { startTour } from "@/lib/tour";
 import type { SectionKey } from "@/lib/shortcuts";
 import { AnimatePresence, motion, useAnimationControls } from "motion/react";
-import { Brain, Compass, HeartPulse, AlertTriangle, BellRing, BookOpenText, CalendarDays, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, Network, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, FlaskConical, Plug, Puzzle, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { Brain, Compass, HeartPulse, AlertTriangle, BellRing, BookOpenText, CalendarDays, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, Network, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, FlaskConical, Plug, Puzzle, SlidersHorizontal, Trash2, Workflow, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { GithubLogo } from "@/brands";
@@ -35,6 +35,7 @@ import { ActivityLog } from "@/components/ActivityLog";
 import { McpSettings } from "@/components/McpSettings";
 import { SkillsSettings } from "@/components/SkillsSettings";
 import { LabsSettings } from "@/components/LabsSettings";
+import { AutomationsSettings } from "@/components/AutomationsSettings";
 import { PresencePage } from "@/components/PresencePage";
 import { forgetReachTimes } from "@/components/ThreadPresence";
 import { ConnectionsSettings } from "@/components/ConnectionsSettings";
@@ -54,7 +55,7 @@ import { mergeSettings, Result, Trame } from "@/api";
 import { HealthPane } from "@/components/HealthPane";
 import { autostartEnabled, isDesktop, notify, setAutostart } from "@/desktop";
 import { type NotifyScope } from "@/lib/notifyPrefs";
-import { AutoReportRecord, DraftItem, RepoAnswer, Settings, SettingsPatch, Surface, NotificationSound, UpdateNotificationSound, Theme, WatchEntity } from "@/types";
+import { DraftItem, RepoAnswer, Settings, SettingsPatch, Surface, NotificationSound, UpdateNotificationSound, Theme, WatchEntity } from "@/types";
 
 
 type OpenBrief = (t: BriefTarget) => void;
@@ -291,7 +292,7 @@ function Watchlist({ trame, onBrief }: { trame: Trame; onBrief: OpenBrief }) {
   );
 }
 
-type Section = "brain" | "github" | "safety" | "brief" | "followUps" | "archive" | "telemetry" | "mcp" | "labs" | "mailSignature";
+type Section = "brain" | "github" | "automations" | "safety" | "brief" | "followUps" | "archive" | "telemetry" | "mcp" | "labs" | "mailSignature";
 type SaveState = "idle" | "saving" | "saved";
 
 const COUNTDOWNS = [0, 3, 5, 10];
@@ -327,7 +328,7 @@ function SaveIndicator({ state }: { state: SaveState }) {
   );
 }
 
-export type SettingsPane = "general" | "connections" | "health" | "googleCalendar" | "brain" | "persona" | "conversations" | "github" | "brief" | "followUps" | "safety" | "telemetry" | "skills" | "mcp" | "labs" | "advanced";
+export type SettingsPane = "general" | "connections" | "health" | "googleCalendar" | "brain" | "persona" | "conversations" | "github" | "automations" | "brief" | "followUps" | "safety" | "telemetry" | "skills" | "mcp" | "labs" | "advanced";
 
 type SettingsPaneContent = {
   id: SettingsPane;
@@ -360,11 +361,12 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
       return r.ok ? r.meetings.map((m) => ({ id: m.meetingId, label: m.title, detail: m.date ?? "" })) : null;
     },
   }), [watchlist, knownMeetings]);
-  const [save, setSave] = useState<Record<Section, SaveState>>({ brain: "idle", github: "idle", safety: "idle", brief: "idle", followUps: "idle", archive: "idle", telemetry: "idle", mcp: "idle", labs: "idle", mailSignature: "idle" });
-  const seq = useRef<Record<Section, number>>({ brain: 0, github: 0, safety: 0, brief: 0, followUps: 0, archive: 0, telemetry: 0, mcp: 0, labs: 0, mailSignature: 0 });
+  const [save, setSave] = useState<Record<Section, SaveState>>({ brain: "idle", github: "idle", automations: "idle", safety: "idle", brief: "idle", followUps: "idle", archive: "idle", telemetry: "idle", mcp: "idle", labs: "idle", mailSignature: "idle" });
+  const seq = useRef<Record<Section, number>>({ brain: 0, github: 0, automations: 0, safety: 0, brief: 0, followUps: 0, archive: 0, telemetry: 0, mcp: 0, labs: 0, mailSignature: 0 });
   const timers = useRef<Partial<Record<Section, ReturnType<typeof setTimeout>>>>({});
   const brainCtl = useAnimationControls();
   const githubCtl = useAnimationControls();
+  const automationsCtl = useAnimationControls();
   const safetyCtl = useAnimationControls();
   const briefCtl = useAnimationControls();
   const followUpsCtl = useAnimationControls();
@@ -373,7 +375,7 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
   const mcpCtl = useAnimationControls();
   const labsCtl = useAnimationControls();
   const signatureCtl = useAnimationControls();
-  const ctl = { brain: brainCtl, github: githubCtl, safety: safetyCtl, brief: briefCtl, followUps: followUpsCtl, archive: archiveCtl, telemetry: telemetryCtl, mcp: mcpCtl, labs: labsCtl, mailSignature: signatureCtl };
+  const ctl = { brain: brainCtl, github: githubCtl, automations: automationsCtl, safety: safetyCtl, brief: briefCtl, followUps: followUpsCtl, archive: archiveCtl, telemetry: telemetryCtl, mcp: mcpCtl, labs: labsCtl, mailSignature: signatureCtl };
 
   const load = async () => {
     setLoadError(null);
@@ -733,22 +735,13 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
                         checked={github.write.draft}
                         onChange={(draft) => update("github", { github: { ...github, write: { ...github.write, draft } } })}
                       />
-                      <ToggleRow
-                        label="Compte-rendu automatique après chaque réunion"
-                        hint="Dès que la transcription d'une réunion où tu étais invité est disponible : compte-rendu avec le skill meeting-report, contrôle, puis PR brouillon dans le dépôt de la réunion quand il est sûr. Sinon, tout attend ton clic dans Réunions."
-                        checked={github.write.autoReport}
-                        onChange={(autoReport) => update("github", { github: { ...github, write: { ...github.write, autoReport } } })}
-                      />
-                      {github.write.autoReport && <AutoReportsList trame={trame} />}
                       <ReportFormat
                         value={settings.reports.format}
                         onChange={(format) => update("github", { reports: { format } })}
                       />
                       <div className="px-4 py-2.5 text-xs text-muted-foreground">
-                        {github.write.autoReport
-                          ? "Automatique seulement pour les réunions terminées après l'activation, en brouillon, une fois par réunion. "
-                          : "Jamais automatique : seulement sur ton clic, après confirmation. "}
-                        Branche + fichier + PR ; jamais de push sur la branche par défaut, jamais d'écrasement, jamais de
+                        Publication automatique après chaque réunion : Réglages › Automatisations. Sinon, seulement sur
+                        ton clic, après confirmation. Branche + fichier + PR ; jamais de push sur la branche par défaut, jamais d'écrasement, jamais de
                         fusion. Le jeton GitHub doit avoir l'accès « repo » (reconnecte-toi si besoin).
                       </div>
                     </motion.div>
@@ -759,6 +752,23 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
           )}
         </AnimatePresence>
       </motion.div>
+      ),
+    },
+    {
+      id: "automations",
+      label: "Automatisations",
+      icon: Workflow,
+      desc: "Ce que Trame fait seul quand le compte-rendu d'une réunion est prêt.",
+      state: save.automations,
+      body: (
+        <motion.div animate={automationsCtl}>
+          <AutomationsSettings
+            trame={trame}
+            value={settings.automations}
+            githubWrite={github.enabled && github.write.enabled}
+            onChange={(automations) => update("automations", { automations })}
+          />
+        </motion.div>
       ),
     },
     {
@@ -1305,61 +1315,6 @@ function BlockedWords({ words, onChange }: { words: string[]; onChange: (w: stri
           </AnimatePresence>
         </motion.form>
       </div>
-    </div>
-  );
-}
-
-/** Dépôts où Trame a le droit d'ouvrir une pull request (quand « tous les dépôts » est coupé). */
-const AUTO_STATUS: Record<string, string> = {
-  running: "en cours",
-  published: "PR brouillon ouverte",
-  confirm: "dépôt à confirmer",
-  repo: "dépôt à choisir",
-  review: "à relire",
-  stopped: "arrêté",
-  blocked: "bloqué",
-  already: "déjà publié",
-  error: "erreur",
-};
-
-/** Les dernières réunions traitées automatiquement, et où en est chacune. */
-function AutoReportsList({ trame }: { trame: Trame }) {
-  const [recent, setRecent] = useState<AutoReportRecord[] | null>(null);
-  useEffect(() => {
-    let alive = true;
-    const load = () =>
-      void trame.autoReports().then((res) => {
-        if (alive && res.ok) setRecent(res.recent);
-      });
-    load();
-    const id = window.setInterval(load, 60_000);
-    return () => {
-      alive = false;
-      window.clearInterval(id);
-    };
-  }, [trame]);
-  return (
-    <div className="flex flex-col gap-1.5 px-4 py-3 text-xs text-muted-foreground">
-      <span className="text-sm text-foreground">Dernières réunions traitées</span>
-      {recent === null ? null : recent.length === 0 ? (
-        <p>Aucune pour l'instant : Trame regarde les réunions terminées toutes les 15 minutes.</p>
-      ) : (
-        <ul className="flex flex-col gap-1">
-          {recent.map((r) => (
-            <li key={r.meetingId} className="flex items-baseline gap-2">
-              <span className="truncate text-foreground">{r.title}</span>
-              <span className="shrink-0">· {AUTO_STATUS[r.status] ?? r.status}</span>
-              {r.url ? (
-                <a href={r.url} target="_blank" rel="noreferrer" className="shrink-0 hover:text-foreground hover:underline">
-                  voir
-                </a>
-              ) : (
-                r.message && r.status !== "published" && <span className="truncate">— {r.message}</span>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   );
 }

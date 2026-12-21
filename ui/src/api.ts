@@ -58,7 +58,6 @@ import {
   ReportSession,
   PublishPlan,
   RepoAnswer,
-  AutoReportRecord,
   MeetingReportTarget,
   PublishedRef,
   GithubReportState,
@@ -125,6 +124,10 @@ import type { MessageReceipt, ThreadReceipts } from "@/lib/receipts";
 import type { WindowPage } from "@/lib/threadWindow";
 import { ListWidthPreferences, toListWidth, type ListWidths } from "@/lib/listWidths";
 import type { Availability, PersonSchedule } from "@/lib/calendar";
+import {
+  automationsToWire, DEFAULT_AUTOMATIONS, mergeAutomations, readAutomations,
+  type ActionKind, type AutomationRun,
+} from "@/lib/automations";
 
 const BRIEF_RANGES: readonly unknown[] = ["messages", "today", "24h", "7d", "30d"] satisfies BriefRange[];
 
@@ -509,6 +512,7 @@ function mapSettings(s: any): Settings {
       agents: toAgents(s?.mcp?.agents),
     },
     teamsWeb: { enabled: Boolean(s?.teams_web?.enabled), typing: s?.teams_web?.typing !== false },
+    automations: readAutomations(s?.automations, Boolean(g.write?.auto_report)),
     labs: {
       myDay: s?.labs?.my_day === true,
       reachTimes: s?.labs?.reach_times === true,
@@ -817,6 +821,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.mcp.remoteServers !== undefined) m.remote_servers = remoteServersToBackend(p.mcp.remoteServers);
     out.mcp = m;
   }
+  if (p.automations) out.automations = automationsToWire(p.automations);
   if (p.labs) {
     const l: Record<string, unknown> = {};
     if (p.labs.myDay !== undefined) l.my_day = p.labs.myDay;
@@ -865,6 +870,18 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
   return out;
 }
 export function mergeSettings(s: Settings, p: SettingsPatch): Settings {
+  const merged = mergeSettingsSections(s, p);
+  // Un seul réglage : l'interrupteur de la PR automatique a deux noms (GitHub, Automatisations).
+  const pr = p.automations?.reportReady?.reportPr?.enabled ?? p.github?.write?.autoReport;
+  if (pr === undefined) return merged;
+  return {
+    ...merged,
+    github: { ...merged.github, write: { ...merged.github.write, autoReport: pr } },
+    automations: mergeAutomations(merged.automations, { reportReady: { reportPr: { enabled: pr } } }),
+  };
+}
+
+function mergeSettingsSections(s: Settings, p: SettingsPatch): Settings {
   return {
     ...s,
     ...(p.onboarded !== undefined && { onboarded: p.onboarded }),
@@ -879,6 +896,7 @@ export function mergeSettings(s: Settings, p: SettingsPatch): Settings {
     teamsWeb: { ...s.teamsWeb, ...p.teamsWeb },
     labs: { ...s.labs, ...p.labs },
     reports: { ...s.reports, ...p.reports },
+    automations: mergeAutomations(s.automations, p.automations),
     ui: { ...s.ui, ...p.ui },
     mcp: {
       enabled: p.mcp?.enabled ?? s.mcp.enabled,
@@ -960,6 +978,7 @@ let localSettings: Settings = {
   teamsWeb: { enabled: false, typing: true },
   labs: { myDay: false, reachTimes: false, morningBrief: false },
   reports: { format: "" },
+  automations: DEFAULT_AUTOMATIONS,
   ui: {
     conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off",
     conversationListWidth: null, mailListWidth: null,
@@ -4325,19 +4344,41 @@ export function useTrame() {
     return request("POST", "/api/github/login/cancel");
   };
 
-  /** Les dernières réunions traitées par les comptes-rendus automatiques. */
-  const autoReports = async (): Promise<Result<{ on: boolean; recent: AutoReportRecord[] }>> => {
+  /** Les automatisations de réunion : actions allumées, dossier d'export, dernières exécutions. */
+  const automations = async (): Promise<Result<{ on: ActionKind[]; exportDir: string; recent: AutomationRun[] }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
+      const rr = localSettings.automations.reportReady;
+      const on: ActionKind[] = [
+        ...(rr.reportPr.enabled ? ["report_pr" as const] : []),
+        ...(rr.teamsRecap.enabled ? ["teams_recap" as const] : []),
+        ...(rr.markdownExport.enabled ? ["markdown_export" as const] : []),
+      ];
+      const at = new Date().toISOString();
       return {
-        ok: true,
-        on: localSettings.github.write.autoReport,
-        recent: localSettings.github.write.autoReport
-          ? [{ meetingId: "demo#1", title: "Point hebdo interop", date: null, status: "published", message: `PR brouillon sur ${DEMO_WRITE_REPO}`, at: new Date().toISOString(), url: `https://github.com/${DEMO_WRITE_REPO}/pull/216`, repo: DEMO_WRITE_REPO }]
-          : [],
+        ok: true, on, exportDir: rr.markdownExport.folder || "C:\\Users\\toi\\Documents\\Trame\\Transcriptions\\Comptes-rendus",
+        recent: on.length ? [{
+          meetingId: "demo#1", title: "Point hebdo interop", date: null, status: "published", message: "", at,
+          actions: {
+            report_pr: { status: "published", message: `PR brouillon sur ${DEMO_WRITE_REPO}`, at, url: `https://github.com/${DEMO_WRITE_REPO}/pull/216` },
+            teams_recap: { status: "error", message: "Conversation introuvable.", at },
+            markdown_export: { status: "exported", message: "exporté : 2026-11-26-point-hebdo-interop.md", at },
+          },
+        }] : [],
       };
     }
-    return request<{ on: boolean; recent: AutoReportRecord[] }>("GET", "/api/github/auto-reports");
+    return request<{ on: ActionKind[]; exportDir: string; recent: AutomationRun[] }>("GET", "/api/automations");
+  };
+  /** Relance une seule action en échec d'une réunion (les autres ne sont pas rejouées). */
+  const retryAutomation = async (meetingId: string, action: ActionKind): Promise<Result<{ meeting: AutomationRun }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(600);
+      const at = new Date().toISOString();
+      return { ok: true, meeting: { meetingId, title: "Point hebdo interop", date: null, status: "published", message: "", at,
+        actions: { [action]: { status: action === "teams_recap" ? "drafted" : "exported", message: "", at } } } };
+    }
+    return request<{ meeting: AutomationRun }>("POST", "/api/automations/retry", { meetingId, action });
   };
   /** Ce que disent la documentation et le code des dépôts sur une question (lecture seule). */
   const askRepos = async (question: string): Promise<Result<RepoAnswer>> => {
@@ -4608,7 +4649,8 @@ export function useTrame() {
     githubPublishPlan,
     githubWritableRepos,
     askRepos,
-    autoReports,
+    automations,
+    retryAutomation,
     githubPublish,
     githubReportState,
     githubMeetingReports,
