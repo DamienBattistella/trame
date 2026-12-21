@@ -85,6 +85,7 @@ const TOOL_GROUPS: { title: string; send?: boolean; tools: [string, string][] }[
       ["diagnose_teams", "structure de la page Teams, sans texte de message"],
       ["list_skills", "skills chargés, actifs ou non, sans leur texte"],
       ["get_meeting_report", "dernier compte-rendu de réunion produit"],
+      ["get_meeting_brief", "fiche avant réunion : actions ouvertes, décisions, sujets de la série"],
       ["open_outlook_web · close_outlook_web · diagnose_outlook · probe_outlook · shape_outlook · selftest_outlook", "fenêtre Outlook web, forme de ses appels et sonde de lecture"],
     ],
   },

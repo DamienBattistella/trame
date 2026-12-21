@@ -53,6 +53,8 @@ import { canRequestMeetingReport, dedupeMeetings, meetingPhase, transcriptOffer 
 import { dayOf, durationLabel, durationMinutes, fold, groupByPeriod, matches, occurrences, shortDate, shortPath, slotOf } from "@/lib/meetings";
 import { Meeting, SavedTranscript } from "@/types";
 import { MeetingReportAction, useMeetingReportTargets } from "@/components/MeetingReportAction";
+import { MeetingBrief } from "@/components/MeetingBrief";
+import { briefTargetOf } from "@/lib/meetingBrief";
 
 export type Fetch =
   | { state: "queued" }
@@ -485,6 +487,11 @@ export function Meetings({ trame }: { trame: Trame }) {
           crRepos={crIndex?.repos}
           crReason={crIndex?.reason}
           onAsk={agent ? () => { setSelectedId(selected.meetingId); agent.open(); } : undefined}
+          brief={(() => {
+            if (meetingPhase(selected, new Date()) !== "upcoming") return null;
+            const target = briefTargetOf({ event: null, meeting: selected, title: selected.title, date: selected.date, start: selected.start });
+            return target ? <MeetingBrief trame={trame} target={target} /> : null;
+          })()}
         />
       )}
       </div>
@@ -784,7 +791,7 @@ const longDate = (m: Meeting) => {
 };
 
 /** Fenêtre moyenne ou large : la réunion choisie en entier, titre non tronqué, et ses actions à découvert. */
-function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, onFetch, onDesign, designing, onOpen, onReveal, onCopy, onSeries, reportAction, published, cr, crRepos, crReason, onAsk }: Omit<RowProps, "relative" | "selected" | "onSelect">) {
+function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, onFetch, onDesign, designing, onOpen, onReveal, onCopy, onSeries, reportAction, published, cr, crRepos, crReason, onAsk, brief }: Omit<RowProps, "relative" | "selected" | "onSelect"> & { brief?: React.ReactNode }) {
   const state = rowState(m, fetch, saved);
   const { start, end } = slotOf(m);
   const duration = durationLabel(durationMinutes(start, end));
@@ -832,6 +839,8 @@ function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, 
           </div>
         ))}
       </dl>
+
+      {brief && <div className="border-t pt-4">{brief}</div>}
 
       <RepoReportSection cr={cr} repos={crRepos} reason={crReason} />
       {reportAction}

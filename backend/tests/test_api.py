@@ -214,6 +214,7 @@ def test_settings_get(make_client):
         },
         "brief": {"enabled": True, "last_messages": 30, "range": "messages"},
         "follow_ups": {"enabled": True, "delay_hours": 24},
+        "meeting_brief": {"enabled": True, "auto": True, "lead_minutes": 60},
         "archive": {"after_days": 0, "hide_in_teams": False},
         "telemetry": {"enabled": False, "endpoint": "", "include_content": False},
         "mcp": {"enabled": False, "token": "", "allow_send": False, "lan": False, "remote_servers": [], "agents": []},
@@ -356,13 +357,13 @@ def test_settings_save_keeps_keys_it_does_not_know(make_client, fresh_home):
     """An update must never drop an option: a save keeps every key, known or not."""
     path = fresh_home / "config.json"
     cfg = json.loads(path.read_text(encoding="utf-8"))
-    for name in ("brief", "follow_ups", "archive", "telemetry", "mcp", "teams_web", "ui"):
+    for name in ("brief", "follow_ups", "meeting_brief", "archive", "telemetry", "mcp", "teams_web", "ui"):
         cfg.setdefault(name, {})["future_option"] = name
     path.write_text(json.dumps(cfg), encoding="utf-8")
     client, _watcher, _driver = make_client()
     assert client.put("/api/settings", json={"ui": {"conversation_sort": "alpha"}}).status_code == 200
     saved = json.loads(path.read_text(encoding="utf-8"))
-    for name in ("brief", "follow_ups", "archive", "telemetry", "mcp", "teams_web", "ui"):
+    for name in ("brief", "follow_ups", "meeting_brief", "archive", "telemetry", "mcp", "teams_web", "ui"):
         assert saved[name]["future_option"] == name
     assert saved["ui"]["conversation_sort"] == "alpha"
     assert saved["ui"]["design_system"] == "shadcn"
@@ -397,6 +398,25 @@ def test_report_format_is_not_written_until_the_user_sets_one(make_client, fresh
     assert client.get("/api/settings").json()["settings"]["reports"] == {"format": ""}
     assert client.put("/api/settings", json={"ui": {"theme": "light"}}).status_code == 200
     assert "reports" not in json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_meeting_brief_settings_survive_a_save_and_defaults_stay_unwritten(make_client, fresh_home):
+    """Fiche avant réunion (#469) : un choix enregistré survit à l'enregistrement d'une autre
+    section, et un défaut jamais choisi n'est pas figé sur le disque (un défaut changé plus
+    tard s'appliquera)."""
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg["meeting_brief"] = {"auto": False, "lead_minutes": 30}
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    client, _watcher, _driver = make_client()
+    assert client.put("/api/settings", json={"ui": {"theme": "light"}}).status_code == 200
+    saved = json.loads(path.read_text(encoding="utf-8"))["meeting_brief"]
+    assert saved == {"auto": False, "lead_minutes": 30}
+    got = client.get("/api/settings").json()["settings"]["meeting_brief"]
+    assert got == {"enabled": True, "auto": False, "lead_minutes": 30}
+    assert client.put("/api/settings", json={"meeting_brief": {"lead_minutes": 90}}).status_code == 200
+    saved = json.loads(path.read_text(encoding="utf-8"))["meeting_brief"]
+    assert saved == {"auto": False, "lead_minutes": 90}
 
 
 def test_mail_source_uses_outlook_and_preserves_legacy_preferences(make_client, fresh_home):

@@ -35,6 +35,7 @@ client sait poser une question). Un outil absent de ta liste : ta clé n'y a pas
 | `get_meeting_report` | Lire | le dernier compte-rendu produit dans Trame |
 | `get_meeting` | Lire | le détail d'une réunion (orateurs, .vtt, comptes-rendus), sans la transcription |
 | `get_meeting_transcript` | Préparer | la transcription par pages (`offset`, `limit`, `next_offset`) ; `full=true` pour tout le .vtt ; `save=true` l'enregistre sur le poste |
+| `get_meeting_brief` | Lire | la fiche avant une réunion à venir : actions ouvertes, décisions, sujets de la série (`source` : `report` ou `inferred`) |
 | `sharepoint_search`, `sharepoint_recent`, `sharepoint_list_sites`, `sharepoint_list_drives`, `sharepoint_list_pages`, `sharepoint_list_files`, `sharepoint_read_file`, `sharepoint_open_url` | Lire | SharePoint, en lecture seule |
 | `onedrive_list` | Lire | OneDrive personnel |
 | `clarity_get_me`, `clarity_list_timesheets`, `clarity_get_timesheet`, `clarity_search_projects`, `clarity_search_tasks`, `clarity_list_approvals` | Lire | Clarity PPM |

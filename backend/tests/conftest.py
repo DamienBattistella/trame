@@ -93,6 +93,7 @@ def fresh_home(monkeypatch):
     shutil.rmtree(home / "outbox", ignore_errors=True)
     (home / "follow_ups.json").unlink(missing_ok=True)
     (home / "meetings.json").unlink(missing_ok=True)
+    (home / "meeting_briefs.json").unlink(missing_ok=True)
     (home / "transcripts.json").unlink(missing_ok=True)
     shutil.rmtree(home / "soul_history", ignore_errors=True)
     (home / "soul_signals.jsonl").unlink(missing_ok=True)

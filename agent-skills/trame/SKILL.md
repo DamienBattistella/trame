@@ -45,6 +45,7 @@ contourner (voir *Respecter les droits de la clé*).
   `get_meeting_report` (dernier compte-rendu) avant `get_meeting_transcript`, qui se
   lit par pages : suis `next_offset` seulement si la suite sert. `full=true` rend tout
   le .vtt d'un coup (skill meeting-report). Pour préparer une réunion récurrente :
+  `get_meeting_brief` (fiche prête : actions ouvertes, décisions, sujets), sinon
   `get_meeting_history`.
 - Un document SharePoint : `sharepoint_search` ou `sharepoint_list_files`, puis
   `sharepoint_read_file` avec `max_chars` et, pour un PDF, `page_from` / `page_to`.

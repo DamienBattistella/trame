@@ -291,6 +291,17 @@ class Draft(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class BriefNotice(BaseModel):
+    """A meeting brief prepared ahead of a meeting: the UI turns it into a notification
+    (a toast when Trame is in front). Never the brief's text: only the meeting's title."""
+    id: str
+    title: str
+    body: str
+    key: str
+    date: str
+    at: str
+
+
 class ReportNotice(BaseModel):
     """Outcome of an automatic meeting report: the UI turns it into a Windows notification
     (a toast when Trame is in front)."""
@@ -371,6 +382,7 @@ class AppState(BaseModel):
     notices: list[Notice] = Field(default_factory=list)
     missed_call_notices: list[MissedCallNotice] = Field(default_factory=list)
     report_notices: list[ReportNotice] = Field(default_factory=list)
+    brief_notices: list[BriefNotice] = Field(default_factory=list)
     capabilities: Capabilities = Field(default_factory=Capabilities)
     # Son propre statut Teams, tel que Teams l'affiche ; None quand il ne le dit pas.
     my_presence: Optional[Presence] = None
