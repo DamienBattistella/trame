@@ -29,6 +29,7 @@ import search as searchmod
 import journal as journalmod
 import labs as labsmod
 import meeting as meetingmod
+import meeting_prep as prepmod
 import outbox_store as outboxstore
 import reflection
 import outlook_capture as outlookmod
@@ -49,7 +50,7 @@ from github import publish as ghpublish
 from github import repo_conventions as ghconv
 from github import reports_index as ghreports
 from models import (DELETED_TEXT, REACTION_KEY, REACTIONS, reaction_emoji, AppState, Archived, Brief, BriefSources, Capabilities, CardRef, Claim, Draft, FactCheck,
-                    FactCheckSources, FollowUp, IncomingMessage, LinkRef, LogItem, MessageRef, MissedCallNotice, Notice, QueuedSend, ReportNotice, QuoteRef, ForwardRef, Surface,
+                    FactCheckSources, FollowUp, IncomingMessage, LinkRef, LogItem, MessageRef, MissedCallNotice, Notice, BriefNotice, QueuedSend, ReportNotice, QuoteRef, ForwardRef, Surface,
                     UndoableSend, WatchEntity, AutoSent, brain_text, reactions_note)
 from drivers.base import MessageActionUnavailable, MessageActionUncertain
 from drivers.base import (
@@ -288,6 +289,10 @@ class Watcher:
         # Relances : tes questions restées sans réponse (suivi gardé sur disque).
         self.follow_ups = followmod.Tracker(cfgmod.HOME / "follow_ups.json")
         self.morning_briefs = morningmod.MorningBriefStore(cfgmod.HOME / "morning_brief.json")
+        # Fiches avant réunion (#469) ; `github_status` est donné par l'app (gh_auth.status).
+        self.meeting_briefs = prepmod.MeetingBriefStore(cfgmod.HOME / "meeting_briefs.json")
+        self.github_status: Optional[Callable[[], Any]] = None
+        self._brief_running: set[str] = set()
         self._follow_up_failed: dict[str, float] = {}
         self.follow_up_auto = True  # passage périodique ; coupé par les tests
         self._sync_follow_ups()
@@ -398,6 +403,7 @@ class Watcher:
         threading.Thread(target=self._pinned_loop, daemon=True).start()
         threading.Thread(target=self._skill_repos_loop, daemon=True).start()
         threading.Thread(target=self._auto_report_loop, daemon=True).start()
+        threading.Thread(target=self._meeting_brief_loop, daemon=True).start()
 
     def start_outbox(self) -> None:
         """La file d'envoi seule. Le serveur Linux MCP n'appelle pas start() : sans cette
@@ -5403,6 +5409,200 @@ class Watcher:
             saved = self.morning_briefs.put(day_iso, brief)
             self.log("info", f"Résumé du matin prêt ({len(agenda)} réunions, {len(mails_out)} mails, {len(messages)} messages, {len(merged_tasks)} tâches)")
         return {**saved, **({"run": run.as_dict()} if request_id else {})}
+
+    # --- Fiche avant réunion (#469) : reprendre le dernier compte-rendu de la série ---
+    MEETING_BRIEF_EVERY = 300.0
+    MAX_BRIEF_NOTICES = 10
+
+    @staticmethod
+    def _brief_target(raw: dict) -> prepmod.Target:
+        day = str(raw.get("date") or "").strip()
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            raise ActionError(422, "Date invalide (attendu : AAAA-MM-JJ).")
+        title = " ".join(str(raw.get("title") or "").split())[:200]
+        thread_id = str(raw.get("thread_id") or "").strip()
+        if not title and not thread_id:
+            raise ActionError(422, "Réunion inconnue : donne son titre ou sa conversation.")
+        attendees = [a for a in (raw.get("attendees") or []) if isinstance(a, dict)][:60]
+        return prepmod.Target(title=title, date=day, thread_id=thread_id, start=str(raw.get("start") or ""),
+                              event_id=str(raw.get("event_id") or ""), meeting_id=str(raw.get("meeting_id") or ""),
+                              organizer=str(raw.get("organizer") or ""), attendees=attendees)
+
+    def get_meeting_brief(self, thread_id: str, title: str, day: str) -> Optional[dict]:
+        """La fiche déjà préparée pour cette réunion (série + jour), ou None. Rien n'est lu."""
+        return self.meeting_briefs.get(prepmod.brief_key(thread_id, title, day))
+
+    def _brief_local_files(self, meetings: list[dict]) -> dict:
+        """Par réunion passée : la transcription .vtt enregistrée et le compte-rendu .md
+        enregistré à côté (même nom, comme `Reports.save`), s'ils sont sur le poste."""
+        folder = transcriptsmod.chosen_dir(cfgmod._home())
+        out: dict[str, dict] = {}
+        for m in meetings:
+            try:
+                day = date.fromisoformat(str(m.get("date") or ""))
+            except ValueError:
+                continue
+            vtt = transcriptsmod.saved_file(folder, str(m.get("title") or "Réunion"), day)
+            if not vtt:
+                continue
+            md = vtt.with_suffix(".md")
+            out[str(m.get("meeting_id") or "")] = {"transcript": str(vtt), "report": str(md) if md.is_file() else ""}
+        return out
+
+    def _brief_reports(self) -> list:
+        """Les comptes-rendus des dépôts autorisés, si GitHub est connecté (lecture seule)."""
+        status = self.github_status() if self.github_status else None
+        if status is None or not (status.installed and status.logged_in):
+            return []
+        reports: list = []
+        for repo in self.report_repos():
+            reports += self._reports_of(repo)
+        return reports
+
+    def _brief_read(self, s: prepmod.Source) -> str:
+        limit = 2 * prepmod.MAX_SOURCE_CHARS
+        if s.origin == "github":
+            return self.github_writer.file_head(s.repo, s.path, limit=limit)
+        try:
+            text = Path(s.path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+        if s.kind == "transcript":
+            # Texte des prises de parole seulement : ni horodatage ni numéro de repère.
+            text = "\n".join(l for l in text.splitlines()
+                             if l.strip() and "-->" not in l and l.strip() != "WEBVTT" and not l.strip().isdigit())
+        return text[:limit]
+
+    def prepare_meeting_brief(self, raw: dict, *, request_id: Optional[str] = None, automatic: bool = False) -> dict:
+        """Prépare (ou refait) la fiche d'une réunion à venir. Lecture seule : rien n'est écrit
+        dans Teams ni dans GitHub. Sans matière, aucune requête au cerveau."""
+        if not self.get_settings().meeting_brief.enabled:
+            raise ActionError(409, "La fiche avant réunion est désactivée dans les réglages.")
+        target = self._brief_target(raw)
+        key = target.key
+        with self._lock:
+            if key in self._brief_running:
+                raise ActionError(409, "Fiche déjà en préparation pour cette réunion.")
+            self._brief_running.add(key)
+        try:
+            return self._prepare_meeting_brief(target, request_id=request_id, automatic=automatic)
+        finally:
+            with self._lock:
+                self._brief_running.discard(key)
+
+    def _prepare_meeting_brief(self, target: prepmod.Target, *, request_id: Optional[str], automatic: bool) -> dict:
+        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+        with self._reflect("meeting_brief", request_id=request_id) as run:
+            reflection.step("Recherche des réunions précédentes de la série")
+            known, _ = transcriptsmod.load_meetings(cfgmod._home())
+            previous = prepmod.previous_occurrences(target, known)
+            errors: list[str] = []
+            try:
+                reports = self._brief_reports()
+            except Exception as e:
+                reports = []
+                errors.append(f"Comptes-rendus GitHub non lus : {str(e)[:120]}")
+            sources = prepmod.pick_sources(target, known, reports, self._brief_local_files(previous))
+            for s in sources:
+                s.text = self._brief_read(s)
+            sources = [s for s in sources if s.text.strip()]
+            people = prepmod.participants(target.attendees, target.organizer, self.people.find)
+            brain_used = False
+            if sources:
+                reflection.step("Synthèse des actions, décisions et sujets ouverts")
+                cards = "\n".join(f"- {p['name']}" + (f" : {', '.join(x for x in (p['role'], p['team']) if x)}"
+                                                       if p["role"] or p["team"] else "") for p in people[:20])
+                try:
+                    raw_answer = self.brain.complete(
+                        prepmod.build_prompt(target, sources, cards),
+                        timeout=max(self.BRIEF_TIMEOUT, 2 * float(getattr(self.brain, "timeout", 0) or 0)),
+                    )
+                    digest = prepmod.parse_response(raw_answer)
+                    brain_used = True
+                except Exception as e:
+                    self.log("warn", f"Fiche avant réunion (repli local) : {str(e)[:140]}")
+                    digest = prepmod.fallback_digest(sources)
+                    errors.append("Fiche reprise telle quelle du compte-rendu : le modèle n'a pas pu répondre.")
+            else:
+                digest = prepmod.fallback_digest([])
+            last = previous[0] if previous else None
+            brief = {
+                "key": target.key,
+                "title": target.title,
+                "date": target.date,
+                "start": target.start,
+                "threadId": target.thread_id,
+                "eventId": target.event_id,
+                "meetingId": target.meeting_id,
+                "generatedAt": now_iso,
+                "automatic": automatic,
+                "brain": self.state.brain if brain_used else "local",
+                "summary": digest.summary,
+                "openActions": [i.model_dump() for i in digest.open_actions],
+                "decisions": [i.model_dump() for i in digest.decisions],
+                "topics": [i.model_dump() for i in digest.topics],
+                "participants": people,
+                "sources": [s.as_dict() for s in sources],
+                "lastOccurrence": {"date": last.get("date"), "title": last.get("title"),
+                                   "meetingId": last.get("meeting_id")} if last else None,
+                "errors": errors,
+            }
+            saved = self.meeting_briefs.put(target.key, brief)
+            self.log("info", f"Fiche avant réunion prête ({len(sources)} source(s), "
+                             f"{len(brief['openActions'])} action(s) ouverte(s))")
+        return {**saved, **({"run": run.as_dict()} if request_id else {})}
+
+    def meeting_brief_tick(self, events: list[dict], now: Optional[datetime] = None) -> list[str]:
+        """Prépare d'office la fiche des réunions qui commencent bientôt et qui ont de la
+        matière (rien d'autre : pas de requête au cerveau pour une réunion sans passé).
+        Rend les clés préparées. Appelé par la boucle et par les tests."""
+        prefs = self.get_settings().meeting_brief
+        if not (prefs.enabled and prefs.auto):
+            return []
+        now = now or datetime.now().astimezone()
+        today = now.date().isoformat()
+        keys = (prepmod.brief_key(str(e.get("thread_id") or ""), str(e.get("title") or ""), today) for e in events)
+        done = {k for k in keys if self.meeting_briefs.has(k)}
+        prepared: list[str] = []
+        for e in prepmod.due_events(events, now.strftime("%H:%M"), today, prefs.lead_minutes, done):
+            target = {"title": e.get("title"), "date": today, "thread_id": e.get("thread_id"), "start": e.get("start"),
+                      "event_id": e.get("event_id"), "organizer": e.get("organizer"), "attendees": e.get("attendees")}
+            known, _ = transcriptsmod.load_meetings(cfgmod._home())
+            t = self._brief_target(target)
+            if not prepmod.previous_occurrences(t, known) and not self._brief_reports():
+                continue
+            try:
+                brief = self.prepare_meeting_brief(target, automatic=True)
+            except ActionError as err:
+                self.log("warn", f"Fiche avant réunion : {err.message}")
+                continue
+            if not brief.get("sources"):
+                continue
+            prepared.append(brief["key"])
+            notice = BriefNotice(id=f"{brief['key']}|{brief['generatedAt']}", title="Fiche avant réunion prête",
+                                 body=f"{e.get('title') or 'Réunion'} à {e.get('start')}", key=brief["key"],
+                                 date=today, at=brief["generatedAt"])
+            with self._lock:
+                self.state.brief_notices = [notice, *self.state.brief_notices][: self.MAX_BRIEF_NOTICES]
+        return prepared
+
+    def _meeting_brief_loop(self) -> None:
+        """Fiches avant réunion : un passage toutes les 5 min sur l'agenda Teams du jour."""
+        while not self._stop.wait(self.MEETING_BRIEF_EVERY):
+            prefs = self.get_settings().meeting_brief
+            if not (prefs.enabled and prefs.auto) or self.state.paused:
+                continue
+            if not getattr(self.driver, "can_read_calendar", False):
+                continue
+            try:
+                now = datetime.now().astimezone()
+                today = now.date()
+                raw = self.driver.calendar_events(today.isoformat(), today.isoformat())
+                self.meeting_brief_tick(calendar_days(raw, today, today, now), now)
+            except Exception as e:
+                self.log("warn", f"Fiches avant réunion : {str(e)[:160]}")
 
     def generate_brief(self, thread_id: str, last_messages: Optional[int] = None,
                        range_: Optional[str] = None) -> Brief:

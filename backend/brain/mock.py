@@ -78,6 +78,11 @@ class MockBrain(Brain):
         if prompt.startswith(morningmod.MARKER):
             _think("Je passe en revue l'agenda du jour, les messages Teams en attente et les mails Outlook pour distinguer ceux qui attendent vraiment une réponse, puis j'en tire les tâches prioritaires.")
             return morningmod.demo_answer(prompt)
+        import meeting_prep as prepmod
+        if prompt.startswith(prepmod.MARKER):
+            _think("Je relis le dernier compte-rendu de la série : actions restées ouvertes, décisions prises, "
+                   "sujets en suspens. Je marque ce que je déduis, distinct de ce qui est écrit.")
+            return prepmod.demo_answer(prompt)
         from follow_ups import MARKER as FOLLOW_UP
         if FOLLOW_UP in prompt:
             # Démo : relance courte, sans recopier la question.

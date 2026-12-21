@@ -672,6 +672,24 @@ class SoulBackupBody(BaseModel):
     dir: Optional[str] = None
 
 
+class MeetingBriefAttendee(BaseModel):
+    name: str = Field(max_length=200)
+    response: str = Field(default="", max_length=40)
+    optional: bool = False
+
+
+class MeetingBriefBody(BaseModel):
+    title: str = Field(default="", max_length=300)
+    date: str = Field(min_length=10, max_length=10)
+    thread_id: str = Field(default="", max_length=400)
+    start: str = Field(default="", max_length=5)
+    event_id: str = Field(default="", max_length=400)
+    meeting_id: str = Field(default="", max_length=400)
+    organizer: str = Field(default="", max_length=200)
+    attendees: list[MeetingBriefAttendee] = Field(default_factory=list, max_length=200)
+    request_id: Optional[str] = None
+
+
 class MorningBriefGenerateBody(BaseModel):
     day: Optional[str] = None
     request_id: Optional[str] = None
@@ -765,6 +783,7 @@ def create_app(
     app.state.watcher = watcher
     app.state.github_auth = gh_auth
     watcher.auto_reporter.github_status = gh_auth.status
+    watcher.github_status = gh_auth.status
     # Loopback-only server. Allow the dev origin (Vite) and the packaged Tauri origin
     # (tauri://localhost, http(s)://tauri.localhost) — otherwise POST actions are
     # blocked by CORS in the installed app.
@@ -1667,6 +1686,18 @@ def create_app(
     def show_thread(thread_id: str):
         watcher.show_in_teams(thread_id)
         return {"ok": True}
+
+    @app.get("/api/meeting-brief")
+    def get_meeting_brief(date: str, title: str = "", thread_id: str = ""):
+        return {"ok": True, "brief": watcher.get_meeting_brief(thread_id, title, date)}
+
+    @app.post("/api/meeting-brief")
+    def prepare_meeting_brief(body: MeetingBriefBody):
+        """Prépare la fiche d'une réunion à venir. Lecture seule : rien n'est écrit ni dans
+        Teams ni dans GitHub."""
+        res = watcher.prepare_meeting_brief(body.model_dump(exclude={"request_id"}), request_id=body.request_id)
+        run = res.pop("run", None)
+        return {"ok": True, "brief": res, **({"run": run} if run is not None else {})}
 
     @app.get("/api/morning-brief")
     def get_morning_brief(day: Optional[str] = None):
