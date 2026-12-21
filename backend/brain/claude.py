@@ -6,6 +6,7 @@ import threading
 from typing import Sequence
 
 import reflection
+import user_errors
 
 from winproc import _creationflags
 from brain.base import Brain, build_prompt, clean_reply, image_block
@@ -61,7 +62,7 @@ class ClaudeBrain(Brain):
             timeout=timeout or self.timeout,
         )
         if proc.returncode != 0:
-            raise RuntimeError(f"claude a échoué: {proc.stderr.strip()[:200]}")
+            raise user_errors.runtime_error(f"claude a échoué: {proc.stderr.strip()[:200]}")
         return proc.stdout.strip()
 
     def _stream(self, prompt: str, timeout: float, images: Sequence[dict] = ()) -> str:
@@ -117,9 +118,9 @@ class ClaudeBrain(Brain):
         if expired.is_set():
             raise subprocess.TimeoutExpired(self.command, timeout)
         if failure:
-            raise RuntimeError(f"claude a échoué: {failure[:200]}")
+            raise user_errors.runtime_error(f"claude a échoué: {failure[:200]}")
         if proc.returncode != 0:
-            raise RuntimeError(f"claude a échoué: {''.join(err).strip()[:200]}")
+            raise user_errors.runtime_error(f"claude a échoué: {''.join(err).strip()[:200]}")
         return (answer if answer is not None else text).strip()
 
 
