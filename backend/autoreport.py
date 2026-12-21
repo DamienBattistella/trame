@@ -1,8 +1,11 @@
-"""Récupère la transcription, applique `meeting-report`, puis ouvre une PR si le rapport
-passe les contrôles. Le clic dans Réunions ou Calendrier fixe le dépôt et demande une PR
-prête pour revue. La boucle planifiée dans Réglages › GitHub traite les réunions terminées
-après son activation et ouvre des brouillons pour les dépôts identifiés avec certitude.
-L'état de chaque traitement est conservé dans %APPDATA%\\Trame\\auto_reports.json.
+"""Récupère la transcription, applique `meeting-report`, puis enchaîne les actions du
+déclencheur « compte-rendu prêt » (voir `automations`) : PR du compte-rendu si le rapport
+passe les contrôles, récapitulatif en brouillon dans Teams (« À relire »), export Markdown.
+Le clic dans Réunions ou Calendrier fixe le dépôt et demande une PR prête pour revue. La
+boucle planifiée (Réglages › Automatisations) traite les réunions terminées après son
+activation et ouvre des brouillons pour les dépôts identifiés avec certitude.
+L'état de chaque traitement, action par action, est conservé dans
+%APPDATA%\\Trame\\auto_reports.json ; une action en échec se relance seule (`retry`).
 """
 from __future__ import annotations
 
@@ -13,6 +16,8 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Optional
+
+import automations as autos
 
 STATE_FILE = "auto_reports.json"
 SKILL = "meeting-report"
@@ -61,8 +66,24 @@ def quality_issues(report: str, *, strict: bool = True) -> list[str]:
 def notice_for(rec: dict) -> Optional[tuple[str, str]]:
     """(titre, texte) de la notification d'une réunion traitée ; None quand il n'y a rien à
     dire (en cours, déjà publiée)."""
+    said = _notice(rec)
+    failed = autos.failed_actions(rec) if rec.get("status") != "running" else []
+    failed = [k for k in failed if k != "report_pr" or rec.get("status") not in ("stopped", "blocked", "error")]
+    if not failed:
+        return said
+    names = ", ".join(autos.ACTIONS[k]["label"] for k in failed)
+    title = rec.get("title") or "Réunion"
+    extra = f"à réessayer dans Réglages › Automatisations : {names}"
+    if said is None:
+        return "Automatisation en échec", f"« {title} » : {extra}."
+    return said[0], f"{said[1].rstrip('.')} ; {extra}."
+
+
+def _notice(rec: dict) -> Optional[tuple[str, str]]:
     title, message = rec.get("title") or "Réunion", rec.get("message") or ""
     status = rec.get("status")
+    if status == "done":
+        return "Compte-rendu prêt", f"« {title} » : {message or 'automatisations exécutées'}."
     if status == "published":
         publication = message or f"PR sur {rec.get('repo') or 'GitHub'}"
         return "Compte-rendu publié", f"« {title} » : {publication}, à relire."
@@ -103,13 +124,24 @@ def due(meetings: list[dict], done: dict, now: datetime, since: datetime) -> lis
     return [m for _, m in sorted(out, key=lambda x: x[0])]
 
 
+class RetryError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status, self.message = status, message
+
+
 class AutoReporter:
     """Génération et publication à la demande ou depuis la boucle planifiée."""
 
-    def __init__(self, watcher, home: Callable[[], Path], github_status: Callable[[], object] = lambda: None):
+    def __init__(self, watcher, home: Callable[[], Path], github_status: Callable[[], object] = lambda: None,
+                 actions: Callable[[], list[str]] = lambda: ["report_pr"],
+                 export_dir: Optional[Callable[[], Path]] = None):
         self.w = watcher
         self.home = home
         self.github_status = github_status
+        # Les actions allumées du déclencheur « compte-rendu prêt », dans l'ordre de la chaîne.
+        self.actions = actions
+        self.export_dir = export_dir or (lambda: self.home() / autos.EXPORT_DIR)
         self._lock = threading.Lock()
         self._busy = False
         self._active: set[str] = set()
@@ -124,11 +156,7 @@ class AutoReporter:
             data = json.loads(self._path().read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = {}
-        if not isinstance(data, dict):
-            data = {}
-        meetings = data.get("meetings")
-        data["meetings"] = meetings if isinstance(meetings, dict) else {}
-        return data
+        return autos.migrate_state(data if isinstance(data, dict) else {})
 
     def _store(self, data: dict) -> None:
         items = sorted(data["meetings"].items(), key=lambda kv: str(kv[1].get("at", "")), reverse=True)
@@ -139,12 +167,20 @@ class AutoReporter:
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(path)
 
-    def record(self, meeting: dict, status: str, message: str = "", **extra) -> dict:
+    def record(self, meeting: dict, status: str, message: str = "", actions: Optional[dict] = None, **extra) -> dict:
+        """L'état de la réunion. L'état des actions déjà exécutées est gardé, celui des
+        actions données (`actions`) remplacé."""
         rec = {"title": str(meeting.get("title") or "Réunion"), "date": meeting.get("date"), "status": status,
-               "message": message, "at": datetime.now().astimezone().isoformat(timespec="seconds"), **extra}
+               "message": message, "at": autos.now_iso(), **extra}
         with self._lock:
             data = self.load()
-            data["meetings"][str(meeting["meeting_id"])] = rec
+            mid = str(meeting["meeting_id"])
+            previous = data["meetings"].get(mid) or {}
+            rec["actions"] = {**(previous.get("actions") or {}), **(actions or {})}
+            for key in ("reportPath", "launchRepo"):
+                if key in previous and key not in rec:
+                    rec[key] = previous[key]
+            data["meetings"][mid] = rec
             self._store(data)
         announce = getattr(self.w, "announce_report", None)
         if status != "running" and callable(announce):
@@ -217,7 +253,7 @@ class AutoReporter:
                 return
             self._active.add(mid)
         try:
-            self.record(m, "running", "Génération en cours", repo=repo)
+            self.record(m, "running", "Génération en cours", repo=repo, launchRepo=repo)
             threading.Thread(target=self._run, args=(m, repo), daemon=True, name="trame-report-pr").start()
         except Exception:
             with self._lock:
@@ -261,18 +297,67 @@ class AutoReporter:
                 w.reports.cancel(s.id)
             w.log("warn", f"Compte-rendu automatique de « {title} » non publié : {why}")
             return self.record(m, "stopped", why, reportId=s.id)
-        issues = quality_issues(s.report, strict=repo is None)
-        if issues:
-            why = "contrôle qualité : " + ", ".join(issues)
-            w.log("warn", f"Compte-rendu automatique de « {title} » à relire avant publication ({why})")
-            return self.record(m, "review", why, reportId=s.id)
+        report_path = getattr(s, "saved_path", "") or ""
+        kinds = self.actions()
+        if repo is not None and "report_pr" not in kinds:
+            kinds = ["report_pr", *kinds]
+        extra = {"reportId": s.id, **({"reportPath": report_path} if report_path else {})}
+        return self._run_actions(m, title, s.id, s.report, kinds, repo, extra)
+
+    # --- les actions du déclencheur « compte-rendu prêt » ---
+    def _run_actions(self, m: dict, title: str, report_id: str, report: str, kinds: list[str],
+                     repo: Optional[str], extra: dict) -> dict:
+        """Chaque action est exécutée et enregistrée à part : l'échec de l'une n'arrête pas
+        les suivantes et ne défait pas les précédentes."""
+        done: dict[str, dict] = {}
+        for kind in (k for k in autos.ACTION_ORDER if k in kinds):
+            done[kind] = self._act(m, title, report_id, report, kind, repo)
+        pr = done.get("report_pr")
+        if pr is not None:
+            top = {k: v for k, v in pr.items() if k not in ("at",)}
+        else:
+            failed = [k for k, v in done.items() if v["status"] in autos.FAILED]
+            if failed:
+                top = {"status": "error", "message": "; ".join(done[k]["message"] for k in failed)}
+            else:
+                top = {"status": "done", "message": ", ".join(v["message"] for v in done.values() if v.get("message"))}
+        status, message = top.pop("status"), top.pop("message", "")
+        return self.record(m, status, message, actions=done, **{**extra, **top})
+
+    def _act(self, m: dict, title: str, report_id: str, report: str, kind: str, repo: Optional[str]) -> dict:
+        """Une action ; renvoie son état ({status, message, at, …}), jamais d'exception."""
+        w = self.w
         try:
-            with self._publish_lock:
-                return self._publish(m, s.id, title, repo)
+            strict = kind in autos.STRICT_ACTIONS and repo is None
+            issues = quality_issues(report, strict=strict)
+            if issues:
+                why = "contrôle qualité : " + ", ".join(issues)
+                w.log("warn", f"{autos.ACTIONS[kind]['label']} de « {title} » à relire ({why})")
+                out = {"status": "review", "message": why}
+            elif kind == "report_pr":
+                with self._publish_lock:
+                    out = self._publish(m, report_id, title, repo)
+            elif kind == "teams_recap":
+                w.propose_meeting_recap(str(m["meeting_id"]), title, autos.recap_text(title, report))
+                out = {"status": "drafted", "message": "récapitulatif à relire dans « À relire »"}
+            elif kind == "markdown_export":
+                previous = (((self.load()["meetings"].get(str(m["meeting_id"])) or {}).get("actions") or {})
+                            .get("markdown_export") or {}).get("path")
+                from github.publish import slugify
+                path, updated = autos.export_markdown(self.export_dir(), str(m["meeting_id"]), title, m.get("date"),
+                                                      report, slugify, previous)
+                out = {"status": "exported", "message": f"{'export mis à jour' if updated else 'exporté'} : {path.name}",
+                       "path": str(path)}
+            else:
+                out = {"status": "error", "message": f"action inconnue : {kind}"}
+        except autos.ExportRefused as e:
+            w.log("warn", f"Export Markdown de « {title} » refusé : {e}")
+            out = {"status": "error", "message": str(e)[:300]}
         except Exception as e:
             message = getattr(e, "message", None) or str(e) or type(e).__name__
-            w.log("warn", f"Publication du compte-rendu de « {title} » arrêtée : {message}")
-            return self.record(m, "error", message[:300], reportId=s.id, repo=repo)
+            w.log("warn", f"{autos.ACTIONS.get(kind, {}).get('label', kind)} de « {title} » arrêté : {message}")
+            out = {"status": "error", "message": message[:300]}
+        return {**out, "at": autos.now_iso()}
 
     def _publish(self, m: dict, report_id: str, title: str, repo: Optional[str]) -> dict:
         w = self.w
@@ -281,24 +366,107 @@ class AutoReporter:
                 w.github_publish_plan(report_id, status))
         state = plan.get("state") or {}
         if plan.get("blocked"):
-            return self.record(m, "blocked", plan["blocked"], reportId=report_id)
+            return {"status": "blocked", "message": plan["blocked"]}
         if state.get("exists") or state.get("prUrl"):
-            return self.record(m, "already", state.get("reason") or "déjà publié",
-                               reportId=report_id, repo=plan["repo"], url=state.get("prUrl") or state.get("url") or "")
+            return {"status": "already", "message": state.get("reason") or "déjà publié", "repo": plan["repo"],
+                    "url": state.get("prUrl") or state.get("url") or ""}
         if not plan.get("repo"):
             w.log("info", f"Compte-rendu automatique de « {title} » prêt : choisis son dépôt (Réunions › Compte-rendu)")
-            return self.record(m, "repo", "aucun dépôt trouvé pour cette réunion", reportId=report_id)
+            return {"status": "repo", "message": "aucun dépôt trouvé pour cette réunion"}
         if not plan.get("repoConfident"):
             w.log("info", f"Compte-rendu automatique de « {title} » prêt pour {plan['repo']} : à confirmer "
                           "(Réunions › Compte-rendu)")
-            return self.record(m, "confirm", f"dépôt deviné, à confirmer : {plan['repo']}",
-                               reportId=report_id, repo=plan["repo"])
+            return {"status": "confirm", "message": f"dépôt deviné, à confirmer : {plan['repo']}", "repo": plan["repo"]}
         out = w.github_publish(report_id, plan["repo"], plan.get("path"), repo is None, status,
                                reviewed_by_user=False)
         pub = out["published"]
         kind = "PR brouillon" if pub.get("draft", repo is None) else "PR prête pour revue"
-        return self.record(m, "published", f"{kind} sur {pub['repo']}", reportId=report_id,
-                           repo=pub["repo"], url=pub["url"])
+        return {"status": "published", "message": f"{kind} sur {pub['repo']}", "repo": pub["repo"], "url": pub["url"]}
+
+    # --- relancer une seule action ---
+    def retry(self, meeting_id: str, kind: str, background: bool = True) -> dict:
+        """Relance l'action `kind` d'une réunion, si elle est en échec, sans rejouer les
+        autres. Renvoie l'état de la réunion (action « running » quand elle part en fond)."""
+        if kind not in autos.ACTIONS:
+            raise RetryError(422, f"Action inconnue : {kind}.")
+        key = f"{meeting_id}|{kind}"
+        with self._lock:
+            rec = self.load()["meetings"].get(meeting_id)
+            if rec is None:
+                raise RetryError(404, "Cette réunion n'a pas encore été traitée.")
+            state = (rec.get("actions") or {}).get(kind) or {}
+            if key in self._active or meeting_id in self._active:
+                raise RetryError(409, "Cette action est déjà en cours.")
+            if state.get("status") not in autos.RETRYABLE:
+                raise RetryError(409, "Seule une action en échec se relance.")
+            self._active.add(key)
+        m = {"meeting_id": meeting_id, "title": rec.get("title"), "date": rec.get("date")}
+        try:
+            running = self._set_action(m, kind, {"status": "running", "message": "nouvel essai en cours",
+                                                 "at": autos.now_iso()})
+            if not background:
+                return self._retry(m, kind, rec)
+            threading.Thread(target=self._retry, args=(m, kind, rec), daemon=True, name="trame-automation-retry").start()
+            return running
+        except Exception:
+            with self._lock:
+                self._active.discard(key)
+            raise
+
+    def _retry(self, m: dict, kind: str, rec: dict) -> dict:
+        mid, title = str(m["meeting_id"]), str(m.get("title") or "Réunion")
+        try:
+            report_id, report = self._report_of(rec)
+            if not report:
+                out = {"status": "error", "at": autos.now_iso(),
+                       "message": "compte-rendu introuvable (Trame a redémarré ?) : régénère-le depuis Réunions"}
+            elif kind == "report_pr" and not report_id:
+                out = {"status": "error", "at": autos.now_iso(),
+                       "message": "Trame a redémarré depuis la rédaction : régénère le compte-rendu depuis Réunions"}
+            else:
+                # Un clic dans Réunions avait fixé le dépôt : le nouvel essai garde cette cible.
+                out = self._act(m, title, report_id, report, kind, rec.get("launchRepo") or None)
+            self.w.log("info", f"{autos.ACTIONS[kind]['label']} de « {title} » relancé : {out['status']}")
+            return self._set_action(m, kind, out, announce=True)
+        finally:
+            with self._lock:
+                self._active.discard(f"{mid}|{kind}")
+
+    def _report_of(self, rec: dict) -> tuple[str, str]:
+        """(id de session, texte) du compte-rendu ; le fichier .md enregistré après un redémarrage."""
+        rid = str(rec.get("reportId") or "")
+        if rid:
+            try:
+                s = self.w.reports.get(rid)
+                if s.report:
+                    return rid, s.report
+            except Exception:
+                pass
+        path = rec.get("reportPath")
+        if path:
+            try:
+                return "", Path(path).read_text(encoding="utf-8")
+            except OSError:
+                pass
+        return "", ""
+
+    def _set_action(self, m: dict, kind: str, state: dict, announce: bool = False) -> dict:
+        mid = str(m["meeting_id"])
+        with self._lock:
+            data = self.load()
+            rec = data["meetings"].get(mid)
+            if rec is None:
+                return {}
+            rec["actions"] = {**(rec.get("actions") or {}), kind: state}
+            if kind == "report_pr" and state["status"] != "running":
+                # L'écran Réunions lit l'état de la PR à plat.
+                rec.update({k: v for k, v in state.items() if k != "at"})
+            data["meetings"][mid] = rec
+            self._store(data)
+        notify = getattr(self.w, "announce_report", None)
+        if announce and callable(notify):
+            notify(mid, {**rec, "at": state.get("at")})
+        return {"meetingId": mid, **rec}
 
     def _wait(self, sid: str):
         """Attend la fin du compte-rendu ; répond une fois à une question du skill."""

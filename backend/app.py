@@ -20,6 +20,8 @@ from pydantic import BaseModel, Field, field_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import attachments as attachmod
+import autoreport as autoreportmod
+import automations as automationsmod
 import feedback as feedbackmod
 import config as cfgmod
 import jira_links
@@ -137,6 +139,13 @@ WS_KEEPALIVE = 15.0
 WS_REFLECTION_POLL = 0.08
 
 
+
+
+class AutomationRetryBody(BaseModel):
+    meeting_id: str = Field(alias="meetingId", min_length=1, max_length=400)
+    action: str = Field(min_length=1, max_length=40)
+
+    model_config = {"populate_by_name": True}
 
 
 class FileLinkBody(BaseModel):
@@ -1727,6 +1736,25 @@ def create_app(
     @app.get("/api/github/auto-reports")
     def github_auto_reports():
         return {"ok": True, "on": watcher.auto_reports_on(), "recent": watcher.auto_reporter.recent()}
+
+    @app.get("/api/automations")
+    def automations_state():
+        """Le catalogue (déclencheurs, actions), les actions allumées, le dossier d'export et
+        l'état des dernières réunions traitées, action par action."""
+        return {"ok": True, "on": watcher.automation_actions(),
+                "exportDir": str(watcher.automation_export_dir()),
+                "triggers": automationsmod.TRIGGERS,
+                "actions": [{"kind": k, **v} for k, v in automationsmod.ACTIONS.items()],
+                "recent": watcher.auto_reporter.recent(20)}
+
+    @app.post("/api/automations/retry")
+    def automations_retry(body: AutomationRetryBody):
+        """Relance une seule action en échec d'une réunion ; les autres ne sont pas rejouées."""
+        try:
+            rec = watcher.auto_reporter.retry(body.meeting_id, body.action)
+        except autoreportmod.RetryError as e:
+            raise ActionError(e.status, e.message)
+        return {"ok": True, "meeting": rec}
 
     @app.post("/api/github/knowledge")
     def github_knowledge(body: AskReposBody):

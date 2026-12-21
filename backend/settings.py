@@ -245,6 +245,47 @@ class LabsSettings(BaseModel):
     morning_brief: bool = False
 
 
+def _export_folder(v: object) -> str:
+    """Dossier d'export : vide (dossier des transcriptions › Comptes-rendus) ou chemin absolu local."""
+    v = str(v or "").strip().strip('"')
+    if not v:
+        return ""
+    if len(v) > 400 or "\x00" in v or v.startswith(("\\\\", "//")):
+        raise ValueError("dossier d'export invalide (chemin local complet attendu)")
+    if not (re.match(r"^[A-Za-z]:[\\/]", v) or v.startswith("/")):
+        raise ValueError("indique un chemin complet pour le dossier d'export")
+    return v
+
+
+class AutomationAction(BaseModel):
+    enabled: bool = False
+
+
+class MarkdownExportAction(AutomationAction):
+    folder: str = ""
+
+    @field_validator("folder", mode="before")
+    @classmethod
+    def _folder(cls, v):
+        return _export_folder(v)
+
+
+class ReportReadyAutomations(BaseModel):
+    """Quand le compte-rendu d'une réunion est prêt (transcription disponible, skill
+    meeting-report) : les actions s'enchaînent dans cet ordre. Toutes coupées par défaut."""
+    report_pr: AutomationAction = AutomationAction()
+    teams_recap: AutomationAction = AutomationAction()
+    markdown_export: MarkdownExportAction = MarkdownExportAction()
+
+
+class AutomationsSettings(BaseModel):
+    report_ready: ReportReadyAutomations = ReportReadyAutomations()
+
+    def any_on(self) -> bool:
+        r = self.report_ready
+        return r.report_pr.enabled or r.teams_recap.enabled or r.markdown_export.enabled
+
+
 ConversationSort = Literal["recent", "alpha"]
 # Minutes between two looks for a new release while the app runs (0: at launch only).
 UpdateCheckMinutes = Literal[0, 5, 15, 60, 360]
@@ -382,6 +423,7 @@ class Settings(BaseModel):
     labs: LabsSettings = LabsSettings()
     reports: ReportsSettings = ReportsSettings()
     ui: UiSettings = UiSettings()
+    automations: AutomationsSettings = AutomationsSettings()
 
 
 class _Patch(BaseModel):
@@ -538,6 +580,29 @@ class UiPatch(_Patch):
     mcp_servers_view: Optional[Literal["map", "list"]] = None
 
 
+class AutomationActionPatch(_Patch):
+    enabled: Optional[bool] = None
+
+
+class MarkdownExportPatch(AutomationActionPatch):
+    folder: Optional[str] = None
+
+    @field_validator("folder", mode="before")
+    @classmethod
+    def _folder(cls, v):
+        return None if v is None else _export_folder(v)
+
+
+class ReportReadyPatch(_Patch):
+    report_pr: Optional[AutomationActionPatch] = None
+    teams_recap: Optional[AutomationActionPatch] = None
+    markdown_export: Optional[MarkdownExportPatch] = None
+
+
+class AutomationsPatch(_Patch):
+    report_ready: Optional[ReportReadyPatch] = None
+
+
 class SettingsPatch(_Patch):
     onboarded: Optional[bool] = None
     brain: Optional[BrainName] = None
@@ -553,6 +618,7 @@ class SettingsPatch(_Patch):
     teams_web: Optional[TeamsWebPatch] = None
     reports: Optional[ReportsPatch] = None
     ui: Optional[UiPatch] = None
+    automations: Optional[AutomationsPatch] = None
 
 
 def _int(value, default: int, lo: int, hi: int) -> int:
@@ -585,6 +651,10 @@ def from_config(cfg: dict) -> Settings:
     safety = cfg.get("safety", {})
     reply = cfg.get("reply", {})
     brief = cfg.get("brief", {})
+    automations = _automations(cfg)
+    write = _github_write(gh.get("write", {}) or {})
+    # Un seul interrupteur : celui des automatisations (l'ancien en est le reflet).
+    write.auto_report = automations.report_ready.report_pr.enabled
     return Settings(
         onboarded=bool(cfg.get("onboarded", False)),
         brain="copilot" if cfg.get("brain", {}).get("provider") == "copilot" else "claude",
@@ -592,7 +662,7 @@ def from_config(cfg: dict) -> Settings:
         github=GithubSettings(enabled=bool(gh.get("enabled", True)), all_repos=gh.get("repos", "all") == "all",
                               repos_allowlist=[r for r in (gh.get("repos_allowlist") if isinstance(gh.get("repos_allowlist"), list) else []) if isinstance(r, str)],
                               knowledge=gh.get("knowledge", True) is not False,
-                              write=_github_write(gh.get("write", {}) or {})),
+                              write=write),
         safety=SafetySettings(
             auto_pause_on_screen_share=bool(safety.get("auto_pause_on_screen_share", True)),
             selftest_gate=bool(reply.get("selector_selftest_gate", True)),
@@ -627,7 +697,38 @@ def from_config(cfg: dict) -> Settings:
         labs=_labs(cfg.get("labs")),
         reports=ReportsSettings(format=report_format(cfg)),
         ui=_ui(cfg.get("ui", {})),
+        automations=automations,
     )
+
+
+def _automations(cfg: dict) -> AutomationsSettings:
+    """Section `automations`. Migration : tant que la PR automatique n'y a pas de valeur,
+    elle reprend l'ancien réglage « Compte-rendu automatique » (github.write.auto_report)."""
+    a = cfg.get("automations")
+    a = a if isinstance(a, dict) else {}
+    rr = a.get("report_ready")
+    rr = rr if isinstance(rr, dict) else {}
+
+    def section(name: str) -> dict:
+        v = rr.get(name)
+        return v if isinstance(v, dict) else {}
+
+    pr = section("report_pr")
+    if "enabled" in pr:
+        pr_on = pr.get("enabled") is True
+    else:
+        legacy = (((cfg.get("context") or {}).get("github") or {}).get("write") or {})
+        pr_on = isinstance(legacy, dict) and legacy.get("auto_report") is True
+    export = section("markdown_export")
+    try:
+        folder = _export_folder(export.get("folder"))
+    except ValueError:
+        folder = ""
+    return AutomationsSettings(report_ready=ReportReadyAutomations(
+        report_pr=AutomationAction(enabled=pr_on),
+        teams_recap=AutomationAction(enabled=section("teams_recap").get("enabled") is True),
+        markdown_export=MarkdownExportAction(enabled=export.get("enabled") is True, folder=folder),
+    ))
 
 
 def normalize_notification_prefs(cfg: dict) -> tuple[dict, bool]:
@@ -850,7 +951,14 @@ def apply(cfg: dict, patch: SettingsPatch) -> tuple[dict, Settings]:
     raw = patch.model_dump(exclude_unset=True, exclude_none=True)
     regenerate = bool(raw.get("mcp", {}).pop("regenerate_token", False))
     agent_ops = {k: raw["mcp"].pop(k) for k in ("add_agent", "update_agent", "remove_agent") if k in raw.get("mcp", {})}
+    # L'ancien interrupteur (github.write.auto_report) pilote la PR automatique ; un choix
+    # fait dans les automatisations l'emporte s'il arrive dans le même enregistrement.
+    legacy_auto = raw.get("github", {}).get("write", {}).get("auto_report")
+    pr_patch = raw.get("automations", {}).get("report_ready", {}).get("report_pr", {})
+    if legacy_auto is not None and "enabled" not in pr_patch:
+        raw.setdefault("automations", {}).setdefault("report_ready", {}).setdefault("report_pr", {})["enabled"] = legacy_auto
     merged = Settings.model_validate(_merge(from_config(cfg).model_dump(), raw))
+    merged.github.write.auto_report = merged.automations.report_ready.report_pr.enabled
     if merged.mcp.enabled and (regenerate or not merged.mcp.token):
         merged.mcp.token = secrets.token_urlsafe(24)
     out = copy.deepcopy(cfg)
@@ -908,6 +1016,26 @@ def apply(cfg: dict, patch: SettingsPatch) -> tuple[dict, Settings]:
             values = {k: v for k, v in values.items() if k in section or k in raw.get(name, {})}
         out[name] = {**section, **values}
     out["ui"][UPDATE_NOTIFICATION_SOUND_MIGRATED] = True
+    # Automatisations : fusion action par action ; un déclencheur, une action ou une clé
+    # inconnus de cette version restent tels quels.
+    autos = out.get("automations")
+    autos = dict(autos) if isinstance(autos, dict) else {}
+    for trigger, actions in merged.automations.model_dump().items():
+        section = autos.get(trigger)
+        section = dict(section) if isinstance(section, dict) else {}
+        patched = raw.get("automations", {}).get(trigger, {})
+        for kind, values in actions.items():
+            current = section.get(kind)
+            current = current if isinstance(current, dict) else {}
+            # Un défaut n'est pas un choix : seul ce qui est déjà sur le disque ou vient
+            # d'être choisi est écrit.
+            values = {k: v for k, v in values.items() if k in current or k in patched.get(kind, {})}
+            if values or kind in section:
+                section[kind] = {**current, **values}
+        if section or trigger in autos:
+            autos[trigger] = section
+    if autos or "automations" in out:
+        out["automations"] = autos
     # Le sélecteur a disparu. Un ancien choix est conservé sur disque, mais seul
     # un choix explicite fait après ce changement (outil MCP) sert au diagnostic.
     if "mail_source" in raw.get("ui", {}):

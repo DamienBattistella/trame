@@ -11,6 +11,7 @@ export type RemoteMcpServer = {
   outlookAuthenticated: boolean;
 };
 
+import type { AutomationPatch, AutomationSettings } from "@/lib/automations";
 import type { SkinTone } from "@/lib/emoji";
 import type { McpAgent, McpAgentPatch } from "@/lib/mcp";
 
@@ -163,6 +164,8 @@ export interface Settings {
   labs: { myDay: boolean; reachTimes: boolean; morningBrief: boolean };
   /** Compte-rendu de réunion : consigne de format ajoutée au skill (vide : le skill seul). */
   reports: { format: string };
+  /** Réglages › Automatisations : les actions lancées quand le compte-rendu d'une réunion est prêt. */
+  automations: AutomationSettings;
   /** Préférences d'interface, gardées dans config.json : une mise à jour ne les perd pas. */
   ui: {
     conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme;
@@ -237,7 +240,7 @@ export interface GithubWriteSettings {
   reposAllowlist: string[];
   pathTemplate: string;
   draft: boolean;
-  /** Après chaque réunion transcrite : compte-rendu, contrôle et PR brouillon dans son dépôt. */
+  /** Reflet de Réglages › Automatisations › Pull request du compte-rendu (même réglage). */
   autoReport: boolean;
   /** Dépôt présélectionné pour publier un compte-rendu quand rien ne le lie à un autre ("" : aucun). */
   defaultRepo: string;
@@ -370,6 +373,7 @@ export interface SettingsPatch {
   reports?: Partial<Settings["reports"]>;
   ui?: Partial<Settings["ui"]>;
   teamsWeb?: { typing?: boolean };
+  automations?: AutomationPatch;
 }
 
 export type GithubKind = "pr" | "issue" | "commit";

@@ -38,6 +38,7 @@ import telemetry
 import teams_check as teamscheck
 import transcripts as transcriptsmod
 import autoreport as autoreportmod
+import automations as automationsmod
 from drivers import rail_label
 from drivers.relay import RelayChannel
 import settings as settingsmod
@@ -241,7 +242,8 @@ class Watcher:
         self._report_index: dict[str, tuple[float, list]] = {}
         self._report_headings: dict[tuple[str, str], str] = {}
         # Set by the app to its GitHub sign-in status (the auto reports publish with it).
-        self.auto_reporter = autoreportmod.AutoReporter(self, cfgmod._home)
+        self.auto_reporter = autoreportmod.AutoReporter(self, cfgmod._home, actions=self.automation_actions,
+                                                        export_dir=self.automation_export_dir)
         self._sent_recent: dict[str, list[tuple[float, str]]] = {}
         # Conversations started or opened from Trame (« Nouvelle conversation », « Anciennes
         # conversations ») : kept in the list even unfollowed. Saved with the list (« opened ») :
@@ -4980,9 +4982,40 @@ class Watcher:
         with self._lock:
             self.state.report_notices = [notice, *self.state.report_notices][: self.MAX_REPORT_NOTICES]
 
+    def automation_actions(self) -> list[str]:
+        """Les actions allumées du déclencheur « compte-rendu prêt », dans l'ordre de la
+        chaîne. La PR demande en plus que l'écriture GitHub soit permise."""
+        s = self.get_settings()
+        rr = s.automations.report_ready
+        on = {"report_pr": rr.report_pr.enabled and s.github.enabled and s.github.write.enabled,
+              "teams_recap": rr.teams_recap.enabled, "markdown_export": rr.markdown_export.enabled}
+        return [k for k in automationsmod.ACTION_ORDER if on.get(k)]
+
+    def automation_export_dir(self) -> Path:
+        folder = self.get_settings().automations.report_ready.markdown_export.folder
+        return Path(folder) if folder else transcriptsmod.chosen_dir(cfgmod._home()) / automationsmod.EXPORT_DIR
+
     def auto_reports_on(self) -> bool:
-        g = self.get_settings().github
-        return g.enabled and g.write.enabled and g.write.auto_report
+        return bool(self.automation_actions())
+
+    def propose_meeting_recap(self, meeting_id: str, title: str, text: str) -> Draft:
+        """Le récapitulatif d'une réunion, déposé en brouillon dans sa conversation : il attend
+        le clic de l'utilisateur dans « À relire », jamais envoyé seul."""
+        try:
+            thread_id, _ = transcriptsmod.split_meeting_id(meeting_id)
+        except transcriptsmod.TranscriptError as e:
+            raise ActionError(422, str(e))
+        entity = self._conversation(thread_id)
+        body = text.strip()
+        if not body:
+            raise ActionError(422, "Le récapitulatif est vide.")
+        msg = IncomingMessage(thread_id=thread_id, sender=entity.display_name,
+                              received_at=datetime.now().strftime("%H:%M"),
+                              text=f"Récapitulatif de « {title} » préparé par Trame après la réunion.",
+                              surface=entity.surface)
+        self._queue_draft(msg, body[:4000], "draft", None)
+        self.log("draft", f"Récapitulatif de « {title} » à relire pour {entity.display_name}")
+        return next(d for d in self.state.drafts if d.thread_id == thread_id)
 
     def _auto_report_loop(self) -> None:
         """Comptes-rendus automatiques (coupés par défaut) : un passage toutes les 15 min."""
