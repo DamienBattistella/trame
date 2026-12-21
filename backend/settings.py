@@ -189,6 +189,14 @@ MCP_ACCESS = ("read", "prepare", "send")
 MAX_MCP_AGENTS = 20
 
 
+class McpScope(BaseModel):
+    """La portée facultative d'une clé : une seule discussion (thread_id) ou une seule réunion
+    (meeting_id, avec les autres occurrences de sa série en lecture du détail)."""
+    kind: Literal["conversation", "meeting"]
+    id: str = Field(min_length=1, max_length=700)
+    label: str = Field(default="", max_length=200)
+
+
 class McpAgent(BaseModel):
     """Un assistant et sa propre clé : ses droits se règlent, et se retirent, sans toucher aux autres."""
     id: str = Field(min_length=1)
@@ -196,6 +204,8 @@ class McpAgent(BaseModel):
     token: str = Field(min_length=16)
     access: Literal["read", "prepare", "send"] = "read"
     created_at: Optional[float] = None
+    # Absente : tout Trame. Une portée illisible rend l'assistant illisible, donc sans accès.
+    scope: Optional[McpScope] = None
 
 
 class McpSettings(BaseModel):
@@ -442,6 +452,9 @@ class McpAgentUpdate(_Patch):
     id: str
     access: Optional[Literal["read", "prepare", "send"]] = None
     regenerate_token: Optional[bool] = None
+    # Absente : portée inchangée. clear_scope : retour à tout Trame.
+    scope: Optional[McpScope] = None
+    clear_scope: Optional[bool] = None
 
 
 class McpPatch(_Patch):
@@ -746,6 +759,11 @@ def _edit_mcp_agents(value: object, ops: dict) -> list:
             raise ValueError("Cet assistant n'existe plus.")
         if "access" in change:
             item["access"] = change["access"]
+        if change.get("clear_scope"):
+            item.pop("scope", None)
+        elif change.get("scope"):
+            scope = McpScope.model_validate(change["scope"])
+            item["scope"] = {**scope.model_dump(), "label": " ".join(scope.label.split())}
         if change.get("regenerate_token"):
             item["token"] = secrets.token_urlsafe(24)
     if gone := ops.get("remove_agent"):

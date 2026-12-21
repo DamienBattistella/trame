@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { lanUrls, mcpStatus, mcpUrl, restartNeeded } from "@/lib/mcp";
 import { Settings, SettingsPatch } from "@/types";
 import { Block, ConnectBlocks, CopyBlock } from "@/components/McpConnect";
-import { McpAgents } from "@/components/McpAgents";
+import { McpAgents, type ScopeSources } from "@/components/McpAgents";
 import { McpEnvironmentsMap } from "@/components/McpEnvironmentsMap";
 import { ENGINE, fetchMcpNetwork, McpNetwork } from "@/api";
 import { restartBackend } from "@/desktop";
@@ -117,7 +117,7 @@ const ABILITIES: { label: string; send?: boolean }[] = [
 type McpPatch = NonNullable<SettingsPatch["mcp"]>;
 
 /** Réglages › MCP : laisser Claude Code, Copilot ou Jarvis accéder à Trame. */
-export function McpSettings({ value, view = "map", onViewChange, onChange }: { value: Settings["mcp"]; view?: "map" | "list"; onViewChange?: (v: "map" | "list") => void; onChange: (p: McpPatch) => void }) {
+export function McpSettings({ value, view = "map", onViewChange, onChange, scopeSources }: { value: Settings["mcp"]; view?: "map" | "list"; onViewChange?: (v: "map" | "list") => void; onChange: (p: McpPatch) => void; scopeSources?: ScopeSources }) {
   const [shown, setShown] = useState(false);
   // Les interfaces sont choisies au démarrage du moteur : `network.listening` dit ce qu'il
   // écoute vraiment, à comparer au réglage.
@@ -190,7 +190,7 @@ export function McpSettings({ value, view = "map", onViewChange, onChange }: { v
 
       {ready && (
         <>
-          <McpAgents agents={value.agents} url={URL} onChange={onChange} />
+          <McpAgents agents={value.agents} url={URL} sources={scopeSources} onChange={onChange} />
 
           <section className="flex flex-col">
             <SectionLabel>Clé commune</SectionLabel>

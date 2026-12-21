@@ -95,6 +95,9 @@ autre service) sans qu'il le demande.
   de confirmer chaque envoi : laisse-le répondre, ne le devance pas.
 - Un envoi « non confirmé » ou « uncertain » est **peut-être parti**. Ne recommence
   pas : dis-le à l'utilisateur, qui vérifie dans Teams ou Outlook.
+- Donne un `request_key` (1 à 200 octets, une clé par geste voulu) aux outils qui
+  écrivent. Si la réponse se perd (coupure, délai), renvoie le même appel avec la même
+  clé : Trame rend le premier résultat (`_meta.replayed`) sans rien refaire.
 
 ## Respecter les droits de la clé
 
@@ -110,6 +113,11 @@ Un refus (« Refusé : cet assistant est en lecture seule », « Envoi refusé :
 une décision de l'utilisateur : ne réessaie pas par un autre outil, dis-lui ce que tu
 aurais fait et qu'il peut changer le droit dans *Réglages › MCP › Assistants*. Une
 « Session MCP inconnue » demande de reconnecter l'assistant à Trame.
+
+Une clé peut aussi être limitée à **une discussion** ou à **une réunion** (et à
+l'historique de sa série). Les instructions reçues à la connexion le disent ; seuls
+les outils utiles à cette portée sont listés, et tout autre id répond « inconnu » :
+ne cherche pas ailleurs, l'utilisateur a choisi cette limite.
 
 ## Rester fidèle aux résultats
 

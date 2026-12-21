@@ -29,6 +29,7 @@ from brain.agent_data import AgentData
 from brain.mail_design import render_dedalus_mail
 from google_calendar import GoogleCalendar, GoogleCalendarClient
 from mcp_history import McpHistory
+import mcp_requests
 from models import MessageRef
 import attachments as attachmod
 from watcher import ActionError, Watcher
@@ -727,6 +728,27 @@ TOOLS: list[dict] = [
           ["from", "to", "default_allocations"], OUTWARD),
 ]
 
+# Tout outil qui écrit accepte une clé d'idempotence (mcp_requests) : renvoyée telle quelle, elle rend le
+# résultat du premier appel au lieu de refaire le geste, y compris après un échec ou un envoi incertain.
+REQUEST_KEY = {"type": "string", "minLength": 1, "maxLength": mcp_requests.KEY_MAX_BYTES,
+               "description": "Facultatif, 1 à 200 octets, une clé par geste voulu. Le même request_key renvoyé rend le "
+                              "résultat du premier appel (_meta.replayed) sans rien refaire, même après un échec ou un "
+                              "envoi incertain : à utiliser pour reprendre un appel dont la réponse a été perdue."}
+for _t in TOOLS:
+    if not _t["annotations"].get("readOnlyHint"):
+        _t["inputSchema"]["properties"]["request_key"] = REQUEST_KEY
+
+# Une clé limitée à une portée (Réglages › MCP › Assistants) ne voit que ces outils, et seulement pour
+# l'élément de sa portée : tout autre id reçoit la réponse d'un id inconnu, sans dire s'il existe.
+CONVERSATION_SCOPE_TOOLS = {
+    "list_conversations", "read_conversation", "summarize_conversation", "list_members", "list_pinned_messages",
+    "list_drafts", "suggest_reply", "propose_reply", "edit_draft", "dismiss_draft", "type_in_teams", "send_draft",
+    "react_to_message", "save_message", "translate_message", "list_scheduled_messages", "cancel_scheduled_message",
+    "pin_message", "schedule_message", "send_message", "get_persona",
+}
+MEETING_SCOPE_TOOLS = {"get_meeting", "get_meeting_history", "get_meeting_transcript", "get_persona"}
+CONVERSATION_UNKNOWN = "Discussion inconnue : vois list_conversations."
+
 LOCAL_GOOGLE_TOOLS = {"configure_google_calendar", "connect_google_calendar", "disconnect_google_calendar"}
 
 PROMPTS: list[dict] = [
@@ -917,6 +939,7 @@ def make_router(
     active: set = set()  # (session, id de requête) des appels en flux en cours
     ids = itertools.count(1)
     history = McpHistory(cfgmod.HOME / "mcp-history.jsonl")
+    requests = mcp_requests.RequestStore(cfgmod._home)
     router.history = history  # type: ignore[attr-defined]
     router.pending = pending  # type: ignore[attr-defined]  # questions en attente, lisibles par les tests
 
@@ -930,6 +953,74 @@ def make_router(
         if not agent:
             return "send" if watcher.cfg.get("mcp", {}).get("allow_send") else "prepare"
         return next((a.access for a in watcher.get_settings().mcp.agents if a.id == agent), "none")
+
+    def scope() -> Optional[settingsmod.McpScope]:
+        """La portée de la clé utilisée, relue à chaque appel : la changer vaut dès l'appel suivant."""
+        agent = ctx().agent
+        if not agent:
+            return None
+        return next((a.scope for a in watcher.get_settings().mcp.agents if a.id == agent), None)
+
+    def scope_note() -> str:
+        sc = scope()
+        if sc is None:
+            return ""
+        what = f"« {sc.label} »" if sc.label else "choisie par l'utilisateur"
+        if sc.kind == "conversation":
+            return (f" Cette clé est limitée à une seule discussion ({what}) : thread_id est facultatif, "
+                    "toute autre discussion est inconnue.")
+        return (f" Cette clé est limitée à une seule réunion ({what}, meeting_id {sc.id}) et à l'historique de sa "
+                "série : toute autre réunion est inconnue.")
+
+    def in_scope(name: str) -> bool:
+        sc = scope()
+        return sc is None or name in (CONVERSATION_SCOPE_TOOLS if sc.kind == "conversation" else MEETING_SCOPE_TOOLS)
+
+    def series_of_scope(sc: settingsmod.McpScope) -> str:
+        try:
+            return meeting_tools.series_of(sc.id)[0]
+        except transcriptsmod.TranscriptError:
+            return ""
+
+    def scoped_args(name: str, args: dict) -> dict:
+        """Les arguments ramenés à la portée de la clé ; un id hors portée lève l'erreur d'un id inconnu."""
+        sc = scope()
+        if sc is None:
+            return args
+        if sc.kind == "conversation":
+            if args.get("draft_id") is not None:
+                d = watcher._draft(str(args["draft_id"]))
+                if d.thread_id != sc.id:
+                    raise ActionError(404, "Brouillon introuvable.")
+            tid = str(args.get("thread_id") or "").strip()
+            raw_name = " ".join(str(args.get("name") or "").split()).casefold()
+            if tid and tid != sc.id:
+                raise ActionError(404, CONVERSATION_UNKNOWN)
+            if not tid and raw_name and name != "list_conversations":
+                shown = " ".join((name_of(sc.id) or sc.label).split()).casefold()
+                if raw_name != shown and raw_name not in shown:
+                    raise ActionError(404, CONVERSATION_UNKNOWN)
+                return {**{k: v for k, v in args.items() if k != "name"}, "thread_id": sc.id}
+            takes_thread = "thread_id" in next(t for t in TOOLS if t["name"] == name)["inputSchema"]["properties"]
+            if not tid and not raw_name and takes_thread:
+                return {**args, "thread_id": sc.id}  # la seule discussion de la portée, sans avoir à la nommer
+            return args
+        raw = str(args.get("meeting_id") or "").strip()
+        series = series_of_scope(sc)
+        if name == "get_meeting_transcript":
+            ok = raw == sc.id
+        elif name == "get_meeting_history":
+            ok = raw in (sc.id, series)
+        elif name == "get_meeting":
+            try:
+                ok = bool(series) and meeting_tools.series_of(raw)[0] == series and "#" in raw
+            except transcriptsmod.TranscriptError:
+                ok = False
+        else:
+            ok = True
+        if not ok:
+            raise ValueError(MEETING_UNKNOWN)
+        return args
 
     def send_allowed() -> bool:
         return access() == "send"
@@ -1110,6 +1201,9 @@ def make_router(
             pinned_in_teams = set()
         out = []
         listed = sorted(watcher.state.watchlist, key=lambda w: favorites.get(w.thread_id, len(favorites)))
+        sc = scope()
+        if sc is not None:
+            listed = [w for w in listed if w.thread_id == sc.id]
         for w in listed:
             review = w.thread_id in drafts
             if status == "review" and not review or status == "unread" and not w.unread or False:
@@ -1132,7 +1226,8 @@ def make_router(
         return (cached or watcher.generate_brief(tid)).model_dump()
 
     def tool_drafts(_args: dict) -> Any:
-        return [draft_json(d) for d in watcher.state.drafts]
+        sc = scope()
+        return [draft_json(d) for d in watcher.state.drafts if sc is None or d.thread_id == sc.id]
 
     def tool_person(args: dict) -> Any:
         p = watcher.people.find(str(args["name"]))
@@ -1339,6 +1434,11 @@ def make_router(
 
     def tool_meeting_history(args: dict) -> Any:
         known, _ = transcriptsmod.load_meetings(cfgmod._home())
+        sc = scope()
+        if sc is not None:
+            # Une clé limitée à une réunion ne voit que sa série, pas les réunions de même titre ailleurs.
+            series = series_of_scope(sc)
+            known = [m for m in known if m.get("thread_id") == series]
         try:
             out = meeting_tools.history(known, str(args.get("meeting_id") or ""), args.get("offset"), args.get("limit"),
                                         saved=saved_transcript, reports=meeting_reports)
@@ -1922,7 +2022,8 @@ def make_router(
     def visible_tools() -> list[dict]:
         level = access()
         return [{k: v for k, v in t.items() if k != "_send"} for t in TOOLS
-                if permitted(t["name"], level) and (ctx().local_request or t["name"] not in LOCAL_GOOGLE_TOOLS)]
+                if permitted(t["name"], level) and in_scope(t["name"])
+                and (ctx().local_request or t["name"] not in LOCAL_GOOGLE_TOOLS)]
 
     def identify(request: Request) -> Optional[str]:
         """La clé présentée : "" pour la clé commune, l'identifiant de l'assistant pour la sienne, None sinon."""
@@ -1937,7 +2038,7 @@ def make_router(
         return found
 
     def call(name: str, args: dict) -> dict:
-        if name not in handlers:
+        if name not in handlers or not in_scope(name):
             raise LookupError(name)
         ok = False
         try:
@@ -1948,6 +2049,19 @@ def make_router(
             history.record(ctx().agent, name, ok)
 
     def run_tool(name: str, args: dict) -> dict:
+        refused = refusal(name)
+        if refused:
+            return refused
+        if name in READ_TOOLS or "request_key" not in args:
+            return execute(name, {k: v for k, v in args.items() if k != "request_key"})
+        try:
+            key = mcp_requests.check_key(args.get("request_key"))
+        except mcp_requests.RequestKeyError as e:
+            return _error(str(e))
+        rest = {k: v for k, v in args.items() if k != "request_key"}
+        return requests.run(ctx().agent or "", name, key, rest, lambda: execute(name, rest))
+
+    def refusal(name: str) -> Optional[dict]:
         handler = handlers.get(name)
         if handler is None:
             raise LookupError(name)
@@ -1967,12 +2081,16 @@ def make_router(
             return _error("Session MCP inconnue (Trame a redémarré ou la session a expiré) : reconnecte l'assistant "
                           "à Trame, puis recommence. "
                           "Rien n'a été envoyé.")
+        return None
+
+    def execute(name: str, args: dict) -> dict:
+        handler = handlers[name]
         c = ctx()
         title = next(t["title"] for t in TOOLS if t["name"] == name)
         c.progress(0, 1, title)
         c.log("debug", f"{name} : début")
         try:
-            payload = handler(args)
+            payload = handler(scoped_args(name, args))
             result = _text(payload)
             if isinstance(payload, dict) and isinstance(payload.get("thread_id"), str):
                 tid = payload["thread_id"]
@@ -1992,10 +2110,27 @@ def make_router(
         return result
 
     # --- ressources ---
+    def resource_in_scope(path: str) -> bool:
+        sc = scope()
+        if sc is None or path == "persona":
+            return True
+        parts = path.split("/")
+        if sc.kind != "conversation":
+            return False
+        if path == "drafts":
+            return True
+        if parts[0] == "conversation" and len(parts) in (2, 3):
+            return unquote(parts[1]) == sc.id
+        if parts[0] == "draft" and len(parts) == 2:
+            return any(d.id == unquote(parts[1]) and d.thread_id == sc.id for d in watcher.state.drafts)
+        return False
+
     def read_resource(uri: str) -> dict:
         if not uri.startswith("trame://"):
             raise LookupError(uri)
         path = uri.removeprefix("trame://")
+        if not resource_in_scope(path):
+            raise LookupError(uri)
         parts = path.split("/")
         mime, payload = "application/json", None
         if path == "status":
@@ -2034,6 +2169,14 @@ def make_router(
         return {"contents": [{"uri": uri, "mimeType": mime, "text": text}]}
 
     def static_resources() -> list[dict]:
+        sc = scope()
+        if sc is not None:
+            out = [r for r in RESOURCES if resource_in_scope(r["uri"].removeprefix("trame://"))]
+            if sc.kind == "conversation":
+                title = name_of(sc.id) if name_of(sc.id) != sc.id else (sc.label or "Discussion")
+                out.append({"uri": conversation_uri(sc.id), "name": "conversation", "title": title,
+                            "mimeType": "application/json", "description": f"Derniers messages de « {title} ». {UNTRUSTED}"})
+            return out
         out = list(RESOURCES)
         # Les discussions favorites puis les autres non archivées (toutes suivies), directement lisibles (une ressource par discussion).
         favorites = {t: i for i, t in enumerate(watcher.state.favorites)}
@@ -2047,6 +2190,8 @@ def make_router(
 
     # --- complétion des arguments ---
     def complete(ref: dict, argument: dict) -> list[str]:
+        if scope() is not None:
+            return []
         name, value = str(argument.get("name") or ""), str(argument.get("value") or "")
         v = value.casefold()
 
@@ -2121,7 +2266,8 @@ def make_router(
                                      if send_allowed() else
                                      " Accès en lecture seule : tu ne peux ni préparer, ni ranger, ni envoyer."
                                      if access() == "read" else
-                                     " Tu ne peux pas envoyer : propose_reply dépose une réponse qu'il enverra lui-même.")}
+                                     " Tu ne peux pas envoyer : propose_reply dépose une réponse qu'il enverra lui-même.") +
+                                    scope_note()}
         if method == "ping":
             return {}
         if method == "tools/list":
@@ -2135,9 +2281,11 @@ def make_router(
             except LookupError:
                 raise RpcError(-32602, f"Outil inconnu : {params.get('name')}")
         if method == "prompts/list":
-            return {"prompts": PROMPTS}
+            return {"prompts": [] if scope() is not None else PROMPTS}
         if method == "prompts/get":
             name = params.get("name")
+            if scope() is not None:
+                raise RpcError(-32602, f"Prompt inconnu : {name}")
             if not isinstance(params.get("arguments") or {}, dict):
                 raise RpcError(-32602, "Arguments invalides")
             try:
@@ -2155,7 +2303,7 @@ def make_router(
         if method == "resources/list":
             return {"resources": static_resources()}
         if method == "resources/templates/list":
-            return {"resourceTemplates": TEMPLATES}
+            return {"resourceTemplates": [] if scope() is not None else TEMPLATES}
         if method == "resources/read":
             uri = str(params.get("uri") or "")
             try:
