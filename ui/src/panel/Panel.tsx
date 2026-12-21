@@ -3,7 +3,7 @@ import type { PaletteCommand } from "@/lib/commandPalette";
 import { startTour } from "@/lib/tour";
 import type { SectionKey } from "@/lib/shortcuts";
 import { AnimatePresence, motion, useAnimationControls } from "motion/react";
-import { Brain, Compass, HeartPulse, AlertTriangle, BellRing, BookOpenText, CalendarDays, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, Network, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, FlaskConical, Plug, Puzzle, SlidersHorizontal, Trash2, Workflow, X } from "lucide-react";
+import { Brain, Compass, HeartPulse, AlertTriangle, BellRing, BookOpenText, ClipboardList, CalendarDays, Check, Fingerprint, GitBranch, History, Loader2, MoreHorizontal, Network, RotateCcw, Pencil, Plus, Send, Settings2, ShieldCheck, MessagesSquare, Activity, FlaskConical, Plug, Puzzle, SlidersHorizontal, Trash2, Workflow, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { GithubLogo } from "@/brands";
@@ -292,13 +292,14 @@ function Watchlist({ trame, onBrief }: { trame: Trame; onBrief: OpenBrief }) {
   );
 }
 
-type Section = "brain" | "github" | "automations" | "safety" | "brief" | "followUps" | "archive" | "telemetry" | "mcp" | "labs" | "mailSignature";
+type Section = "brain" | "github" | "automations" | "safety" | "brief" | "followUps" | "meetingBrief" | "archive" | "telemetry" | "mcp" | "labs" | "mailSignature";
 type SaveState = "idle" | "saving" | "saved";
 
 const COUNTDOWNS = [0, 3, 5, 10];
 const BRIEF_DEPTHS = [20, 30, 50];
 // Délai avant de proposer une relance, en heures ouvrées.
 const FOLLOW_UP_DELAYS = [4, 24, 48];
+const BRIEF_LEADS = [30, 60, 120];
 
 /** Libellé de section + pastille d'état d'enregistrement (en cours → coche). */
 function SaveIndicator({ state }: { state: SaveState }) {
@@ -328,7 +329,7 @@ function SaveIndicator({ state }: { state: SaveState }) {
   );
 }
 
-export type SettingsPane = "general" | "connections" | "health" | "googleCalendar" | "brain" | "persona" | "conversations" | "github" | "automations" | "brief" | "followUps" | "safety" | "telemetry" | "skills" | "mcp" | "labs" | "advanced";
+export type SettingsPane = "general" | "connections" | "health" | "googleCalendar" | "brain" | "persona" | "conversations" | "github" | "automations" | "brief" | "followUps" | "meetingBrief" | "safety" | "telemetry" | "skills" | "mcp" | "labs" | "advanced";
 
 type SettingsPaneContent = {
   id: SettingsPane;
@@ -361,8 +362,8 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
       return r.ok ? r.meetings.map((m) => ({ id: m.meetingId, label: m.title, detail: m.date ?? "" })) : null;
     },
   }), [watchlist, knownMeetings]);
-  const [save, setSave] = useState<Record<Section, SaveState>>({ brain: "idle", github: "idle", automations: "idle", safety: "idle", brief: "idle", followUps: "idle", archive: "idle", telemetry: "idle", mcp: "idle", labs: "idle", mailSignature: "idle" });
-  const seq = useRef<Record<Section, number>>({ brain: 0, github: 0, automations: 0, safety: 0, brief: 0, followUps: 0, archive: 0, telemetry: 0, mcp: 0, labs: 0, mailSignature: 0 });
+  const [save, setSave] = useState<Record<Section, SaveState>>({ brain: "idle", github: "idle", automations: "idle", safety: "idle", brief: "idle", followUps: "idle", meetingBrief: "idle", archive: "idle", telemetry: "idle", mcp: "idle", labs: "idle", mailSignature: "idle" });
+  const seq = useRef<Record<Section, number>>({ brain: 0, github: 0, automations: 0, safety: 0, brief: 0, followUps: 0, meetingBrief: 0, archive: 0, telemetry: 0, mcp: 0, labs: 0, mailSignature: 0 });
   const timers = useRef<Partial<Record<Section, ReturnType<typeof setTimeout>>>>({});
   const brainCtl = useAnimationControls();
   const githubCtl = useAnimationControls();
@@ -370,12 +371,13 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
   const safetyCtl = useAnimationControls();
   const briefCtl = useAnimationControls();
   const followUpsCtl = useAnimationControls();
+  const meetingBriefCtl = useAnimationControls();
   const archiveCtl = useAnimationControls();
   const telemetryCtl = useAnimationControls();
   const mcpCtl = useAnimationControls();
   const labsCtl = useAnimationControls();
   const signatureCtl = useAnimationControls();
-  const ctl = { brain: brainCtl, github: githubCtl, automations: automationsCtl, safety: safetyCtl, brief: briefCtl, followUps: followUpsCtl, archive: archiveCtl, telemetry: telemetryCtl, mcp: mcpCtl, labs: labsCtl, mailSignature: signatureCtl };
+  const ctl = { brain: brainCtl, github: githubCtl, automations: automationsCtl, safety: safetyCtl, brief: briefCtl, followUps: followUpsCtl, meetingBrief: meetingBriefCtl, archive: archiveCtl, telemetry: telemetryCtl, mcp: mcpCtl, labs: labsCtl, mailSignature: signatureCtl };
 
   const load = async () => {
     setLoadError(null);
@@ -474,11 +476,12 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
     return <SettingsLayout panes={[general, journals]} pane={pane} onPaneChange={onPaneChange} />;
   }
 
-  const { github, safety, brief, followUps } = settings;
+  const { github, safety, brief, followUps, meetingBrief } = settings;
   const signature = signatureDraft ?? settings.ui.mailSignature;
   const countdowns = Array.from(new Set([...COUNTDOWNS, safety.countdownSeconds])).sort((a, b) => a - b);
   const depths = Array.from(new Set([...BRIEF_DEPTHS, brief.lastMessages])).sort((a, b) => a - b);
   const delays = Array.from(new Set([...FOLLOW_UP_DELAYS, followUps.delayHours])).sort((a, b) => a - b);
+  const leads = Array.from(new Set([...BRIEF_LEADS, meetingBrief.leadMinutes])).sort((a, b) => a - b);
 
   // wide : un volet fait d'une liste prend toute la largeur ; les autres, des réglages à lire, gardent une colonne de lecture.
   const panes: SettingsPaneContent[] = [
@@ -827,6 +830,44 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
           <div className="px-4 py-2.5 text-xs text-muted-foreground">
             Heures ouvrées : le week-end ne compte pas, rien n'est proposé la nuit. Trame s'appuie sur les messages
             qu'il a déjà lus. La relance reste un brouillon : elle ne part que sur ton clic.
+          </div>
+        </GroupList>
+      </motion.div>
+      ),
+    },
+    {
+      id: "meetingBrief",
+      label: "Avant réunion",
+      icon: ClipboardList,
+      desc: "Une fiche pour reprendre une réunion récurrente là où elle s'était arrêtée.",
+      state: save.meetingBrief,
+      body: (
+      <motion.div animate={meetingBriefCtl}>
+        <GroupList>
+          <ToggleRow
+            label="Fiche avant réunion"
+            checked={meetingBrief.enabled}
+            onChange={(enabled) => update("meetingBrief", { meetingBrief: { ...meetingBrief, enabled } })}
+          />
+          <ToggleRow
+            label="La préparer d'office et me prévenir"
+            checked={meetingBrief.enabled && meetingBrief.auto}
+            disabled={!meetingBrief.enabled}
+            onChange={(auto) => update("meetingBrief", { meetingBrief: { ...meetingBrief, auto } })}
+          />
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <span className={cn("text-sm transition-colors", !(meetingBrief.enabled && meetingBrief.auto) && "text-muted-foreground")}>Avant la réunion</span>
+            <Segment
+              value={String(meetingBrief.leadMinutes)}
+              disabled={!(meetingBrief.enabled && meetingBrief.auto)}
+              options={leads.map((n) => ({ value: String(n), label: n % 60 === 0 ? `${n / 60} h` : `${n} min` }))}
+              onChange={(v) => update("meetingBrief", { meetingBrief: { ...meetingBrief, leadMinutes: Number(v) } })}
+            />
+          </div>
+          <div className="px-4 py-2.5 text-xs text-muted-foreground">
+            Tirée du dernier compte-rendu de la série (dépôts GitHub autorisés, sinon le .md enregistré) ou de sa
+            dernière transcription : actions ouvertes, décisions, sujets à aborder, participants. D'office, seulement
+            pour une réunion Teams à plusieurs qui a déjà eu lieu. Rien n'est écrit dans Teams ni dans GitHub.
           </div>
         </GroupList>
       </motion.div>

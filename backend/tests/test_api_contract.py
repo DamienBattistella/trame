@@ -79,3 +79,16 @@ def test_action_errors_keep_their_own_answer(make_client):
                     json={"message": {"id": "m2", "text": "x"}, "reaction": "like"})
     assert r.status_code == 404 and r.json()["ok"] is False
     assert r.headers["access-control-allow-origin"] == ORIGIN["Origin"]
+
+
+def test_meeting_brief_accepts_what_the_ui_sends(make_client):
+    """Fiche avant réunion (#469) : le corps de `prepareMeetingBrief` (ui/src/api.ts) tel quel,
+    y compris un événement Google sans conversation ni début connu, est accepté."""
+    client, _watcher, _driver = make_client()
+    body = {"title": "Point hebdo", "date": "2030-05-06", "start": "", "thread_id": "", "event_id": "g-1",
+            "meeting_id": "", "organizer": "", "attendees": [{"name": "Bruno", "response": "pending", "optional": True}]}
+    r = client.post("/api/meeting-brief", json=body)
+    assert r.status_code == 200 and r.json()["brief"]["participants"][0]["name"] == "Bruno"
+    # Une date illisible : refus en clair, en français.
+    r = client.post("/api/meeting-brief", json={**body, "date": "06/05/2030"})
+    assert r.status_code == 422 and "Requête invalide" not in r.json().get("error", "")

@@ -51,17 +51,19 @@ Un verbe, une icône, sur tous les écrans. Le libellé est aussi l'infobulle et
 | Transférer un message | Transférer | `Forward` |
 | Traduire un message | Traduire / Afficher l'original | `Languages` |
 | Programmer un envoi | Programmer l'envoi ; Annuler l'envoi | `CalendarClock` |
+| Fiche avant réunion (`MeetingBrief`) | Préparer la fiche ; Préparer à nouveau ; marque « Déduit » sur ce que le modèle déduit | `ListChecks` ; `Sparkles` pour « Déduit » |
 
 Échecs : `toast.error("<Action> impossible", { description: <pourquoi et quoi faire> })`. Pas de « Pas archivé » d'un côté et « Archivage impossible » de l'autre.
 
 ## 4. Composants partagés (un seul par usage)
 
-On n'en réécrit pas un en local dans un écran. S'il manque quelque chose, on étend le composant partagé. Les noms marqués *(à créer)* remplaceront des versions locales qui existent encore, comme `Chip` (Calendrier).
+On n'en réécrit pas un en local dans un écran. S'il manque quelque chose, on étend le composant partagé. Les noms marqués *(à créer)* remplaceront des versions locales qui existent encore.
 
 | Usage | Composant |
 |---|---|
 | Bouton icône (en-tête, survol) | `IconAction` (`components/IconAction.tsx`) : `ghost`, `rounded-full`, `Tooltip` (jamais l'attribut `title`) ; `size="md"` (size-8) en en-tête, `size="sm"` (size-6) au survol ; `pressed` pour une bascule |
-| Action secondaire avec texte (carte, popover) | `Chip` *(à créer)* : `outline`, `h-8`, `rounded-full` |
+| Action secondaire avec texte (carte, popover) | `Chip` (`components/Chip.tsx`) : `outline`, `h-8`, `rounded-full` |
+| Fiche avant réunion | `MeetingBrief` (`components/MeetingBrief.tsx`) : la même dans Calendrier (« Préparer ») et Réunions (réunion à venir) ; logique dans `lib/meetingBrief.ts` |
 | Choix exclusif (filtre, vue, mode) | `Segment` (kit), avec `count` si besoin |
 | Zone de saisie | `Composer` *(à créer)* : glisser-déposer, coller, `PendingFiles`, proposition, `Envoyer` |
 | Réponse à une invitation | `Rsvp` (`components/Rsvp.tsx`) : Accepter / Provisoire / Refuser, la réponse donnée enfoncée, prévenir l'organisateur, un mot ; `ANSWER_ICON` pour les menus ; toasts `rsvpDone` / `rsvpFailed` |

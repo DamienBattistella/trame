@@ -113,6 +113,15 @@ import {
   type MorningTask,
   type MorningTaskSource,
 } from "@/lib/morningBrief";
+import {
+  briefToasts,
+  demoMeetingBrief,
+  mapBriefNotice,
+  mapMeetingBrief,
+  type BriefNotice,
+  type BriefTarget,
+  type MeetingBrief,
+} from "@/lib/meetingBrief";
 import { demoCorrect } from "@/lib/demoCorrect";
 import { playDemoReflection, type DemoPlan } from "@/lib/demoReflection";
 import { demoSkills } from "@/lib/demoSkills";
@@ -158,6 +167,8 @@ export interface TrameState {
   missedCallNotices: { id: string; caller: string; at?: string | null }[];
   /** Issues des comptes-rendus automatiques (plus récentes d'abord). */
   reportNotices: ReportNotice[];
+  /** Fiches avant réunion préparées d'office (plus récentes d'abord). */
+  briefNotices: BriefNotice[];
   /** Gestes que le pilote Teams actif sait faire : réagir, répondre à un message précis. */
   capabilities: { react: boolean; reply: boolean; mentions: boolean; ownStatus: boolean; delete: boolean; edit: boolean };
   /** Son propre statut Teams, tel que Teams l'affiche ; null quand il ne le dit pas. */
@@ -369,6 +380,7 @@ function mapState(s: any): TrameState {
       followed: Boolean(n.followed),
     })),
     missedCallNotices: s.missed_call_notices ?? [],
+    briefNotices: (s.brief_notices ?? []).map(mapBriefNotice),
     reportNotices: (s.report_notices ?? []).map((n: any) => ({
       id: String(n.id),
       title: String(n.title ?? ""),
@@ -493,6 +505,11 @@ function mapSettings(s: any): Settings {
     followUps: {
       enabled: s?.follow_ups?.enabled === undefined ? true : Boolean(s.follow_ups.enabled),
       delayHours: Number(s?.follow_ups?.delay_hours ?? 24),
+    },
+    meetingBrief: {
+      enabled: s?.meeting_brief?.enabled !== false,
+      auto: s?.meeting_brief?.auto !== false,
+      leadMinutes: Number(s?.meeting_brief?.lead_minutes ?? 60),
     },
     archive: {
       afterDays: Number(s?.archive?.after_days ?? 0),
@@ -797,6 +814,13 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.followUps.delayHours !== undefined) f.delay_hours = p.followUps.delayHours;
     out.follow_ups = f;
   }
+  if (p.meetingBrief) {
+    const m: Record<string, unknown> = {};
+    if (p.meetingBrief.enabled !== undefined) m.enabled = p.meetingBrief.enabled;
+    if (p.meetingBrief.auto !== undefined) m.auto = p.meetingBrief.auto;
+    if (p.meetingBrief.leadMinutes !== undefined) m.lead_minutes = p.meetingBrief.leadMinutes;
+    out.meeting_brief = m;
+  }
   if (p.archive) {
     const a: Record<string, unknown> = {};
     if (p.archive.afterDays !== undefined) a.after_days = p.archive.afterDays;
@@ -891,6 +915,7 @@ function mergeSettingsSections(s: Settings, p: SettingsPatch): Settings {
     safety: { ...s.safety, ...p.safety },
     brief: { ...s.brief, ...p.brief },
     followUps: { ...s.followUps, ...p.followUps },
+    meetingBrief: { ...s.meetingBrief, ...p.meetingBrief },
     archive: { ...s.archive, ...p.archive },
     telemetry: { ...s.telemetry, ...p.telemetry },
     teamsWeb: { ...s.teamsWeb, ...p.teamsWeb },
@@ -913,7 +938,7 @@ function mergeSettingsSections(s: Settings, p: SettingsPatch): Settings {
  *  (jamais de fausses conversations à l'écran d'un vrai poste). */
 function mockState(): TrameState {
   if (isDesktop()) {
-    return { paused: false, screenSharing: false, brain: "claude", selftestOk: false, readiness: { page: "waiting", chat: "off", since: "" }, onboarded: false, watchlist: [], drafts: [], logs: [], notices: [], missedCallNotices: [], reportNotices: [], capabilities: { react: false, reply: false, mentions: false, ownStatus: false, delete: false, edit: false }, myPresence: null, myPhoto: null, photosRev: 0, outbox: [], threadUpdates: {}, undoable: [], autoToday: [], teamsCheck: null, followUps: [], favorites: [], archived: {} };
+    return { paused: false, screenSharing: false, brain: "claude", selftestOk: false, readiness: { page: "waiting", chat: "off", since: "" }, onboarded: false, watchlist: [], drafts: [], logs: [], notices: [], missedCallNotices: [], reportNotices: [], briefNotices: [], capabilities: { react: false, reply: false, mentions: false, ownStatus: false, delete: false, edit: false }, myPresence: null, myPhoto: null, photosRev: 0, outbox: [], threadUpdates: {}, undoable: [], autoToday: [], teamsCheck: null, followUps: [], favorites: [], archived: {} };
   }
   return {
     paused: false,
@@ -928,6 +953,7 @@ function mockState(): TrameState {
     notices: [],
     missedCallNotices: [],
     reportNotices: [],
+    briefNotices: [],
     capabilities: { react: true, reply: true, mentions: true, ownStatus: true, delete: true, edit: true },
     myPresence: "available",
     myPhoto: null,
@@ -972,6 +998,7 @@ let localSettings: Settings = {
   },
   brief: { enabled: true, lastMessages: 30, range: "messages" },
   followUps: { enabled: true, delayHours: 24 },
+  meetingBrief: { enabled: true, auto: true, leadMinutes: 60 },
   archive: { afterDays: 0, hideInTeams: false },
   telemetry: { enabled: false, endpoint: "", includeContent: false },
   mcp: { enabled: false, token: "", allowSend: false, lan: false, remoteServers: [], agents: [] },
@@ -992,6 +1019,8 @@ let localSettings: Settings = {
 };
 const localBriefs = new Map<string, Brief>();
 const localMorningBriefs = new Map<string, MorningBrief>();
+/** Mode démo : fiches avant réunion préparées pendant la session. */
+const localMeetingBriefs = new Map<string, MeetingBrief>();
 // Recherche du mode démo : comme le moteur, seuls les messages déjà lus (reçus ou ouverts).
 const demoArchive = new DemoArchive();
 for (const d of mockDrafts) demoArchive.add(d.threadId, [{ sender: d.from, text: d.incoming, at: d.receivedAt, mine: false }]);
@@ -1323,6 +1352,8 @@ const DEMO_MEETING_SEEDS: [title: string, daysAgo: number, start: string, end: s
   ["Synchro inter-équipes", 28, "11:30", "12:00", true, true],
   ["Point recette", 56, "10:00", "11:15", true],
   ["Comité de pilotage", 84, "14:00", "15:30", true],
+  // À venir (demain) : la fiche avant réunion reprend la série.
+  ["Synchro inter-équipes", -1, "11:30", "12:00", false],
 ];
 /** Mode démo : Teams ne montre pas cette transcription (refus d'accès). */
 const DEMO_DENIED = "Démo de fin de sprint";
@@ -1955,6 +1986,7 @@ export function useTrame() {
     let announced: Set<string> | null = null;
     let announcedMissedCalls: Set<string> | null = null;
     let announcedReports: Set<string> | null = null;
+    let announcedBriefs: Set<string> | null = null;
     const announceMissedCalls = (next: TrameState) => {
       const previous = announcedMissedCalls;
       announcedMissedCalls = new Set(next.missedCallNotices.map((call) => call.id));
@@ -1981,9 +2013,22 @@ export function useTrame() {
         for (const t of shown) notify(t.title, t.body, notifyRef.current.notificationSound);
       }
     };
+    // Fiches avant réunion préparées d'office : même chemin que les comptes-rendus.
+    const announceBriefs = (next: TrameState) => {
+      const fresh = announcedBriefs ? next.briefNotices.filter((n) => !announcedBriefs!.has(n.id)) : [];
+      announcedBriefs = new Set(next.briefNotices.map((n) => n.id));
+      if (!fresh.length) return;
+      const shown = briefToasts([...fresh].reverse(), prefsOfUi(notifyRef.current), new Date(), next.screenSharing);
+      if (document.hasFocus()) {
+        for (const t of shown) toast.info(t.title, { description: t.body });
+      } else if (notifyRef.current.notifications) {
+        for (const t of shown) notify(t.title, t.body, notifyRef.current.notificationSound);
+      }
+    };
     const announce = (next: TrameState) => {
       announceMissedCalls(next);
       announceReports(next);
+      announceBriefs(next);
       const fresh = announced ? next.notices.filter((n) => !announced!.has(n.id)) : [];
       announced = new Set(next.notices.map((n) => n.id));
       // Trame au premier plan : la liste montre déjà le message.
@@ -4150,6 +4195,32 @@ export function useTrame() {
     return { ok: true, brief: res.brief ? mapMorningBrief(res.brief) : null };
   };
 
+  // Fiche avant réunion (#469) : lecture seule, rien n'est écrit dans Teams ni dans GitHub.
+  const briefQuery = (t: BriefTarget) => new URLSearchParams({ date: t.date, title: t.title, thread_id: t.threadId }).toString();
+  /** La fiche déjà préparée (rien n'est lu ni calculé) ; enabled : false quand elle est coupée dans les réglages. */
+  const meetingBrief = async (t: BriefTarget): Promise<Result<{ brief: MeetingBrief | null; enabled: boolean }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      return { ok: true, enabled: localSettings.meetingBrief.enabled, brief: localMeetingBriefs.get(briefQuery(t)) ?? null };
+    }
+    const res = await request<{ brief: unknown; enabled?: boolean }>("GET", `/api/meeting-brief?${briefQuery(t)}`);
+    return res.ok ? { ok: true, enabled: res.enabled !== false, brief: res.brief ? mapMeetingBrief(res.brief) : null } : res;
+  };
+  const prepareMeetingBrief = async (t: BriefTarget): Promise<Result<{ brief: MeetingBrief }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(1400);
+      const fresh = demoMeetingBrief(t);
+      localMeetingBriefs.set(briefQuery(t), fresh);
+      return { ok: true, brief: fresh };
+    }
+    const res = await request<{ brief: unknown }>("POST", "/api/meeting-brief", {
+      title: t.title, date: t.date, start: t.start, thread_id: t.threadId, event_id: t.eventId, meeting_id: t.meetingId,
+      organizer: t.organizer, attendees: t.attendees,
+    });
+    return res.ok ? { ok: true, brief: mapMeetingBrief(res.brief) } : res;
+  };
+
   const generateMorningBrief = async (day?: string): Promise<Result<{ brief: MorningBrief }>> => {
     const target = day || todayIso();
     if (!connectedRef.current) {
@@ -4759,6 +4830,8 @@ export function useTrame() {
     labsReachTimes,
     getMorningBrief,
     generateMorningBrief,
+    meetingBrief,
+    prepareMeetingBrief,
     addMorningTask,
     updateMorningTask,
     deleteMorningTask,

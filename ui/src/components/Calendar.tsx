@@ -39,6 +39,9 @@ import type { Result, Trame } from "@/api";
 import type { CalendarCategory, CalendarEvent, MailMessage, Meeting, MeetingAnswer, MeetingResponse, ThreadMessage } from "@/types";
 import { Button } from "@/components/ui/button";
 import { IconAction } from "@/components/IconAction";
+import { Chip } from "@/components/Chip";
+import { MeetingBrief } from "@/components/MeetingBrief";
+import { briefTargetOf } from "@/lib/meetingBrief";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { CategoryDot, NewEvent, guestsOf, type NewEventSlot } from "@/components/NewEvent";
@@ -368,9 +371,11 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
     const chatId = meetingChatId(it);
     const previous = previousOccurrence(it, meetings ?? [], now);
     const saved = previous ? savedOf(previous) : null;
+    const target = briefTargetOf(it);
     return (
       <Prepare
         key={it.key}
+        brief={target ? <MeetingBrief trame={trame} target={target} /> : null}
         onOpen={() => void readInbox()}
         previous={previous}
         cr={previous ? crState({ event: null, meeting: previous }, crIndex?.results[previous.meetingId], crSearched, Boolean(saved), now) : null}
@@ -1961,6 +1966,7 @@ function Attendees({ event: e }: { event: CalendarEvent }) {
  *  mails du même sujet. Le fil Teams reste derrière « Ouvrir la conversation » : le lire ouvrirait
  *  la conversation dans la fenêtre Teams. */
 function Prepare({
+  brief,
   onOpen,
   previous,
   cr,
@@ -1972,6 +1978,8 @@ function Prepare({
   thread,
   onReadThread,
 }: {
+  /** Fiche avant réunion (MeetingBrief) ; null quand la réunion n'en a pas. */
+  brief: React.ReactNode;
   onOpen: () => void;
   previous: Meeting | null;
   cr: CrState | null;
@@ -1986,6 +1994,7 @@ function Prepare({
   const prevDay = parseDay(previous?.date ?? null);
   return (
     <EventDisclosure label="Préparer" icon={ClipboardList} onOpen={onOpen}>
+      {brief}
       <div className="flex flex-col gap-1.5">
         <span className="text-xs text-muted-foreground">Dernière fois</span>
         {previous && prevDay ? (
@@ -2104,20 +2113,6 @@ function Fact({ icon, label, value }: { icon: React.ReactNode; label: string; va
       </dt>
       <dd className="min-w-0 break-words">{value}</dd>
     </>
-  );
-}
-
-function Chip({ icon, children, onClick, disabled }: { icon: React.ReactNode; children: React.ReactNode; onClick: () => void; disabled?: boolean }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className="inline-flex h-8 items-center gap-1.5 rounded-full border bg-background px-3 text-xs font-medium outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-60"
-    >
-      {icon}
-      {children}
-    </button>
   );
 }
 

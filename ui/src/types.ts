@@ -154,6 +154,8 @@ export interface Settings {
   brief: { enabled: boolean; lastMessages: number; range: BriefRange };
   /** Relances : proposer de relancer une question restée sans réponse depuis delayHours heures ouvrées. */
   followUps: { enabled: boolean; delayHours: number };
+  /** Fiche avant réunion : montrée (enabled), préparée d'office leadMinutes avant une réunion à plusieurs (auto). */
+  meetingBrief: { enabled: boolean; auto: boolean; leadMinutes: number };
   /** Archivage : sans activité depuis afterDays jours (0 : jamais), et masquer aussi dans Teams (service de chat). */
   archive: { afterDays: number; hideInTeams: boolean };
   telemetry: { enabled: boolean; endpoint: string; includeContent: boolean };
@@ -366,6 +368,7 @@ export interface SettingsPatch {
   safety?: Partial<Settings["safety"]>;
   brief?: Partial<Settings["brief"]>;
   followUps?: Partial<Settings["followUps"]>;
+  meetingBrief?: Partial<Settings["meetingBrief"]>;
   archive?: Partial<Settings["archive"]>;
   telemetry?: Partial<Settings["telemetry"]>;
   mcp?: { enabled?: boolean; regenerateToken?: boolean; allowSend?: boolean; lan?: boolean; remoteServers?: RemoteMcpServer[] } & McpAgentPatch;

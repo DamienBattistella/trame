@@ -1689,7 +1689,8 @@ def create_app(
 
     @app.get("/api/meeting-brief")
     def get_meeting_brief(date: str, title: str = "", thread_id: str = ""):
-        return {"ok": True, "brief": watcher.get_meeting_brief(thread_id, title, date)}
+        enabled = watcher.get_settings().meeting_brief.enabled
+        return {"ok": True, "enabled": enabled, "brief": watcher.get_meeting_brief(thread_id, title, date) if enabled else None}
 
     @app.post("/api/meeting-brief")
     def prepare_meeting_brief(body: MeetingBriefBody):

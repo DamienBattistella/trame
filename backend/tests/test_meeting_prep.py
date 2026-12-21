@@ -209,6 +209,8 @@ def test_disabled_brief_is_refused(make_client, fresh_home):
     client, *_ = engine(make_client, fresh_home)
     assert client.put("/api/settings", json={"meeting_brief": {"enabled": False}}).status_code == 200
     assert client.post("/api/meeting-brief", json=BODY).status_code == 409
+    got = client.get("/api/meeting-brief", params={"date": "2026-12-21", "thread_id": SERIES}).json()
+    assert got["enabled"] is False and got["brief"] is None  # l'interface n'affiche pas la section
 
 
 def test_tick_prepares_once_with_a_notice_and_never_calls_the_brain_without_material(make_client, fresh_home):
