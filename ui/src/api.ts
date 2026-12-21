@@ -514,6 +514,7 @@ function mapSettings(s: any): Settings {
       reachTimes: s?.labs?.reach_times === true,
       morningBrief: s?.labs?.morning_brief === true,
     },
+    reports: { format: typeof s?.reports?.format === "string" ? s.reports.format : "" },
     ui: {
       conversationSort: toSort(s?.ui?.conversation_sort),
       conversationListWidth: toListWidth(s?.ui?.conversation_list_width),
@@ -823,6 +824,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.labs.morningBrief !== undefined) l.morning_brief = p.labs.morningBrief;
     out.labs = l;
   }
+  if (p.reports?.format !== undefined) out.reports = { format: p.reports.format };
   if (p.ui) {
     const u: Record<string, unknown> = {};
     if (p.ui.conversationSort !== undefined) u.conversation_sort = p.ui.conversationSort;
@@ -876,6 +878,7 @@ export function mergeSettings(s: Settings, p: SettingsPatch): Settings {
     telemetry: { ...s.telemetry, ...p.telemetry },
     teamsWeb: { ...s.teamsWeb, ...p.teamsWeb },
     labs: { ...s.labs, ...p.labs },
+    reports: { ...s.reports, ...p.reports },
     ui: { ...s.ui, ...p.ui },
     mcp: {
       enabled: p.mcp?.enabled ?? s.mcp.enabled,
@@ -956,6 +959,7 @@ let localSettings: Settings = {
   mcp: { enabled: false, token: "", allowSend: false, lan: false, remoteServers: [], agents: [] },
   teamsWeb: { enabled: false, typing: true },
   labs: { myDay: false, reachTimes: false, morningBrief: false },
+  reports: { format: "" },
   ui: {
     conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off",
     conversationListWidth: null, mailListWidth: null,
@@ -3542,7 +3546,7 @@ export function useTrame() {
   const startReport = async (m: Meeting, path?: string): Promise<Result<{ report: ReportSession }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
-      const s = demoSession(m, DEMO_TRANSCRIPTS_DIR);
+      const s = { ...demoSession(m, DEMO_TRANSCRIPTS_DIR), customFormat: Boolean(localSettings.reports.format) };
       demoReports.current.set(s.id, s);
       void demoReportTurn(s);
       return { ok: true, report: { ...s } };
@@ -3567,7 +3571,7 @@ export function useTrame() {
   const launchMeetingReport = async (m: Meeting, repo: string, path?: string): Promise<Result> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
-      const s = demoSession(m, DEMO_TRANSCRIPTS_DIR);
+      const s = { ...demoSession(m, DEMO_TRANSCRIPTS_DIR), customFormat: Boolean(localSettings.reports.format) };
       demoReports.current.set(s.id, s);
       const job = { title: m.title, date: m.date, status: "running", message: "Génération en cours", repo,
         at: new Date().toISOString(), reportId: s.id };

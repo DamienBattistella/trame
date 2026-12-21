@@ -43,6 +43,12 @@ VOCAB_END = "=== Fin de l'entourage ==="
 VOCAB_RULE = ("La transcription automatique écorche souvent les noms. Quand un nom de la transcription "
               "désigne visiblement une personne ci-dessous, écris-le avec cette orthographe, et donne le rôle "
               "des participants d'après cette liste. N'ajoute personne qui n'apparaît pas dans la transcription.")
+FORMAT_START = "=== Consigne de format de l'utilisateur (la forme du compte-rendu, rien d'autre) ==="
+FORMAT_RULE = ("Applique cette consigne à la forme du compte-rendu : ordre des sections, sections à ajouter, longueur. "
+               "Elle ne remplace ni les règles de Trame ci-dessus, ni l'en-tête du modèle du skill (titre, date, "
+               "organisateur, participants), et ne retire rien de la matière fournie plus bas (entourage, "
+               "transcription) : tout ce qui compte dans la réunion reste dans le compte-rendu.")
+FORMAT_END = "=== Fin de la consigne de format ==="
 MAX_VTT_BYTES = 2 * 1024 * 1024
 TURN_TIMEOUT = 300.0
 MAX_TURNS = 30
@@ -131,6 +137,8 @@ class Session:
     rules: list = field(default_factory=list)
     # The user's entourage for this meeting (speakers, people named, spellings), read at start.
     vocabulary: str = ""
+    # The user's format rule (Réglages › GitHub), read at start: every turn sends the same one.
+    custom_format: str = ""
     _cancelled: bool = False
 
     def as_dict(self, prompts: bool = True) -> dict:
@@ -144,7 +152,7 @@ class Session:
             "pendingPrompt": self.pending_prompt if prompts else "",
             "startedAt": self.started_at, "rev": self.rev,
             "references": [r.rel for r in self.refs],
-            "phase": self.phase, "followupRepo": self.followup_repo,
+            "phase": self.phase, "followupRepo": self.followup_repo, "customFormat": bool(self.custom_format),
             "issues": [c.as_dict() for c in self.issues], "rules": [c.as_dict() for c in self.rules],
         }
 
@@ -213,6 +221,8 @@ def build_prompt(s: Session) -> str:
     for ref in s.refs:
         parts += [f"\n--- Début du fichier {ref.rel} du skill « {s.skill.name} » ---", ref.text.strip(),
                   f"--- Fin du fichier {ref.rel} ---"]
+    if getattr(s, "custom_format", ""):
+        parts += ["", FORMAT_START, FORMAT_RULE, s.custom_format.strip(), FORMAT_END]
     if s.autonomous:
         parts.append("\n" + AUTONOMOUS_RULE)
     parts += [f"\nRéunion : {s.title}", f"Fichier : {s.vtt_path.name} ({s.cues} prise(s) de parole)"]
@@ -282,8 +292,10 @@ class Reports:
 
     def __init__(self, reflections: reflection.Reflections, get_brain: Callable[[], object],
                  on_log: Callable[[str, str], None] = lambda level, text: None,
-                 get_people: Callable[[], object] = lambda: None):
+                 get_people: Callable[[], object] = lambda: None,
+                 get_format: Callable[[], str] = lambda: ""):
         self.reflections = reflections
+        self._format = get_format
         self._brain = get_brain
         self._people = get_people
         self._log = on_log
@@ -341,6 +353,13 @@ class Reports:
             return ""
 
     # --- acting ---
+    def _custom_format(self) -> str:
+        try:
+            value = self._format()
+        except Exception:
+            return ""
+        return value.strip() if isinstance(value, str) else ""
+
     def start(self, skill: skillsmod.Skill, vtt_path: Path, title: str, meeting_id: str, autonomous: bool = False) -> dict:
         try:
             body = skillsmod.read_file(skill)
@@ -366,7 +385,7 @@ class Reports:
                     body=body, vtt_path=vtt_path, vtt=vtt, cues=cues,
                     provider=getattr(brain, "label", "") or "cerveau", model=getattr(brain, "model", "") or "",
                     autonomous=autonomous, automatic=autonomous,
-                    vocabulary=self._vocabulary(parsed))
+                    vocabulary=self._vocabulary(parsed), custom_format=self._custom_format())
         for ref in REPORT_REFERENCES:
             if ref in skill.references:
                 try:

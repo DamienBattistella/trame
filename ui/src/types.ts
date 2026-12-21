@@ -161,6 +161,8 @@ export interface Settings {
   teamsWeb: { enabled: boolean; typing: boolean };
   /** Réglages › Labs : essais désactivés par défaut. */
   labs: { myDay: boolean; reachTimes: boolean; morningBrief: boolean };
+  /** Compte-rendu de réunion : consigne de format ajoutée au skill (vide : le skill seul). */
+  reports: { format: string };
   /** Préférences d'interface, gardées dans config.json : une mise à jour ne les perd pas. */
   ui: {
     conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme;
@@ -365,6 +367,7 @@ export interface SettingsPatch {
   telemetry?: Partial<Settings["telemetry"]>;
   mcp?: { enabled?: boolean; regenerateToken?: boolean; allowSend?: boolean; lan?: boolean; remoteServers?: RemoteMcpServer[] } & McpAgentPatch;
   labs?: Partial<Settings["labs"]>;
+  reports?: Partial<Settings["reports"]>;
   ui?: Partial<Settings["ui"]>;
   teamsWeb?: { typing?: boolean };
 }
@@ -1041,6 +1044,8 @@ export interface ReportSession {
   phase: ReportPhase;
   /** Dépôt des suites (issues, règles) choisi par l'utilisateur. */
   followupRepo: string;
+  /** Rédigé avec la consigne de format de l'utilisateur (Réglages › GitHub). */
+  customFormat: boolean;
   issues: IssueProposal[];
   rules: RuleProposal[];
 }

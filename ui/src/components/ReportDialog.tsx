@@ -120,6 +120,7 @@ export function ReportDialog({ trame, session, onClose }: { trame: Trame; sessio
                 <span className="inline-flex items-center gap-1">
                   <Puzzle className="size-3" /> <span className="font-mono">{s.skill}</span>
                 </span>
+                {s.customFormat && <span>· Format personnalisé</span>}
                 <span>· {s.provider}{s.model ? ` (${s.model})` : ""}</span>
                 <span>· {s.cues} prises de parole</span>
                 <span className={cn("font-medium", s.status === "error" && "text-destructive", s.status === "waiting" && "text-link")}>

@@ -358,6 +358,15 @@ class UiSettings(BaseModel):
     mcp_servers_view: Literal["map", "list"] = "map"
 
 
+REPORT_FORMAT_MAX = 2000
+
+
+class ReportsSettings(BaseModel):
+    """Compte-rendu de réunion. `format` : consigne de forme de l'utilisateur (ordre des
+    sections, longueur…), ajoutée au skill dans chaque prompt. Vide : le skill seul."""
+    format: str = Field(default="", max_length=REPORT_FORMAT_MAX)
+
+
 class Settings(BaseModel):
     onboarded: bool
     brain: BrainName
@@ -371,6 +380,7 @@ class Settings(BaseModel):
     mcp: McpSettings = McpSettings()
     teams_web: TeamsWebSettings = TeamsWebSettings()
     labs: LabsSettings = LabsSettings()
+    reports: ReportsSettings = ReportsSettings()
     ui: UiSettings = UiSettings()
 
 
@@ -482,6 +492,15 @@ class LabsPatch(_Patch):
     morning_brief: Optional[bool] = None
 
 
+class ReportsPatch(_Patch):
+    format: Optional[str] = Field(default=None, max_length=REPORT_FORMAT_MAX)
+
+    @field_validator("format")
+    @classmethod
+    def _format(cls, v: Optional[str]) -> Optional[str]:
+        return None if v is None else v.strip()
+
+
 class UiPatch(_Patch):
     conversation_sort: Optional[ConversationSort] = None
     conversation_list_width: Optional[ListWidth] = None
@@ -532,6 +551,7 @@ class SettingsPatch(_Patch):
     mcp: Optional[McpPatch] = None
     labs: Optional[LabsPatch] = None
     teams_web: Optional[TeamsWebPatch] = None
+    reports: Optional[ReportsPatch] = None
     ui: Optional[UiPatch] = None
 
 
@@ -605,6 +625,7 @@ def from_config(cfg: dict) -> Settings:
                         remote_servers=_remote_servers(cfg.get("mcp", {}).get("remote_servers")),
                         agents=_mcp_agents(cfg.get("mcp", {}).get("agents"))),
         labs=_labs(cfg.get("labs")),
+        reports=ReportsSettings(format=report_format(cfg)),
         ui=_ui(cfg.get("ui", {})),
     )
 
@@ -792,6 +813,14 @@ def teams_web_typing(cfg: dict) -> bool:
     return not (isinstance(section, dict) and section.get("typing") is False)
 
 
+def report_format(cfg: dict) -> str:
+    """La consigne de format des comptes-rendus (`reports.format`), vide si absente ou illisible.
+    Trop longue (écrite à la main), elle est coupée ici sans être réécrite sur le disque."""
+    section = cfg.get("reports") if isinstance(cfg, dict) else None
+    value = section.get("format") if isinstance(section, dict) else None
+    return value.strip()[:REPORT_FORMAT_MAX] if isinstance(value, str) else ""
+
+
 def _labs(value: object) -> LabsSettings:
     labs = value if isinstance(value, dict) else {}
     return LabsSettings(
@@ -857,7 +886,7 @@ def apply(cfg: dict, patch: SettingsPatch) -> tuple[dict, Settings]:
         safety[key] = getattr(merged.safety, key)
     # Merge, never replace: keys this version does not know (hand-edited, or written by
     # another version) must survive a settings save, so an update never drops an option.
-    for name in ("brief", "follow_ups", "archive", "telemetry", "mcp", "teams_web", "labs", "ui"):
+    for name in ("brief", "follow_ups", "archive", "telemetry", "mcp", "teams_web", "labs", "reports", "ui"):
         section = out.get(name)
         section = section if isinstance(section, dict) else {}
         values = getattr(merged, name).model_dump(exclude={"mail_source"} if name == "ui" else None)
@@ -867,6 +896,12 @@ def apply(cfg: dict, patch: SettingsPatch) -> tuple[dict, Settings]:
             if agent_ops:
                 values["agents"] = _edit_mcp_agents(section.get("agents"), agent_ops)
                 merged.mcp.agents = _mcp_agents(values["agents"])
+        if name == "reports":
+            # Seul ce que l'utilisateur vient de changer est écrit : la consigne enregistrée
+            # reste mot pour mot quand une autre section est enregistrée.
+            values = {k: v for k, v in values.items() if k in raw.get(name, {})}
+            if not values and name not in out:
+                continue
         if name == "teams_web":
             # Un défaut n'est pas un choix : il n'est pas écrit, sinon il resterait figé sur le
             # disque quand une version suivante le change.

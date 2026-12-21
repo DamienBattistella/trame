@@ -219,6 +219,7 @@ def test_settings_get(make_client):
         "mcp": {"enabled": False, "token": "", "allow_send": False, "lan": False, "remote_servers": [], "agents": []},
         "teams_web": {"enabled": True, "realtime": True, "attachments_api": True, "files_api": True, "typing": True},
         "labs": {"my_day": False, "reach_times": False, "morning_brief": False},
+        "reports": {"format": ""},
         "ui": {"conversation_sort": "recent", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off",
             "conversation_list_width": None, "mail_list_width": None,
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
@@ -363,6 +364,37 @@ def test_settings_save_keeps_keys_it_does_not_know(make_client, fresh_home):
         assert saved[name]["future_option"] == name
     assert saved["ui"]["conversation_sort"] == "alpha"
     assert saved["ui"]["design_system"] == "shadcn"
+
+
+def test_report_format_survives_other_saves_and_reset_touches_nothing_else(make_client, fresh_home):
+    """La consigne de format des comptes-rendus : enregistrée mot pour mot, gardée quand une
+    autre section est enregistrée, avec les clés de `reports` qu'elle ne connaît pas ; « Revenir
+    au format par défaut » ne vide qu'elle."""
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg["reports"] = {"format": "Décisions d'abord.", "series_format": {"fil:19:x": "Relevé de décisions."}}
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    client, _watcher, _driver = make_client()
+    assert client.get("/api/settings").json()["settings"]["reports"] == {"format": "Décisions d'abord."}
+    assert client.put("/api/settings", json={"ui": {"theme": "light"}, "brief": {"enabled": False}}).status_code == 200
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["reports"] == {"format": "Décisions d'abord.", "series_format": {"fil:19:x": "Relevé de décisions."}}
+    r = client.put("/api/settings", json={"reports": {"format": "  Actions en tableau.  "}})
+    assert r.json()["settings"]["reports"]["format"] == "Actions en tableau."
+    assert client.put("/api/settings", json={"reports": {"format": ""}}).status_code == 200
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["reports"] == {"format": "", "series_format": {"fil:19:x": "Relevé de décisions."}}
+    assert saved["ui"]["theme"] == "light" and saved["brief"]["enabled"] is False
+    assert client.put("/api/settings", json={"reports": {"format": "x" * 2001}}).status_code == 422
+
+
+def test_report_format_is_not_written_until_the_user_sets_one(make_client, fresh_home):
+    """Un défaut n'est pas un choix : sans consigne, rien n'apparaît dans config.json."""
+    path = fresh_home / "config.json"
+    client, _watcher, _driver = make_client()
+    assert client.get("/api/settings").json()["settings"]["reports"] == {"format": ""}
+    assert client.put("/api/settings", json={"ui": {"theme": "light"}}).status_code == 200
+    assert "reports" not in json.loads(path.read_text(encoding="utf-8"))
 
 
 def test_mail_source_uses_outlook_and_preserves_legacy_preferences(make_client, fresh_home):
