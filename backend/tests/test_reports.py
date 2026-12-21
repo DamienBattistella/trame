@@ -2,6 +2,7 @@
 transcript here is made up for the tests."""
 from __future__ import annotations
 
+import json
 import threading
 import time
 from pathlib import Path
@@ -360,3 +361,57 @@ def test_the_report_template_is_read_from_the_first_turn(make_client, fresh_home
     assert r["ok"], r
     wait_for(client, r["report"]["id"], ("done", "error"))
     assert "# Gabarit fictif du compte-rendu" in brain.prompts[0]
+
+
+def test_entourage_gives_speakers_roles_and_name_spellings(make_client, fresh_home, transcripts_dir):
+    # As anarlog sends its dictionary with each summary: the brain gets the speakers it
+    # knows, the people named, and how their teammates' names are spelt, never the
+    # tone or the relation (how the user talks to them).
+    import people
+    directory = people.Directory(people.Directory.parse(json.dumps({"people": [
+        {"name": "Alice Martin", "role": "Cheffe de projet", "team": "Interop", "tone": "tutoiement",
+         "relation": "N+1", "note": "aime les chiffres"},
+        {"name": "Thomas Petit", "role": "Testeur", "team": "Recette"},
+        {"name": "Ludivine Kerbrat", "role": "Développeuse", "team": "Interop"},
+        {"name": "Hors Sujet", "team": "Paie"},
+    ]})))
+    brain = Scripted(["<compte-rendu>\n# Compte-rendu — Point\n</compte-rendu>"])
+    client, watcher, _ = setup(make_client, fresh_home, transcripts_dir, brain)
+    watcher.people = directory
+    r = client.post("/api/reports", json=START).json()
+    assert r["ok"], r
+    wait_for(client, r["report"]["id"], ("done", "error"))
+    prompt = brain.prompts[0]
+    block = prompt[prompt.index(reports.VOCAB_START):prompt.index(reports.VOCAB_END)]
+    assert "- Alice Martin : Cheffe de projet, équipe Interop" in block
+    assert "- Thomas Petit : Testeur, équipe Recette" in block
+    assert "Ludivine Kerbrat" in block
+    assert "Hors Sujet" not in block
+    for private in ("tutoiement", "N+1", "aime les chiffres"):
+        assert private not in prompt
+    assert prompt.index(reports.VOCAB_END) < prompt.index(reports.VTT_START)
+
+
+def test_no_entourage_block_without_a_known_speaker(make_client, fresh_home, transcripts_dir):
+    import people
+    brain = Scripted(["<compte-rendu>\n# Compte-rendu — Point\n</compte-rendu>"])
+    client, watcher, _ = setup(make_client, fresh_home, transcripts_dir, brain)
+    watcher.people = people.Directory()
+    r = client.post("/api/reports", json=START).json()
+    wait_for(client, r["report"]["id"], ("done", "error"))
+    assert reports.VOCAB_START not in brain.prompts[0]
+
+
+def test_a_broken_entourage_never_blocks_the_report(make_client, fresh_home, transcripts_dir):
+    brain = Scripted(["<compte-rendu>\n# Compte-rendu — Point\n</compte-rendu>"])
+    client, watcher, _ = setup(make_client, fresh_home, transcripts_dir, brain)
+
+    class Broken:
+        def vocabulary(self, *_a):
+            raise RuntimeError("annuaire illisible")
+
+    watcher.people = Broken()
+    r = client.post("/api/reports", json=START).json()
+    assert r["ok"], r
+    assert wait_for(client, r["report"]["id"], ("done", "error"))["status"] == "done"
+    assert reports.VOCAB_START not in brain.prompts[0]

@@ -223,7 +223,7 @@ class Watcher:
         self.skills = skillsmod.Registry(cfgmod.HOME, lambda: self.cfg)
         skillsmod.install(self.skills)
         # Comptes-rendus de réunion (un skill appliqué à un .vtt, en plusieurs tours).
-        self.reports = reportsmod.Reports(self.reflections, lambda: self.brain, self.log)
+        self.reports = reportsmod.Reports(self.reflections, lambda: self.brain, self.log, lambda: self.people)
         # Ouverture de pull requests GitHub pour publier un compte-rendu (écriture, coupée
         # par défaut). Jamais appelée par le cerveau ni un script : sur un clic, ou par le
         # compte-rendu automatique quand l'utilisateur l'a activé.
