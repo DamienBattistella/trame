@@ -8,7 +8,7 @@ from mcp_server import TOOLS
 SKILL = Path(__file__).resolve().parents[2] / "agent-skills" / "trame"
 # Arguments and prompts named in the text, not tools.
 NOT_TOOLS = {"thread_id", "conversation_id", "draft_id", "message_id", "meeting_id", "last_n", "max_chars",
-             "page_from", "page_to", "start_of_conversation", "dry_run", "trier_mes_messages", "ma_journee",
+             "page_from", "page_to", "next_offset", "start_of_conversation", "dry_run", "trier_mes_messages", "ma_journee",
              "diagnostiquer_trame"}
 
 
