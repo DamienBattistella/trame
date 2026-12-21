@@ -2301,13 +2301,16 @@
     const out = new Array(list.length);
     const gap = 1000 / perSec;
     let next = 0;
-    let slot = 0;
+    // Dernier départ réel. Un créneau réservé d'avance laissait un départ réveillé en retard
+    // (minuterie chargée) suivi d'un autre à l'heure prévue : deux départs à moins de `gap`.
+    let last = -Infinity;
     const worker = async () => {
       while (next < list.length) {
         const i = next++;
-        const at = Math.max(slot, Date.now());
-        slot = at + gap;
-        if (at > Date.now()) await sleep(at - Date.now());
+        // Vérifié au réveil, sans attente entre le test et la prise du créneau : deux
+        // ouvriers réveillés ensemble partent l'un après l'autre, à `gap` d'écart.
+        for (let wait = last + gap - Date.now(); wait > 0; wait = last + gap - Date.now()) await sleep(wait);
+        last = Date.now();
         try {
           out[i] = await fn(list[i], i);
         } catch (e) {

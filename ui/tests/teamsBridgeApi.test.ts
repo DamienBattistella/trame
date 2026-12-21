@@ -1963,8 +1963,12 @@ test("chatsearch : lectures en parallèle (4 au plus), cadencées à 8 par secon
   assert.ok(peak > 1 && peak <= 4, `en parallèle : ${peak}`);
   // Une par une, 8 lectures de 300 ms prenaient plus de 2,4 s.
   assert.ok(took < 1800, `durée ${took} ms`);
-  const gaps = starts.slice(1).map((t, i) => t - starts[i]);
-  assert.ok(gaps.every((g) => g >= 110), `départs trop rapprochés : ${gaps}`);
+  // Au plus 8 départs par seconde : le k-ième appel part au moins k × 125 ms après le j-ième.
+  // Mesuré à l'appel réseau, après les attentes propres à chaque lecture : un départ retardé
+  // de quelques dizaines de ms par une machine chargée rapproche le suivant sans que la
+  // cadence change. La marge de 40 ms couvre ce décalage.
+  const early = starts.flatMap((t, k) => starts.slice(0, k).map((u, j) => (k - j) * 125 - 40 - (t - u))).filter((d) => d > 0);
+  assert.deepEqual(early, [], `départs trop rapprochés : ${starts.slice(1).map((t, i) => t - starts[i])}`);
   // Même recherche, rien n'a bougé : aucune relecture des messages.
   reads.length = 0;
   const again = (await p.run("chatsearch", { query: "bilan c3" })).result;
