@@ -114,6 +114,11 @@ une décision de l'utilisateur : ne réessaie pas par un autre outil, dis-lui ce
 aurais fait et qu'il peut changer le droit dans *Réglages › MCP › Assistants*. Une
 « Session MCP inconnue » demande de reconnecter l'assistant à Trame.
 
+Une clé peut aussi être limitée à **une discussion** ou à **une réunion** (et à
+l'historique de sa série). Les instructions reçues à la connexion le disent ; seuls
+les outils utiles à cette portée sont listés, et tout autre id répond « inconnu » :
+ne cherche pas ailleurs, l'utilisateur a choisi cette limite.
+
 ## Rester fidèle aux résultats
 
 - Ne cite que des noms, dates, messages et identifiants rendus par un outil appelé.

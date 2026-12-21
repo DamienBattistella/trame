@@ -48,11 +48,15 @@ export function mcpStatus(value: McpValue, network: McpNetworkState): McpStatus 
 // --- un assistant, une clé ---
 
 export type McpAccess = "read" | "prepare" | "send";
+/** La portée d'une clé : une discussion (thread_id) ou une réunion (meeting_id) ; null : tout Trame. */
+export type McpScopeKind = "conversation" | "meeting";
+export type McpScope = { kind: McpScopeKind; id: string; label: string };
 /** `token` vide : le moteur n'a pas encore créé la clé. */
-export type McpAgent = { id: string; name: string; token: string; access: McpAccess };
+export type McpAgent = { id: string; name: string; token: string; access: McpAccess; scope: McpScope | null };
 export type McpAgentPatch = {
   addAgent?: { name: string; access: McpAccess };
-  updateAgent?: { id: string; access?: McpAccess; regenerateToken?: boolean };
+  /** `scope: null` : retour à tout Trame ; absent : portée inchangée. */
+  updateAgent?: { id: string; access?: McpAccess; regenerateToken?: boolean; scope?: McpScope | null };
   removeAgent?: string;
 };
 /** Un appel passé : l'outil, jamais son contenu. */
@@ -68,15 +72,54 @@ export function toAgents(raw: unknown): McpAgent[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter((a) => a && typeof a === "object" && a.id && a.token)
-    .map((a) => ({ id: String(a.id), name: String(a.name ?? ""), token: String(a.token), access: a.access === "send" || a.access === "prepare" ? a.access : "read" }));
+    .map((a) => ({ id: String(a.id), name: String(a.name ?? ""), token: String(a.token), access: a.access === "send" || a.access === "prepare" ? a.access : "read", scope: toScope(a.scope) }));
+}
+
+export function toScope(raw: unknown): McpScope | null {
+  const r = raw as { kind?: unknown; id?: unknown; label?: unknown } | null;
+  if (!r || typeof r !== "object" || (r.kind !== "conversation" && r.kind !== "meeting") || typeof r.id !== "string" || !r.id) return null;
+  return { kind: r.kind, id: r.id, label: typeof r.label === "string" ? r.label : "" };
+}
+
+export const SCOPE_OPTIONS: { value: "all" | McpScopeKind; label: string }[] = [
+  { value: "all", label: "Tout Trame" },
+  { value: "conversation", label: "Une discussion" },
+  { value: "meeting", label: "Une réunion" },
+];
+
+/** Ce que la portée permet, en une phrase. */
+export function scopeHint(scope: McpScope | null): string {
+  if (!scope) return "Toutes les discussions, les mails, l'agenda et les réunions, selon ses droits.";
+  const what = scope.label ? `« ${scope.label} »` : "l'élément choisi";
+  return scope.kind === "conversation"
+    ? `Seulement la discussion ${what} : toute autre discussion lui est inconnue.`
+    : `Seulement la réunion ${what} et l'historique de sa série : toute autre réunion lui est inconnue.`;
+}
+
+/** Le résumé sur la ligne repliée : les droits, puis la portée s'il y en a une. */
+export function agentSummary(agent: McpAgent): string {
+  const access = ACCESS[agent.access].label;
+  return agent.scope ? `${access} · ${agent.scope.label || (agent.scope.kind === "conversation" ? "une discussion" : "une réunion")}` : access;
+}
+
+export type ScopeCandidate = { id: string; label: string; detail?: string };
+
+/** Les discussions ou réunions qu'on peut choisir, filtrées par la recherche (sans accents ni casse), 30 au plus. */
+export function scopeCandidates(items: ScopeCandidate[], query: string): ScopeCandidate[] {
+  const fold = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const words = fold(query).split(/\s+/).filter(Boolean);
+  return items.filter((c) => words.every((w) => fold(`${c.label} ${c.detail ?? ""}`).includes(w))).slice(0, 30);
 }
 
 /** Le geste vu tout de suite, avant la réponse du moteur ; une clé à créer ou à changer reste vide. */
 export function applyAgentPatch(agents: McpAgent[], p: McpAgentPatch): McpAgent[] {
   let out = agents;
-  if (p.addAgent) out = [...out, { id: `pending-${p.addAgent.name}`, name: p.addAgent.name, access: p.addAgent.access, token: "" }];
+  if (p.addAgent) out = [...out, { id: `pending-${p.addAgent.name}`, name: p.addAgent.name, access: p.addAgent.access, token: "", scope: null }];
   const u = p.updateAgent;
-  if (u) out = out.map((a) => (a.id === u.id ? { ...a, access: u.access ?? a.access, token: u.regenerateToken ? "" : a.token } : a));
+  if (u)
+    out = out.map((a) =>
+      a.id === u.id ? { ...a, access: u.access ?? a.access, token: u.regenerateToken ? "" : a.token, scope: u.scope === undefined ? a.scope : u.scope } : a,
+    );
   if (p.removeAgent) out = out.filter((a) => a.id !== p.removeAgent);
   return out;
 }
@@ -89,6 +132,8 @@ export function agentPatchToWire(p: McpAgentPatch): Record<string, unknown> {
         id: p.updateAgent.id,
         ...(p.updateAgent.access && { access: p.updateAgent.access }),
         ...(p.updateAgent.regenerateToken && { regenerate_token: true }),
+        ...(p.updateAgent.scope && { scope: p.updateAgent.scope }),
+        ...(p.updateAgent.scope === null && { clear_scope: true }),
       },
     }),
     ...(p.removeAgent && { remove_agent: p.removeAgent }),

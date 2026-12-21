@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useId, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { PaletteCommand } from "@/lib/commandPalette";
 import { startTour } from "@/lib/tour";
 import type { SectionKey } from "@/lib/shortcuts";
@@ -349,6 +349,16 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
   const [copilotSetupCount, setCopilotSetupCount] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [signatureDraft, setSignatureDraft] = useState<string | null>(null);
+  // Réglages › MCP › Assistants : les discussions et réunions déjà connues, pour choisir une portée.
+  const { watchlist } = trame.state;
+  const { knownMeetings } = trame;
+  const scopeSources = useMemo(() => ({
+    conversations: watchlist.map((w) => ({ id: w.threadId, label: w.displayName })),
+    loadMeetings: async () => {
+      const r = await knownMeetings();
+      return r.ok ? r.meetings.map((m) => ({ id: m.meetingId, label: m.title, detail: m.date ?? "" })) : null;
+    },
+  }), [watchlist, knownMeetings]);
   const [save, setSave] = useState<Record<Section, SaveState>>({ brain: "idle", github: "idle", safety: "idle", brief: "idle", followUps: "idle", archive: "idle", telemetry: "idle", mcp: "idle", labs: "idle", mailSignature: "idle" });
   const seq = useRef<Record<Section, number>>({ brain: 0, github: 0, safety: 0, brief: 0, followUps: 0, archive: 0, telemetry: 0, mcp: 0, labs: 0, mailSignature: 0 });
   const timers = useRef<Partial<Record<Section, ReturnType<typeof setTimeout>>>>({});
@@ -923,7 +933,7 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
       state: save.mcp,
       body: (
         <motion.div animate={mcpCtl}>
-          <McpSettings value={settings.mcp} view={settings.ui.mcpServersView} onViewChange={(mcpServersView) => update("mcp", { ui: { mcpServersView } })} onChange={(mcp) => update("mcp", { mcp })} />
+          <McpSettings value={settings.mcp} view={settings.ui.mcpServersView} onViewChange={(mcpServersView) => update("mcp", { ui: { mcpServersView } })} onChange={(mcp) => update("mcp", { mcp })} scopeSources={scopeSources} />
         </motion.div>
       ),
     },

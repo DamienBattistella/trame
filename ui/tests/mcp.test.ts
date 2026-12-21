@@ -1,7 +1,7 @@
 // node --test tests/ : Réglages › MCP, ce que l'écran affiche.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentNameError, agentPatchToWire, applyAgentPatch, claudeCommand, lanUrls, masked, mcpStatus, mcpUrl, restartNeeded, toAgents, TOKEN_MASK, vscodeConfig } from "../src/lib/mcp.ts";
+import { agentNameError, agentPatchToWire, agentSummary, applyAgentPatch, claudeCommand, scopeCandidates, lanUrls, masked, mcpStatus, mcpUrl, restartNeeded, toAgents, TOKEN_MASK, vscodeConfig } from "../src/lib/mcp.ts";
 
 const on = { enabled: true, token: "secret-123", allowSend: false, lan: false };
 const url = mcpUrl("127.0.0.1", "8731");
@@ -51,7 +51,7 @@ test("le bloc VS Code compact (affiché) et indenté (copié) disent la même ch
   assert.ok(!vscodeConfig(url, "t", true).includes("\n"));
 });
 
-const bot = { id: "a1", name: "Copilot", token: "cle-copilot", access: "read" as const };
+const bot = { id: "a1", name: "Copilot", token: "cle-copilot", access: "read" as const, scope: null };
 
 test("un assistant ajouté se voit tout de suite, sans clé tant que le moteur n'a pas répondu", () => {
   const out = applyAgentPatch([bot], { addAgent: { name: "Jarvis", access: "read" } });
@@ -85,4 +85,34 @@ test("nom déjà pris refusé sur place, sans casse ni espaces", () => {
 
 test("l'état compte les assistants qui ont leur clé", () => {
   assert.equal(mcpStatus({ ...on, agents: [bot] }, null).label, "Actif · ce poste seulement · 1 assistant avec sa clé");
+});
+
+const chat = { kind: "conversation" as const, id: "19:aa11@thread.v2", label: "Chiara Rossi" };
+
+test("portée : vue tout de suite, sans toucher à la clé ni aux autres, et retour à tout Trame", () => {
+  const two = [bot, { ...bot, id: "a2", name: "Jarvis", token: "cle-jarvis" }];
+  const scoped = applyAgentPatch(two, { updateAgent: { id: "a1", scope: chat } });
+  assert.deepEqual(scoped, [{ ...bot, scope: chat }, two[1]]);
+  assert.deepEqual(applyAgentPatch(scoped, { updateAgent: { id: "a1", access: "send" } })[0].scope, chat);
+  assert.equal(applyAgentPatch(scoped, { updateAgent: { id: "a1", scope: null } })[0].scope, null);
+  assert.equal(agentSummary(scoped[0]), "Lire · Chiara Rossi");
+  assert.equal(agentSummary(bot), "Lire");
+});
+
+test("portée envoyée au moteur : la portée choisie, ou clear_scope pour tout Trame", () => {
+  assert.deepEqual(agentPatchToWire({ updateAgent: { id: "a1", scope: chat } }), { update_agent: { id: "a1", scope: chat } });
+  assert.deepEqual(agentPatchToWire({ updateAgent: { id: "a1", scope: null } }), { update_agent: { id: "a1", clear_scope: true } });
+});
+
+test("portée lue du moteur : une portée illisible n'est pas montrée comme une portée", () => {
+  const raw = { ...bot, scope: { kind: "conversation", id: chat.id, label: chat.label } };
+  assert.deepEqual(toAgents([raw])[0].scope, chat);
+  assert.equal(toAgents([{ ...bot, scope: { kind: "projet", id: "p" } }])[0].scope, null);
+});
+
+test("choisir une portée : recherche sans accents ni casse, sur le nom et le détail", () => {
+  const items = [{ id: "1", label: "Point Atlas", detail: "2026-12-14" }, { id: "2", label: "Rétro sprint", detail: "2026-12-07" }];
+  assert.deepEqual(scopeCandidates(items, "retro").map((c) => c.id), ["2"]);
+  assert.deepEqual(scopeCandidates(items, "atlas 12-14").map((c) => c.id), ["1"]);
+  assert.equal(scopeCandidates(items, "").length, 2);
 });
