@@ -245,6 +245,7 @@ class Watcher:
         # Set by the app to its GitHub sign-in status (the auto reports publish with it).
         self.auto_reporter = autoreportmod.AutoReporter(self, cfgmod._home, actions=self.automation_actions,
                                                         export_dir=self.automation_export_dir)
+        self.reports.on_report = self.auto_reporter.on_report_ready
         self._sent_recent: dict[str, list[tuple[float, str]]] = {}
         # Conversations started or opened from Trame (« Nouvelle conversation », « Anciennes
         # conversations ») : kept in the list even unfollowed. Saved with the list (« opened ») :
