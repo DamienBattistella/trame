@@ -95,6 +95,9 @@ autre service) sans qu'il le demande.
   de confirmer chaque envoi : laisse-le répondre, ne le devance pas.
 - Un envoi « non confirmé » ou « uncertain » est **peut-être parti**. Ne recommence
   pas : dis-le à l'utilisateur, qui vérifie dans Teams ou Outlook.
+- Donne un `request_key` (1 à 200 octets, une clé par geste voulu) aux outils qui
+  écrivent. Si la réponse se perd (coupure, délai), renvoie le même appel avec la même
+  clé : Trame rend le premier résultat (`_meta.replayed`) sans rien refaire.
 
 ## Respecter les droits de la clé
 

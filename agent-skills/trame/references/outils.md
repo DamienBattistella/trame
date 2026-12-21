@@ -80,6 +80,9 @@ Ces outils changent quelque chose : à n'utiliser qu'à la demande de l'utilisat
 Un résultat « non confirmé » ou « uncertain » : c'est peut-être parti. Ne recommence
 pas ; l'utilisateur vérifie dans Teams ou Outlook.
 
+Tout outil qui écrit accepte un `request_key` facultatif : le même appel renvoyé avec la
+même clé rend le premier résultat, succès, refus ou envoi incertain, sans rien refaire.
+
 ## Diagnostic (à la demande)
 
 `get_status`, `get_logs`, `get_telemetry`, `get_settings`, `list_skills`,

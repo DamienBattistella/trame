@@ -29,6 +29,7 @@ from brain.agent_data import AgentData
 from brain.mail_design import render_dedalus_mail
 from google_calendar import GoogleCalendar, GoogleCalendarClient
 from mcp_history import McpHistory
+import mcp_requests
 from models import MessageRef
 import attachments as attachmod
 from watcher import ActionError, Watcher
@@ -727,6 +728,16 @@ TOOLS: list[dict] = [
           ["from", "to", "default_allocations"], OUTWARD),
 ]
 
+# Tout outil qui écrit accepte une clé d'idempotence (mcp_requests) : renvoyée telle quelle, elle rend le
+# résultat du premier appel au lieu de refaire le geste, y compris après un échec ou un envoi incertain.
+REQUEST_KEY = {"type": "string", "minLength": 1, "maxLength": mcp_requests.KEY_MAX_BYTES,
+               "description": "Facultatif, 1 à 200 octets, une clé par geste voulu. Le même request_key renvoyé rend le "
+                              "résultat du premier appel (_meta.replayed) sans rien refaire, même après un échec ou un "
+                              "envoi incertain : à utiliser pour reprendre un appel dont la réponse a été perdue."}
+for _t in TOOLS:
+    if not _t["annotations"].get("readOnlyHint"):
+        _t["inputSchema"]["properties"]["request_key"] = REQUEST_KEY
+
 LOCAL_GOOGLE_TOOLS = {"configure_google_calendar", "connect_google_calendar", "disconnect_google_calendar"}
 
 PROMPTS: list[dict] = [
@@ -917,6 +928,7 @@ def make_router(
     active: set = set()  # (session, id de requête) des appels en flux en cours
     ids = itertools.count(1)
     history = McpHistory(cfgmod.HOME / "mcp-history.jsonl")
+    requests = mcp_requests.RequestStore(cfgmod._home)
     router.history = history  # type: ignore[attr-defined]
     router.pending = pending  # type: ignore[attr-defined]  # questions en attente, lisibles par les tests
 
@@ -1948,6 +1960,19 @@ def make_router(
             history.record(ctx().agent, name, ok)
 
     def run_tool(name: str, args: dict) -> dict:
+        refused = refusal(name)
+        if refused:
+            return refused
+        if name in READ_TOOLS or "request_key" not in args:
+            return execute(name, {k: v for k, v in args.items() if k != "request_key"})
+        try:
+            key = mcp_requests.check_key(args.get("request_key"))
+        except mcp_requests.RequestKeyError as e:
+            return _error(str(e))
+        rest = {k: v for k, v in args.items() if k != "request_key"}
+        return requests.run(ctx().agent or "", name, key, rest, lambda: execute(name, rest))
+
+    def refusal(name: str) -> Optional[dict]:
         handler = handlers.get(name)
         if handler is None:
             raise LookupError(name)
@@ -1967,6 +1992,10 @@ def make_router(
             return _error("Session MCP inconnue (Trame a redémarré ou la session a expiré) : reconnecte l'assistant "
                           "à Trame, puis recommence. "
                           "Rien n'a été envoyé.")
+        return None
+
+    def execute(name: str, args: dict) -> dict:
+        handler = handlers[name]
         c = ctx()
         title = next(t["title"] for t in TOOLS if t["name"] == name)
         c.progress(0, 1, title)
