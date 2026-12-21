@@ -62,6 +62,8 @@ export interface DraftItem {
   senderLabel?: string;
   /** Message auquel la réponse répond : cité dans Teams à l'envoi. */
   replyTo?: MessageRef | null;
+  /** Des messages sont arrivés depuis cette proposition, aucune plus récente ne l'a remplacée. */
+  stale?: boolean;
 }
 
 /** Message tout juste reçu, annoncé par une notification Windows. */
