@@ -415,3 +415,60 @@ def test_a_broken_entourage_never_blocks_the_report(make_client, fresh_home, tra
     assert r["ok"], r
     assert wait_for(client, r["report"]["id"], ("done", "error"))["status"] == "done"
     assert reports.VOCAB_START not in brain.prompts[0]
+
+
+FORMAT = "Commence par les décisions, puis un tableau des actions avec responsable et échéance."
+
+
+def test_the_format_rule_goes_after_the_skill_and_before_the_transcript(make_client, fresh_home, transcripts_dir):
+    # As anarlog's editable « Auto » format: the user's rule shapes the report; the material
+    # (entourage, transcript) is still sent apart, so the rule cannot take it out.
+    import people
+    brain = Scripted(["<compte-rendu>\n# Compte-rendu — Point\n</compte-rendu>"])
+    client, watcher, _ = setup(make_client, fresh_home, transcripts_dir, brain)
+    watcher.people = people.Directory(people.Directory.parse(json.dumps({"people": [
+        {"name": "Alice Martin", "role": "Cheffe de projet"}]})))
+    assert client.put("/api/settings", json={"reports": {"format": f"  {FORMAT}\n"}}).status_code == 200
+    r = client.post("/api/reports", json=START).json()
+    assert r["ok"], r
+    assert r["report"]["customFormat"] is True
+    wait_for(client, r["report"]["id"], ("done", "error"))
+    prompt = brain.prompts[0]
+    start, end = prompt.index(reports.FORMAT_START), prompt.index(reports.FORMAT_END)
+    assert FORMAT in prompt[start:end] and reports.FORMAT_RULE in prompt[start:end]
+    assert prompt.index("--- Fin du skill « meeting-report » ---") < start
+    assert end < prompt.index(reports.VOCAB_START) < prompt.index(reports.VTT_START)
+    assert "On livre vendredi." in prompt and "Alice Martin : Cheffe de projet" in prompt
+
+
+def test_without_a_format_rule_the_prompt_is_unchanged():
+    s = reports.Session(id="cr1", title="Hebdo", meeting_id="", skill=SimpleNamespace(name="meeting-report", references=[]),
+                        body="Méthode.", vtt_path=Path("x.vtt"), vtt="WEBVTT", cues=3)
+    before = reports.build_prompt(s)
+    assert reports.FORMAT_START not in before
+    s.custom_format = FORMAT
+    after = reports.build_prompt(s)
+    block = "\n".join(["", reports.FORMAT_START, reports.FORMAT_RULE, FORMAT, reports.FORMAT_END, ""])
+    assert after.count(block) == 1 and after.replace(block, "", 1) == before
+
+
+def test_automatic_reports_get_the_same_format_rule():
+    s = reports.Session(id="cr1", title="Hebdo", meeting_id="t#1", skill=SimpleNamespace(name="meeting-report", references=[]),
+                        body="Méthode.", vtt_path=Path("x.vtt"), vtt="WEBVTT", cues=3, autonomous=True,
+                        custom_format=FORMAT)
+    prompt = reports.build_prompt(s)
+    assert FORMAT in prompt and reports.AUTONOMOUS_RULE in prompt
+
+
+def test_a_broken_format_reader_never_blocks_the_report(make_client, fresh_home, transcripts_dir):
+    brain = Scripted(["<compte-rendu>\n# Compte-rendu — Point\n</compte-rendu>"])
+    client, watcher, _ = setup(make_client, fresh_home, transcripts_dir, brain)
+
+    def broken():
+        raise RuntimeError("réglage illisible")
+
+    watcher.reports._format = broken
+    r = client.post("/api/reports", json=START).json()
+    assert r["ok"], r
+    assert wait_for(client, r["report"]["id"], ("done", "error"))["status"] == "done"
+    assert reports.FORMAT_START not in brain.prompts[0]

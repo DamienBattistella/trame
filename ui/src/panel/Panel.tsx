@@ -13,6 +13,7 @@ import { Card } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { REPORT_FORMAT_EXAMPLE, REPORT_FORMAT_MAX, reportFormatChange } from "@/lib/reportFormat";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { BrainChoice } from "@/components/BrainConnect";
@@ -729,6 +730,10 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
                         onChange={(autoReport) => update("github", { github: { ...github, write: { ...github.write, autoReport } } })}
                       />
                       {github.write.autoReport && <AutoReportsList trame={trame} />}
+                      <ReportFormat
+                        value={settings.reports.format}
+                        onChange={(format) => update("github", { reports: { format } })}
+                      />
                       <div className="px-4 py-2.5 text-xs text-muted-foreground">
                         {github.write.autoReport
                           ? "Automatique seulement pour les réunions terminées après l'activation, en brouillon, une fois par réunion. "
@@ -1518,6 +1523,45 @@ function DefaultReportRepo({
 }
 
 /** Où le compte-rendu est déposé dans le dépôt. {date} = jour de la réunion, {slug} = titre. */
+/** Consigne de format des comptes-rendus : ajoutée au skill dans chaque prompt, interactif ou
+ *  automatique. Enregistrée en quittant le champ ; vide, le skill s'applique seul. */
+function ReportFormat({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const id = useId();
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const commit = (next: string) => {
+    const change = reportFormatChange(next, value);
+    if (change === null) setDraft(value);
+    else onChange(change);
+  };
+  return (
+    <div className="flex flex-col gap-1.5 px-4 py-3">
+      <div className="flex items-center justify-between gap-2">
+        <Label htmlFor={id} className="text-sm font-normal">Format du compte-rendu</Label>
+        {value && (
+          <Button variant="ghost" size="sm" className="h-7 rounded-full text-muted-foreground" onClick={() => { setDraft(""); commit(""); }}>
+            <RotateCcw className="size-3.5" /> Revenir au format par défaut
+          </Button>
+        )}
+      </div>
+      <Textarea
+        id={id}
+        value={draft}
+        maxLength={REPORT_FORMAT_MAX}
+        placeholder={REPORT_FORMAT_EXAMPLE}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => commit(draft)}
+        className="min-h-20 text-xs"
+      />
+      <span className="text-xs text-muted-foreground">
+        Ordre des sections, sections à ajouter, longueur : ajouté au skill meeting-report, pour chaque compte-rendu.
+        La transcription et les participants sont toujours envoyés à part. Le compte-rendu automatique n'est publié
+        qu'avec des décisions ou des actions : garde-les. Un compte-rendu déjà écrit ne change pas, régénère-le.
+      </span>
+    </div>
+  );
+}
+
 function PathTemplate({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);

@@ -140,6 +140,7 @@ export function demoSession(m: Meeting, dir: string): ReportSession {
     references: [],
     phase: "report",
     followupRepo: "",
+    customFormat: false,
     issues: [],
     rules: [],
   };
