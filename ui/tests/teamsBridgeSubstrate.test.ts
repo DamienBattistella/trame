@@ -79,6 +79,9 @@ const page = ({ token = jwt("ONE") as string | null } = {}) => {
   let offset = 0;
   let current = token;
   const RealDate = Date;
+  // Horloge figée : le temps n'avance que par `sleep` et `advance`. Ajouté à l'heure réelle,
+  // le temps de calcul d'une machine chargée raccourcissait les pauses mesurées (< 300 ms).
+  const start = RealDate.now();
   const ctx: any = {
     crypto,
     atob,
@@ -87,7 +90,7 @@ const page = ({ token = jwt("ONE") as string | null } = {}) => {
     clearTimeout,
     Date: class extends RealDate {
       static now() {
-        return RealDate.now() + offset;
+        return start + offset;
       }
     },
     msal: {
