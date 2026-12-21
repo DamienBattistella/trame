@@ -31,6 +31,7 @@ client sait poser une question). Un outil absent de ta liste : ta clé n'y a pas
 | `list_mail_drafts` | Lire | brouillons Outlook récents |
 | `get_calendar` | Lire | l'agenda, jour par jour (42 jours au plus) |
 | `list_meetings` | Lire | réunions terminées et transcriptions disponibles |
+| `get_meeting_history` | Lire | occurrences précédentes d'une série (transcriptions, comptes-rendus), pour préparer une réunion |
 | `get_meeting_report` | Lire | le dernier compte-rendu produit dans Trame |
 | `get_meeting_transcript` | Préparer | toute la transcription (`save=true` l'enregistre sur le poste) |
 | `sharepoint_search`, `sharepoint_recent`, `sharepoint_list_sites`, `sharepoint_list_drives`, `sharepoint_list_pages`, `sharepoint_list_files`, `sharepoint_read_file`, `sharepoint_open_url` | Lire | SharePoint, en lecture seule |

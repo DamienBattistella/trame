@@ -24,6 +24,7 @@ import settings as settingsmod
 import presence as presencemod
 import telemetry
 import transcripts as transcriptsmod
+import meeting_tools
 from brain.agent_data import AgentData
 from brain.mail_design import render_dedalus_mail
 from google_calendar import GoogleCalendar, GoogleCalendarClient
@@ -395,6 +396,19 @@ TOOLS: list[dict] = [
           {"transcript_only": {"type": "boolean", "default": True,
                                "description": "Seulement les réunions qui ont une transcription"},
            "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 30}}),
+    _tool("get_meeting_history", "Réunions précédentes de la même série",
+          "Les occurrences précédentes d'une réunion, les plus récentes d'abord, lues dans la liste gardée sur le "
+          "poste (rien n'est lu dans Teams) : même conversation de réunion (match=series), ou même titre dans une "
+          "autre conversation (match=title). Pour chacune : meeting_id, titre, date, créneau, organisateur, "
+          "transcription disponible et chemin du .vtt déjà enregistré, comptes-rendus connus (Trame, dépôts "
+          "GitHub). Avec le meeting_id d'une occurrence : celles d'avant ; avec le chat_id d'un événement de "
+          "get_calendar : toutes. Lis ensuite une transcription avec get_meeting_transcript. " + MEETING_UNTRUSTED,
+          {"meeting_id": {"type": "string", "minLength": 1, "maxLength": 700,
+                          "description": "meeting_id de list_meetings, ou chat_id d'un événement de get_calendar"},
+           "offset": {"type": "integer", "minimum": 0, "default": 0},
+           "limit": {"type": "integer", "minimum": 1, "maximum": meeting_tools.HISTORY_MAX,
+                     "default": meeting_tools.HISTORY_LIMIT}},
+          ["meeting_id"]),
     _tool("get_meeting_transcript", "Transcription d'une réunion (.vtt)",
           "Transcription d'une réunion au format WebVTT (en-tête WEBVTT, note Date/Titre/Organisateur, "
           "« HH:MM:SS.mmm --> HH:MM:SS.mmm » et « <v Orateur>texte</v> »), relue dans l'onglet Transcript du "
@@ -1238,6 +1252,47 @@ def make_router(
         out = watcher.save_transcript(thread_id, mid, args.get("directory") or None, save=save, content=content)
         return {**out, "note": MEETING_UNTRUSTED}
 
+    def meeting_reports(page: list[dict]) -> dict[str, list[dict]]:
+        """Comptes-rendus connus d'une page de réunions : ceux de Trame (cette session), puis
+        ceux trouvés dans les dépôts GitHub (best effort, jamais bloquant)."""
+        out: dict[str, list[dict]] = {}
+        wanted = {m["meeting_id"] for m in page}
+        for r in watcher.reports.list():
+            if r.get("meetingId") in wanted and r.get("report"):
+                out.setdefault(r["meetingId"], []).append(
+                    {"source": "trame", "id": r["id"], "status": r["status"], "saved_path": r.get("savedPath") or None,
+                     "published": r.get("published") or None})
+        try:
+            status = getattr(getattr(watcher, "auto_reporter", None), "github_status", lambda: None)()
+            found = watcher.github_meeting_reports(
+                [{"meetingId": m["meeting_id"], "title": m.get("title") or "", "date": m.get("date")} for m in page], status)
+        except Exception:
+            found = {}
+        for mid, res in (found.get("results") or {}).items():
+            hit = (res or {}).get("match")
+            if hit and mid in wanted:
+                out.setdefault(mid, []).append(
+                    {"source": "github", "repo": hit.get("repo"), "path": hit.get("path"), "url": hit.get("url"),
+                     "pr_number": hit.get("prNumber"), "pr_url": hit.get("prUrl") or None, "sure": bool(hit.get("sure"))})
+        return out
+
+    def saved_transcript(m: dict) -> Optional[str]:
+        try:
+            day = date.fromisoformat(m["date"]) if m.get("date") else None
+            path = transcriptsmod.saved_file(transcriptsmod.chosen_dir(cfgmod._home()), str(m.get("title") or "Réunion"), day)
+        except (OSError, ValueError, transcriptsmod.TranscriptError):
+            return None
+        return str(path) if path else None
+
+    def tool_meeting_history(args: dict) -> Any:
+        known, _ = transcriptsmod.load_meetings(cfgmod._home())
+        try:
+            out = meeting_tools.history(known, str(args.get("meeting_id") or ""), args.get("offset"), args.get("limit"),
+                                        saved=saved_transcript, reports=meeting_reports)
+        except transcriptsmod.TranscriptError as e:
+            raise ValueError(str(e))
+        return {**out, "note": MEETING_UNTRUSTED}
+
     def tool_list_mails(args: dict) -> Any:
         box = str(args.get("box") or "focused")
         limit = max(1, min(50, int(args.get("limit") or 20)))
@@ -1654,7 +1709,7 @@ def make_router(
         "suggest_reply": tool_suggest, "propose_reply": tool_propose, "edit_draft": tool_edit,
         "dismiss_draft": tool_dismiss, "follow_conversation": tool_follow, "set_paused": tool_pause,
         "catch_up": tool_catch_up, "type_in_teams": tool_type,
-        "list_saved_messages": tool_saved, "list_activity": tool_activity, "list_meetings": tool_meetings, "get_meeting_transcript": tool_transcript,
+        "list_saved_messages": tool_saved, "list_activity": tool_activity, "list_meetings": tool_meetings, "get_meeting_transcript": tool_transcript, "get_meeting_history": tool_meeting_history,
         "send_draft": tool_send_draft, "send_message": tool_send_message,
         "list_mails": tool_list_mails, "search_mails": tool_search_mails, "read_mail": tool_read_mail, "suggest_mail_reply": tool_suggest_mail,
         "list_mail_drafts": tool_list_mail_drafts, "add_mail_draft_cc": tool_add_mail_draft_cc,

@@ -29,7 +29,7 @@ const TOOL_GROUPS: { title: string; send?: boolean; tools: [string, string][] }[
       ["get_persona", "ton SOUL.md"],
       ["get_my_status", "ton statut Teams et ton message de statut"],
       ["list_saved_messages · list_activity", "messages enregistrés, activité Teams et derniers appels"],
-      ["list_meetings · get_meeting_transcript", "réunions transcrites ; peut enregistrer le .vtt sur ce poste"],
+      ["list_meetings · get_meeting_history · get_meeting_transcript", "réunions transcrites, occurrences précédentes d'une série ; peut enregistrer le .vtt sur ce poste"],
       ["list_mails · read_mail", "boîte de réception Outlook et fil d'un mail"],
       ["list_mail_drafts", "brouillons récents dans Outlook"],
       ["search_mails", "recherche dans toute la boîte Outlook (reçus, envoyés)"],
