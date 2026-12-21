@@ -144,6 +144,21 @@ class FollowUpSettings(BaseModel):
     delay_hours: int = Field(default=24, ge=1, le=168)
 
 
+class MeetingBriefSettings(BaseModel):
+    """Fiche avant réunion : reprendre le dernier compte-rendu de la série. `enabled` montre
+    la fiche (Calendrier, Réunions, MCP) ; `auto` la prépare d'office `lead_minutes` avant une
+    réunion Teams à plusieurs qui a déjà de la matière, et le signale par une notification."""
+    enabled: bool = True
+    auto: bool = True
+    lead_minutes: int = Field(default=60, ge=10, le=240)
+
+
+def _meeting_brief(value: object) -> MeetingBriefSettings:
+    mb = value if isinstance(value, dict) else {}
+    return MeetingBriefSettings(enabled=mb.get("enabled") is not False, auto=mb.get("auto") is not False,
+                                lead_minutes=_int(mb.get("lead_minutes", 60), 60, 10, 240))
+
+
 def follow_up_delay(f: dict) -> int:
     return _int((f or {}).get("delay_hours", 24), 24, 1, 168)
 
@@ -416,6 +431,7 @@ class Settings(BaseModel):
     safety: SafetySettings
     brief: BriefSettings
     follow_ups: FollowUpSettings = FollowUpSettings()
+    meeting_brief: MeetingBriefSettings = MeetingBriefSettings()
     archive: ArchiveSettings = ArchiveSettings()
     telemetry: TelemetrySettings = TelemetrySettings()
     mcp: McpSettings = McpSettings()
@@ -482,6 +498,12 @@ class BriefPatch(_Patch):
 class FollowUpPatch(_Patch):
     enabled: Optional[bool] = None
     delay_hours: Optional[int] = Field(default=None, ge=1, le=168)
+
+
+class MeetingBriefPatch(_Patch):
+    enabled: Optional[bool] = None
+    auto: Optional[bool] = None
+    lead_minutes: Optional[int] = Field(default=None, ge=10, le=240)
 
 
 class ArchivePatch(_Patch):
@@ -611,6 +633,7 @@ class SettingsPatch(_Patch):
     safety: Optional[SafetyPatch] = None
     brief: Optional[BriefPatch] = None
     follow_ups: Optional[FollowUpPatch] = None
+    meeting_brief: Optional[MeetingBriefPatch] = None
     archive: Optional[ArchivePatch] = None
     telemetry: Optional[TelemetryPatch] = None
     mcp: Optional[McpPatch] = None
@@ -684,6 +707,7 @@ def from_config(cfg: dict) -> Settings:
         ),
         follow_ups=FollowUpSettings(enabled=bool((cfg.get("follow_ups") or {}).get("enabled", True)),
                                     delay_hours=follow_up_delay(cfg.get("follow_ups") or {})),
+        meeting_brief=_meeting_brief(cfg.get("meeting_brief")),
         archive=ArchiveSettings(after_days=archive_after(cfg.get("archive") or {}),
                                 hide_in_teams=bool((cfg.get("archive") or {}).get("hide_in_teams", False))),
         telemetry=_telemetry(cfg.get("telemetry", {})),
@@ -994,7 +1018,7 @@ def apply(cfg: dict, patch: SettingsPatch) -> tuple[dict, Settings]:
         safety[key] = getattr(merged.safety, key)
     # Merge, never replace: keys this version does not know (hand-edited, or written by
     # another version) must survive a settings save, so an update never drops an option.
-    for name in ("brief", "follow_ups", "archive", "telemetry", "mcp", "teams_web", "labs", "reports", "ui"):
+    for name in ("brief", "follow_ups", "meeting_brief", "archive", "telemetry", "mcp", "teams_web", "labs", "reports", "ui"):
         section = out.get(name)
         section = section if isinstance(section, dict) else {}
         values = getattr(merged, name).model_dump(exclude={"mail_source"} if name == "ui" else None)
@@ -1010,7 +1034,7 @@ def apply(cfg: dict, patch: SettingsPatch) -> tuple[dict, Settings]:
             values = {k: v for k, v in values.items() if k in raw.get(name, {})}
             if not values and name not in out:
                 continue
-        if name == "teams_web":
+        if name in ("teams_web", "meeting_brief"):
             # Un défaut n'est pas un choix : il n'est pas écrit, sinon il resterait figé sur le
             # disque quand une version suivante le change.
             values = {k: v for k, v in values.items() if k in section or k in raw.get(name, {})}
