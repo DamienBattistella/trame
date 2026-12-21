@@ -8,6 +8,7 @@ import subprocess
 from threading import Lock
 
 import reflection
+import user_errors
 
 from winproc import _creationflags
 from brain.base import Brain, build_prompt, clean_reply
@@ -18,7 +19,8 @@ _install_lock = Lock()
 
 
 class CopilotAuthRequired(ValueError):
-    pass
+    # Copilot not connected: the user's account, not a bug (see user_errors).
+    user_error_kind = user_errors.NOT_CONNECTED
 
 
 def _invocation(command: str, args: list[str] | None) -> tuple[list[str], list[str]]:
@@ -185,7 +187,7 @@ class CopilotBrain(Brain):
             timeout=timeout,
         )
         if proc.returncode != 0:
-            raise RuntimeError(f"gh copilot a échoué: {proc.stderr.strip()[:200]}")
+            raise user_errors.runtime_error(f"gh copilot a échoué: {proc.stderr.strip()[:200]}")
         return proc.stdout.strip()
 
     def _cancellable(self, command: list[str], input_text: str | None, timeout: float) -> str:
@@ -207,5 +209,5 @@ class CopilotBrain(Brain):
             unhook()
         reflection.check_cancelled()
         if proc.returncode != 0:
-            raise RuntimeError(f"gh copilot a échoué: {(err or '').strip()[:200]}")
+            raise user_errors.runtime_error(f"gh copilot a échoué: {(err or '').strip()[:200]}")
         return (out or "").strip()

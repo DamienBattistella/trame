@@ -7,6 +7,7 @@ import threading
 from typing import Any, Iterator, Optional
 
 import config as cfgmod
+import user_errors
 
 SERVICE = "trame"
 FILE_NAME = "otel.jsonl"
@@ -127,7 +128,13 @@ def span(name: str, **attrs: Any) -> Iterator[Any]:
         yield None
         return
     with tracer.start_as_current_span(f"trame.{name}", attributes=_clean(attrs)) as s:
-        yield s
+        try:
+            yield s
+        except Exception as e:
+            # Still an error on the span (recorded on the way out): only marked when the
+            # user's account or the provider is the cause, so real bugs stand out.
+            set_attrs(s, **user_errors.attributes(user_errors.classify_exception(e)))
+            raise
 
 
 def set_attrs(s: Any, **attrs: Any) -> None:
@@ -135,8 +142,16 @@ def set_attrs(s: Any, **attrs: Any) -> None:
         s.set_attributes(_clean(attrs))
 
 
+def user_error_kind(level: str, text: str) -> Optional[str]:
+    """For a warning or an error: the user-error family it describes (quota, expired
+    session…), or None. The message text quoted « … » is never looked at."""
+    return user_errors.classify(text) if level in ("warn", "error") else None
+
+
 def event(level: str, text: str, **attrs: Any) -> None:
     if _state["handler"] is None:
         return
     body = redact(text)
+    # Same level, same text: the mark only lets a trace tell the user's account from a bug.
+    attrs = {**user_errors.attributes(user_error_kind(level, text)), **attrs}
     _logger.log(_LEVELS.get(level, logging.INFO), body, extra={**_clean(attrs), "trame.level": level})

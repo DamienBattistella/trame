@@ -404,7 +404,7 @@ def test_typing_is_never_sent_for_drafts_prepared_by_the_assistant_or_mcp(make_c
     # Un seul point d'entrée : la route de la zone de saisie. Ni l'outil MCP, ni la file
     # d'envoi, ni le cerveau n'appellent le signal ; l'op de la page n'a qu'un appelant.
     sources = {p.name: p.read_text(encoding="utf-8") for p in [*BACKEND.glob("*.py"), *(BACKEND / "drivers").glob("*.py"), *(BACKEND / "brain").glob("*.py")]}
-    assert [n for n, s in sources.items() if "send_typing" in s] == sorted(
+    assert sorted(n for n, s in sources.items() if "send_typing" in s) == sorted(
         n for n in ("app.py", "watcher.py", "web_api.py", "mock.py") if "send_typing" in sources[n])
     assert "send_typing" not in sources["mcp_server.py"] and "typing_api" not in sources["mcp_server.py"]
     assert sources["app.py"].count("watcher.send_typing(") == 1 and sources["watcher.py"].count("send_typing(") == 1

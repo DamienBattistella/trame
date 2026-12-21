@@ -5,7 +5,9 @@ appended to `journal.jsonl` in the Trame folder so older activity stays searchab
 Message text quoted « … » is masked on disk unless content is allowed in telemetry
 (`telemetry.redact`): only this session's lines, kept in memory, show it. The file is
 bounded: past twice `max_entries` lines it is rewritten with the last `max_entries`.
-Matching ignores case and accents, like the search in messages (`search.fold`)."""
+Matching ignores case and accents, like the search in messages (`search.fold`).
+A warning due to the user's account or the provider (`user_errors`) is marked on disk
+(`cause`, `kind`), level and text unchanged."""
 from __future__ import annotations
 import json
 import threading
@@ -46,7 +48,7 @@ class Journal:
         return out
 
     def append(self, item: LogItem) -> None:
-        line = json.dumps({"ts": item.ts, "level": item.level, "text": telemetry.redact(item.text)}, ensure_ascii=False)
+        line = json.dumps(_disk(item), ensure_ascii=False)
         with self._lock:
             self._entries.append(item)
             if len(self._entries) > self.max_entries:
@@ -66,7 +68,7 @@ class Journal:
         tmp = self.path.with_suffix(".tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             for e in keep:
-                f.write(json.dumps({"ts": e.ts, "level": e.level, "text": telemetry.redact(e.text)}, ensure_ascii=False) + "\n")
+                f.write(json.dumps(_disk(e), ensure_ascii=False) + "\n")
         tmp.replace(self.path)
         self._lines_on_disk = len(keep)
 
@@ -96,6 +98,17 @@ class Journal:
         return {"items": page, "total": total,
                 "next": page[-1].ts if len(matches) > limit else None,
                 "oldest": entries[0].ts if entries else None}
+
+
+def _disk(item: LogItem) -> dict:
+    """A journal line as written to disk. A warning due to the user's account or the
+    provider (quota, expired session, rate limit…) keeps its level and its text, and
+    says so (`cause`, `kind`): an export then tells it from a bug at a glance."""
+    line = {"ts": item.ts, "level": item.level, "text": telemetry.redact(item.text)}
+    kind = telemetry.user_error_kind(item.level, item.text)
+    if kind:
+        line.update(cause="user", kind=kind)
+    return line
 
 
 def now_item(level: str, text: str) -> LogItem:
