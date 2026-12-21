@@ -164,3 +164,20 @@ def test_api_morning_brief_generate_and_tasks(make_client):
     assert r_del.status_code == 200
     r_get = client.get("/api/morning-brief", params={"day": today})
     assert all(t["id"] != manual_id for t in r_get.json()["brief"]["tasks"])
+
+
+def test_api_morning_task_refusals_say_why_instead_of_crashing(make_client):
+    """Un refus du « Matin » (tâche inconnue, titre vide) répond 404 / 422 avec sa raison,
+    pas une erreur 500 : les routes levaient HTTPException sans l'importer."""
+    client, _watcher, _driver = make_client()
+    today = date.today().isoformat()
+
+    empty = client.post("/api/morning-brief/tasks", json={"day": today, "title": "   "})
+    assert empty.status_code == 422
+    assert empty.json()["error"] == "Le titre de la tâche est vide."
+
+    assert client.post("/api/morning-brief/tasks", json={"day": today, "title": "Appeler RH"}).status_code == 200
+    missing = client.delete("/api/morning-brief/tasks/nope", params={"day": today})
+    assert missing.status_code == 404 and missing.json()["error"] == "Tâche introuvable."
+    unknown = client.patch("/api/morning-brief/tasks/nope", json={"day": today, "done": True})
+    assert unknown.status_code == 404 and unknown.json()["error"] == "Tâche introuvable."

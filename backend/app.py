@@ -1687,7 +1687,7 @@ def create_app(
                 source=body.source, source_ref=body.source_ref,
             )
         except ValueError as e:
-            raise HTTPException(status_code=422, detail=str(e))
+            raise ActionError(422, str(e))
         return {"ok": True, "task": task}
 
     @app.patch("/api/morning-brief/tasks/{task_id}")
@@ -1698,9 +1698,9 @@ def create_app(
                 target, task_id, done=body.done, title=body.title, priority=body.priority,
             )
         except KeyError as e:
-            raise HTTPException(status_code=404, detail=str(e))
+            raise ActionError(404, e.args[0] if e.args else "Tâche introuvable.")
         except ValueError as e:
-            raise HTTPException(status_code=422, detail=str(e))
+            raise ActionError(422, str(e))
         return {"ok": True, "task": task}
 
     @app.delete("/api/morning-brief/tasks/{task_id}")
@@ -1709,7 +1709,7 @@ def create_app(
         try:
             watcher.morning_briefs.delete_task(target, task_id)
         except KeyError as e:
-            raise HTTPException(status_code=404, detail=str(e))
+            raise ActionError(404, e.args[0] if e.args else "Tâche introuvable.")
         return {"ok": True}
 
     @app.get("/api/threads/{thread_id:path}/brief")
