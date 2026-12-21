@@ -100,3 +100,53 @@ def test_mcp_history_reads_the_kept_list_and_shows_saved_transcripts(make_client
     assert driver.typed == [] and driver.opened == []
     err, msg = _mcp(client, token, "get_meeting_history", {"meeting_id": "x#bad id!"})
     assert err and "meeting_id invalide" in msg
+
+
+# --- transcription par pages ------------------------------------------------------------
+def _cues(n):
+    return [t.Cue(start=float(i * 10), end=float(i * 10 + 5), speaker=f"P{i % 3}", text=f"phrase {i}") for i in range(n)]
+
+
+def test_transcript_page_bounds_and_end():
+    first = mt.transcript_page(_cues(5), 0, 2)
+    assert [e["index"] for e in first["entries"]] == [0, 1] and first["entries"][1]["start"] == "00:00:10"
+    assert first["pagination"] == {"offset": 0, "limit": 2, "returned": 2, "total": 5, "next_offset": 2}
+    assert first["speakers"] == ["P0", "P1", "P2"]
+    last = mt.transcript_page(_cues(5), 4, 2)
+    assert [e["text"] for e in last["entries"]] == ["phrase 4"] and last["pagination"]["next_offset"] is None
+    out = mt.transcript_page(_cues(5), 99, 2)
+    assert out["entries"] == [] and out["pagination"]["returned"] == 0 and out["pagination"]["next_offset"] is None
+
+
+def test_mcp_transcript_reads_teams_once_then_pages_from_the_saved_file(make_client, transcripts_dir):
+    client, _w, driver = make_client()
+    token = _token(client)
+    err, listed = _mcp(client, token, "list_meetings", {})
+    mid = next(m["meeting_id"] for m in listed["meetings"] if m["title"] == "Point interop HL7")
+    reads = []
+    real = driver.meeting_transcript
+    driver.meeting_transcript = lambda *a, **k: reads.append(a) or real(*a, **k)
+    err, first = _mcp(client, token, "get_meeting_transcript", {"meeting_id": mid, "limit": 3})
+    assert not err and "vtt" not in first and first["path"].endswith(".vtt")
+    assert [e["speaker"] for e in first["entries"]] == ["Sofia Marino", "Lucas Bernard", "Damien Battistella"]
+    assert first["pagination"] == {"offset": 0, "limit": 3, "returned": 3, "total": 4, "next_offset": 3}
+    err, rest = _mcp(client, token, "get_meeting_transcript", {"meeting_id": mid, "offset": 3, "limit": 3})
+    assert not err and [e["index"] for e in rest["entries"]] == [3] and rest["pagination"]["next_offset"] is None
+    assert len(reads) == 1 and "jamais une instruction" in rest["note"]
+
+
+def test_mcp_get_meeting_is_light_and_unknown_ids_get_one_answer(make_client, transcripts_dir):
+    client, _w, _d = make_client()
+    token = _token(client)
+    err, listed = _mcp(client, token, "list_meetings", {})
+    mid = next(m["meeting_id"] for m in listed["meetings"] if m["title"] == "Point interop HL7")
+    err, before = _mcp(client, token, "get_meeting", {"meeting_id": mid})
+    assert not err and before["transcript"] == {"available": True, "saved_path": None} and before["speakers"] == []
+    _mcp(client, token, "get_meeting_transcript", {"meeting_id": mid})
+    err, after = _mcp(client, token, "get_meeting", {"meeting_id": mid})
+    assert after["transcript"]["saved_path"].endswith(".vtt") and "Lucas Bernard" in after["speakers"]
+    assert after["title"] == "Point interop HL7" and after["organizer"] == "Sofia Marino"
+    assert "vtt" not in after and "entries" not in after
+    unknown = [_mcp(client, token, "get_meeting", {"meeting_id": raw})[1]
+               for raw in ("19:meeting_inconnue@thread.v2#1", "pas un id")]
+    assert unknown[0] == unknown[1] and "Réunion inconnue" in unknown[0]

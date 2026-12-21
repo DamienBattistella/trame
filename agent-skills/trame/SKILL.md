@@ -41,8 +41,11 @@ contourner (voir *Respecter les droits de la clé*).
   `read_conversation` seulement si le résumé ne suffit pas.
 - Un mail : l'aperçu de `list_mails` ou de `search_mails` suffit souvent ;
   `read_mail` lit tout le fil.
-- Une réunion : `get_meeting_report` (dernier compte-rendu) avant
-  `get_meeting_transcript`, qui rend toute la transcription.
+- Une réunion : `get_meeting` (détail, comptes-rendus connus) et
+  `get_meeting_report` (dernier compte-rendu) avant `get_meeting_transcript`, qui se
+  lit par pages : suis `next_offset` seulement si la suite sert. `full=true` rend tout
+  le .vtt d'un coup (skill meeting-report). Pour préparer une réunion récurrente :
+  `get_meeting_history`.
 - Un document SharePoint : `sharepoint_search` ou `sharepoint_list_files`, puis
   `sharepoint_read_file` avec `max_chars` et, pour un PDF, `page_from` / `page_to`.
 

@@ -93,3 +93,31 @@ def history(known: Iterable[dict], meeting_id: str, offset: Any = 0, limit: Any 
     } for m, how in page]
     return {"meeting_id": str(meeting_id), "series": thread_id, "title": title, "meetings": meetings,
             "pagination": pagination(off, lim, len(meetings), len(picked))}
+
+
+def transcript_page(cues: list, offset: Any = 0, limit: Any = None) -> dict:
+    """Une page de prises de parole d'une transcription (cues de `transcripts.parse_vtt`)."""
+    off, lim = bounds(offset, limit, TRANSCRIPT_LIMIT, TRANSCRIPT_MAX)
+    page = cues[off:off + lim]
+    return {"entries": [{"index": off + i, "start": transcriptsmod.format_timestamp(c.start)[:8],
+                         "speaker": c.speaker, "text": c.text} for i, c in enumerate(page)],
+            "speakers": sorted({c.speaker for c in cues if c.speaker}),
+            "pagination": pagination(off, lim, len(page), len(cues))}
+
+
+def find(known: Iterable[dict], meeting_id: str) -> Optional[dict]:
+    """La réunion de la liste gardée, ou None (même réponse pour un id illisible ou inconnu)."""
+    try:
+        thread_id, mid = transcriptsmod.split_meeting_id(str(meeting_id or ""))
+    except transcriptsmod.TranscriptError:
+        return None
+    return next((m for m in known if m.get("thread_id") == thread_id and str(m.get("mid")) == mid), None)
+
+
+def detail(m: dict, saved_path: Optional[str], speakers: list[str], reports: list[dict]) -> dict:
+    """Le détail léger d'une réunion, sans le texte de la transcription."""
+    return {"meeting_id": m["meeting_id"], "title": m.get("title") or "", "date": m.get("date"), "when": m.get("when") or "",
+            "start": m.get("start"), "end": m.get("end"), "chat": m.get("chat") or "", "series": m.get("thread_id"),
+            "organizer": m.get("organizer") or "", "speakers": speakers,
+            "transcript": {"available": bool(m.get("transcript")), "saved_path": saved_path},
+            "reports": reports}

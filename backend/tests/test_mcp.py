@@ -208,13 +208,13 @@ def test_mcp_list_then_fetch_vtt(make_client, transcripts_dir):
     err, all_ = _mcp(client, token, "list_meetings", {"transcript_only": False, "limit": 1})
     assert len(all_["meetings"]) == 1
     mid = next(m["meeting_id"] for m in listed["meetings"] if m["title"] == "Rétro sprint 42")
-    err, got = _mcp(client, token, "get_meeting_transcript", {"meeting_id": mid})
+    err, got = _mcp(client, token, "get_meeting_transcript", {"meeting_id": mid, "full": True})
     assert not err and got["vtt"].startswith("WEBVTT\n") and Path(got["path"]).exists()
     assert got["date"] == "2026-11-23" and got["speakers"] == ["Chiara Rossi", "Damien Battistella"]
     assert t.parse_vtt(got["vtt"])[1].text == "À améliorer : épingler l'image du runner Windows."
     # Contenu seul, rien sur le disque.
     before = len(list(transcripts_dir.glob("*.vtt")))
-    err, only = _mcp(client, token, "get_meeting_transcript", {"meeting_id": mid, "save": False})
+    err, only = _mcp(client, token, "get_meeting_transcript", {"meeting_id": mid, "save": False, "full": True})
     assert not err and "path" not in only and only["vtt"] and len(list(transcripts_dir.glob("*.vtt"))) == before
     # Rien n'a été écrit dans Teams.
     assert driver.typed == [] and driver.sent_files == []
@@ -228,7 +228,8 @@ def test_mcp_meeting_errors(make_client, transcripts_dir):
     err, msg = _mcp(client, token, "get_meeting_transcript", {"meeting_id": "19:meeting_mock3@thread.v2#1700000003"})
     assert err and "Pas de transcription" in msg
     err, msg = _mcp(client, token, "get_meeting_transcript",
-                    {"meeting_id": "19:meeting_mock1@thread.v2#1700000001", "save": False, "include_content": False})
+                    {"meeting_id": "19:meeting_mock1@thread.v2#1700000001", "save": False, "include_content": False,
+                     "full": True})
     assert err and "rien à rendre" in msg
 
 
