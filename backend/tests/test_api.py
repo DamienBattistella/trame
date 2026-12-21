@@ -226,6 +226,8 @@ def test_settings_get(make_client):
             "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True, "mail_signature": "",
             "notifications": True, "notify_silent": False, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None, "mcp_servers_view": "map"},
+        "automations": {"report_ready": {"report_pr": {"enabled": False}, "teams_recap": {"enabled": False},
+                                         "markdown_export": {"enabled": False, "folder": ""}}},
     }
 
 
@@ -1261,3 +1263,46 @@ def test_send_delay_is_kept_and_checked():
     assert from_config({"ui": {"send_delay": 7}}).ui.send_delay == 5
     assert from_config({"ui": {"send_delay": "3"}}).ui.send_delay == 5
     assert from_config({}).ui.send_delay == 5
+
+
+def test_auto_report_setting_migrates_into_automations_without_loss(make_client, fresh_home):
+    """Avant les automatisations, la PR automatique vivait dans github.write.auto_report :
+    elle passe dans automations.report_ready.report_pr sans revenir au défaut, et les clés
+    que cette version ne connaît pas survivent à un enregistrement."""
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    w = cfg.setdefault("context", {}).setdefault("github", {}).setdefault("write", {})
+    w.update({"enabled": True, "auto_report": True, "draft": False, "default_repo": "acme/interop"})
+    cfg["automations"] = {"report_ready": {"slack_recap": {"enabled": True}},
+                          "before_meeting": {"brief": {"enabled": True, "minutes": 10}}}
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    client, _watcher, _driver = make_client()
+
+    s = client.get("/api/settings").json()["settings"]
+    assert s["automations"]["report_ready"]["report_pr"] == {"enabled": True}
+    assert s["github"]["write"]["auto_report"] is True and s["github"]["write"]["draft"] is False
+
+    r = client.put("/api/settings", json={"automations": {"report_ready": {"markdown_export": {"enabled": True}}}})
+    assert r.status_code == 200
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    rr = saved["automations"]["report_ready"]
+    assert rr["slack_recap"] == {"enabled": True}
+    assert saved["automations"]["before_meeting"] == {"brief": {"enabled": True, "minutes": 10}}
+    assert rr["markdown_export"]["enabled"] is True
+    w = saved["context"]["github"]["write"]
+    assert w["auto_report"] is True and w["draft"] is False and w["default_repo"] == "acme/interop"
+    assert client.get("/api/settings").json()["settings"]["automations"]["report_ready"]["report_pr"]["enabled"] is True
+
+    # Couper la PR depuis les automatisations coupe aussi l'ancien interrupteur (un seul réglage).
+    client.put("/api/settings", json={"automations": {"report_ready": {"report_pr": {"enabled": False}}}})
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["automations"]["report_ready"]["report_pr"]["enabled"] is False
+    assert saved["context"]["github"]["write"]["auto_report"] is False
+
+
+def test_automation_export_folder_is_checked(make_client):
+    client, _watcher, _driver = make_client()
+    bad = client.put("/api/settings", json={"automations": {"report_ready": {"markdown_export": {"folder": "relatif"}}}})
+    assert bad.status_code == 422
+    ok = client.put("/api/settings", json={"automations": {"report_ready": {"markdown_export": {"folder": "C:\\CR"}}}})
+    assert ok.json()["settings"]["automations"]["report_ready"]["markdown_export"]["folder"] == "C:\\CR"
