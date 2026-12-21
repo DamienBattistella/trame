@@ -57,6 +57,7 @@ import { refusePastedFiles } from "@/lib/pasteRefusal";
 import { composeOf, keepCompose, quoteKey, quoteToAdopt, sameQuote } from "@/lib/composeDrafts";
 import { ensureReaction, reactOn, sameMessage } from "@/lib/reactions";
 import { containsPreviewMessage, type DiscussionHistory } from "@/lib/discussionHistory";
+import { STALE_DRAFT_LABEL, staleDraftShown } from "@/lib/draftStale";
 import { PendingFiles } from "@/components/PendingFiles";
 import type { BriefTarget } from "@/components/BriefSheet";
 
@@ -1837,6 +1838,7 @@ export function DiscussionView({
   // Ton propre envoi te ramène toujours en bas, même si tu lisais plus haut.
   const toBottom = () => requestAnimationFrame(() => void scroller.current?.scrollToBottom("smooth"));
   const showFresher = !!fresher && !!text && fresher.trim() !== text.trim();
+  const showStale = staleDraftShown(draft, text);
 
   return (
     <div ref={root} className="flex h-full min-h-0 flex-col">
@@ -2247,9 +2249,14 @@ export function DiscussionView({
           {/* Absents du bureau, comme le bandeau de Teams au-dessus de sa zone de saisie. */}
           <AwayBanner away={threadPeople.away} />
           {/* Le texte fantôme et sa touche Tab disent déjà qu'une réponse est proposée :
-              cette ligne ne sert qu'à la source GitHub et à une proposition plus récente. */}
-          {(draft?.usedGithub || showFresher) && (
+              cette ligne ne sert qu'à la source GitHub, à une proposition périmée et à une plus récente. */}
+          {(draft?.usedGithub || showFresher || showStale) && (
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              {showStale && (
+                <span data-testid="draft-stale" className="text-warning">
+                  {STALE_DRAFT_LABEL}
+                </span>
+              )}
               {draft?.usedGithub && (
                 <Tooltip>
                   <TooltipTrigger asChild>

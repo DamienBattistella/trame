@@ -284,6 +284,9 @@ class Draft(BaseModel):
     sender_label: Optional[str] = None
     # Le message auquel cette réponse répond (citation dans Teams), quand il est connu.
     reply_to: Optional[MessageRef] = None
+    # Des messages sont arrivés dans la conversation depuis que la réponse a été déposée, et
+    # aucune proposition plus récente ne l'a remplacée : elle répond peut-être à côté.
+    stale: bool = False
 
     model_config = ConfigDict(populate_by_name=True)
 

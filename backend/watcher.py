@@ -2434,9 +2434,28 @@ class Watcher:
         # Followed or not, an open discussion view rereads the conversation: its cached
         # copy lacks this message (one of the user's own, typed in Teams, included).
         self._touch(msg.thread_id)
+        self._mark_stale_drafts(msg)
         self._track(msg.thread_id, [msg])
         self._notice(msg)
         self._process(msg)
+
+    def _mark_stale_drafts(self, msg: IncomingMessage) -> None:
+        """Un message arrivé après une réponse en attente la rend périmée (badge dans Trame,
+        envoi par MCP seulement avec confirmation), sauf le message même auquel elle répond,
+        relu après coup. Une proposition plus récente la remplacera, fraîche. La réponse est
+        remplacée (pas modifiée) : un envoi qui attendait sa confirmation voit qu'elle a changé.
+        Celle en cours d'envoi n'est pas touchée."""
+        def answered(d: Draft) -> bool:
+            if d.reply_to is not None and d.reply_to.id and msg.id:
+                return d.reply_to.id == msg.id
+            return msg.text.strip() == d.incoming.strip() and msg.sender == d.from_
+
+        with self._lock:
+            hit = [d for d in self.state.drafts if d.thread_id == msg.thread_id and not d.stale
+                   and d.id not in self._in_flight and not answered(d)]
+            if hit:
+                ids = {d.id for d in hit}
+                self.state.drafts = [d.model_copy(update={"stale": True}) if d.id in ids else d for d in self.state.drafts]
 
     def _notice(self, msg: IncomingMessage) -> None:
         """Announce a received message, followed conversation or not. Never the user's
