@@ -52,7 +52,7 @@ const TONE_CLASS = {
 export function AutomationsSettings({ trame, value, githubWrite, onChange }: {
   trame: Trame;
   value: AutomationSettings;
-  /** L'écriture GitHub est permise (Réglages › GitHub) : sans elle, pas de PR. */
+  /** GitHub consulté et écriture permise (Réglages › GitHub) : sans eux, pas de PR. */
   githubWrite: boolean;
   onChange: (patch: AutomationPatch) => void;
 }) {
@@ -75,7 +75,7 @@ export function AutomationsSettings({ trame, value, githubWrite, onChange }: {
               checked={isOn(value, kind)}
               disabled={kind === "report_pr" && !githubWrite}
               hint={kind === "report_pr" && !githubWrite
-                ? "Autorise d'abord Trame à ouvrir des pull requests (Réglages › GitHub)."
+                ? "Allume d'abord « Consulter GitHub » et « Autoriser Trame à ouvrir des pull requests » (Réglages › GitHub)."
                 : HINTS[kind]}
               onChange={(enabled) => onChange(togglePatch(kind, enabled))}
             >
