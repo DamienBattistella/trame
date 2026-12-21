@@ -71,9 +71,11 @@ def test_local_report_then_transcript_when_no_repo_has_one():
 
 
 def test_renamed_series_is_found_by_its_chat_and_unknown_series_by_a_clear_title():
-    known = [meeting("2026-12-14", "b", title="Hebdo (ancien nom)")]
-    files = {f"{SERIES}#b": {"report": "/t/a.md"}}
-    assert prep.pick_sources(target(), known, [], files)[0].date == "2026-12-14"
+    known = [meeting("2026-12-14", "b", title="Hebdo (ancien nom)"),
+             # Invitation envoyée à part, dans une autre conversation, sous l'ancien nom de la série.
+             meeting("2026-12-07", "z", title="Hebdo (ancien nom)", thread="title-19:meeting_autre@thread.v2")]
+    files = {f"{SERIES}#b": {"report": "/t/a.md"}, "title-19:meeting_autre@thread.v2#z": {"report": "/t/z.md"}}
+    assert [s.date for s in prep.pick_sources(target(), known, [], files)] == ["2026-12-14", "2026-12-07"]
     # Aucune occurrence connue : le compte-rendu le plus récent qui porte nettement le titre.
     reports = ri.index_files(REPO, ["docs/reports/2026-11-30-point-hebdo-plateforme.md",
                                     "docs/reports/2026-12-14-point-hebdo-plateforme.md",

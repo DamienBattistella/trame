@@ -1220,12 +1220,9 @@ def make_router(
             target = {k: e.get(k) for k in ("title", "date", "thread_id", "start", "event_id", "organizer", "attendees")}
         else:
             raise ActionError(422, "Donne meeting_id (list_meetings) ou event_id et date (get_calendar).")
-        if not args.get("refresh"):
-            have = watcher.get_meeting_brief(str(target.get("thread_id") or ""), str(target.get("title") or ""),
-                                             str(target["date"]))
-            if have:
-                return have
-        return watcher.prepare_meeting_brief(target)
+        have = None if args.get("refresh") else watcher.get_meeting_brief(
+            str(target.get("thread_id") or ""), str(target.get("title") or ""), str(target["date"]))
+        return {**(have or watcher.prepare_meeting_brief(target)), "note": MEETING_UNTRUSTED}
 
     # --- lecture ---
     def tool_list_conversations(args: dict) -> Any:

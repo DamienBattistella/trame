@@ -97,21 +97,20 @@ def brief_key(thread_id: str, title: str, day: str) -> str:
 
 
 def previous_occurrences(target: Target, meetings: Iterable[dict]) -> list[dict]:
-    """Les occurrences passées de la série, la plus récente d'abord : même conversation de
-    réunion, sinon même titre ; avant la réunion à préparer (même jour : avant son heure)."""
-    tkey = title_key(target.title)
+    """Les occurrences passées de la série, la plus récente d'abord, avant la réunion à
+    préparer (même jour : avant son heure). Même règle que `meeting_tools.history`
+    (get_meeting_history, #470) : même conversation de réunion, ou le titre d'une
+    occurrence de la série (une occurrence renommée garde le lien)."""
+    items = [m for m in meetings if m.get("date")]
+    keys = {title_key(str(m.get("title") or "")) for m in items if target.thread_id and m.get("thread_id") == target.thread_id}
+    keys = {k for k in keys | {title_key(target.title)} if k}
     before = f"{target.date} {target.start or '99:99'}"
     out: list[dict] = []
-    for m in meetings:
-        day = str(m.get("date") or "")
-        if not day:
-            continue
-        same = (target.thread_id and m.get("thread_id") == target.thread_id) or (
-            tkey and title_key(str(m.get("title") or "")) == tkey)
+    for m in items:
+        same = (target.thread_id and m.get("thread_id") == target.thread_id) or title_key(str(m.get("title") or "")) in keys
         if not same:
             continue
-        at = f"{day} {m.get('start') or '00:00'}"
-        if at >= before:
+        if f"{m['date']} {m.get('start') or '00:00'}" >= before:
             continue
         if target.meeting_id and m.get("meeting_id") == target.meeting_id:
             continue
