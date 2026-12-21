@@ -12,6 +12,9 @@ import config as cfgmod
 FILENAME = "ENTOURAGE.json"
 MAX_BYTES = 512 * 1024
 MAX_IN_PROMPT = 8
+# Meeting report: speakers described, and names of their teams given for spelling.
+MAX_SPEAKERS = 30
+MAX_NEAR_NAMES = 80
 
 
 class Person(BaseModel):
@@ -55,7 +58,8 @@ def _keys(name: str) -> set[str]:
 
 class Directory:
     """Who's who at work (exported from Orbite as ENTOURAGE.json). Only used to tell
-    the brain who it is answering; never sent anywhere else."""
+    the brain who it is answering, and who took part in a meeting it reports on; never
+    sent anywhere else."""
 
     def __init__(self, data: Optional[PeopleFile] = None):
         self.data = data
@@ -166,6 +170,46 @@ class Directory:
             if len(seen) >= MAX_IN_PROMPT:
                 break
         return "\n".join(self.card(p) for p in seen)
+
+    @staticmethod
+    def neutral_card(p: Person) -> str:
+        """A person for a meeting report: name, role, team. Never the tone, the note or the
+        relation (how the user talks to them), which have no place in a shared report."""
+        bits = [x for x in (p.role, p.team and f"équipe {p.team}") if x]
+        return f"- {p.name}" + (f" : {', '.join(bits)}" if bits else "")
+
+    def vocabulary(self, speakers: Iterable[str], text: str) -> str:
+        """The entourage a meeting report needs, as anarlog sends its dictionary with each
+        summary: the speakers it knows (role, team), the people named in full in the text,
+        then the spelling of their teammates' and managers' names, so that a name the
+        transcription misheard is written right. Bounded; empty when nobody is known."""
+        if not self.data:
+            return ""
+        known: list[Person] = []
+        for name in speakers:
+            p = self.find(name) if name and name.strip() else None
+            if p and p not in known:
+                known.append(p)
+            if len(known) >= MAX_SPEAKERS:
+                break
+        cited = [p for p in self.mentioned(text) if p not in known]
+        listed = known + cited
+        teams = {p.team for p in listed if p.team}
+        managers = {_key(p.manager) for p in listed if p.manager}
+        # Managers first: in a large team they would be cut by the bound.
+        others = [p for p in self.data.people if p not in listed]
+        near = [p.name for p in others if _key(p.name) in managers]
+        near += [p.name for p in others if p.team in teams and p.name not in near]
+        near = near[:MAX_NEAR_NAMES]
+        parts: list[str] = []
+        if known:
+            parts += ["Participants reconnus :", *(self.neutral_card(p) for p in known)]
+        if cited:
+            parts += ["Personnes citées :", *(self.neutral_card(p) for p in cited)]
+        if near:
+            parts += ["Orthographe d'autres noms de leurs équipes : " + ", ".join(sorted(set(near)))]
+        return "\n".join(parts)
+
 
 
 def save(content: str) -> Directory:

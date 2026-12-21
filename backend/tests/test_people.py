@@ -109,3 +109,18 @@ def test_first_launch_seeds_org_chart_but_a_removed_one_stays_removed(tmp_path, 
     (tmp_path / "ENTOURAGE.json").unlink()
     cfgmod._seed()
     assert not (tmp_path / "ENTOURAGE.json").exists()
+
+
+def test_vocabulary_is_bounded_and_names_people_cited_in_full():
+    people = [{"name": f"Membre {i:03d}", "team": "Grande"} for i in range(200)]
+    people += [{"name": "Lucas Bernard", "role": "Dév.", "team": "Grande", "manager": "Sofia Marino"},
+               {"name": "Sofia Marino", "role": "Cheffe", "team": "Direction"},
+               {"name": "Nadia Roux", "team": "Ailleurs"}]
+    d = Directory(Directory.parse(json.dumps({"people": people})))
+    v = d.vocabulary(["BERNARD Lucas", "Invité externe"], "Nadia Roux reprend le sujet.")
+    assert "Participants reconnus :\n- Lucas Bernard : Dév., équipe Grande" in v
+    assert "Personnes citées :\n- Nadia Roux : équipe Ailleurs" in v
+    spelled = v.split("Orthographe d'autres noms de leurs équipes : ")[1].split(", ")
+    assert "Sofia Marino" in spelled  # the manager of a speaker
+    assert len(spelled) == 80 and "Invité externe" not in v
+    assert Directory().vocabulary(["Lucas Bernard"], "") == ""
