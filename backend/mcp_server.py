@@ -760,7 +760,7 @@ CONVERSATION_SCOPE_TOOLS = {
     "react_to_message", "save_message", "translate_message", "list_scheduled_messages", "cancel_scheduled_message",
     "pin_message", "schedule_message", "send_message", "get_persona",
 }
-MEETING_SCOPE_TOOLS = {"get_meeting", "get_meeting_history", "get_meeting_transcript", "get_persona"}
+MEETING_SCOPE_TOOLS = {"get_meeting", "get_meeting_brief", "get_meeting_history", "get_meeting_transcript", "get_persona"}
 CONVERSATION_UNKNOWN = "Discussion inconnue : vois list_conversations."
 
 LOCAL_GOOGLE_TOOLS = {"configure_google_calendar", "connect_google_calendar", "disconnect_google_calendar"}
@@ -1023,6 +1023,9 @@ def make_router(
         series = series_of_scope(sc)
         if name == "get_meeting_transcript":
             ok = raw == sc.id
+        elif name == "get_meeting_brief":
+            # La fiche de la réunion de la portée seulement : pas d'événement de l'agenda.
+            ok = raw == sc.id and not args.get("event_id")
         elif name == "get_meeting_history":
             ok = raw in (sc.id, series)
         elif name == "get_meeting":
@@ -1206,7 +1209,7 @@ def make_router(
             known, _ = transcriptsmod.load_meetings(cfgmod._home())
             m = next((x for x in known if x.get("meeting_id") == mid), None)
             if m is None or not m.get("date"):
-                raise ActionError(404, "Réunion inconnue : prends meeting_id dans list_meetings.")
+                raise ValueError(MEETING_UNKNOWN)
             target = {"title": m.get("title"), "date": m["date"], "thread_id": m.get("thread_id"),
                       "start": m.get("start") or "", "meeting_id": mid, "organizer": m.get("organizer") or ""}
         elif args.get("event_id"):

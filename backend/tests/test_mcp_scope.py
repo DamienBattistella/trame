@@ -150,7 +150,12 @@ def test_a_meeting_key_sees_its_meeting_and_its_series_only(make_client):
                for tool, mid in (("get_meeting", "19:meeting_autre@thread.v2#9"), ("get_meeting", "19:meeting_x@thread.v2#1"),
                                  ("get_meeting_transcript", t.meeting_id(SERIES, "2")),
                                  ("get_meeting_transcript", "19:meeting_x@thread.v2#1"),
-                                 ("get_meeting_history", "19:meeting_autre@thread.v2#9"))]
+                                 ("get_meeting_history", "19:meeting_autre@thread.v2#9"),
+                                 ("get_meeting_brief", t.meeting_id(SERIES, "2")),
+                                 ("get_meeting_brief", "19:meeting_x@thread.v2#1"))]
     assert len(set(answers)) == 1 and "Réunion inconnue" in answers[0]
+    # La fiche : celle de la réunion de la portée, jamais un événement de l'agenda.
+    assert not _call(client, key, "get_meeting_brief", meeting_id=scoped)["result"]["isError"]
+    assert _text(_call(client, key, "get_meeting_brief", meeting_id=scoped, event_id="e1", date="2026-12-14")) == answers[0]
     assert "list_conversations" not in _names(client, key)
     assert {r["uri"] for r in _rpc(client, key, "resources/list")["result"]["resources"]} == {"trame://persona"}
