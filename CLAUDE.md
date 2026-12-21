@@ -28,6 +28,10 @@ Une action de l'utilisateur se voit **tout de suite** dans l'interface ; le mote
 
 Discussions, Mails et Calendrier partagent les mêmes règles : `docs/design-system.md`. Une action n'est visible qu'à un seul endroit ; elle porte partout le même libellé et la même icône, apparaît dans le même ordre et passe par le même composant partagé. Toute modification d'interface passe la liste de vérification de son §7.
 
+## Relecture : quels tests
+
+Quels tests écrire, lesquels refuser en relecture : `REVIEW.md`.
+
 ## Tester l'interface
 
 L'interface appelle `127.0.0.1:8731` par défaut (`ENGINE` dans `ui/src/api.ts`, surchargeable par `VITE_TRAME_PORT`) : quand le Trame installé tourne, un aperçu de dev parle au vrai moteur (vraies conversations Teams). Demander avant de le piloter, ou lancer un moteur de dev sur un autre port.
