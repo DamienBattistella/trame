@@ -7,7 +7,7 @@ import json
 
 from brain.base import NO_REPLY
 from brain.copilot import CopilotBrain
-from conftest import FakeBrain
+from conftest import FakeBrain, at_noon
 from drivers.mock import MockTeamsDriver
 from github import context as gh
 from github import knowledge as kn
@@ -159,6 +159,7 @@ def test_suggestion_context_unchanged_when_their_message_is_last(make_client):
 # --- images cached with the summary, then a brain without vision ---
 def test_cached_images_never_reach_a_brain_without_vision(make_client):
     _client, w, _d = make_client(driver=ScreenshotDriver(interval=9999), brain=SeeingBrain())
+    at_noon(w)
     summary = w._summary(DM, 15)
     images = w._history_images[DM]
     assert images

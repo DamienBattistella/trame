@@ -50,6 +50,13 @@ class FakeBrain(Brain):
         return self.completion
 
 
+def at_noon(watcher) -> None:
+    """Midi pour ce moteur : un message de « 10:00 » appartient à l'échange en cours quelle que
+    soit l'heure du test (après 22 h, la pause de 12 h l'écarterait du contexte)."""
+    noon = watcher._now().replace(hour=12, minute=0, second=0, microsecond=0)
+    watcher._clock = lambda: noon
+
+
 def fake_factory(cfg: dict) -> FakeBrain:
     return FakeBrain(name=cfg.get("brain", {}).get("provider", "claude"))
 
