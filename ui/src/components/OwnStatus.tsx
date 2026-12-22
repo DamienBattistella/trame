@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Check, Dices, Loader2, RotateCcw, UserRound } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { NativeSelect } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -35,8 +37,8 @@ const DURATIONS: { value: StatusDuration | ""; label: string; phrase: string }[]
 /** « Personnalisé » de Teams : jusqu'à un jour et une heure choisis. */
 const CUSTOM = "custom";
 type DurationChoice = StatusDuration | "" | typeof CUSTOM;
-const fieldClass =
-  "h-7 rounded-md border bg-background px-1.5 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-ring";
+/** Les listes partagées, à la taille de ce petit panneau. */
+const compactSelect = "text-foreground [&>select]:h-7 [&>select]:text-xs";
 
 /**
  * Bas du rail : son propre statut Teams (la pastille), et au clic de quoi le changer sans
@@ -166,12 +168,12 @@ export function OwnStatus({ trame }: { trame: Trame }) {
         {/* Durée : Teams remet le statut d'avant à la fin (« Rétablir le statut après »). */}
         <label className="mb-1 flex items-center gap-2 px-2 text-xs text-muted-foreground">
           Durée
-          <select
+          <NativeSelect
             aria-label="Durée du statut"
             value={duration}
             disabled={working}
             onChange={(e) => pickDuration(e.target.value as DurationChoice)}
-            className={cn(fieldClass, "flex-1")}
+            className={cn(compactSelect, "flex-1")}
           >
             {DURATIONS.map((d) => (
               <option key={d.value} value={d.value}>
@@ -179,7 +181,7 @@ export function OwnStatus({ trame }: { trame: Trame }) {
               </option>
             ))}
             <option value={CUSTOM}>Jusqu'à une date et une heure…</option>
-          </select>
+          </NativeSelect>
         </label>
         {duration === CUSTOM ? (
           // Comme dans Teams : un jour (aujourd'hui à 30 jours) et une heure par demi-heure.
@@ -193,15 +195,15 @@ export function OwnStatus({ trame }: { trame: Trame }) {
               max={bounds.max}
               disabled={working}
               onChange={(e) => pickDay(e.target.value)}
-              className={cn(fieldClass, "min-w-0 flex-1")}
+              className="h-7 min-w-0 flex-1 rounded-full border border-input bg-background px-2.5 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30"
             />
             à
-            <select
+            <NativeSelect
               aria-label="Heure de fin du statut"
               value={times.includes(until.time) ? until.time : ""}
               disabled={working || !times.length}
               onChange={(e) => setUntil((u) => ({ ...u, time: e.target.value }))}
-              className={cn(fieldClass, "w-[4.5rem]")}
+              className={cn(compactSelect, "w-20 shrink-0")}
             >
               {times.includes(until.time) ? null : <option value="">--:--</option>}
               {times.map((t) => (
@@ -209,7 +211,7 @@ export function OwnStatus({ trame }: { trame: Trame }) {
                   {t}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
         ) : null}
         <div role="menu" aria-label="Choisir son statut">
@@ -247,31 +249,31 @@ export function OwnStatus({ trame }: { trame: Trame }) {
         <fieldset aria-label="Statut automatique" aria-busy={pendingAutomatic !== null}
           disabled={pendingAutomatic !== null} className="mt-1.5 space-y-1.5 border-t px-2 pb-1 pt-2 text-xs disabled:opacity-60">
           <div className="font-medium text-muted-foreground">Statut automatique</div>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={automatic.presenceCalendar}
-              onChange={(e) => void saveAutomatic({ presenceCalendar: e.target.checked })}
-            />
+          <label className="flex min-h-7 items-center justify-between gap-2">
             Occupé pendant les réunions du calendrier
+            <Switch
+              size="sm"
+              checked={automatic.presenceCalendar}
+              onCheckedChange={(on) => void saveAutomatic({ presenceCalendar: on })}
+            />
           </label>
           <label className="flex items-center justify-between gap-2">
             Absent après
-            <select
+            <NativeSelect
               aria-label="Délai d’inactivité du clavier et de la souris"
               value={automatic.presenceIdleMinutes}
               onChange={(e) => {
                 const minutes = PRESENCE_IDLE_MINUTES.find((value) => String(value) === e.target.value);
                 if (minutes !== undefined) void saveAutomatic({ presenceIdleMinutes: minutes });
               }}
-              className={fieldClass}
+              className={compactSelect}
             >
               {PRESENCE_IDLE_MINUTES.map((minutes) => (
                 <option key={minutes} value={minutes}>
                   {minutes === 0 ? "Désactivé" : minutes === 1 ? "1 minute" : `${minutes} minutes`}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </label>
         </fieldset>
         <div className="mt-1.5 border-t px-1 pb-1 pt-2.5">

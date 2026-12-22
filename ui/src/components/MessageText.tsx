@@ -87,7 +87,7 @@ function LinkPreview({ seg, github, jira, loading, icon }: {
 }) {
   const app = seg.app?.app ?? null;
   const info = github ?? jira;
-  const url = <p className="mt-2 truncate text-[11px] text-muted-foreground/80">{shortUrl(seg.url)}</p>;
+  const url = <p className="mt-2 truncate text-2xs text-muted-foreground/80">{shortUrl(seg.url)}</p>;
   if (info) {
     const status = github ? githubStatus(github.kind, github) : jira && jiraStatus(jira);
     const updated = updatedLabel(info.updatedAt, new Date());
@@ -118,7 +118,7 @@ function LinkPreview({ seg, github, jira, loading, icon }: {
             ))}
           </div>
         )}
-        <div className="-mx-3 -mb-3 mt-0.5 flex flex-col gap-0.5 rounded-b-xl border-t bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
+        <div className="-mx-3 -mb-3 mt-0.5 flex flex-col gap-0.5 rounded-b-xl border-t bg-muted/40 px-3 py-2 text-2xs text-muted-foreground">
           {(info.author || updated) && (
             <p className="truncate">
               {info.author && (

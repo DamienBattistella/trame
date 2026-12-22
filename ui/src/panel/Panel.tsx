@@ -41,6 +41,8 @@ import { forgetReachTimes } from "@/components/ThreadPresence";
 import { ConnectionsSettings } from "@/components/ConnectionsSettings";
 import { TeamsCheckBanner } from "@/components/TeamsCheck";
 import { ChangelogRow } from "@/components/Changelog";
+import { ListSearch } from "@/components/ListSearch";
+import { NativeSelect } from "@/components/ui/select";
 import { ModelPicker } from "@/components/ModelPicker";
 import { Inbox } from "@/components/Inbox";
 import { Meetings } from "@/components/Meetings";
@@ -50,6 +52,7 @@ import { MailBox } from "@/components/MailBox";
 import { MorningBrief } from "@/components/MorningBrief";
 import { AutoToggle, CountBadge, GroupList, InitialsAvatar, SectionLabel, Segment, pop, shake, spring } from "@/components/kit";
 import { BranchIcon } from "@/icons";
+import { SETTINGS_GROUPS, SETTINGS_INDEX, searchSettings, type SettingsPane } from "@/lib/settingsNav";
 import { cn } from "@/lib/utils";
 import { mergeSettings, Result, Trame } from "@/api";
 import { HealthPane } from "@/components/HealthPane";
@@ -100,6 +103,7 @@ export function Panel({
   onOpenMail,
   onOpenCalendar,
   onGoogleCalendarSettings,
+  onSection,
 }: {
   trame: Trame;
   tab: PanelTab;
@@ -113,6 +117,7 @@ export function Panel({
   onOpenMail: (conversationId: string) => void;
   onOpenCalendar: () => void;
   onGoogleCalendarSettings: () => void;
+  onSection: (tab: PanelTab) => void;
 }) {
   const { state } = trame;
   const [briefFor, setBriefFor] = useState<BriefTarget | null>(null);
@@ -189,7 +194,7 @@ export function Panel({
         )}
         {tab === "inbox" && (
           <div className="min-h-0 flex-1 overflow-hidden">
-            <Inbox trame={trame} onBrief={setBriefFor} appCommands={appCommands} />
+            <Inbox trame={trame} onBrief={setBriefFor} appCommands={appCommands} onSection={onSection} />
           </div>
         )}
         {tab === "mail" && (
@@ -209,13 +214,9 @@ export function Panel({
         )}
         {tab === "organigram" && (
           <ScrollArea className="min-h-0 flex-1 [&_[data-radix-scroll-area-viewport]>div]:!block">
-            <section aria-labelledby="organigram-title" className="flex flex-col gap-4 pb-6 pr-3">
-              <header className="flex flex-col gap-1">
-                <h2 id="organigram-title" className="text-xl font-semibold tracking-tight">Organigram</h2>
-                <p className="text-sm text-muted-foreground">Qui est qui au travail, pour adapter chaque réponse.</p>
-              </header>
+            <div className="pr-3 pb-6">
               <EntourageSection trame={trame} />
-            </section>
+            </div>
           </ScrollArea>
         )}
         {tab === "calls" && (
@@ -225,7 +226,7 @@ export function Panel({
         )}
         {tab === "presence" && <PresencePage trame={trame} />}
         {tab === "settings" && (
-          <div className="min-h-0 flex-1 overflow-hidden">
+          <div className="min-h-0 flex-1">
             <SettingsView trame={trame} pane={settingsPane} onPaneChange={onSettingsPaneChange} onRestartSetup={onRestartSetup} onBrief={setBriefFor} />
           </div>
         )}
@@ -330,11 +331,8 @@ function SaveIndicator({ state }: { state: SaveState }) {
   );
 }
 
-export type SettingsPane = "general" | "connections" | "health" | "googleCalendar" | "brain" | "persona" | "conversations" | "github" | "automations" | "brief" | "followUps" | "meetingBrief" | "safety" | "telemetry" | "skills" | "mcp" | "labs" | "advanced";
-
 type SettingsPaneContent = {
   id: SettingsPane;
-  label: string;
   icon: React.ElementType;
   desc: string;
   state?: SaveState;
@@ -445,7 +443,6 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
   const journals: SettingsPaneContent = {
     id: "telemetry",
     wide: true,
-    label: "Journaux",
     icon: Activity,
     desc: "Consulte l’activité de Trame et règle l’export des journaux et des traces.",
     state: save.telemetry,
@@ -469,9 +466,8 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
   if (!settings) {
     const general: SettingsPaneContent = {
       id: "general",
-      label: "Général",
       icon: Settings2,
-      desc: "Démarrage et comportement de l'application.",
+      desc: "Apparence, notifications, mails et mises à jour.",
       body: settingsStatus,
     };
     return <SettingsLayout panes={[general, journals]} pane={pane} onPaneChange={onPaneChange} />;
@@ -488,85 +484,94 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
   const panes: SettingsPaneContent[] = [
     {
       id: "general",
-      label: "Général",
       icon: Settings2,
-      desc: "Démarrage et comportement de l'application.",
+      desc: "Apparence, notifications, mails et mises à jour.",
       body: (
       <div className="flex flex-col gap-6">
         <TeamsCheckBanner check={trame.state.teamsCheck} />
         <GroupList>
           <ThemeRow value={trame.theme} onChange={trame.setTheme} />
-          <UpdatesRow checkMinutes={trame.updateCheckMinutes} />
-          <UpdateFrequencyRow value={trame.updateCheckMinutes} onChange={trame.setUpdateCheckMinutes} />
-          <ChangelogRow />
-          <NotificationsRow trame={trame} />
-          <ToggleRow
-            label="Me rappeler les événements du calendrier"
-            hint="15 minutes avant, puis à l'heure où l'événement commence."
-            checked={trame.eventAlerts}
-            onChange={(on) => void trame.setEventAlerts(on)}
-          />
-          <ToggleRow
-            label="Me prévenir des nouveaux mails"
-            hint="Pour les nouveaux mails non lus de la boîte Prioritaire."
-            checked={trame.mailWatch}
-            onChange={trame.setMailWatch}
-          />
-          <ToggleRow
-            label="Répondre sur Teams avec mes mails"
-            hint="Recherche dans Outlook les mails utiles aux brouillons de réponse Teams."
-            checked={trame.mailKnowledge}
-            onChange={trame.setMailKnowledge}
-          />
-          <motion.div animate={signatureCtl} className="flex flex-col gap-2 px-4 py-3">
-            <Label htmlFor="mail-signature">Signature Outlook</Label>
-            <p id="mail-signature-hint" className="text-xs text-muted-foreground">
-              Trame ajoute ce texte sous les réponses et les transferts, avant la signature et les citations fournies par Outlook.
-              Laisse le champ vide pour désactiver la signature de Trame.
-            </p>
-            <Textarea
-              id="mail-signature"
-              aria-describedby="mail-signature-hint"
-              rows={4}
-              value={signature}
-              onChange={(event) => setSignatureDraft(event.target.value)}
-            />
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="rounded-full"
-                disabled={signature === settings.ui.mailSignature || save.mailSignature === "saving"}
-                onClick={async () => {
-                  if (await update("mailSignature", { ui: { mailSignature: signature.trim() ? signature : "" } })) {
-                    setSignatureDraft((current) => current === signature ? null : current);
-                  }
-                }}
-              >
-                {save.mailSignature === "saving" ? "Enregistrement…" : "Enregistrer la signature"}
-              </Button>
-              {save.mailSignature === "saved" && <SaveIndicator state="saved" />}
-            </div>
-          </motion.div>
           <AutostartRow />
-          <div className="px-4 py-2.5 text-xs text-muted-foreground">
-            Fermer la fenêtre garde Trame actif dans la barre des tâches. Pour l'arrêter : clic droit sur l'icône, Quitter.
-          </div>
         </GroupList>
+        <div>
+          <SectionLabel>Notifications</SectionLabel>
+          <GroupList>
+            <NotificationsRows trame={trame} />
+            <ToggleRow
+              label="Me rappeler les événements du calendrier"
+              hint="15 minutes avant, puis à l'heure où l'événement commence."
+              checked={trame.eventAlerts}
+              onChange={(on) => void trame.setEventAlerts(on)}
+            />
+            <ToggleRow
+              label="Me prévenir des nouveaux mails"
+              hint="Pour les nouveaux mails non lus de la boîte Prioritaire."
+              checked={trame.mailWatch}
+              onChange={trame.setMailWatch}
+            />
+          </GroupList>
+        </div>
+        <div>
+          <SectionLabel>Mails</SectionLabel>
+          <GroupList>
+            <ToggleRow
+              label="Répondre sur Teams avec mes mails"
+              hint="Recherche dans Outlook les mails utiles aux brouillons de réponse Teams."
+              checked={trame.mailKnowledge}
+              onChange={trame.setMailKnowledge}
+            />
+            <motion.div animate={signatureCtl} className="flex flex-col gap-2 px-4 py-3">
+              <Label htmlFor="mail-signature">Signature Outlook</Label>
+              <p id="mail-signature-hint" className="text-xs text-muted-foreground">
+                Trame ajoute ce texte sous les réponses et les transferts, avant la signature et les citations fournies par Outlook.
+                Laisse le champ vide pour désactiver la signature de Trame.
+              </p>
+              <Textarea
+                id="mail-signature"
+                aria-describedby="mail-signature-hint"
+                rows={4}
+                value={signature}
+                onChange={(event) => setSignatureDraft(event.target.value)}
+              />
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="rounded-full"
+                  disabled={signature === settings.ui.mailSignature || save.mailSignature === "saving"}
+                  onClick={async () => {
+                    if (await update("mailSignature", { ui: { mailSignature: signature.trim() ? signature : "" } })) {
+                      setSignatureDraft((current) => current === signature ? null : current);
+                    }
+                  }}
+                >
+                  {save.mailSignature === "saving" ? "Enregistrement…" : "Enregistrer la signature"}
+                </Button>
+                {save.mailSignature === "saved" && <SaveIndicator state="saved" />}
+              </div>
+            </motion.div>
+          </GroupList>
+        </div>
+        <div>
+          <SectionLabel>Mises à jour</SectionLabel>
+          <GroupList>
+            <UpdatesRow checkMinutes={trame.updateCheckMinutes} />
+            <UpdateFrequencyRow value={trame.updateCheckMinutes} onChange={trame.setUpdateCheckMinutes} />
+            <ChangelogRow />
+          </GroupList>
+        </div>
       </div>
       ),
     },
     {
       id: "connections",
-      label: "Connexions & APIs",
       icon: Network,
       desc: "Sessions Microsoft (Teams, Outlook, SharePoint, Clarity), API Teams web et diagnostic.",
       body: <ConnectionsSettings trame={trame} remoteServers={settings.mcp.remoteServers} onOpenMcp={() => onPaneChange("mcp")} />,
     },
     {
       id: "googleCalendar",
-      label: "Google Agenda",
       icon: CalendarDays,
       desc: "Connecte ton agenda Google pour l’afficher dans le calendrier de Trame.",
       body: <GoogleCalendarSettings trame={trame} />,
@@ -574,14 +579,12 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
     {
       id: "health",
       wide: true,
-      label: "Santé",
       icon: HeartPulse,
       desc: "L'état de Trame en un coup d'œil : Teams, page Teams, file d'envoi, cerveau, veille, espace disque.",
       body: <HealthPane trame={trame} />,
     },
     {
       id: "brain",
-      label: "Cerveau",
       icon: Brain,
       desc: "Qui rédige tes réponses, et son état de connexion.",
       state: save.brain,
@@ -609,7 +612,6 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
     {
       id: "persona",
       wide: true,
-      label: "Persona",
       icon: Fingerprint,
       desc: "Ton SOUL.md : ce que Trame en lit, ce qu'il apprend tout seul de tes réponses, et l'historique de tout ce qui change.",
       body: <SoulSettings trame={trame} />,
@@ -617,16 +619,11 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
     {
       id: "conversations",
       wide: true,
-      label: "Conversations",
       icon: MessagesSquare,
-      desc: "Quelles conversations Trame suit, qui envoie (toi ou Trame), et le temps pour annuler un envoi.",
+      desc: "Quelles conversations Trame suit, qui envoie (toi ou Trame), et quand elles s'archivent.",
       state: save.archive,
       body: (
         <div className="flex flex-col gap-6">
-          <div className="max-w-3xl">
-            <GroupList>
-            </GroupList>
-          </div>
           <motion.div animate={archiveCtl} className="max-w-3xl">
             <ArchiveSettingsBody trame={trame} value={settings.archive} onChange={(archive) => update("archive", { archive: { ...settings.archive, ...archive } })} />
           </motion.div>
@@ -636,7 +633,6 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
     },
     {
       id: "github",
-      label: "GitHub",
       icon: GitBranch,
       desc: "Retrouver les PR et issues dont on te parle, et publier un compte-rendu en pull request.",
       state: save.github,
@@ -766,7 +762,6 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
     },
     {
       id: "automations",
-      label: "Automatisations",
       icon: Workflow,
       desc: "Ce que Trame fait seul quand le compte-rendu d'une réunion est prêt.",
       state: save.automations,
@@ -783,7 +778,6 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
     },
     {
       id: "brief",
-      label: "Résumé",
       icon: BookOpenText,
       desc: "Résumé d'une conversation à la demande.",
       state: save.brief,
@@ -813,7 +807,6 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
     },
     {
       id: "followUps",
-      label: "Relances",
       icon: BellRing,
       desc: "Ne plus oublier une question restée sans réponse.",
       state: save.followUps,
@@ -844,7 +837,6 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
     },
     {
       id: "meetingBrief",
-      label: "Avant réunion",
       icon: ClipboardList,
       desc: "Une fiche pour reprendre une réunion récurrente là où elle s'était arrêtée.",
       state: save.meetingBrief,
@@ -882,7 +874,6 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
     },
     {
       id: "safety",
-      label: "Sécurité",
       icon: ShieldCheck,
       desc: "Garde-fous avant tout envoi automatique.",
       state: save.safety,
@@ -983,14 +974,12 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
     journals,
     {
       id: "skills",
-      label: "Skills",
       icon: Puzzle,
       desc: "Des guides de méthode (SKILL.md) que le cerveau peut suivre quand il rédige.",
       body: <SkillsSettings trame={trame} />,
     },
     {
       id: "mcp",
-      label: "MCP",
       icon: Plug,
       desc: "Laisser Claude Code, Copilot ou Jarvis lire tes discussions et te proposer des réponses.",
       state: save.mcp,
@@ -1002,7 +991,6 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
     },
     {
       id: "labs",
-      label: "Labs",
       icon: FlaskConical,
       desc: "Des fonctionnalités en test, désactivées par défaut.",
       state: save.labs,
@@ -1014,7 +1002,6 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
     },
     {
       id: "advanced",
-      label: "Avancé",
       icon: SlidersHorizontal,
       desc: "Configuration et réinitialisation.",
       body: (
@@ -1062,31 +1049,77 @@ function SettingsLayout({ panes, pane, onPaneChange }: {
   onPaneChange: (pane: SettingsPane) => void;
 }) {
   const current = panes.find((p) => p.id === pane) ?? panes[0];
+  const [query, setQuery] = useState("");
+  const byId = new Map(panes.map((p) => [p.id, p]));
+  const found = query.trim() ? searchSettings(query, panes.map((p) => p.id)) : null;
+  // La rubrique ouverte reste en vue dans la colonne, même quand on y arrive par la palette.
+  const currentLink = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    currentLink.current?.scrollIntoView({ block: "nearest" });
+  }, [current.id]);
+  const open = (id: SettingsPane) => {
+    onPaneChange(id);
+    setQuery("");
+  };
+  const link = (id: SettingsPane, settings: string[] = []) => {
+    const p = byId.get(id);
+    if (!p) return null;
+    const Icon = p.icon;
+    const active = id === current.id;
+    return (
+      <button
+        key={id}
+        ref={active ? currentLink : undefined}
+        type="button"
+        aria-current={active ? "page" : undefined}
+        onClick={() => open(id)}
+        className={cn(
+          "flex w-full shrink-0 items-start gap-2.5 rounded-lg px-2.5 py-[5px] text-left text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset",
+          active ? "bg-secondary font-semibold text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"
+        )}
+      >
+        <Icon aria-hidden className="mt-0.5 size-4 shrink-0" />
+        <span className="flex min-w-0 flex-col">
+          <span className="truncate">{SETTINGS_INDEX[id].label}</span>
+          {settings.slice(0, 3).map((name) => <span key={name} className="text-xs font-normal text-muted-foreground">{name}</span>)}
+        </span>
+      </button>
+    );
+  };
 
   return (
-    <div className="flex h-full min-h-0 gap-4 py-5 lg:gap-6">
-      <nav aria-label="Rubriques des réglages" className="flex w-40 shrink-0 flex-col gap-0.5 lg:w-48">
-        {panes.map((p) => {
-          const Icon = p.icon;
-          const active = p.id === current.id;
-          return (
-            <button
-              key={p.id}
-              type="button"
-              aria-current={active ? "page" : undefined}
-              onClick={() => onPaneChange(p.id)}
-              className={cn(
-                "relative flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition-colors",
-                active ? "font-medium text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"
-              )}
-            >
-              {active && <motion.span layoutId="settings-pane" transition={spring} className="absolute inset-0 rounded-xl bg-secondary" />}
-              <Icon className={cn("relative size-4", p.id === "advanced" && active && "text-destructive")} />
-              <span className="relative">{p.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+    <div className="flex h-full min-h-0 gap-6 lg:gap-10">
+      <div className="flex w-48 shrink-0 flex-col gap-3 lg:w-56">
+        <h1 className="flex min-h-9 items-center text-xl font-semibold tracking-tight">Réglages</h1>
+        <ListSearch
+          hotkey
+          value={query}
+          onChange={setQuery}
+          placeholder="Rechercher"
+          label="Rechercher un réglage"
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" || !found?.length) return;
+            e.preventDefault();
+            open(found[0].pane);
+          }}
+        />
+        <nav aria-label="Rubriques des réglages" className="-mx-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1 pt-1 pb-5 [scrollbar-width:thin]">
+          {found ? (
+            found.length > 0 ? (
+              <div className="flex flex-col gap-0.5">{found.map((m) => link(m.pane, m.settings))}</div>
+            ) : (
+              <p role="status" className="px-2.5 text-sm text-muted-foreground">Aucun réglage ne correspond à « {query.trim()} ».</p>
+            )
+          ) : (
+            SETTINGS_GROUPS.filter((g) => g.panes.some((id) => byId.has(id))).map((g) => (
+              <div key={g.label} role="group" aria-label={g.label} className="flex flex-col">
+                <span aria-hidden className="px-2.5 pb-0.5 text-xs text-muted-foreground">{g.label}</span>
+                {g.panes.map((id) => link(id))}
+              </div>
+            ))
+          )}
+        </nav>
+      </div>
 
       <ScrollArea className="min-w-0 flex-1 [&_[data-radix-scroll-area-viewport]>div]:!block">
         <AnimatePresence mode="wait" initial={false}>
@@ -1099,10 +1132,10 @@ function SettingsLayout({ panes, pane, onPaneChange }: {
             aria-labelledby={`pane-${current.id}`}
             className={cn("flex flex-col gap-4 pr-3 pb-6", !current.wide && "max-w-3xl")}
           >
-            <header className="flex flex-col gap-1">
-              <div className="flex items-center gap-2">
-                <h2 id={`pane-${current.id}`} className="text-xl font-semibold tracking-tight">
-                  {current.label}
+            <header className="flex flex-col">
+              <div className="flex min-h-9 items-center gap-2">
+                <h2 id={`pane-${current.id}`} className="text-lg font-semibold tracking-tight">
+                  {SETTINGS_INDEX[current.id].label}
                 </h2>
                 {current.state && <SaveIndicator state={current.state} />}
               </div>
@@ -1704,13 +1737,13 @@ const SOUND_SETTINGS = [
 ] as const;
 
 /** Réglages › Général › Notifications. Tout est enregistré dans config.json (section ui). */
-function NotificationsRow({ trame }: { trame: Trame }) {
+function NotificationsRows({ trame }: { trame: Trame }) {
   const [pendingSound, setPendingSound] = useState<{ key: (typeof SOUND_SETTINGS)[number]["key"]; sound: UpdateNotificationSound } | null>(null);
   const { notifyPrefs: prefs, setNotifyPrefs: update } = trame;
   const active = trame.notifications && isDesktop();
   return (
-    <div className="flex flex-col gap-3 px-4 py-3">
-      <div className="flex items-center justify-between gap-3">
+    <>
+      <div className="flex items-center justify-between gap-3 px-4 py-3">
         <div className="flex min-w-0 flex-col">
           <Label htmlFor="notify-silent" className="font-normal">Mode silencieux</Label>
           <span id="notify-silent-help" className="text-xs text-muted-foreground">
@@ -1728,7 +1761,7 @@ function NotificationsRow({ trame }: { trame: Trame }) {
           onCheckedChange={(on) => void trame.setNotifySilent(on)}
         />
       </div>
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex items-center justify-between gap-3 px-4 py-3">
         <div className="flex min-w-0 flex-col">
           <Label htmlFor="notifications" className="font-normal">Notifications Windows</Label>
           <span className="text-xs text-muted-foreground">
@@ -1747,29 +1780,29 @@ function NotificationsRow({ trame }: { trame: Trame }) {
           }}
         />
       </div>
-      <div className={cn("flex flex-col gap-2 pl-1 text-sm", !active && "opacity-60")}>
+      <div className={cn("flex flex-col gap-2 px-4 py-3 text-sm", !active && "opacity-60")}>
         <label className="flex items-center justify-between gap-3">
-          <span className="text-muted-foreground">Messages à signaler</span>
-          <select
+          <span>Messages à signaler</span>
+          <NativeSelect
             aria-label="Messages qui donnent une notification"
             value={prefs.scope}
             disabled={!active}
             onChange={(e) => update({ ...prefs, scope: e.target.value as NotifyScope })}
-            className="h-8 min-w-0 max-w-72 flex-1 rounded-md border bg-background px-2 text-sm"
+            className="w-72 shrink"
           >
             {SCOPES.map((s) => (
               <option key={s.value} value={s.value}>
                 {s.label}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         </label>
         <fieldset className="flex min-w-0 flex-col gap-2">
-          <legend className="mb-2 text-sm font-medium">Sons des notifications</legend>
+          <legend className="mt-2 mb-2 text-sm">Sons des notifications</legend>
           {SOUND_SETTINGS.map(({ key, label }) => (
             <label key={key} className="flex items-center justify-between gap-3">
-              <span className="text-muted-foreground">{label}</span>
-              <select
+              <span className="pl-3 text-muted-foreground">{label}</span>
+              <NativeSelect
                 value={pendingSound?.key === key ? pendingSound.sound : trame[key]}
                 aria-busy={pendingSound?.key === key || undefined}
                 disabled={!active || pendingSound !== null}
@@ -1788,16 +1821,16 @@ function NotificationsRow({ trame }: { trame: Trame }) {
                     setPendingSound(null);
                   }
                 }}
-                className="h-8 min-w-0 max-w-72 flex-1 rounded-md border bg-background px-2 text-sm aria-busy:opacity-60"
+                className="w-72 shrink"
               >
                 {SOUNDS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
                 {key === "updateNotificationSound" && <option value="UpdateChime">Carillon Trame</option>}
-              </select>
+              </NativeSelect>
             </label>
           ))}
         </fieldset>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="flex items-center gap-2 text-muted-foreground">
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <label className="flex items-center gap-2">
             <Switch
               aria-label="Heures calmes"
               checked={prefs.quiet.on}
@@ -1806,7 +1839,7 @@ function NotificationsRow({ trame }: { trame: Trame }) {
             />
             Heures calmes pour les notifications Windows
           </label>
-          <span className="flex items-center gap-1.5 text-muted-foreground">
+          <span className="flex items-center gap-1.5">
             de
             <input
               type="time"
@@ -1828,7 +1861,7 @@ function NotificationsRow({ trame }: { trame: Trame }) {
           </span>
         </div>
       </div>
-    </div>
+    </>
   );
 }
 

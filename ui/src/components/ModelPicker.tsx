@@ -4,6 +4,7 @@ import { fetchCopilotModels, type CopilotModel, type Result } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { GroupList, Segment, SelectCircle } from "@/components/kit";
+import { NativeSelect } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { Brain, Effort, Settings } from "@/types";
 
@@ -92,17 +93,17 @@ function CopilotModelSelect({ value, onChange }: { value: string; onChange: (v: 
   return (
     <div className="flex flex-col gap-2 px-4 py-4">
       <label htmlFor={id} className="text-sm font-medium">Modèle</label>
-      <select
+      <NativeSelect
         id={id}
         value={value}
         disabled={!catalog}
         onChange={(e) => onChange(e.target.value)}
-        className="h-10 w-full rounded-xl border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-60 dark:bg-input/30 [&>option]:bg-popover"
+        className="w-full [&>select]:h-9"
       >
         <option value="">Réglage de Copilot</option>
         {showSaved && <option value={value}>{value} (modèle enregistré)</option>}
         {models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
-      </select>
+      </NativeSelect>
       {!catalog && <span role="status" className="text-xs text-muted-foreground">Chargement des modèles Copilot…</span>}
       {catalog && !models.length && (
         <div className="flex flex-wrap items-center gap-x-2">

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2, Search } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { ListSearch } from "@/components/ListSearch";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { openExternal } from "@/desktop";
@@ -128,18 +128,13 @@ function GifCatalog({ apiKey, onPick, onAdded }: {
 
   return (
     <>
-      <div className="relative shrink-0">
-        <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" aria-hidden />
-        <Input
-          type="search"
-          aria-label="Rechercher des GIF"
-          placeholder="Rechercher des GIF"
-          value={query}
-          onChange={(event) => { setQuery(event.target.value); setError(null); }}
-          disabled={selecting !== null}
-          className="pl-8"
-        />
-      </div>
+      <ListSearch
+        value={query}
+        onChange={(text) => { setQuery(text); setError(null); }}
+        label="Rechercher des GIF"
+        disabled={selecting !== null}
+        className="shrink-0"
+      />
       {!query.trim() && <p className="shrink-0 text-xs font-medium text-muted-foreground">GIF tendance</p>}
       <GifResults key={query.trim()} apiKey={apiKey} query={query.trim()} selecting={selecting} onPick={select} />
       {selecting && <p role="status" className="text-xs text-muted-foreground">Ajout du GIF au brouillon…</p>}

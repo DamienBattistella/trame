@@ -39,7 +39,7 @@ const ctrlLetter = (e: KeyboardEvent, letter: string) =>
 /** Ctrl+N : nouvelle conversation. */
 export const isNewConversationKey = (e: KeyboardEvent) => ctrlLetter(e, "n");
 
-/** Ctrl+F : rechercher dans les discussions (un éditeur qui a son propre Ctrl+F le garde). */
+/** Ctrl+F : rechercher dans la section ouverte (un éditeur qui a son propre Ctrl+F le garde). */
 export const isSearchKey = (e: KeyboardEvent) => ctrlLetter(e, "f");
 
 /** Alt+lettre sur la conversation visée (celle qui a le focus dans la liste, sinon l'ouverte). */
@@ -91,17 +91,6 @@ export function sectionFromKey(e: KeyboardEvent): SectionKey | null {
   return m ? SECTION_KEYS[Number(m[1]) - 1] : null;
 }
 
-// Ctrl+K depuis un autre onglet : l'onglet Discussions s'ouvre, puis la palette.
-let switcherPending = false;
-export function requestSwitcher() {
-  switcherPending = true;
-}
-export function takeSwitcherRequest(): boolean {
-  const pending = switcherPending;
-  switcherPending = false;
-  return pending;
-}
-
 // Une conversation demandée depuis un autre onglet (Calendrier) : Discussions s'ouvre dessus.
 let conversationPending: string | null = null;
 export function requestConversation(threadId: string) {
@@ -134,11 +123,16 @@ export const SHORTCUTS: ShortcutGroup[] = [
   {
     title: "Navigation",
     items: [
-      { keys: [["Ctrl", "1"], ["Ctrl", "2"], ["Ctrl", "3"], ["Ctrl", "4"], ["Ctrl", "5"], ["Ctrl", "6"]], label: "Discussions, Mails, Réunions, Calendrier, Organigram, Appels" },
+      { keys: [["Ctrl", "1"]], label: "Discussions" },
+      { keys: [["Ctrl", "2"]], label: "Mails" },
+      { keys: [["Ctrl", "3"]], label: "Réunions" },
+      { keys: [["Ctrl", "4"]], label: "Calendrier" },
+      { keys: [["Ctrl", "5"]], label: "Organigram" },
+      { keys: [["Ctrl", "6"]], label: "Appels" },
       { keys: [["Ctrl", "7"]], label: "Matin", section: "morning" },
       { keys: [["Ctrl", ","]], label: "Réglages" },
-      { keys: [["Ctrl", "K"]], label: "Palette : aller à une conversation, ou « > » pour les commandes" },
-      { keys: [["Ctrl", "F"]], label: "Rechercher une discussion ou un message" },
+      { keys: [["Ctrl", "K"]], label: "Rechercher ou lancer une commande (« > » : commandes seules)" },
+      { keys: [["Ctrl", "F"]], label: "Rechercher dans la section ouverte" },
       { keys: [["Ctrl", "N"]], label: "Nouvelle conversation" },
       { keys: [["Alt", "↓"], ["Alt", "↑"]], label: "Conversation à traiter suivante / précédente" },
       { keys: [["Alt", "Maj", "↓"], ["Alt", "Maj", "↑"]], label: "Conversation suivante / précédente dans la liste" },

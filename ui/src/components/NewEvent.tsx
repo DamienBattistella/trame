@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { CalendarPlus, CalendarRange, CalendarSearch, ChevronDown, Clock, Info, PartyPopper, Loader2, Lock, Send, Sparkles, Tag, Users, Video, X } from "lucide-react";
+import { CalendarPlus, CalendarRange, CalendarSearch, ChevronDown, Clock, Info, PartyPopper, Loader2, Lock, Send, Tag, Users, Video, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -773,7 +773,6 @@ function Planner({
       )}
       {rows.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 border-t pt-2">
-          <Sparkles className="size-4 shrink-0 text-link" aria-hidden />
           {suggestions.length ? (
             <>
               <span className="text-xs text-muted-foreground">Libres pour tous :</span>

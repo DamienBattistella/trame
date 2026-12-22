@@ -35,10 +35,37 @@ test("accents, rubrique et mots-clés retrouvent une commande", () => {
   assert.deepEqual(labels("lucas"), ["Lucas Bernard", "> Archiver"]);
 });
 
+test("une commande « à chercher » reste hors de la liste de départ et sort par ses mots-clés", () => {
+  const pane = cmd("settings:safety", "Réglages › Sécurité", { keywords: ["Compte à rebours avant envoi auto"], searchOnly: true });
+  const ids = (q: string) => filterPalette(q, convs, [...commands, pane], opts).flatMap((e) => (e.kind === "command" ? [e.item.id] : []));
+  assert.equal(ids("").includes("settings:safety"), false);
+  assert.equal(ids(">").includes("settings:safety"), false);
+  assert.deepEqual(ids("rebours"), ["settings:safety"]);
+});
+
 test("les favoris passent devant à rang égal", () => {
   const two: Conv[] = [{ name: "Paul" }, { name: "Pauline", fav: true }];
   const r = filterPalette("pau", two, [], opts).map((e) => (e.kind === "conversation" ? e.item.name : ""));
   assert.deepEqual(r, ["Pauline", "Paul"]);
+});
+
+test("sans recherche, `idle` laisse les commandes à portée ; une recherche porte sur toutes les conversations", () => {
+  const few = (q: string) => filterPalette(q, convs, commands, { ...opts, idle: 1 }).map((e) => (e.kind === "command" ? `> ${e.item.label}` : e.item.name));
+  assert.deepEqual(few("").slice(0, 2), ["Équipe Produit", "> Nouvelle conversation"]);
+  assert.deepEqual(few("archive p"), ["Archive projet"]);
+});
+
+test("chercher dans une section : proposé en dernier, avec le texte tapé, jamais parmi les seules commandes", () => {
+  let asked = "";
+  const searches = [{ id: "s", label: (t: string) => `Chercher « ${t} »`, run: (t: string) => void (asked = t) }];
+  const find = (q: string) => filterPalette(q, convs, commands, { ...opts, searches });
+  const last = find(" Lucas ").at(-1)!;
+  assert.ok(last.kind === "command" && last.item.label === "Chercher « Lucas »");
+  last.item.run();
+  assert.equal(asked, "Lucas");
+  assert.equal(find("rien à ce nom").length, 1);
+  assert.equal(find("").some((e) => e.kind === "command" && e.item.id === "s"), false);
+  assert.equal(find("> lucas").some((e) => e.kind === "command" && e.item.id === "s"), false);
 });
 
 const key = (k: Partial<KeyboardEvent>) => ({ key: "", code: "", altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, ...k }) as KeyboardEvent;

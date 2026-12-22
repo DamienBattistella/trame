@@ -72,7 +72,7 @@ export function AppRail({
   const missedCalls = tab === "calls" ? 0 : missedNoticesSince(trame.state.missedCallNotices, trame.callsSeenAt);
   const inCall = useSyncExternalStore(subscribeCalls, () => Boolean(callState().active || callState().incoming));
   return (
-    <nav aria-label="Navigation principale" className="flex w-14 shrink-0 flex-col items-center gap-1 border-r bg-sidebar py-2 lg:w-[4.5rem]">
+    <nav aria-label="Navigation principale" className="flex w-(--rail-width) shrink-0 flex-col items-center gap-1 border-r bg-sidebar py-2">
       <ul className="flex min-h-0 w-full flex-col items-center gap-1 overflow-y-auto px-1.5 py-0.5 [scrollbar-width:none]">
         {SECTIONS.map((s) => {
           if (!isSectionAvailable(s.id)) return null;
@@ -137,7 +137,7 @@ export function AppRail({
                       )}
                     </AnimatePresence>
                   </span>
-                  <span aria-hidden className={cn("relative hidden text-2xs leading-none lg:block", active && "font-medium")}>
+                  <span aria-hidden className={cn("relative hidden text-2xs leading-none lg:block", active && "font-semibold")}>
                     {s.label}
                   </span>
                 </button>

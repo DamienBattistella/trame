@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
-import { Check, Minus, Square, X, WifiOff, Loader2, FlaskConical, Sparkles } from "lucide-react";
+import { CalendarDays, Captions, Check, Minus, Square, X, WifiOff, Loader2, FlaskConical, Keyboard, Mail, MessageCircle, MessageSquareWarning, MessagesSquare, Network, Pause, Phone, Play, Activity, Search, Settings, Sun, SunMoon, Signpost } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
@@ -14,9 +14,15 @@ import { AppRail } from "@/components/AppRail";
 import { ShortcutsHelp } from "@/components/ShortcutsHelp";
 import { FeedbackDialog } from "@/components/FeedbackDialog";
 import { installErrorCapture, openFeedback } from "@/lib/feedback";
-import { altLetter, isSwitcherKey, openShortcutsHelp, overlayOpen, requestConversation, requestMail, requestSwitcher, sectionFromKey } from "@/lib/shortcuts";
+import { altLetter, isSwitcherKey, openShortcutsHelp, overlayOpen, requestConversation, requestMail, sectionFromKey } from "@/lib/shortcuts";
 import type { PaletteCommand } from "@/lib/commandPalette";
-import type { PanelTab, SettingsPane } from "@/panel/Panel";
+import { paletteOrder } from "@/lib/conversationOrder";
+import { askSection, type SectionRequest } from "@/lib/sectionRequest";
+import { QuickSwitcher } from "@/components/QuickSwitcher";
+import { inboxCommands, sectionSearches } from "@/components/paletteCommands";
+import { Kbd } from "@/components/ui/kbd";
+import type { PanelTab } from "@/panel/Panel";
+import { SETTINGS_GROUPS, SETTINGS_INDEX, type SettingsPane } from "@/lib/settingsNav";
 import { toast } from "sonner";
 import {
   checkUpdate,
@@ -227,20 +233,32 @@ export default function App() {
     return true;
   };
 
-  // Ctrl+K depuis une autre section : retour aux Discussions, où la palette s'ouvre
-  // (dans l'onglet Discussions, c'est la liste elle-même qui l'écoute).
-  const switchToInbox = useRef<() => boolean>(() => false);
+  // La palette s'ouvre sur place, quelle que soit la section. Dans Discussions, c'est la liste qui
+  // la tient : elle y ajoute les actions de la conversation ouverte.
+  const [palette, setPalette] = useState(false);
+  const openPalette = () => {
+    if (panelTab === "inbox") askSection({ to: "inbox", do: "palette" });
+    else setPalette(true);
+  };
+  const ask = (request: SectionRequest) => {
+    askSection(request);
+    setPanelTab(request.to);
+  };
+  const paletteKey = useRef<() => boolean>(() => false);
   // Ctrl+1 à 7 et Ctrl+, ouvrent les sections disponibles du rail.
   const goToSection = useRef<(t: PanelTab) => boolean>(() => false);
   goToSection.current = (t) => {
     if (!configured || overlayOpen()) return false;
     return openSection(t);
   };
-  switchToInbox.current = () => {
-    if (!configured || panelTab === "inbox") return false;
-    requestSwitcher();
-    setPanelTab("inbox");
+  paletteKey.current = () => {
+    if (!configured || panelTab === "inbox" || (overlayOpen() && !palette)) return false;
+    setPalette((o) => !o);
     return true;
+  };
+  const openConversation = (threadId: string) => {
+    requestConversation(threadId);
+    setPanelTab("inbox");
   };
 
   // Alt+D bascule le thème de n'importe où, wizard compris ; le choix se règle aussi dans Réglages › Général.
@@ -259,7 +277,7 @@ export default function App() {
         && !e.defaultPrevented && !e.isComposing && !overlayOpen() && configuredRef.current) {
         e.preventDefault();
         focusAgent();
-      } else if (isSwitcherKey(e) && !e.defaultPrevented && switchToInbox.current()) {
+      } else if (isSwitcherKey(e) && !e.defaultPrevented && paletteKey.current()) {
         e.preventDefault();
       } else {
         const section = e.defaultPrevented ? null : sectionFromKey(e);
@@ -276,31 +294,35 @@ export default function App() {
   // Ce que la palette Ctrl+K sait faire hors des discussions : sections, agent, affichage.
   const appCommands: PaletteCommand[] = [
     ...(morningAvailable ? [{
-      id: "go:morning", group: "Aller à", label: "Matin (résumé du jour)", keys: ["Ctrl", "7"],
+      id: "go:morning", group: "Aller à", label: "Matin (résumé du jour)", icon: Sun, keys: ["Ctrl", "7"],
       keywords: ["matin", "résumé", "briefing", "journée", "tâches"],
       run: () => openSection("morning"),
     }] : []),
-    { id: "go:mail", group: "Aller à", label: "Mails", keys: ["Ctrl", "2"], keywords: ["outlook", "courriel", "boîte"], run: () => setPanelTab("mail") },
-    { id: "go:meetings", group: "Aller à", label: "Réunions", keys: ["Ctrl", "3"], keywords: ["comptes-rendus", "transcriptions"], run: () => setPanelTab("meetings") },
-    { id: "go:calendar", group: "Aller à", label: "Calendrier", keys: ["Ctrl", "4"], keywords: ["agenda"], run: () => setPanelTab("calendar") },
-    { id: "go:organigram", group: "Aller à", label: "Organigram", keys: ["Ctrl", "5"], keywords: ["organigramme", "entourage", "annuaire", "équipes"], run: () => setPanelTab("organigram") },
-    { id: "go:calls", group: "Aller à", label: "Appels", keys: ["Ctrl", "6"], keywords: ["appeler", "téléphone", "visio", "manqués", "historique"], run: () => setPanelTab("calls") },
+    { id: "go:inbox", group: "Aller à", label: "Discussions", icon: MessagesSquare, keys: ["Ctrl", "1"], keywords: ["conversations", "teams"], run: () => setPanelTab("inbox") },
+    { id: "go:mail", group: "Aller à", label: "Mails", icon: Mail, keys: ["Ctrl", "2"], keywords: ["outlook", "courriel", "boîte"], run: () => setPanelTab("mail") },
+    { id: "go:meetings", group: "Aller à", label: "Réunions", icon: Captions, keys: ["Ctrl", "3"], keywords: ["comptes-rendus", "transcriptions"], run: () => setPanelTab("meetings") },
+    { id: "go:calendar", group: "Aller à", label: "Calendrier", icon: CalendarDays, keys: ["Ctrl", "4"], keywords: ["agenda"], run: () => setPanelTab("calendar") },
+    { id: "go:organigram", group: "Aller à", label: "Organigram", icon: Network, keys: ["Ctrl", "5"], keywords: ["organigramme", "entourage", "annuaire", "équipes"], run: () => setPanelTab("organigram") },
+    { id: "go:calls", group: "Aller à", label: "Appels", icon: Phone, keys: ["Ctrl", "6"], keywords: ["appeler", "téléphone", "visio", "manqués", "historique"], run: () => setPanelTab("calls") },
     ...(presenceAvailable ? [{
-      id: "go:presence", group: "Aller à", label: "Présence",
+      id: "go:presence", group: "Aller à", label: "Présence", icon: Activity,
       keywords: ["statut", "disponibilité", ...(trame.labs.myDay ? ["ma journée"] : []), ...(trame.labs.reachTimes ? ["quand joindre"] : [])],
       run: () => openSection("presence"),
     }] : []),
-    { id: "go:logs", group: "Aller à", label: "Réglages › Journaux", keywords: ["journal", "logs", "activité"], run: () => {
-      setSettingsPane("telemetry");
-      setPanelTab("settings");
-    } },
-    { id: "go:settings", group: "Aller à", label: "Réglages", keys: ["Ctrl", ","], keywords: ["paramètres", "options"], run: () => openSection("settings") },
-    { id: "agent:chat", group: "Agent", label: "Discuter avec l’agent", keys: ["Ctrl", "J"], keywords: ["question", "contexte"], run: focusAgent },
-    { id: "agent:pause", group: "Agent", label: paused ? "Reprendre l'agent" : "Mettre l'agent en pause", keys: ["Alt", "P"], keywords: ["pause", "reprise"], run: () => void togglePause(!paused) },
-    { id: "ui:theme", group: "Affichage", label: "Thème clair / sombre", keys: ["Alt", "D"], keywords: ["mode sombre", "dark"], run: () => trame.toggleTheme() },
-    { id: "ui:help", group: "Aide", label: "Raccourcis clavier", keys: ["Ctrl", "/"], run: openShortcutsHelp },
-    { id: "help:tour", group: "Aide", label: "Visite guidée de Trame", keywords: ["tour", "découvrir", "présentation", "aide", "prise en main"], run: startTour },
-    { id: "help:feedback", group: "Aide", label: "Signaler un problème ou une idée", keys: ["Ctrl", "Maj", "S"], keywords: ["bug", "issue", "suggestion", "retour"], run: () => openFeedback() },
+    { id: "go:settings", group: "Aller à", label: "Réglages", icon: Settings, keys: ["Ctrl", ","], keywords: ["paramètres", "options"], run: () => openSection("settings") },
+    ...SETTINGS_GROUPS.flatMap((g) => g.panes).map((pane) => ({
+      id: `settings:${pane}`, group: "Réglages", label: SETTINGS_INDEX[pane].label, icon: Settings, keywords: SETTINGS_INDEX[pane].settings, searchOnly: true,
+      run: () => {
+        setSettingsPane(pane);
+        setPanelTab("settings");
+      },
+    })),
+    { id: "agent:chat", group: "Agent", label: "Discuter avec l’agent", icon: MessageCircle, keys: ["Ctrl", "J"], keywords: ["question", "contexte"], run: focusAgent },
+    { id: "agent:pause", group: "Agent", label: paused ? "Reprendre l'agent" : "Mettre l'agent en pause", icon: paused ? Play : Pause, keys: ["Alt", "P"], keywords: ["pause", "reprise"], run: () => void togglePause(!paused) },
+    { id: "ui:theme", group: "Affichage", label: "Thème clair / sombre", icon: SunMoon, keys: ["Alt", "D"], keywords: ["mode sombre", "dark"], run: () => trame.toggleTheme() },
+    { id: "ui:help", group: "Aide", label: "Raccourcis clavier", icon: Keyboard, keys: ["Ctrl", "/"], run: openShortcutsHelp },
+    { id: "help:tour", group: "Aide", label: "Visite guidée de Trame", icon: Signpost, keywords: ["tour", "découvrir", "présentation", "aide", "prise en main"], run: startTour },
+    { id: "help:feedback", group: "Aide", label: "Signaler un problème ou une idée", icon: MessageSquareWarning, keys: ["Ctrl", "Maj", "S"], keywords: ["bug", "issue", "suggestion", "retour"], run: () => openFeedback() },
   ];
 
   const railShown = configured && !booting && !engineDown;
@@ -316,25 +338,48 @@ export default function App() {
           style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
           className="relative flex h-12 shrink-0 select-none items-center gap-2 border-b bg-sidebar pr-0"
         >
-          <span className="grid w-14 shrink-0 place-items-center lg:w-[4.5rem]">
+          <span className="grid w-(--rail-width) shrink-0 place-items-center">
             <Logo size={30} />
           </span>
-          <span className="-ml-1 text-sm font-semibold lg:-ml-2">Trame</span>
+          <div className="flex min-w-0 flex-1 basis-0 items-center">
+            <span className="-ml-2 hidden text-sm font-semibold lg:inline">Trame</span>
+          </div>
 
-          <div className="flex-1" />
+          {/* Au centre, comme dans Slack ou Teams : chercher et agir depuis n'importe quelle section. */}
+          {railShown && (
+            <button
+              type="button"
+              data-tour="palette"
+              onClick={openPalette}
+              aria-label="Rechercher ou lancer une commande"
+              aria-keyshortcuts="Control+K Meta+K"
+              aria-haspopup="dialog"
+              style={noDrag}
+              className="flex h-8 w-full max-w-md min-w-9 shrink items-center gap-2 rounded-full border bg-background px-3 text-sm text-muted-foreground transition-colors outline-none hover:border-ring/40 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30"
+            >
+              <Search className="size-4 shrink-0" aria-hidden />
+              <span className="min-w-0 flex-1 truncate text-left">Rechercher ou lancer une commande</span>
+              <span className="hidden shrink-0 items-center gap-0.5 md:flex" aria-hidden><Kbd>Ctrl</Kbd><Kbd>K</Kbd></span>
+            </button>
+          )}
 
-          <div className="flex items-center gap-1.5 pr-2" style={noDrag}>
+          <div className="flex min-w-fit flex-1 basis-0 items-center justify-end gap-1.5" style={noDrag}>
             <ConnectionBadge connected={trame.connected} demo={trame.demoMode} lost={trame.everConnected} />
             {!railShown && <UpdateLed />}
             {railShown && (
-              <Button ref={agentButton} size="sm" className="rounded-full" aria-expanded={agentOpen}
-                aria-controls={agentOpen ? AGENT_PANEL_ID : undefined} aria-keyshortcuts="Control+J Meta+J"
-                aria-label="Discuter avec l’agent" title="Discuter avec l’agent (Ctrl+J)"
-                onClick={agentOpen ? closeAgent : focusAgent}>
-                <Sparkles className="size-4" aria-hidden />
-                <span className="sm:hidden">Agent</span>
-                <span className="hidden sm:inline">Discuter avec l’agent</span>
-              </Button>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button ref={agentButton} size="sm" variant="outline" className="rounded-full aria-expanded:border-primary/40 aria-expanded:bg-primary/10 aria-expanded:text-link" aria-expanded={agentOpen}
+                    aria-controls={agentOpen ? AGENT_PANEL_ID : undefined} aria-keyshortcuts="Control+J Meta+J"
+                    aria-label="Discuter avec l’agent"
+                    onClick={agentOpen ? closeAgent : focusAgent}>
+                    <MessageCircle className="size-4" aria-hidden />
+                    <span className="lg:hidden">Agent</span>
+                    <span className="hidden lg:inline">Discuter avec l’agent</span>
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent className="flex items-center gap-2">Discuter avec l’agent <span className="flex gap-0.5"><Kbd>Ctrl</Kbd><Kbd>J</Kbd></span></TooltipContent>
+              </Tooltip>
             )}
           </div>
 
@@ -373,10 +418,8 @@ export default function App() {
                         setPanelTab("settings");
                       }}
                       appCommands={appCommands}
-                      onOpenConversation={(threadId) => {
-                        requestConversation(threadId);
-                        setPanelTab("inbox");
-                      }}
+                      onSection={setPanelTab}
+                      onOpenConversation={openConversation}
                       onOpenMail={(conversationId) => {
                         requestMail(conversationId);
                         setPanelTab("mail");
@@ -409,7 +452,20 @@ export default function App() {
       {configured && <CallOverlay trame={trame} />}
       <OutlookWebRelay />
       <WhatsNew />
-      <Toaster richColors position="bottom-right" />
+      {configured && (
+        <QuickSwitcher
+          open={palette && panelTab !== "inbox"}
+          onOpenChange={setPalette}
+          items={palette ? paletteOrder(trame.state.watchlist, trame.state.favorites, trame.state.archived) : []}
+          commands={[...appCommands.filter((c) => c.group !== "Aide"), ...inboxCommands(ask), ...appCommands.filter((c) => c.group === "Aide")]}
+          searches={sectionSearches(ask)}
+          attention={(c) => trame.attention.has(c.threadId)}
+          favorite={(c) => trame.state.favorites.includes(c.threadId)}
+          onPick={openConversation}
+        />
+      )}
+      {/* À côté du rail quand il est là (sa largeur change à 1024 px), jamais sur la zone de saisie. */}
+      <Toaster offset={{ bottom: 16, left: railShown ? "calc(var(--rail-width) + 0.5rem)" : 16 }} />
       <UndoAutoToasts trame={trame} />
       <ShortcutsHelp morningAvailable={morningAvailable} />
       <Tour ready={railShown} onTab={setPanelTab} />

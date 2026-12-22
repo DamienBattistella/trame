@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ChevronRight, Loader2, PanelRightClose, Paperclip, Plus, Send, Sparkles, X } from "lucide-react";
+import { ChevronRight, Loader2, MessageCircle, PanelRightClose, Paperclip, Plus, Send, X } from "lucide-react";
 import { toast } from "sonner";
 import { StickToBottom } from "use-stick-to-bottom";
 import type { Trame } from "@/api";
@@ -190,8 +190,8 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
       }}
     >
       <header className="flex shrink-0 items-center gap-3 border-b px-4 py-3">
-        <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary/10 text-link">
-          <Sparkles className="size-5" aria-hidden />
+        <span className="grid size-9 shrink-0 place-items-center rounded-full bg-secondary text-muted-foreground">
+          <MessageCircle className="size-5" aria-hidden />
         </span>
         <h2 id="agent-panel-title" className="flex-1 text-sm font-semibold">Agent Trame</h2>
         <Button variant="ghost" size="icon-sm" aria-label="Nouvelle discussion" title="Nouvelle discussion"

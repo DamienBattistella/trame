@@ -1,13 +1,15 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, Search, Star } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { InitialsAvatar } from "@/components/kit";
-import { COMMAND_PREFIX, filterPalette, type PaletteCommand, type PaletteEntry } from "@/lib/commandPalette";
+import { COMMAND_PREFIX, filterPalette, type PaletteCommand, type PaletteEntry, type PaletteSearch } from "@/lib/commandPalette";
 import { ATTENTION_LABEL } from "@/lib/pending";
 import { cn } from "@/lib/utils";
 import type { WatchEntity } from "@/types";
+
+/** Conversations montrées avant toute frappe : la suite de la liste reste aux commandes. */
+const IDLE = 6;
 
 const keyOf = (e: PaletteEntry<WatchEntity>) => (e.kind === "command" ? `cmd:${e.item.id}` : e.item.threadId);
 
@@ -17,6 +19,7 @@ export function QuickSwitcher({
   onOpenChange,
   items,
   commands,
+  searches,
   attention,
   favorite,
   onPick,
@@ -27,6 +30,8 @@ export function QuickSwitcher({
   items: WatchEntity[];
   /** Actions de l'application ; celles de la conversation ouverte en tête. */
   commands: PaletteCommand[];
+  /** Chercher le texte tapé dans une section (messages, mails). */
+  searches: PaletteSearch[];
   /** Conversation « À traiter » (lib/pending.ts). */
   attention: (c: WatchEntity) => boolean;
   /** Les favoris passent en premier, même parmi les résultats d'une recherche. */
@@ -45,8 +50,8 @@ export function QuickSwitcher({
   }, [open]);
 
   const results = useMemo(
-    () => filterPalette(query, items, commands, { name: (c) => c.displayName, favorite }),
-    [items, commands, query, favorite]
+    () => filterPalette(query, items, commands, { name: (c) => c.displayName, favorite, idle: IDLE, searches }),
+    [items, commands, query, favorite, searches]
   );
   const onlyCommands = query.trimStart().startsWith(COMMAND_PREFIX);
 
@@ -85,19 +90,20 @@ export function QuickSwitcher({
           if (picked.current) e.preventDefault();
           picked.current = false;
         }}
-        className="top-[20%] flex max-h-[min(30rem,calc(100dvh-8rem))] translate-y-0 flex-col gap-0 p-0 sm:max-w-md"
+        className="top-14 flex max-h-[min(34rem,calc(100dvh-6rem))] translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-xl"
       >
-        <DialogTitle className="sr-only">Aller à une conversation ou lancer une commande</DialogTitle>
+        <DialogTitle className="sr-only">Rechercher ou lancer une commande</DialogTitle>
         <DialogDescription className="sr-only">
           Tape un nom, ou « &gt; » pour les seules commandes ; flèches pour choisir, Entrée pour ouvrir.
         </DialogDescription>
-        <div className="relative border-b p-3">
+        <div className="flex items-center gap-3 border-b px-4">
           {onlyCommands ? (
-            <ChevronRight className="pointer-events-none absolute top-1/2 left-6 size-4 -translate-y-1/2 text-muted-foreground" />
+            <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
           ) : (
-            <Search className="pointer-events-none absolute top-1/2 left-6 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Search aria-hidden className="size-4 shrink-0 text-muted-foreground" />
           )}
-          <Input
+          {/* Seul champ de la fenêtre, toujours actif : le curseur suffit, sans cadre de focus. */}
+          <input
             autoFocus
             value={query}
             onChange={(e) => {
@@ -105,22 +111,24 @@ export function QuickSwitcher({
               setActive(0);
             }}
             onKeyDown={onKey}
-            placeholder="Aller à une conversation, ou > pour une commande"
-            aria-label="Aller à une conversation ou lancer une commande"
+            placeholder="Une conversation, une commande, un mot à chercher…"
+            aria-label="Rechercher ou lancer une commande"
             role="combobox"
             aria-expanded={results.length > 0}
             aria-controls="quick-switcher-results"
             aria-activedescendant={results[active] ? `quick-switcher-${active}` : undefined}
-            className="h-10 rounded-full pl-9"
+            className="h-13 min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground"
           />
+          <Kbd>Échap</Kbd>
         </div>
-        <ul id="quick-switcher-results" ref={list} role="listbox" aria-label="Conversations et commandes" className="min-h-0 flex-1 overflow-y-auto p-2">
+        <ul id="quick-switcher-results" ref={list} role="listbox" aria-label="Conversations et commandes" className="min-h-0 flex-1 scroll-py-2 overflow-y-auto p-2">
           {results.map((entry, i) => {
-            // Un trait sépare les conversations des commandes qui les suivent.
-            const startsCommands = entry.kind === "command" && i > 0 && results[i - 1].kind === "conversation";
+            // Avant toute frappe, un titre dit où commencent les conversations et les commandes ;
+            // ensuite l'ordre est celui de la pertinence, les deux mêlées.
+            const heading = query.trim() ? null : i === 0 || results[i - 1].kind !== entry.kind ? (entry.kind === "conversation" ? "Conversations" : "Commandes") : null;
             return (
               <Fragment key={keyOf(entry)}>
-                {startsCommands && <li role="separator" className="mx-2 my-1.5 h-px bg-border" />}
+                {heading && <li role="presentation" className={cn("px-2 pb-1 text-xs font-semibold text-muted-foreground", i > 0 && "mt-2 border-t pt-3")}>{heading}</li>}
                 <li
                   id={`quick-switcher-${i}`}
                   data-index={i}
@@ -128,7 +136,7 @@ export function QuickSwitcher({
                   aria-selected={i === active}
                   onMouseMove={() => setActive(i)}
                   onClick={() => pick(entry)}
-                  className={cn("flex cursor-pointer items-center gap-3 rounded-xl px-2 py-2 text-sm", i === active && "bg-secondary")}
+                  className={cn("flex h-10 cursor-pointer items-center gap-3 rounded-lg px-2 text-sm", i === active && "bg-secondary")}
                 >
                   {entry.kind === "conversation" ? <ConversationRow c={entry.item} todo={attention(entry.item)} fav={favorite(entry.item)} /> : <CommandRow c={entry.item} />}
                 </li>
@@ -157,21 +165,22 @@ function ConversationRow({ c, todo, fav }: { c: WatchEntity; todo: boolean; fav:
     <>
       <InitialsAvatar name={c.displayName} presence={c.presence} className="size-7" />
       <span className={cn("min-w-0 flex-1 truncate", todo && "font-semibold")}>{c.displayName}</span>
-      {fav && <Star className="size-3.5 shrink-0 fill-warning text-warning" aria-label="Favori" />}
+      {fav && <Star className="size-3.5 shrink-0 fill-favorite text-favorite" aria-label="Favori" />}
       {todo && <span className="text-xs text-link">{ATTENTION_LABEL}</span>}
     </>
   );
 }
 
 function CommandRow({ c }: { c: PaletteCommand }) {
+  const Icon = c.icon ?? ChevronRight;
   return (
     <>
-      <span className="grid size-7 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground">
-        <ChevronRight className="size-3.5" aria-hidden />
+      <span aria-hidden className="grid size-7 shrink-0 place-items-center text-muted-foreground">
+        <Icon className="size-4" />
       </span>
       <span className="min-w-0 flex-1 truncate">
         {c.label}
-        <span className="ml-2 text-xs text-muted-foreground">{c.group}</span>
+        {c.group && <span className="ml-2 text-xs text-muted-foreground">{c.group}</span>}
       </span>
       {c.keys && (
         <span className="flex shrink-0 items-center gap-0.5" aria-label={`Raccourci ${c.keys.join("+")}`}>

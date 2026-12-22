@@ -109,8 +109,8 @@ export default function EmojiPicker({
                 if (first) pick(first);
               }
             }}
-            placeholder={reactionOnly ? "Chercher une réaction" : "Chercher un emoji"}
-            aria-label={reactionOnly ? "Chercher une réaction" : "Chercher un emoji"}
+            placeholder={reactionOnly ? "Rechercher une réaction" : "Rechercher un emoji"}
+            aria-label={reactionOnly ? "Rechercher une réaction" : "Rechercher un emoji"}
             className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
           />
         </label>

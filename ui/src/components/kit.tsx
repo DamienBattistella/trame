@@ -230,10 +230,10 @@ export function GroupList({ children, className, ...rest }: React.ComponentProps
 }
 
 export function SectionLabel({ children }: { children: React.ReactNode }) {
-  return <h2 className="mb-2 ml-1 text-sm font-medium text-muted-foreground">{children}</h2>;
+  return <h2 className="mb-2 ml-1 text-sm font-semibold">{children}</h2>;
 }
 
-type SegmentOption<T> = { value: T; label: string; count?: number };
+type SegmentOption<T> = { value: T; label: string; count?: number; /** Explication au survol, si le libellé ne suffit pas. */ tip?: string };
 
 /** Choix segmenté : le curseur glisse sous l'option choisie. */
 export function Segment<T extends string>({
@@ -243,6 +243,8 @@ export function Segment<T extends string>({
   label,
   options,
   fill = false,
+  variant = "track",
+  className,
 }: {
   value: T;
   onChange: (v: T) => void;
@@ -251,8 +253,12 @@ export function Segment<T extends string>({
   options: readonly SegmentOption<T>[];
   /** Pleine largeur : chaque option prend une part égale, cibles plus grandes. */
   fill?: boolean;
+  /** « tabs » : sans fond de piste, pour filtrer la liste juste en dessous (Discussions, Mails). */
+  variant?: "track" | "tabs";
+  className?: string;
 }) {
   const id = useId();
+  const tabs = variant === "tabs";
   // Contrôle segmenté accessible : groupe de boutons radio, flèches pour changer.
   const move = (e: React.KeyboardEvent, i: number) => {
     const d = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
@@ -267,13 +273,15 @@ export function Segment<T extends string>({
       role="radiogroup"
       aria-label={label}
       className={cn(
-        "flex rounded-full bg-secondary p-0.5 font-medium transition-opacity",
+        "flex transition-opacity",
+        tabs ? "gap-0.5 text-xs" : "rounded-full bg-secondary p-0.5",
         fill ? "w-full p-1 text-sm" : "text-xs",
-        disabled && "opacity-40"
+        disabled && "opacity-40",
+        className
       )}
     >
-      {options.map((o, i) => (
-        <button
+      {options.map((o, i) => {
+        const option = <button
           key={o.value}
           type="button"
           role="radio"
@@ -283,16 +291,18 @@ export function Segment<T extends string>({
           onKeyDown={(e) => move(e, i)}
           onClick={() => onChange(o.value)}
           className={cn(
-            "relative rounded-full px-3 py-1 transition-colors duration-200 outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+            "relative rounded-full transition-colors duration-200 outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+            tabs ? "h-7 px-2.5" : "px-3 py-1",
             fill && "min-w-0 flex-1 truncate py-1.5 text-center",
-            value === o.value ? "text-foreground" : "text-muted-foreground hover:text-foreground"
+            value === o.value ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+            tabs && (value === o.value ? "font-semibold" : "hover:bg-accent/60")
           )}
         >
           {value === o.value && (
             <motion.span
               layoutId={`segment-${id}`}
               transition={spring}
-              className="absolute inset-0 rounded-full bg-background shadow-sm"
+              className={cn("absolute inset-0 rounded-full", tabs ? "bg-secondary" : "bg-background shadow-sm dark:bg-input")}
             />
           )}
           <span className="relative inline-flex items-center gap-1.5">
@@ -300,16 +310,24 @@ export function Segment<T extends string>({
             {o.count !== undefined && (
               <span
                 className={cn(
-                  "rounded-full px-1.5 py-px text-[11px] leading-tight tabular-nums",
-                  value === o.value ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground"
+                  "font-normal tabular-nums",
+                  !tabs && "rounded-full px-1.5 py-px text-2xs leading-tight",
+                  !tabs && (value === o.value ? "bg-primary/15 text-link" : "bg-muted text-muted-foreground"),
+                  tabs && "text-muted-foreground"
                 )}
               >
                 {o.count}
               </span>
             )}
           </span>
-        </button>
-      ))}
+        </button>;
+        return o.tip ? (
+          <Tooltip key={o.value}>
+            <TooltipTrigger asChild>{option}</TooltipTrigger>
+            <TooltipContent>{o.tip}</TooltipContent>
+          </Tooltip>
+        ) : option;
+      })}
     </div>
   );
 }

@@ -11,7 +11,6 @@ import {
   MessagesSquare,
   Plus,
   RefreshCw,
-  Sparkles,
   Sun,
   Trash2,
 } from "lucide-react";
@@ -22,6 +21,10 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { IconAction } from "@/components/IconAction";
+import { EmptyState } from "@/components/EmptyState";
+import { LoadState } from "@/components/LoadState";
+import { PageHeader } from "@/components/PageHeader";
+import { NativeSelect } from "@/components/ui/select";
 import { JoinMeeting } from "@/components/JoinMeeting";
 import { GroupList, InitialsAvatar, SectionLabel, Segment } from "@/components/kit";
 import { useAgentScreen } from "@/lib/agentContext";
@@ -250,32 +253,30 @@ export function MorningBrief({
 
   return (
     <ScrollArea className="min-h-0 flex-1 [&_[data-radix-scroll-area-viewport]>div]:!block">
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 pb-8 pr-3">
+      <div className="flex w-full max-w-7xl flex-col gap-5 pr-3 pb-8">
         {/* En-tête */}
-        <header className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center gap-2">
-              <Sun className="size-5 text-warning" aria-hidden />
-              <h1 className="text-xl font-semibold tracking-tight">
-                Résumé du matin · {formatDayHeading(brief?.day || today)}
-              </h1>
+        <PageHeader
+          title="Résumé du matin"
+          meta={
+            <span className="flex items-center gap-2 text-sm text-muted-foreground">
+              {formatDayHeading(brief?.day || today)}
               {doneFlashId === "brief-generated" && <Check className="size-4 text-success" aria-label="Résumé mis à jour" />}
-            </div>
-            <p className="text-sm text-muted-foreground">
-              {generatedLabel
-                ? `Préparé par l'agent à ${generatedLabel} · Agenda, Teams et Outlook`
-                : "Préparé par l'agent à partir de ton agenda, de tes discussions Teams et de tes mails Outlook."}
-            </p>
-          </div>
-          <IconAction
-            label="Relire"
-            hint={generating ? "Préparation en cours…" : "Mettre à jour le résumé du matin"}
-            disabled={generating || (!trame.connected && !trame.demoMode)}
-            onClick={() => void generate()}
-          >
-            <RefreshCw className={cn(generating && "animate-spin")} />
-          </IconAction>
-        </header>
+            </span>
+          }
+          description={generatedLabel
+            ? `Préparé par l'agent à ${generatedLabel} · Agenda, Teams et Outlook`
+            : "Préparé par l'agent à partir de ton agenda, de tes discussions Teams et de tes mails Outlook."}
+          actions={
+            <IconAction
+              label="Relire"
+              hint={generating ? "Préparation en cours…" : "Mettre à jour le résumé du matin"}
+              disabled={generating || (!trame.connected && !trame.demoMode)}
+              onClick={() => void generate()}
+            >
+              <RefreshCw className={cn(generating && "animate-spin")} />
+            </IconAction>
+          }
+        />
 
         {/* Erreur ou avertissements de sources */}
         {error && (
@@ -301,34 +302,29 @@ export function MorningBrief({
 
         {/* Chargement initial */}
         {loading && (
-          <div className="flex items-center gap-2 rounded-2xl border bg-card px-5 py-8 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" aria-hidden />
-            Lecture du résumé du matin…
-          </div>
+          <LoadState loading="Lecture du résumé du matin…" />
         )}
 
         {/* État vide : aucun résumé préparé aujourd'hui */}
         {!loading && !brief && (
-          <div className="flex flex-col items-center gap-4 rounded-2xl border border-dashed bg-card/60 px-6 py-12 text-center">
-            <span className="grid size-11 place-items-center rounded-full bg-secondary text-warning">
-              <Sun className="size-5" aria-hidden />
-            </span>
-            <div className="flex max-w-md flex-col gap-1">
-              <h2 className="text-base font-semibold">Ton résumé du matin n'est pas encore prêt</h2>
-              <p className="text-sm text-muted-foreground">
-                L'agent rassemble tes réunions du jour, les messages Teams en attente, les mails Outlook qui attendent
-                une réponse de ta part et propose ta liste de tâches. Rien n'est envoyé.
-              </p>
-            </div>
-            <Button
-              className="rounded-full"
-              disabled={generating || (!trame.connected && !trame.demoMode)}
-              onClick={() => void generate()}
-            >
-              {generating ? <Loader2 className="mr-2 size-4 animate-spin" /> : <Sparkles className="mr-2 size-4" />}
-              {generating ? "Préparation en cours…" : "Préparer mon résumé du matin"}
-            </Button>
-          </div>
+          <EmptyState
+            icon={Sun}
+            title="Ton résumé du matin n'est pas encore prêt"
+            className="h-auto rounded-2xl border border-dashed"
+            action={
+              <Button
+                className="rounded-full"
+                disabled={generating || (!trame.connected && !trame.demoMode)}
+                onClick={() => void generate()}
+              >
+                {generating && <Loader2 className="size-4 animate-spin" />}
+                {generating ? "Préparation en cours…" : "Préparer mon résumé du matin"}
+              </Button>
+            }
+          >
+            L'agent rassemble tes réunions du jour, les messages Teams et les mails qui attendent une réponse,
+            et propose ta liste de tâches. Rien n'est envoyé.
+          </EmptyState>
         )}
 
         {/* Contenu du résumé */}
@@ -338,17 +334,16 @@ export function MorningBrief({
             {(brief.summary || brief.focusAdvice) && (
               <section
                 aria-label="Synthèse de l'agent"
-                className="flex flex-col gap-2 rounded-2xl border border-primary/25 bg-primary/5 px-5 py-4"
+                className="flex flex-col gap-2 rounded-2xl border bg-card px-5 py-4"
               >
-                <div className="flex items-center gap-2 text-xs font-medium text-link">
-                  <Sparkles className="size-3.5" aria-hidden />
+                <div className="flex items-center gap-2 text-sm font-semibold">
                   Synthèse de l'agent
                   {generating && <Loader2 className="ml-1 size-3 animate-spin" aria-hidden />}
                 </div>
-                {brief.summary && <p className="text-sm leading-relaxed text-foreground">{brief.summary}</p>}
+                {brief.summary && <p className="max-w-3xl text-sm leading-relaxed text-foreground">{brief.summary}</p>}
                 {brief.focusAdvice && (
-                  <p className="text-xs text-muted-foreground">
-                    <span className="font-medium text-foreground">Priorité conseillée : </span>
+                  <p className="text-sm text-muted-foreground">
+                    <span className="font-semibold text-foreground">Priorité conseillée : </span>
                     {brief.focusAdvice}
                   </p>
                 )}
@@ -372,7 +367,6 @@ export function MorningBrief({
                 icon={Mail}
                 value={brief.mails.length}
                 label="Mails à répondre"
-                highlight={brief.mails.length > 0}
                 onClick={() => showSection(mailsSection.current)}
               />
             </div>
@@ -448,7 +442,7 @@ export function MorningBrief({
                             </div>
                             <div className="flex shrink-0 items-center gap-1.5">
                               {task.priority === "urgent" && !task.done && (
-                                <Badge variant="outline" className={cn("text-[10px] font-medium", prio.className)}>
+                                <Badge variant="outline" className={cn("text-3xs font-medium", prio.className)}>
                                   {prio.label}
                                 </Badge>
                               )}
@@ -456,13 +450,13 @@ export function MorningBrief({
                                 <button
                                   type="button"
                                   onClick={() => openTaskSource(task)}
-                                  className="inline-flex items-center gap-0.5 rounded-full border bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+                                  className="inline-flex items-center gap-0.5 rounded-full border bg-secondary px-2 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
                                 >
                                   {SOURCE_LABEL[task.source]}
                                   <ChevronRight className="size-3" aria-hidden />
                                 </button>
                               ) : (
-                                <Badge variant="outline" className="text-[10px] font-normal text-muted-foreground">
+                                <Badge variant="outline" className="text-3xs font-normal text-muted-foreground">
                                   {SOURCE_LABEL[task.source]}
                                 </Badge>
                               )}
@@ -490,24 +484,24 @@ export function MorningBrief({
                         onChange={(e) => setNewTaskTitle(e.target.value)}
                         placeholder="Ajouter une tâche pour aujourd'hui…"
                         aria-label="Nouvelle tâche"
-                        className="h-8 border-0 bg-transparent px-1 shadow-none focus-visible:ring-0"
+                        className="h-8 border-0 bg-transparent px-1 shadow-none focus-visible:ring-0 dark:bg-transparent"
                         maxLength={240}
                       />
-                      <select
+                      <NativeSelect
                         aria-label="Priorité de la tâche"
                         value={newTaskPrio}
                         onChange={(e) => setNewTaskPrio(e.target.value as MorningPriority)}
-                        className="h-7 rounded-full border bg-secondary px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                        className="w-32 shrink-0"
                       >
                         <option value="urgent">Urgent</option>
                         <option value="normal">Normal</option>
                         <option value="low">Secondaire</option>
-                      </select>
+                      </NativeSelect>
                       <Button
                         type="submit"
                         size="sm"
                         variant="secondary"
-                        className="h-7 rounded-full px-3"
+                        className="rounded-full"
                         disabled={!newTaskTitle.trim() || addingTask}
                       >
                         Ajouter
@@ -559,8 +553,8 @@ export function MorningBrief({
                             <InitialsAvatar name={msg.name} className="mt-0.5 size-8" />
                             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                               <div className="flex items-center gap-2">
-                                <span className="truncate text-sm font-medium">{msg.name}</span>
-                                <Badge variant="outline" className={cn("text-[10px] font-medium", badge.className)}>
+                                <span className="truncate text-sm font-semibold">{msg.name}</span>
+                                <Badge variant="outline" className={cn("text-3xs font-medium", badge.className)}>
                                   {badge.label}
                                 </Badge>
                                 {msg.at && <span className="ml-auto shrink-0 text-xs text-muted-foreground">{msg.at}</span>}
@@ -603,14 +597,14 @@ export function MorningBrief({
                     ) : (
                       brief.agenda.map((ev) => (
                         <div key={ev.eventId || `${ev.start}-${ev.title}`} className="flex items-start gap-3 px-4 py-3">
-                          <span className="w-12 shrink-0 pt-0.5 font-mono text-xs text-muted-foreground">
+                          <span className="w-12 shrink-0 pt-0.5 text-xs text-muted-foreground tabular-nums">
                             {ev.allDay ? "Jour" : ev.start || "—"}
                           </span>
                           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                             <button
                               type="button"
                               onClick={() => (ev.threadId ? onOpenConversation(ev.threadId) : onOpenCalendar())}
-                              className="truncate text-left text-sm font-medium hover:text-link"
+                              className="truncate text-left text-sm font-semibold hover:text-link"
                             >
                               {ev.title}
                             </button>
@@ -619,7 +613,7 @@ export function MorningBrief({
                               {ev.organizer ? ` · ${ev.organizer}` : ""}
                             </span>
                             {ev.prep && (
-                              <span className="mt-0.5 text-xs text-link">À préparer : {ev.prep}</span>
+                              <span className="mt-0.5 text-xs text-muted-foreground"><span className="font-semibold text-foreground">À préparer : </span>{ev.prep}</span>
                             )}
                           </div>
                           {ev.joinUrl && (
@@ -645,9 +639,9 @@ export function MorningBrief({
                           className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none"
                         >
                           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                            <span className="truncate text-sm font-medium">{inv.title}</span>
+                            <span className="truncate text-sm font-semibold">{inv.title}</span>
                             <span className="text-xs text-muted-foreground">
-                              {inv.date} {inv.start ? `à ${inv.start}` : ""}
+                              {formatDayHeading(inv.date)} {inv.start ? `à ${inv.start}` : ""}
                               {inv.organizer ? ` · ${inv.organizer}` : ""}
                             </span>
                           </div>
@@ -670,23 +664,18 @@ function StatTile({
   icon: Icon,
   value,
   label,
-  highlight = false,
   onClick,
 }: {
   icon: React.ElementType;
   value: number;
   label: string;
-  highlight?: boolean;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={cn(
-        "flex cursor-pointer items-center gap-3 rounded-2xl border bg-card px-4 py-3 text-left transition-colors hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-ring",
-        highlight && "border-primary/35"
-      )}
+      className="flex cursor-pointer items-center gap-3 rounded-2xl border bg-card px-4 py-3 text-left transition-colors hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-ring"
     >
       <span className="grid size-8 shrink-0 place-items-center rounded-full bg-secondary text-muted-foreground">
         <Icon className="size-4" aria-hidden />
@@ -711,19 +700,19 @@ function MailWaitRow({ mail, onOpen }: { mail: MorningMailItem; onOpen: () => vo
       <InitialsAvatar name={mail.senderName} className="mt-0.5 size-8" />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <div className="flex items-center gap-2">
-          <span className={cn("truncate text-sm", !mail.read ? "font-semibold" : "font-medium")}>
+          <span className="truncate text-sm font-semibold">
             {mail.senderName}
           </span>
           {mail.flagged && <Flag className="size-3 shrink-0 text-warning" aria-label="Suivi actif" />}
           {mail.priority === "urgent" && (
-            <Badge variant="outline" className={cn("text-[10px] font-medium", prio.className)}>
+            <Badge variant="outline" className={cn("text-3xs font-medium", prio.className)}>
               {prio.label}
             </Badge>
           )}
           <span className="ml-auto shrink-0 text-xs text-muted-foreground">{shortMailTime(mail.received)}</span>
         </div>
         <div className="truncate text-sm text-foreground">{mail.subject}</div>
-        <p className="text-xs text-link">{mail.why}</p>
+        <p className="text-xs text-muted-foreground">{mail.why}</p>
       </div>
     </button>
   );

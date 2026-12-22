@@ -1,8 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Loader2, Search, SearchX, X } from "lucide-react";
+import { Loader2, ScrollText, SearchX } from "lucide-react";
 import { Trame } from "@/api";
-import { Input } from "@/components/ui/input";
+import { EmptyState } from "@/components/EmptyState";
+import { ListSearch } from "@/components/ListSearch";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { GroupList, SectionLabel, Segment, spring } from "@/components/kit";
@@ -103,31 +104,7 @@ export function ActivityLog({ logs, trame }: { logs: LogItem[]; trame: Trame }) 
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
-      <div className="relative min-w-[min(100%,16rem)] flex-1">
-        <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-        <Input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          onKeyDown={(e) => e.key === "Escape" && setQ("")}
-          placeholder="Rechercher dans l'activité…"
-          aria-label="Rechercher dans l'activité"
-          className="h-10 rounded-full pl-9 pr-9"
-        />
-        <AnimatePresence>
-          {q && (
-            <motion.button
-              initial={{ scale: 0, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0, opacity: 0 }}
-              onClick={() => setQ("")}
-              aria-label="Effacer la recherche"
-              className="absolute right-2.5 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
-            >
-              <X className="size-3.5" />
-            </motion.button>
-          )}
-        </AnimatePresence>
-      </div>
+      <ListSearch value={q} onChange={setQ} label="Rechercher dans l'activité" className="min-w-[min(100%,16rem)] flex-1" />
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
       <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Niveaux affichés">
@@ -182,17 +159,16 @@ export function ActivityLog({ logs, trame }: { logs: LogItem[]; trame: Trame }) 
         <ScrollArea className="h-full" viewportLabel="Activité de Trame" viewportClassName="focus-visible:ring-inset">
           {!loading && shown.length === 0 &&
             (filtered ? (
-              <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-sm text-muted-foreground">
-                <SearchX className="size-5" />
-                Aucune activité ne correspond{q.trim() ? ` à « ${q.trim()} »` : ""}.
-                <Button variant="outline" size="sm" className="mt-1 rounded-full" onClick={reset}>
-                  Effacer les filtres
-                </Button>
-              </div>
+              <EmptyState
+                compact
+                icon={SearchX}
+                title={`Aucune activité ne correspond${q.trim() ? ` à « ${q.trim()} »` : ""}`}
+                action={<Button variant="outline" size="sm" onClick={reset}>Effacer les filtres</Button>}
+              />
             ) : (
-              <div className="px-4 py-6 text-center text-sm text-muted-foreground">
-                Aucune activité pour l'instant. Chaque message lu, réponse proposée ou envoi apparaîtra ici.
-              </div>
+              <EmptyState compact icon={ScrollText} title="Aucune activité pour l'instant">
+                Chaque message lu, réponse proposée ou envoi apparaîtra ici.
+              </EmptyState>
             ))}
           <AnimatePresence initial={false}>
             {shown.map((l) => (

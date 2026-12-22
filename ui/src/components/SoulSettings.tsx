@@ -9,10 +9,10 @@ import {
   FolderSync,
   GraduationCap,
   Loader2,
+  MessageCircle,
   MessageSquareText,
   PenLine,
   RotateCcw,
-  Sparkles,
   TriangleAlert,
   Undo2,
 } from "lucide-react";
@@ -58,7 +58,7 @@ const SOURCE: Record<SoulSource, { label: string; icon: typeof PenLine }> = {
   manuel: { label: "Persona édité", icon: PenLine },
   appris: { label: "Leçon appliquée", icon: GraduationCap },
   restauré: { label: "Version restaurée", icon: RotateCcw },
-  assistant: { label: "Écrit avec l'assistant", icon: Sparkles },
+  assistant: { label: "Écrit avec l'assistant", icon: MessageCircle },
   externe: { label: "Modifié hors de Trame", icon: FileWarning },
 };
 const KIND: Record<SoulSignal["kind"], { label: string; className: string }> = {

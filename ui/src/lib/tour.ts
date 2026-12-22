@@ -50,10 +50,10 @@ export const TOUR_STEPS: TourStep[] = [
   {
     id: "search",
     title: "Rechercher",
-    body: "Une discussion ou un message, par nom ou par mot. Ctrl+K ouvre la palette : une conversation, ou « > » pour toutes les commandes.",
-    target: '[data-tour="search"]',
+    body: "Une conversation, une commande ou un réglage, depuis n'importe quelle section. Ctrl+F cherche dans la section ouverte.",
+    target: '[data-tour="palette"]',
     tab: "inbox",
-    keys: ["Ctrl", "F"],
+    keys: ["Ctrl", "K"],
     side: "bottom",
   },
   {

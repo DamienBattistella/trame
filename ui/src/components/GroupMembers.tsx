@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AtSign, Loader2, RotateCcw, Search, Users } from "lucide-react";
+import { AtSign, Loader2, RotateCcw, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { ListSearch } from "@/components/ListSearch";
 import { BadgedAvatar, PRESENCE, PresenceLabel } from "@/components/kit";
 import { fold } from "@/lib/textSearch";
 import { cn } from "@/lib/utils";
@@ -81,16 +82,7 @@ export function GroupMembers({ trame, threadId, onMention }: { trame: Trame; thr
           </Button>
         </div>
         {count >= SEARCH_FROM && (
-          <label className="flex items-center gap-2 border-b px-4 py-2 text-sm">
-            <Search className="size-3.5 shrink-0 text-muted-foreground" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Rechercher une personne"
-              aria-label="Rechercher une personne"
-              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
-            />
-          </label>
+          <ListSearch value={query} onChange={setQuery} label="Rechercher une personne" className="border-b px-3 pb-3" />
         )}
         <div className="max-h-[min(60vh,28rem)] overflow-y-auto p-1.5" role="list" aria-label={label}>
           {!members && error && <p className="px-3 py-4 text-sm text-muted-foreground">{error}</p>}

@@ -1,12 +1,13 @@
 import { useAgentScreen } from "@/lib/agentContext";
 import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AnimatePresence, motion, useAnimationControls } from "motion/react";
-import { Ban, BookOpenText, Brain, Check, Copy, ExternalLink, Forward, ListChecks, Loader2, Paperclip, Pencil, PenLine, RefreshCw, Reply, RotateCcw, SearchX, Send, Smile, SmilePlus, SpellCheck, Star, Trash2, Undo2, X } from "lucide-react";
+import { Ban, BookOpenText, Brain, Check, Copy, ExternalLink, Forward, ListChecks, Loader2, MoreHorizontal, Paperclip, Pencil, PenLine, RefreshCw, Reply, RotateCcw, SearchX, Send, Smile, SmilePlus, SpellCheck, Star, Trash2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { StickToBottom, type StickToBottomContext } from "use-stick-to-bottom";
 import { Button } from "@/components/ui/button";
 import { IconAction } from "@/components/IconAction";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { SkinTone } from "@/lib/emoji";
@@ -1860,7 +1861,7 @@ export function DiscussionView({
 
   return (
     <div ref={root} className="flex h-full min-h-0 flex-col">
-      <header className="flex items-center gap-3 border-b px-5 py-3">
+      <header className="@container/head flex items-center gap-3 border-b px-5 py-3">
         {c.surface === "dm" ? (
           <PersonAvatar name={c.displayName} presence={c.presence} className="size-9" people={peopleIndex} />
         ) : (
@@ -1872,7 +1873,7 @@ export function DiscussionView({
         )}
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 items-baseline gap-2">
-            <span className="truncate font-semibold">{c.displayName}</span>
+            <h2 className="truncate font-semibold">{c.displayName}</h2>
             {reach && (
               <span className="min-w-0 truncate text-xs text-muted-foreground">
                 <ReachHint text={reach} />
@@ -1900,23 +1901,57 @@ export function DiscussionView({
             )}
             {onFavorite && (
               <IconAction label={favorite ? "Retirer des favoris" : "Ajouter aux favoris"} hint={`${favorite ? "Retirer des favoris" : "Épingler en haut de la liste, dans Favoris"} · Alt+F`} pressed={favorite} onClick={onFavorite}>
-                <Star className={cn("size-4", favorite && "fill-warning text-warning")} />
+                <Star className={cn("size-4", favorite && "fill-favorite text-favorite")} />
               </IconAction>
             )}
-            {onReflection && (
-              <IconAction label="Réflexion du modèle" pressed={reflectionOpen} onClick={() => onReflection(!reflectionOpen)}>
-                <Brain className="size-4" />
+            {/* Fenêtre étroite : les outils passent dans ⋯, dans le même ordre, pour laisser voir le nom. */}
+            <span className="hidden items-center gap-1 @xl/head:flex">
+              {onReflection && (
+                <IconAction label="Réflexion du modèle" pressed={reflectionOpen} onClick={() => onReflection(!reflectionOpen)}>
+                  <Brain className="size-4" />
+                </IconAction>
+              )}
+              <IconAction label="Résumé de la conversation" disabled={!trame.briefPrefs.enabled} onClick={() => onBrief({ threadId: c.threadId, displayName: c.displayName })}>
+                <BookOpenText className="size-4" />
               </IconAction>
-            )}
-            <IconAction label="Résumé de la conversation" disabled={!trame.briefPrefs.enabled} onClick={() => onBrief({ threadId: c.threadId, displayName: c.displayName })}>
-              <BookOpenText className="size-4" />
-            </IconAction>
-            <IconAction label="Relire" hint="Relire depuis Teams" onClick={() => load(true)}>
-              <RefreshCw className="size-4" />
-            </IconAction>
-            <IconAction label="Ouvrir dans Teams" onClick={openInTeams}>
-              <ExternalLink className="size-4" />
-            </IconAction>
+              <IconAction label="Relire" hint="Relire depuis Teams" onClick={() => load(true)}>
+                <RefreshCw className="size-4" />
+              </IconAction>
+              <IconAction label="Ouvrir dans Teams" onClick={openInTeams}>
+                <ExternalLink className="size-4" />
+              </IconAction>
+            </span>
+            <span className="@xl/head:hidden">
+              <DropdownMenu>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="ghost" size="icon" className="size-8 rounded-full text-muted-foreground hover:text-foreground" aria-label="Plus d'actions">
+                        <MoreHorizontal className="size-4" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                  </TooltipTrigger>
+                  <TooltipContent>Plus d'actions</TooltipContent>
+                </Tooltip>
+                <DropdownMenuContent align="end" className="min-w-56">
+                  {onReflection && (
+                    <DropdownMenuItem onSelect={() => onReflection(!reflectionOpen)}>
+                      <Brain /> Réflexion du modèle
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem disabled={!trame.briefPrefs.enabled} onSelect={() => onBrief({ threadId: c.threadId, displayName: c.displayName })}>
+                    <BookOpenText /> Résumé de la conversation
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => void load(true)}>
+                    <RefreshCw /> Relire
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void openInTeams()}>
+                    <ExternalLink /> Ouvrir dans Teams
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </span>
           </div>
         </div>
       </header>
@@ -2231,7 +2266,7 @@ export function DiscussionView({
 
       <motion.div
         animate={controls}
-        className={cn("border-t px-5 py-3 transition-colors", dragging && "bg-primary/5")}
+        className={cn("border-t py-3 transition-colors", dragging && "bg-primary/5")}
         onDragOver={(e) => {
           if (!Array.from(e.dataTransfer.types).includes("Files")) return;
           e.preventDefault();
@@ -2249,7 +2284,8 @@ export function DiscussionView({
           pick(Array.from(e.dataTransfer.files));
         }}
       >
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
+        {/* Même colonne que le fil : ce que tu écris s'aligne sur ce que tu lis. */}
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-5 xl:px-12">
           {failedSend && failedSendId && (
             <div className="flex items-center justify-between gap-2 text-xs text-destructive">
               <p className="min-w-0 truncate" title={failedSend.error}>
@@ -2497,7 +2533,7 @@ export function DiscussionView({
             </div>
             <PendingFiles files={files} onRemove={(id) => setPending(filesRef.current.filter((f) => f.id !== id))} />
             {/* Outils de rédaction à gauche, en icônes ; décision à droite, Envoyer seul en plein. */}
-            <div className="flex items-center gap-0.5 px-1.5 pb-1.5">
+            <div className="flex flex-wrap items-center gap-x-0.5 gap-y-1 px-1.5 pb-1.5">
               <input
                 ref={picker}
                 type="file"
@@ -2557,7 +2593,7 @@ export function DiscussionView({
                 <span><Kbd>Entrée</Kbd> envoyer</span>
                 <span>· <Kbd>Maj</Kbd>+<Kbd>Entrée</Kbd> à la ligne</span>
               </span>
-              <div className="ml-auto flex shrink-0 items-center gap-1">
+              <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
                 {draft && (
                   <Button variant="ghost" size="sm" className="rounded-full text-muted-foreground" disabled={busy !== "idle"} onClick={dismiss}>
                     Ignorer
