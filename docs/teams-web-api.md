@@ -193,6 +193,10 @@ ne sert qu'au **push** (frames texte, pas JSON) : il prévient, le client relit 
   l'utilisateur (son identifiant est lu dans le jeton du chat, qui reste dans la page), fichiers
   (`properties.files`), aperçus de liens (`properties.links`), images AMS en miniatures. Les
   événements du fil (ajout de membre, appel) sont ignorés.
+- Une image est servie par la région de son auteur (`de-prod.asyncgw…`), que Teams n'a pas forcément
+  signée dans cette page : sans jeton, elle répond 401. `chatsvc.image` essaie donc, sur un refus
+  d'auth seulement (401, 403), le jeton posé sur l'hôte demandé, celui posé sur une autre région de
+  `*.asyncgw.teams.microsoft.com`, puis le jeton du chat (`skype_token`).
 - Côté moteur : `WebBridgeDriver.read_history_api`, puis `WebApiDriver.read_history_direct`, qui
   note la voie suivie (`routes()["read"]`). Le moteur l'essaie **avant** d'ouvrir la conversation
   (historique d'un fil, contexte des brouillons) ; s'il échoue, ou pour une conversation sans id
