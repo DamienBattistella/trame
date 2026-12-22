@@ -1,8 +1,9 @@
 import { createElement, Fragment, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { ChevronRight, ImageOff, Mail, Phone } from "lucide-react";
+import { ImageViewer } from "@/components/ImageViewer";
 import { openExternal } from "@/desktop";
 import { isTeamsRule } from "@/lib/mailMeeting";
-import { isTrackingPixel, signatureContactIcons, splitLegal, splitQuotedHistory, tidyMail, type ContactIcon } from "@/lib/mailHtml";
+import { centredByParent, isTrackingPixel, isZoomableImage, signatureContactIcons, splitLegal, splitQuotedHistory, tidyMail, type ContactIcon } from "@/lib/mailHtml";
 import { backgroundColor, cssBorder, cssLength, cssPadding, fontSize, fontTagSize, textColor } from "@/lib/mailCss";
 import { extractMarkdownFromHtmlFragment, parseMailInline, parseMailMarkdown } from "@/lib/mailMarkdown";
 import { cn } from "@/lib/utils";
@@ -17,6 +18,8 @@ const OMIT = new Set(["button", "head", "iframe", "input", "noscript", "object",
 const BACKGROUNDS = new Set(["table", "tr", "th", "td", "div", "p", "a", "span"]);
 /** Les éléments dont la marge intérieure et les traits déclarés sont gardés. */
 const BOXES = new Set(["table", "th", "td", "div", "p", "a", "span", "h1", "h2", "h3", "h4", "h5", "h6"]);
+/** Les adresses qu'un lien du mail peut ouvrir. */
+const LINKS = ["https:", "http:", "mailto:", "tel:"];
 const SIDES = ["Top", "Right", "Bottom", "Left"] as const;
 
 /** Ce qu'un tableau transmet à ses cellules : marge intérieure (cellpadding), cadre (border="1"). */
@@ -63,8 +66,10 @@ function mailStyle(element: HTMLElement, table: TableContext): CSSProperties {
   if (localName === "table") {
     const width = cssLength(style.width || element.getAttribute("width"));
     if (width) css.inlineSize = width;
-    // Un tableau centré (align="center" ou marges automatiques) : le gabarit d'un mail mis en page.
-    const centred = element.getAttribute("align")?.toLowerCase() === "center" ||
+    // Un tableau centré (align="center", le sien ou celui de sa cellule, ou marges automatiques) :
+    // le gabarit d'un mail mis en page.
+    const own = element.getAttribute("align");
+    const centred = (own ? own.toLowerCase() === "center" : centredByParent(element)) ||
       (style.marginLeft === "auto" && style.marginRight === "auto");
     if (centred) css.marginInline = "auto";
   }
@@ -102,11 +107,16 @@ export function cidKey(source: string): string {
 
 type InlineImages = Readonly<Record<string, string>>;
 
-function MailImage({ source, alt, width, height, contact }: {
-  source: string; alt: string; width?: number; height?: number; contact?: ContactIcon;
+/** Une image du corps : agrandie au clic dans la visionneuse, comme dans Discussions. `linked` : elle
+ *  est posée dans un lien, que le clic ouvre. */
+function MailImage({ source, alt, width, height, contact, linked }: {
+  source: string; alt: string; width?: number; height?: number; contact?: ContactIcon; linked: boolean;
 }) {
   const [requested, setRequested] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [zoom, setZoom] = useState(false);
+  // Sans taille déclarée, la vraie taille de l'image dit si c'est une icône.
+  const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
   const embedded = /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z\d+/\s]+=*$/i.test(source);
   const remote = urlFor(source, ["https:"]);
   const label = alt || "Image du message";
@@ -131,9 +141,22 @@ function MailImage({ source, alt, width, height, contact }: {
   if (remote && !requested) {
     return <button type="button" className="my-1 rounded-md border px-2 py-1 text-xs text-link hover:bg-muted" onClick={() => setRequested(true)}>Afficher l’image{alt ? ` · ${alt}` : ""}</button>;
   }
+  const src = embedded ? source : remote!;
+  const sized = width !== undefined || height !== undefined;
+  const image = (
+    <img src={src} alt={alt} width={width} height={height} loading="lazy" decoding="async"
+      referrerPolicy="no-referrer" onError={() => setFailed(true)}
+      onLoad={sized ? undefined : ({ currentTarget: { naturalWidth, naturalHeight } }) => setNatural({ width: naturalWidth, height: naturalHeight })} />
+  );
+  if (!isZoomableImage({ linked, ...(sized ? { width, height } : natural) })) return image;
   return (
-    <img src={embedded ? source : remote!} alt={alt} width={width} height={height} loading="lazy" decoding="async"
-      referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+    <>
+      <button type="button" className="mail-image" title="Agrandir l'image" aria-label={`Agrandir l'image${alt ? ` : ${alt}` : ""}`}
+        onClick={() => setZoom(true)}>
+        {image}
+      </button>
+      <ImageViewer open={zoom} onOpenChange={setZoom} src={src} width={0} height={0} alt={label} />
+    </>
   );
 }
 
@@ -157,8 +180,9 @@ function renderMailNode(node: Node, key: number, depth: number, images: InlineIm
     const width = dimension(node, "width");
     const height = dimension(node, "height");
     if (width && height && isTrackingPixel(width, height)) return null;
+    const linked = Boolean(urlFor(node.closest("a")?.getAttribute("href") ?? null, LINKS));
     return <MailImage key={`${key}:${raw}`} source={source} alt={node.getAttribute("alt") || ""}
-      width={width} height={height} contact={table.contactIcons?.get(node)} />;
+      width={width} height={height} contact={table.contactIcons?.get(node)} linked={linked} />;
   }
   // Une suite de lignes vides du mail, ramenée à un seul écart (voir tidyMail).
   if (node.hasAttribute("data-trame-gap")) return <div key={key} className="mail-gap" aria-hidden />;
@@ -182,7 +206,7 @@ function renderMailNode(node: Node, key: number, depth: number, images: InlineIm
   const props: Record<string, unknown> = { key, style: mailStyle(node, table) };
   if (node.dir === "ltr" || node.dir === "rtl" || node.dir === "auto") props.dir = node.dir;
   if (tag === "a") {
-    const href = urlFor(node.getAttribute("href"), ["https:", "http:", "mailto:", "tel:"]);
+    const href = urlFor(node.getAttribute("href"), LINKS);
     if (!href) return createElement("span", props, children);
     props.href = href;
     // Une URL collée en texte du lien peut se couper n'importe où ; un mot court (« LINK ») jamais.

@@ -41,6 +41,8 @@ export function ImageViewer({
   const [box, setBox] = useState({ w: 0, h: 0 });
   const [natural, setNatural] = useState({ w: width, h: height });
   const [view, setView] = useState<View | null>(null);
+  // L'image qui a ouvert la visionneuse : elle reprend le focus à la fermeture (pas de Trigger ici).
+  const opener = useRef<HTMLElement | null>(null);
   const drag = useRef<{ x: number; y: number; vx: number; vy: number; moved: boolean } | null>(null);
 
   useEffect(() => {
@@ -144,6 +146,13 @@ export function ImageViewer({
         <DialogPrimitive.Content
           className="fixed inset-0 z-50 flex flex-col text-white outline-none"
           onKeyDown={onKeyDown}
+          onOpenAutoFocus={() => {
+            opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          }}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            opener.current?.focus({ preventScroll: true });
+          }}
           aria-describedby={undefined}
           data-testid="image-viewer"
         >
@@ -187,6 +196,8 @@ export function ImageViewer({
                     src={src}
                     alt={alt}
                     draggable={false}
+                    // Une image distante d'un mail ne dit pas d'où elle est lue, ici comme dans le corps.
+                    referrerPolicy="no-referrer"
                     onLoad={(e) => {
                       const img = e.currentTarget;
                       if (img.naturalWidth && (img.naturalWidth !== natural.w || img.naturalHeight !== natural.h))

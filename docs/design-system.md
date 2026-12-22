@@ -66,6 +66,7 @@ On n'en réécrit pas un en local dans un écran. S'il manque quelque chose, on 
 | Bouton icône (en-tête, survol) | `IconAction` (`components/IconAction.tsx`) : `ghost`, `rounded-full`, `Tooltip` (jamais l'attribut `title`) ; `size="md"` (size-8) en en-tête, `size="sm"` (size-6) au survol ; `pressed` pour une bascule |
 | Action secondaire avec texte (carte, popover) | `Chip` (`components/Chip.tsx`) : `outline`, `h-8`, `rounded-full` |
 | Fiche avant réunion | `MeetingBrief` (`components/MeetingBrief.tsx`) : la même dans Calendrier (« Préparer ») et Réunions (réunion à venir) ; logique dans `lib/meetingBrief.ts` |
+| Image agrandie (message, corps d'un mail, pièce jointe, fichier à envoyer) | `ImageViewer` (`components/ImageViewer.tsx`) : plein écran, zoom, copie ; s'ouvre d'un clic sur l'image, curseur loupe et infobulle « Agrandir l'image » |
 | Choix exclusif (filtre, vue, mode) | `Segment` (kit), avec `count` si besoin |
 | Zone de saisie | `Composer` *(à créer)* : glisser-déposer, coller, `PendingFiles`, proposition, `Envoyer` |
 | Réponse à une invitation | `Rsvp` (`components/Rsvp.tsx`) : Accepter / Provisoire / Refuser, la réponse donnée enfoncée, prévenir l'organisateur, un mot ; `ANSWER_ICON` pour les menus ; toasts `rsvpDone` / `rsvpFailed` |

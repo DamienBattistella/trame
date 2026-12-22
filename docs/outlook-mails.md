@@ -79,7 +79,9 @@ sur demande. Les images insérées par `cid:` (logos, captures, signatures) sont
 pendant la lecture riche : pour les 20 derniers mails qui en montrent, PNG, JPEG, GIF ou WebP,
 1 Mo par image, 12 par mail, 6 Mo par fil, rendues en data URL (`images`, clé = le `cid` en
 minuscules) ; une image hors de ces bornes reste à voir dans Outlook, et une image affichée par
-`cid:` n'est pas listée parmi les fichiers joints. Au-delà de
+`cid:` n'est pas listée parmi les fichiers joints. Une image du corps s'agrandit au clic dans la
+visionneuse de Trame (`ImageViewer`), sauf une icône ou une image posée dans un lien : le clic
+ouvre alors le lien (`isZoomableImage`, `ui/src/lib/mailHtml.ts`). Au-delà de
 250 000 caractères HTML par message ou 2 000 000 par fil, le pont relit le texte des corps concernés.
 
 **Un fil long** : `mailthread` rend `{ ok, messages, me, truncated }`. Il suit
