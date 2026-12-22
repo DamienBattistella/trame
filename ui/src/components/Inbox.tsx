@@ -265,7 +265,7 @@ export function Inbox({
   /** Ce que font Alt+F, Alt+M et Alt+A, et leurs commandes dans la palette. */
   const runOn = (c: WatchEntity, action: ConversationAction) => {
     if (action === "favorite") toggleFavorite(c);
-    else if (action === "read") void markRead(c);
+    else if (action === "read") void markHandled(c);
     else void archive(c, !(c.threadId in archived));
   };
   const focusSearch = () => {
@@ -280,7 +280,7 @@ export function Inbox({
     const g = c.displayName;
     commands.push(
       { id: "conv:favorite", group: g, label: isFavorite(c.threadId) ? "Retirer des favoris" : "Ajouter aux favoris", keys: ["Alt", "F"], keywords: ["épingler"], run: () => runOn(c, "favorite") },
-      { id: "conv:read", group: g, label: "Marquer comme lu", keys: ["Alt", "M"], run: () => runOn(c, "read") },
+      { id: "conv:read", group: g, label: "Marquer comme traité", keys: ["Alt", "M"], keywords: ["lu"], run: () => runOn(c, "read") },
       { id: "conv:mute", group: g, label: c.muted ? "Réactiver les notifications Teams" : "Couper les notifications Teams", keywords: ["sourdine", "silence", "muet"], run: () => void mute(c, !c.muted) },
       { id: "conv:archive", group: g, label: c.threadId in archived ? "Désarchiver" : "Archiver", keys: ["Alt", "A"], run: () => runOn(c, "archive") },
       ...(trame.briefPrefs.enabled
@@ -438,11 +438,21 @@ export function Inbox({
     if (!res.ok) return void toast.error(on ? "Notifications non coupées" : "Notifications non rétablies", { description: res.error });
     doneFlashes.flash(rowDone(c.threadId), on ? `Notifications coupées dans Teams : ${c.displayName}` : `Notifications rétablies dans Teams : ${c.displayName}`);
   };
-  const markRead = async (c: WatchEntity) => {
+  const markHandled = async (c: WatchEntity) => {
     listHold.thaw();
-    const res = await trame.markRead(c.threadId);
-    if (!res.ok) return void toast.error("Impossible de marquer comme lu", { description: res.error });
-    doneFlashes.flash(rowDone(c.threadId), `${c.displayName} marquée comme lue`);
+    const { discards, undo, settled } = trame.markHandled(c.threadId);
+    // Le toast vit exactement le temps où l'on peut annuler.
+    const id = discards
+      ? toast.success(`${c.displayName} marquée comme traitée`, {
+          description: "La réponse ou la relance préparée est écartée.",
+          duration: Infinity,
+          action: { label: "Annuler", onClick: undo },
+        })
+      : null;
+    const res = await settled;
+    if (id !== null) toast.dismiss(id);
+    if (!res.ok) return void toast.error("Marquer comme traité impossible", { description: res.error });
+    if (!discards) doneFlashes.flash(rowDone(c.threadId), `${c.displayName} marquée comme traitée`);
   };
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
@@ -553,7 +563,7 @@ export function Inbox({
           <ContextMenuSeparator />
           <ContextMenuItem onSelect={() => runOn(c, "read")}>
             <CheckCheck />
-            Marquer comme lu
+            Marquer comme traité
             <ContextMenuShortcut>Alt+M</ContextMenuShortcut>
           </ContextMenuItem>
           <ContextMenuItem onSelect={() => void mute(c, !c.muted)}>

@@ -150,10 +150,10 @@ export const SHORTCUTS: ShortcutGroup[] = [
     title: "Conversation",
     items: [
       { keys: [["Alt", "F"]], label: "Épingler ou retirer la conversation des favoris" },
-      { keys: [["Alt", "M"]], label: "Marquer la conversation comme lue" },
+      { keys: [["Alt", "M"]], label: "Marquer la conversation comme traitée" },
       { keys: [["Alt", "A"]], label: "Archiver ou désarchiver la conversation" },
       { keys: [["Ctrl", "Maj", "↑"], ["Ctrl", "Maj", "↓"]], label: "Monter / descendre le favori (dans la liste)" },
-      { keys: [["Maj", "F10"]], label: "Menu de la conversation : favoris, marquer comme lu, archiver" },
+      { keys: [["Maj", "F10"]], label: "Menu de la conversation : favoris, marquer comme traité, archiver" },
     ],
   },
   {

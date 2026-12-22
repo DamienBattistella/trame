@@ -22,7 +22,7 @@ Partout (en-tête, menu, survol), dans cet ordre, en omettant ce qui ne s'appliq
 
 1. Action contextuelle principale : **Rejoindre** (réunion en cours ou proche), **Répondre à l'invitation**
 2. **Suivi / Favori**
-3. **Marquer comme lu / non lu**
+3. **Marquer comme lu / non lu** (mail), **Marquer comme traité** (conversation)
 4. **Archiver**, puis **Supprimer** (séparés du reste dans un menu)
 5. Outils Trame : **Réflexion du modèle**, **Résumé**, **Discuter de…**
 6. **Relire**, puis **Ouvrir dans Teams / Outlook** (toujours en dernier)
@@ -37,6 +37,7 @@ Un verbe, une icône, sur tous les écrans. Le libellé est aussi l'infobulle et
 | Suivi (mail Outlook) | Assurer un suivi / Retirer le suivi | `Flag` / `FlagOff` (jamais l'étoile pour un mail) |
 | Lu | Marquer comme lu / Marquer comme non lu | `MailCheck` / `MailOpen` |
 | Conversation qui attend quelque chose de toi (non-lu, réponse à relire, relance) | À traiter (`ATTENTION_LABEL`, `lib/pending.ts`) ; jamais une deuxième catégorie « Non lus » pour une conversation | point `bg-link` |
+| Traité (conversation) : lue dans Teams, réponse et relance écartées | Marquer comme traité | `CheckCheck` |
 | Archiver | Archiver | `Archive` |
 | Supprimer | Supprimer | `Trash2` |
 | Relire depuis la source | Relire | `RefreshCw` |

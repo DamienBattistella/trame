@@ -31,3 +31,18 @@ export function attentionOf(s: {
 export type InboxFilter = "all" | "pending";
 /** Le filtre retenu ; l'ancien « Non lus » est désormais dans « À traiter ». */
 export const toInboxFilter = (saved: string | null): InboxFilter => (saved === "pending" || saved === "unread" ? "pending" : "all");
+
+/** Temps pour annuler « Marquer comme traité » avant que la réponse et la relance soient écartées. */
+export const UNDO_HANDLED_MS = 8000;
+
+type Items = { drafts: { id: string; threadId: string }[]; followUps: { id: string; threadId: string }[] };
+/** Ce que « Marquer comme traité » écarte dans une conversation. */
+export const handledItems = (s: Items, threadId: string): { drafts: string[]; followUps: string[] } => ({
+  drafts: s.drafts.filter((d) => d.threadId === threadId).map((d) => d.id),
+  followUps: s.followUps.filter((f) => f.threadId === threadId).map((f) => f.id),
+});
+/** L'état sans les réponses et relances traitées. Par id : une nouvelle proposition reste visible. */
+export function withoutHandled<S extends Items>(s: S, ids: ReadonlySet<string>): S {
+  if (!ids.size) return s;
+  return { ...s, drafts: s.drafts.filter((d) => !ids.has(d.id)), followUps: s.followUps.filter((f) => !ids.has(f.id)) };
+}

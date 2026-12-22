@@ -1,7 +1,7 @@
 // node --test tests/ : Node 24 lit le TypeScript tel quel, sans dépendance de test.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { attentionOf, toInboxFilter } from "../src/lib/pending.ts";
+import { attentionOf, handledItems, toInboxFilter, withoutHandled } from "../src/lib/pending.ts";
 
 const none = { watchlist: [], drafts: [], followUps: [], archived: {} };
 
@@ -39,4 +39,19 @@ test("filtre enregistré : « Non lus » devient « À traiter », jamais « Tou
   assert.equal(toInboxFilter("unread"), "pending");
   assert.equal(toInboxFilter("pending"), "pending");
   assert.equal(toInboxFilter(null), "all");
+});
+
+test("traité : disparaît au geste, revient à l'annulation, une nouvelle réponse reste visible", () => {
+  const state = {
+    ...none,
+    drafts: [{ id: "d1", threadId: "a" }, { id: "d2", threadId: "b" }],
+    followUps: [{ id: "f1", threadId: "a" }],
+  };
+  const items = handledItems(state, "a");
+  assert.deepEqual(items, { drafts: ["d1"], followUps: ["f1"] });
+  const ids = new Set([...items.drafts, ...items.followUps]);
+  assert.deepEqual([...attentionOf(withoutHandled(state, ids)).keys()], ["b"]);
+  const refreshed = { ...state, drafts: [...state.drafts, { id: "d3", threadId: "a" }] };
+  assert.equal(attentionOf(withoutHandled(refreshed, ids)).get("a"), "draft");
+  assert.equal(attentionOf(withoutHandled(state, new Set())).get("a"), "draft");
 });

@@ -126,7 +126,7 @@ import { demoCorrect } from "@/lib/demoCorrect";
 import { playDemoReflection, type DemoPlan } from "@/lib/demoReflection";
 import { demoSkills } from "@/lib/demoSkills";
 import { demoCreateIssues, demoOutcome, demoPrompt, demoSession, demoTurn } from "@/lib/demoReport";
-import { attentionOf } from "@/lib/pending";
+import { attentionOf, handledItems, UNDO_HANDLED_MS, withoutHandled } from "@/lib/pending";
 import { setPhotos } from "@/lib/photos";
 import { lostAnswer, mailMatches } from "@/lib/mail";
 import { DiscussionHistoryCache, type DiscussionHistory } from "@/lib/discussionHistory";
@@ -1807,7 +1807,18 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Live state via WebSocket, with mock fallback when the backend is offline. */
 export function useTrame() {
   const [state, setState] = useState<TrameState>(mockState);
-  const { watchlist, drafts, followUps, archived } = state;
+  // Réponses et relances d'une conversation « traitée » : cachées tout de suite, écartées
+  // dans le moteur seulement une fois le délai d'annulation passé.
+  const [handled, setHandled] = useState<ReadonlySet<string>>(new Set());
+  const handledRef = useRef(handled);
+  const holdHandled = (ids: string[], on: boolean) => {
+    const next = new Set(handledRef.current);
+    for (const id of ids) on ? next.add(id) : next.delete(id);
+    handledRef.current = next;
+    setHandled(next);
+  };
+  const shownState = useMemo(() => withoutHandled(state, handled), [state, handled]);
+  const { watchlist, drafts, followUps, archived } = shownState;
   const attention = useMemo(() => attentionOf({ watchlist, drafts, followUps, archived }), [watchlist, drafts, followUps, archived]);
   const [discussionHistory] = useState(() => new DiscussionHistoryCache());
   const [connected, setConnected] = useState(false);
@@ -4056,6 +4067,54 @@ export function useTrame() {
     if (!res.ok) undo();
     return res;
   };
+  /**
+   * Traitée : lue dans Teams, réponse préparée et relance écartées. Tout quitte l'écran au
+   * geste ; `undo` ramène la réponse et la relance (pas le non-lu) tant que `settled` n'est pas
+   * résolu. Trame fermé avant : rien n'est écarté. Un refus les ramène aussi.
+   */
+  const markHandled = (threadId: string): { discards: boolean; undo: () => void; settled: Promise<Result> } => {
+    const items = handledItems(withoutHandled(stateRef.current, handledRef.current), threadId);
+    const ids = [...items.drafts, ...items.followUps];
+    const read = markRead(threadId);
+    if (!ids.length) return { discards: false, undo: () => {}, settled: read };
+    holdHandled(ids, true);
+    let undone = false;
+    let finish = () => {};
+    const delay = new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, UNDO_HANDLED_MS);
+      finish = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    const undo = () => {
+      undone = true;
+      holdHandled(ids, false);
+      finish();
+    };
+    const settle = async (): Promise<Result> => {
+      const res = await read;
+      if (res.ok) {
+        await delay;
+        if (undone) return { ok: true };
+      }
+      let failed: Result | null = res.ok ? null : res;
+      if (!failed) {
+        for (const id of items.drafts) {
+          const r = await dismissDraft(id);
+          if (!r.ok) failed ??= r;
+        }
+        for (const id of items.followUps) {
+          const r = await ignoreFollowUp(id);
+          if (!r.ok) failed ??= r;
+        }
+      }
+      finish();
+      holdHandled(ids, false);
+      return failed ?? { ok: true };
+    };
+    return { discards: true, undo, settled: settle() };
+  };
   /** Vide la zone de saisie de la conversation dans Teams (texte, pièce jointe en attente). */
   const clearCompose = async (threadId: string): Promise<Result> => {
     if (!connectedRef.current) return demo(400, {});
@@ -4605,7 +4664,8 @@ export function useTrame() {
     applyFavorites(order, () => request("PUT", "/api/favorites", { order }));
 
   return {
-    state,
+    state: shownState,
+    markHandled,
     connected,
     everConnected,
     demoMode,
