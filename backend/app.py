@@ -784,6 +784,7 @@ def create_app(
     app.state.github_auth = gh_auth
     watcher.auto_reporter.github_status = gh_auth.status
     watcher.github_status = gh_auth.status
+    watcher.google_events = google.events
     # Loopback-only server. Allow the dev origin (Vite) and the packaged Tauri origin
     # (tauri://localhost, http(s)://tauri.localhost) — otherwise POST actions are
     # blocked by CORS in the installed app.

@@ -122,6 +122,7 @@ import {
   type BriefTarget,
   type MeetingBrief,
 } from "@/lib/meetingBrief";
+import { mapEventNotice, type EventNotice } from "@/lib/eventAlerts";
 import { demoCorrect } from "@/lib/demoCorrect";
 import { playDemoReflection, type DemoPlan } from "@/lib/demoReflection";
 import { demoSkills } from "@/lib/demoSkills";
@@ -170,6 +171,8 @@ export interface TrameState {
   reportNotices: ReportNotice[];
   /** Fiches avant réunion préparées d'office (plus récentes d'abord). */
   briefNotices: BriefNotice[];
+  /** Rappels du calendrier (plus récents d'abord). */
+  eventNotices: EventNotice[];
   /** Gestes que le pilote Teams actif sait faire : réagir, répondre à un message précis. */
   capabilities: { react: boolean; reply: boolean; mentions: boolean; ownStatus: boolean; delete: boolean; edit: boolean };
   /** Son propre statut Teams, tel que Teams l'affiche ; null quand il ne le dit pas. */
@@ -382,6 +385,7 @@ function mapState(s: any): TrameState {
     })),
     missedCallNotices: s.missed_call_notices ?? [],
     briefNotices: (s.brief_notices ?? []).map(mapBriefNotice),
+    eventNotices: (s.event_notices ?? []).map(mapEventNotice),
     reportNotices: (s.report_notices ?? []).map((n: any) => ({
       id: String(n.id),
       title: String(n.title ?? ""),
@@ -548,6 +552,8 @@ function mapSettings(s: any): Settings {
       mailNotificationSound: toSound(s?.ui?.mail_notification_sound, legacySound),
       updateNotificationSound: updateSound === undefined || updateSound === DEFAULT_UPDATE_NOTIFICATION_SOUND
         ? DEFAULT_UPDATE_NOTIFICATION_SOUND : toSound(updateSound),
+      eventAlerts: s?.ui?.event_alerts !== false,
+      eventNotificationSound: toSound(s?.ui?.event_notification_sound, "Reminder"),
       calendarView: toCalendarView(s?.ui?.calendar_view),
       calendarSource: s?.ui?.calendar_source === "google" || s?.ui?.calendar_source === "both" ? s.ui.calendar_source : "outlook",
       calendarPersonal: s?.ui?.calendar_personal === true,
@@ -866,6 +872,8 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.conversationNotificationSound !== undefined) u.conversation_notification_sound = p.ui.conversationNotificationSound;
     if (p.ui.mailNotificationSound !== undefined) u.mail_notification_sound = p.ui.mailNotificationSound;
     if (p.ui.updateNotificationSound !== undefined) u.update_notification_sound = p.ui.updateNotificationSound;
+    if (p.ui.eventAlerts !== undefined) u.event_alerts = p.ui.eventAlerts;
+    if (p.ui.eventNotificationSound !== undefined) u.event_notification_sound = p.ui.eventNotificationSound;
     if (p.ui.calendarView !== undefined) u.calendar_view = p.ui.calendarView;
     if (p.ui.calendarSource !== undefined) u.calendar_source = p.ui.calendarSource;
     if (p.ui.calendarPersonal !== undefined) u.calendar_personal = p.ui.calendarPersonal;
@@ -939,7 +947,7 @@ function mergeSettingsSections(s: Settings, p: SettingsPatch): Settings {
  *  (jamais de fausses conversations à l'écran d'un vrai poste). */
 function mockState(): TrameState {
   if (isDesktop()) {
-    return { paused: false, screenSharing: false, brain: "claude", selftestOk: false, readiness: { page: "waiting", chat: "off", since: "" }, onboarded: false, watchlist: [], drafts: [], logs: [], notices: [], missedCallNotices: [], reportNotices: [], briefNotices: [], capabilities: { react: false, reply: false, mentions: false, ownStatus: false, delete: false, edit: false }, myPresence: null, myPhoto: null, photosRev: 0, outbox: [], threadUpdates: {}, undoable: [], autoToday: [], teamsCheck: null, followUps: [], favorites: [], archived: {} };
+    return { paused: false, screenSharing: false, brain: "claude", selftestOk: false, readiness: { page: "waiting", chat: "off", since: "" }, onboarded: false, watchlist: [], drafts: [], logs: [], notices: [], missedCallNotices: [], reportNotices: [], briefNotices: [], eventNotices: [], capabilities: { react: false, reply: false, mentions: false, ownStatus: false, delete: false, edit: false }, myPresence: null, myPhoto: null, photosRev: 0, outbox: [], threadUpdates: {}, undoable: [], autoToday: [], teamsCheck: null, followUps: [], favorites: [], archived: {} };
   }
   return {
     paused: false,
@@ -955,6 +963,7 @@ function mockState(): TrameState {
     missedCallNotices: [],
     reportNotices: [],
     briefNotices: [],
+    eventNotices: [],
     capabilities: { react: true, reply: true, mentions: true, ownStatus: true, delete: true, edit: true },
     myPresence: "available",
     myPhoto: null,
@@ -1011,6 +1020,7 @@ let localSettings: Settings = {
     conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off",
     conversationListWidth: null, mailListWidth: null,
     conversationNotificationSound: "off", mailNotificationSound: "off", updateNotificationSound: DEFAULT_UPDATE_NOTIFICATION_SOUND,
+    eventAlerts: true, eventNotificationSound: "Reminder",
     calendarView: "week", calendarSource: "outlook", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3,
     presenceCalendar: true, presenceIdleMinutes: 5,
     mailFocus: "focused", mailFolder: "inbox", mailSource: "outlook", mailSignature: "", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,
@@ -2344,6 +2354,14 @@ export function useTrame() {
     });
   };
   const setNotifications = (on: boolean) => saveNotify({ notifications: on });
+  /** Rappels du calendrier : le choix se voit tout de suite, un refus le ramène en le disant. */
+  const setEventAlerts = async (on: boolean) => {
+    setNotifyUi((ui) => ({ ...ui, eventAlerts: on }));
+    const res = await updateSettings({ ui: { eventAlerts: on } });
+    if (res.ok) return;
+    setNotifyUi((ui) => ({ ...ui, eventAlerts: !on }));
+    toast.error("Rappels du calendrier non enregistrés", { description: res.error });
+  };
   const setNotifySilent = async (on: boolean) => {
     setPendingNotifySilent(on);
     const res = await updateSettings({ ui: { notifySilent: on } });
@@ -4714,6 +4732,9 @@ export function useTrame() {
     conversationNotificationSound: notifyUi.conversationNotificationSound,
     mailNotificationSound: notifyUi.mailNotificationSound,
     updateNotificationSound: notifyUi.updateNotificationSound,
+    eventNotificationSound: notifyUi.eventNotificationSound,
+    eventAlerts: notifyUi.eventAlerts,
+    setEventAlerts,
     notifications: notifyUi.notifications,
     setNotifications,
     notifyPrefs: prefsOfUi(currentNotifyUi),

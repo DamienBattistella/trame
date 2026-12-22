@@ -29,6 +29,7 @@ import search as searchmod
 import journal as journalmod
 import labs as labsmod
 import meeting as meetingmod
+import event_alerts as alertsmod
 import meeting_prep as prepmod
 import outbox_store as outboxstore
 import reflection
@@ -294,6 +295,11 @@ class Watcher:
         self.meeting_briefs = prepmod.MeetingBriefStore(cfgmod.HOME / "meeting_briefs.json")
         self.github_status: Optional[Callable[[], Any]] = None
         self._brief_running: set[str] = set()
+        # Rappels du calendrier ; `google_events` est donné par l'app (GoogleCalendar.events).
+        self.google_events: Optional[Callable[[date, date], list[dict]]] = None
+        self._alert_events: dict[str, list[dict]] = {}
+        self._alerts_done: dict[str, datetime] = {}
+        self._alert_errors: set[str] = set()
         self._follow_up_failed: dict[str, float] = {}
         self.follow_up_auto = True  # passage périodique ; coupé par les tests
         self._sync_follow_ups()
@@ -405,6 +411,8 @@ class Watcher:
         threading.Thread(target=self._skill_repos_loop, daemon=True).start()
         threading.Thread(target=self._auto_report_loop, daemon=True).start()
         threading.Thread(target=self._meeting_brief_loop, daemon=True).start()
+        threading.Thread(target=self._event_agenda_loop, daemon=True).start()
+        threading.Thread(target=self._event_alert_loop, daemon=True).start()
 
     def start_outbox(self) -> None:
         """La file d'envoi seule. Le serveur Linux MCP n'appelle pas start() : sans cette
@@ -5605,6 +5613,75 @@ class Watcher:
             except Exception as e:
                 self.log("warn", f"Fiches avant réunion : {str(e)[:160]}")
 
+    # --- Rappels du calendrier : 15 min avant, puis à l'heure ---
+    EVENT_AGENDA_EVERY = 180.0
+    # Teams pas encore prêt (lancement, réveil du poste) : on réessaie plus vite.
+    EVENT_AGENDA_RETRY = 30.0
+    EVENT_ALERT_EVERY = 2.0
+    MAX_EVENT_NOTICES = 20
+
+    def refresh_event_agenda(self, now: Optional[datetime] = None) -> bool:
+        """Relit aujourd'hui et demain dans les agendas choisis (Réglages du calendrier). Une
+        source qui ne répond pas garde sa dernière lecture. False si l'une d'elles a échoué."""
+        today = (now or datetime.now().astimezone()).date()
+        last = today + timedelta(days=1)
+        source = self.get_settings().ui.calendar_source
+        readers: dict[str, Callable[[], list[dict]]] = {}
+        if source != "google" and getattr(self.driver, "can_read_calendar", False):
+            readers["Teams"] = lambda: self.driver.calendar_events(today.isoformat(), last.isoformat())
+        if source != "outlook" and self.google_events is not None:
+            google = self.google_events
+            readers["Google"] = lambda: google(today, last)
+        events: dict[str, list[dict]] = {}
+        failed: set[str] = set()
+        for name, read in readers.items():
+            try:
+                events[name] = list(read())
+            except Exception as e:
+                failed.add(name)
+                events[name] = self._alert_events.get(name, [])
+                if name not in self._alert_errors:  # une ligne par panne, pas une par essai
+                    self.log("warn", f"Rappels du calendrier : agenda {name} non lu : {str(e)[:160]}")
+        self._alert_errors = failed
+        self._alert_events = events
+        return not failed
+
+    def event_alert_tick(self, now: Optional[datetime] = None) -> None:
+        """Publie les rappels dus. Appelé par la boucle et par les tests."""
+        if not self.get_settings().ui.event_alerts:
+            return
+        now = now or datetime.now().astimezone()
+        self._alerts_done = {k: at for k, at in self._alerts_done.items() if now - at < timedelta(hours=1)}
+        events = [e for rows in self._alert_events.values() for e in rows]
+        fresh = alertsmod.due(events, now, set(self._alerts_done))
+        if not fresh:
+            return
+        self._alerts_done.update({n.id: now for n in fresh})
+        with self._lock:
+            self.state.event_notices = [*fresh, *self.state.event_notices][: self.MAX_EVENT_NOTICES]
+
+    def _event_agenda_loop(self) -> None:
+        """À part des rappels : un agenda lent à répondre ne retarde pas « ça commence »."""
+        delay = self.EVENT_AGENDA_RETRY / 2
+        while not self._stop.wait(delay):
+            delay = self.EVENT_AGENDA_EVERY
+            try:
+                if self.get_settings().ui.event_alerts and not self.refresh_event_agenda():
+                    delay = self.EVENT_AGENDA_RETRY
+            except Exception as e:
+                self.log("warn", f"Rappels du calendrier : {str(e)[:160]}")
+
+    def _event_alert_loop(self) -> None:
+        failed = False
+        while not self._stop.wait(self.EVENT_ALERT_EVERY):
+            try:
+                self.event_alert_tick()
+                failed = False
+            except Exception as e:
+                if not failed:
+                    self.log("warn", f"Rappels du calendrier : {str(e)[:160]}")
+                failed = True
+
     def generate_brief(self, thread_id: str, last_messages: Optional[int] = None,
                        range_: Optional[str] = None) -> Brief:
         """Summarise one conversation with a single brain call, then look up related
@@ -6856,6 +6933,7 @@ class Watcher:
             self._missed_calls_since = datetime.now().isoformat(timespec="seconds")
             self._seen_missed_calls.clear()
             self.state.report_notices = []
+            self.state.event_notices = []
             self.state.logs = []
             self.journal.clear()
             self.labs.clear()
