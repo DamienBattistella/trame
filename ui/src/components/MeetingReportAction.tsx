@@ -116,6 +116,9 @@ export function MeetingReportAction({ trame, meeting, path, target, blocked, ref
 
   const shortRepo = (value: string) => value.split("/").pop() || value;
   const notice = !running && !result ? (blocked || job?.message || "") : "";
+  // Sur une ligne de liste, seule l'erreur de cette réunion se voit au repos : un réglage qui bloque
+  // toutes les réunions (`blocked`) n'est pas une erreur de chacune, le détail le dit une fois.
+  const rowError = !running && !result ? (job?.message ?? "") : "";
   const buttonVariant = compact ? "ghost" : "default";
   return (
     <div className={compact ? "flex min-w-0 flex-col items-end gap-1" : "flex min-w-0 flex-col items-start gap-1.5"}>
@@ -143,7 +146,7 @@ export function MeetingReportAction({ trame, meeting, path, target, blocked, ref
           compact ? (
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button variant={buttonVariant} size="sm" className={notice ? "rounded-full sm:hidden group-hover:inline-flex group-focus-within:inline-flex" : "rounded-full"}
+                <Button variant={buttonVariant} size="sm" className={rowError ? "rounded-full sm:hidden group-hover:inline-flex group-focus-within:inline-flex" : "rounded-full"}
                   disabled={disabled} onClick={() => void launch()} aria-label={`Générer le compte-rendu de ${meeting.title} et ouvrir une PR dans ${repo}`}>
                   <NotebookPen className="size-4 shrink-0" />
                   Générer le CR
@@ -176,17 +179,18 @@ export function MeetingReportAction({ trame, meeting, path, target, blocked, ref
           </Button>
         )}
         {!running && !result && blocked && !job?.reportId && (
-          <Button variant="outline" size="sm" className="rounded-full" disabled={disabled || opening} onClick={() => void details()}>
-            {compact ? "Mode interactif" : "Générer en mode interactif"}
+          <Button variant={compact ? "ghost" : "outline"} size="sm" className="rounded-full" title={compact ? blocked : undefined} disabled={disabled || opening} onClick={() => void details()}>
+            {opening ? <Loader2 className="size-4 animate-spin" /> : <NotebookPen className="size-4" />}
+            {compact ? "Compte-rendu" : "Générer en mode interactif"}
           </Button>
         )}
-        {compact && notice && (
+        {compact && rowError && (
           <Popover>
             <PopoverTrigger asChild>
               <button
                 type="button"
                 data-report-notice=""
-                aria-label={`Erreur de génération du compte-rendu : ${notice}`}
+                aria-label={`Erreur de génération du compte-rendu : ${rowError}`}
                 className="inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-0.5 text-2xs font-medium text-destructive transition-colors hover:bg-destructive/20 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
               >
                 <AlertTriangle className="size-3 shrink-0" aria-hidden />
@@ -195,7 +199,7 @@ export function MeetingReportAction({ trame, meeting, path, target, blocked, ref
             </PopoverTrigger>
             <PopoverContent align="end" className="w-80 text-xs leading-relaxed">
               <p className="font-medium text-destructive">Compte-rendu non généré</p>
-              <p className="mt-1 text-pretty text-muted-foreground">{notice}</p>
+              <p className="mt-1 text-pretty text-muted-foreground">{rowError}</p>
             </PopoverContent>
           </Popover>
         )}

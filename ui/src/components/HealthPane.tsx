@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, CircleHelp, Loader2, RotateCcw, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CircleHelp, Loader2, RefreshCw, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { HealthReport, Trame } from "@/api";
@@ -52,7 +52,7 @@ export function HealthPane({ trame }: { trame: Trame }) {
           </span>
         </div>
         <Button variant="outline" size="sm" className="rounded-full" disabled={loading} onClick={load}>
-          {loading ? <Loader2 className="size-4 animate-spin" /> : <RotateCcw className="size-4" />} Actualiser
+          {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />} Relire
         </Button>
       </div>
       {report && (

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compareConversationActivity } from "../src/lib/conversationOrder.ts";
+import { compareConversationActivity, paletteOrder } from "../src/lib/conversationOrder.ts";
 import type { WatchEntity } from "../src/types.ts";
 
 function conversation(displayName: string, rank: number, at?: string): WatchEntity {
@@ -22,5 +22,18 @@ test("discussions sort by latest message across Teams sections, with rank breaki
 
   assert.deepEqual(discussions.sort(compareConversationActivity).map((c) => c.displayName), [
     "Anthony", "Hugo", "Groupe", "Réunion", "Sans activité",
+  ]);
+});
+
+test("palette : favoris dans l'ordre choisi, discussions par activité, archivées en dernier (même favorites)", () => {
+  const list = [
+    conversation("Archivée", 0, "2026-12-08T09:00:00Z"),
+    conversation("Ancienne", 1, "2026-12-01T09:00:00Z"),
+    conversation("Récente", 2, "2026-12-07T09:00:00Z"),
+    conversation("Favori 1", 3),
+    conversation("Favori 2", 4, "2026-12-08T09:00:00Z"),
+  ];
+  assert.deepEqual(paletteOrder(list, ["Favori 1", "Favori 2", "Archivée"], { Archivée: {} }).map((c) => c.displayName), [
+    "Favori 1", "Favori 2", "Récente", "Ancienne", "Archivée",
   ]);
 });

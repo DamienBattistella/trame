@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { motion, useAnimationControls } from "motion/react";
-import { Loader2, Users } from "lucide-react";
+import { Loader2, Upload, Users } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { GroupList, shake } from "@/components/kit";
+import { EmptyState } from "@/components/EmptyState";
+import { PageHeader } from "@/components/PageHeader";
+import { shake } from "@/components/kit";
 import { Trame } from "@/api";
 import { cn } from "@/lib/utils";
 import { EntourageDirectory } from "@/components/EntourageDirectory";
@@ -60,66 +62,65 @@ export function EntourageSection({ trame }: { trame: Trame }) {
 
   const when = dateFr(people?.generatedAt ?? null);
 
+  const loaded = Boolean(people?.loaded);
+  const importButton = (
+    <Button size="sm" variant={loaded ? "outline" : "default"} className="rounded-full" disabled={busy} onClick={() => input.current?.click()}>
+      {busy ? <Loader2 className="animate-spin" /> : <Upload />}
+      {loaded ? "Remplacer" : "Importer"}
+    </Button>
+  );
+
   return (
-    <motion.div animate={controls}>
-      <GroupList
-        className={cn("transition-colors duration-200", drag && "border-primary bg-primary/5")}
-        onDragOver={(e) => {
-          e.preventDefault();
-          if (!drag) setDrag(true);
-        }}
-        onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrag(false);
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDrag(false);
-          pick(e.dataTransfer.files[0]);
-        }}
-      >
-        <div className="flex min-h-14 items-center gap-3 px-4 py-2.5">
-          <span className="grid size-8 shrink-0 place-items-center rounded-full bg-secondary">
-            <Users className="size-4" />
-          </span>
-          <div className="flex min-w-0 flex-1 flex-col">
-            {people?.loaded ? (
-              <>
-                <span className="text-sm font-medium">
-                  {drag ? "Lâche le nouveau fichier ici" : `${people.count} personne${people.count > 1 ? "s" : ""}`}
-                </span>
-                <span className="truncate text-xs text-muted-foreground">
-                  {[people.source && `Exporté de ${people.source}`, when && `le ${when}`].filter(Boolean).join(" ")}
-                </span>
-              </>
-            ) : (
-              <span className="text-sm text-muted-foreground">
-                {drag ? "Lâche ENTOURAGE.json ici" : "Glisse ENTOURAGE.json ici, ou importe-le"}
-              </span>
-            )}
-          </div>
-          {busy && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
-          {people?.loaded && (
-            <Button size="sm" variant="ghost" className="rounded-full" disabled={busy} onClick={remove}>
-              Retirer
-            </Button>
-          )}
-          <Button size="sm" variant="outline" className="rounded-full" disabled={busy} onClick={() => input.current?.click()}>
-            {people?.loaded ? "Remplacer" : "Importer"}
-          </Button>
-          <input
-            ref={input}
-            type="file"
-            accept=".json,application/json"
-            className="hidden"
-            onChange={(e) => pick(e.target.files?.[0])}
-          />
+    <motion.section
+      aria-label="Organigram"
+      animate={controls}
+      className="flex max-w-6xl flex-col gap-5"
+      // Le fichier se dépose n'importe où sur la page.
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        if (!drag) setDrag(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrag(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setDrag(false);
+        pick(e.dataTransfer.files[0]);
+      }}
+    >
+      <input ref={input} type="file" accept=".json,application/json" className="hidden" onChange={(e) => pick(e.target.files?.[0])} />
+      <PageHeader
+        title="Organigram"
+        description={
+          loaded
+            ? [`${people!.count} personne${people!.count > 1 ? "s" : ""}`, people!.source && `source : ${people!.source}`, when && `le ${when}`].filter(Boolean).join(" · ")
+            : "Qui est qui au travail, pour adapter chaque réponse."
+        }
+        actions={
+          loaded && (
+            <>
+              <Button size="sm" variant="ghost" className="rounded-full text-muted-foreground" disabled={busy} onClick={remove}>
+                Retirer
+              </Button>
+              {importButton}
+            </>
+          )
+        }
+      />
+      {drag && loaded && (
+        <p role="status" className="rounded-xl border border-dashed border-primary bg-primary/5 px-4 py-3 text-center text-sm text-link">Lâche le nouveau fichier ici</p>
+      )}
+      {!loaded && (
+        <div className={cn("rounded-2xl border border-dashed transition-colors duration-200", drag && "border-primary bg-primary/5")}>
+          <EmptyState icon={Users} title={drag ? "Lâche ENTOURAGE.json ici" : "Glisse ENTOURAGE.json ici, ou importe-le"} action={importButton}>
+            Le fichier exporté d'Orbite : rôle, équipe et ton de chaque collègue. Trame l'ajoute au brouillon pour répondre juste à chacun ; rien d'autre n'en sort.
+          </EmptyState>
         </div>
-        <div className="px-4 py-2.5 text-xs text-muted-foreground">
-          Le fichier ENTOURAGE.json exporté d'Orbite : rôle, équipe et ton de chaque collègue. Trame l'ajoute au brouillon
-          pour répondre juste à chacun ; rien d'autre n'en sort.
-        </div>
-      </GroupList>
-      {people?.loaded && list.length > 0 && (
+      )}
+      {loaded && list.length > 0 && (
         <EntourageDirectory
           people={list}
           view={trame.entourageView}
@@ -129,6 +130,6 @@ export function EntourageSection({ trame }: { trame: Trame }) {
           myPhoto={trame.state.myPhoto}
         />
       )}
-    </motion.div>
+    </motion.section>
   );
 }

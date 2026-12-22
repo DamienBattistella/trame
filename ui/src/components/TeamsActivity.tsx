@@ -17,16 +17,15 @@ import {
   PhoneOutgoing,
   RefreshCw,
   Reply,
-  Search,
   SmilePlus,
   Users,
   Video,
-  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { IconAction } from "@/components/IconAction";
-import { InitialsAvatar } from "@/components/kit";
+import { ListSearch } from "@/components/ListSearch";
+import { InitialsAvatar, Segment } from "@/components/kit";
 import { cn } from "@/lib/utils";
 import { SavedMessage, Trame, TeamsActivityItem, TeamsActivityPlace, TeamsCall } from "@/api";
 import { MessageHit, teamsEmoticonUrl } from "@/types";
@@ -270,22 +269,16 @@ export function TeamsActivity({
                 <MailCheck />
               </IconAction>
             )}
-            <button
-              type="button"
-              onClick={() => setRound((n) => n + 1)}
-              disabled={loading}
-              aria-label="Relire l'activité"
-              title="Relire l'activité"
-              className="grid size-8 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
-            >
-              <RefreshCw className={cn("size-4", loading && "animate-spin")} />
-            </button>
+            <IconAction label="Relire" hint="Relire l'activité dans Teams" onClick={() => setRound((n) => n + 1)} disabled={loading}>
+              <RefreshCw className={cn(loading && "animate-spin")} />
+            </IconAction>
           </div>
           <DialogDescription>Qui t'a sollicité, où et comment : mentions, réponses, réactions, notifications d'applications, appels et messages enregistrés.</DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-col gap-2 px-5 pb-3">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-2">
+            <ListSearch value={query} onChange={setQuery} placeholder="Personne, conversation ou application" label="Rechercher dans l'activité" className="flex-1" />
             <button
               type="button"
               aria-pressed={unreadOnly}
@@ -293,53 +286,27 @@ export function TeamsActivity({
               onClick={() => trame.setActivityUnreadOnly(!trame.activityUnreadOnly)}
               title={hasReadState ? "Ne garder que ce que Teams tient pour non lu" : "Les appels et les messages enregistrés n'ont pas d'état de lecture"}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs disabled:opacity-50",
-                unreadOnly ? "border-primary bg-primary/15 text-primary" : "border-border hover:bg-accent",
+                "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs disabled:opacity-50",
+                unreadOnly ? "border-link/40 bg-primary/10 font-semibold text-link" : "hover:bg-accent",
               )}
             >
               <span className={cn("size-1.5 rounded-full", unreadCount ? "bg-primary" : "bg-muted-foreground/50")} aria-hidden />
               Non lus
               {unreadCount > 0 && <span className="tabular-nums">{unreadCount}</span>}
             </button>
-            <span className="mx-0.5 h-4 w-px bg-border" aria-hidden />
-            <div className="contents" role="tablist" aria-label="Filtrer l'activité">
-            {FILTERS.filter((f) => f.key !== "apps" || counts.apps > 0).map((f) => (
-              <button
-                key={f.key}
-                type="button"
-                role="tab"
-                aria-selected={filter === f.key}
-                onClick={() => setFilter(f.key)}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs",
-                  filter === f.key ? "border-primary bg-primary text-primary-foreground" : "border-border hover:bg-accent",
-                )}
-              >
-                {f.label}
-                {f.key === "calls" && missed > 0 ? (
-                  <span className={cn("tabular-nums", filter !== f.key && "text-destructive")}>({missed} manqué{missed > 1 ? "s" : ""})</span>
-                ) : (
-                  counts[f.key] > 0 && <span className={cn("tabular-nums", filter === f.key ? "opacity-80" : "text-muted-foreground")}>{counts[f.key]}</span>
-                )}
-              </button>
-            ))}
-            </div>
           </div>
-          <label className="relative block">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Chercher une personne, une conversation, une application…"
-              aria-label="Chercher dans l'activité"
-              className="h-8 w-full rounded-lg border border-input bg-transparent pr-8 pl-8 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
-            />
-            {query && (
-              <button type="button" onClick={() => setQuery("")} aria-label="Effacer" className="absolute top-1/2 right-1.5 grid size-6 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:bg-accent">
-                <X className="size-3.5" />
-              </button>
-            )}
-          </label>
+          <Segment
+            variant="tabs"
+            label="Filtrer l'activité"
+            value={filter}
+            onChange={setFilter}
+            className="-mx-1 flex-wrap"
+            options={FILTERS.filter((f) => f.key !== "apps" || counts.apps > 0).map((f) => ({
+              value: f.key,
+              label: f.key === "calls" && missed > 0 ? `${f.label} (${missed} manqué${missed > 1 ? "s" : ""})` : f.label,
+              count: f.key === "calls" && missed > 0 ? undefined : counts[f.key] || undefined,
+            }))}
+          />
           {filter === "all" && !query && !unreadOnly && busiest.length > 1 && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
               <span>Te sollicitent le plus :</span>
@@ -378,23 +345,24 @@ export function TeamsActivity({
             {error}
           </p>
         )}
-        <div aria-label="Activité Teams" role="list" className="min-h-0 flex-1 overflow-y-auto border-t border-border px-2 pb-3">
+        <div className="min-h-0 flex-1 overflow-y-auto border-t border-border px-2 pb-3">
           {loading && (
-            <div role="listitem" className="flex items-center justify-center gap-2 px-3 py-6 text-sm text-muted-foreground">
+            <div role="status" className="flex items-center justify-center gap-2 px-3 py-6 text-sm text-muted-foreground">
               <Loader2 className="size-4 animate-spin" /> Lecture de l'activité de Teams…
             </div>
           )}
           {!loading && supported && !error && !sourceMissing && rows.length === 0 && (
-            <div role="listitem" className="px-3 py-6 text-center text-sm text-muted-foreground">
+            <div role="status" className="px-3 py-6 text-center text-sm text-muted-foreground">
               {query ? `Rien pour « ${query} ».` : unreadOnly ? "Tout est lu." : "Rien de récent ici."}
             </div>
           )}
           {!loading &&
             days.map((day) => (
-              <section key={day.label} aria-label={day.label}>
-                <h3 className="sticky top-0 z-10 bg-background/95 px-3 pt-3 pb-1 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase backdrop-blur">
+              <section key={day.label}>
+                <h3 className="sticky top-0 z-10 bg-background px-3 pt-3 pb-1 text-xs font-semibold text-muted-foreground">
                   {day.label}
                 </h3>
+                <div role="list" aria-label={day.label}>
                 {day.rows.map((r, i) => {
                   const threadId = r.item.threadId;
                   const busy = opening !== null && opening === threadId;
@@ -421,7 +389,7 @@ export function TeamsActivity({
                         )}
                         {r.type === "activity" ? <ActivityRowView item={r.item} others={r.others} busy={busy} unread={unread} /> : r.type === "call" ? <CallRowView call={r.item} busy={busy} /> : <SavedRowView item={r.item} busy={busy} />}
                         <span className="flex shrink-0 flex-col items-end gap-1 pt-0.5">
-                          <time className={cn("text-xs tabular-nums", unread ? "font-medium text-primary" : "text-muted-foreground")} dateTime={r.at ?? undefined} title={fullDate(r.at)}>
+                          <time className={cn("text-xs tabular-nums", unread ? "font-medium text-link" : "text-muted-foreground")} dateTime={r.at ?? undefined} title={fullDate(r.at)}>
                             {relativeTime(r.at) || activityTime(r.at)}
                           </time>
                           {threadId && <ChevronRight className="size-4 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />}
@@ -430,6 +398,7 @@ export function TeamsActivity({
                     </div>
                   );
                 })}
+                </div>
               </section>
             ))}
         </div>
@@ -454,7 +423,7 @@ function Badged({ name, app, badge, tone, stacked = [] }: { name: string; app?: 
       ) : (
         <InitialsAvatar name={name || "?"} />
       )}
-      <span className={cn("absolute -right-1 -bottom-1 grid size-5 place-items-center rounded-full text-[11px] ring-2 ring-background", TONE[tone])}>{badge}</span>
+      <span className={cn("absolute -right-1 -bottom-1 grid size-5 place-items-center rounded-full text-2xs ring-2 ring-background", TONE[tone])}>{badge}</span>
     </span>
   );
 }
@@ -550,7 +519,7 @@ function ActivityRowView({ item, others, busy, unread }: { item: TeamsActivityIt
             <span className="mt-1 line-clamp-1 border-l-2 border-border pl-2 text-xs text-muted-foreground">{item.preview}</span>
           ) : (
             // Leurs mots, lisibles comme dans Teams ; en clair tant que ce n'est pas lu.
-            <span className={cn("mt-1 line-clamp-2 text-[13px] leading-snug", unread ? "text-foreground" : "text-muted-foreground")}>{item.preview}</span>
+            <span className={cn("mt-1 line-clamp-2 text-compact leading-snug", unread ? "text-foreground" : "text-muted-foreground")}>{item.preview}</span>
           ))}
       </span>
     </>
@@ -569,7 +538,7 @@ function SavedRowView({ item, busy }: { item: SavedMessage; busy: boolean }) {
             <span className="truncate">{item.conversation}</span>
           </Meta>
         )}
-        {item.text && <span className="mt-1 line-clamp-3 text-[13px] leading-snug text-muted-foreground">{item.text}</span>}
+        {item.text && <span className="mt-1 line-clamp-3 text-compact leading-snug text-muted-foreground">{item.text}</span>}
       </span>
     </>
   );

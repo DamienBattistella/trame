@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Loader2, Search, UserPlus } from "lucide-react";
+import { AlertTriangle, Loader2, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+import { ListSearch } from "@/components/ListSearch";
 import { InitialsAvatar } from "@/components/kit";
 import { cn } from "@/lib/utils";
 import { Trame } from "@/api";
@@ -121,22 +121,18 @@ export function NewConversation({
           <DialogDescription>Cherche une personne par son nom : la conversation privée s'ouvre dans Teams.</DialogDescription>
         </DialogHeader>
         <div className="px-5 pb-3">
-          <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
+          <ListSearch
             autoFocus
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={setQuery}
             onKeyDown={onKey}
             disabled={Boolean(starting)}
             placeholder="Nom, rôle ou équipe"
-            aria-label="Chercher une personne"
+            label="Rechercher une personne"
             role="combobox"
             aria-expanded={choices.length > 0}
             aria-controls="new-conversation-results"
-            className="h-10 rounded-full pl-9"
           />
-          </div>
         </div>
 
         {result && !canStart && (
@@ -177,7 +173,7 @@ export function NewConversation({
                     {starting === query.trim() ? <Loader2 className="size-4 animate-spin" /> : <UserPlus className="size-4" />}
                   </span>
                   <span className="flex min-w-0 flex-col">
-                    <span className="truncate">Chercher « {query.trim()} » dans Teams</span>
+                    <span className="truncate">Rechercher « {query.trim()} » dans Teams</span>
                     <span className="truncate text-xs text-muted-foreground">Hors entourage : Teams doit trouver une seule personne de ce nom</span>
                   </span>
                 </button>

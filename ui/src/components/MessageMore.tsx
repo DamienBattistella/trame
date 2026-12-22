@@ -338,7 +338,7 @@ export function ForwardDialog({
           </blockquote>
         )}
         <div className="flex flex-col gap-2">
-          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Chercher une conversation" aria-label="Chercher une conversation" className="rounded-full" autoFocus />
+          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Rechercher une conversation" aria-label="Rechercher une conversation" className="rounded-full" autoFocus />
           <div role="radiogroup" aria-label="Conversation de destination" className="flex max-h-48 flex-col gap-0.5 overflow-y-auto rounded-xl border p-1">
             {targets.length === 0 && <p className="px-2 py-3 text-center text-xs text-muted-foreground">Aucune conversation de ce nom.</p>}
             {targets.map((c) => (

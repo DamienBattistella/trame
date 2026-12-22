@@ -24,11 +24,9 @@ import {
   MoreHorizontal,
   RefreshCw,
   Repeat,
-  Search,
   SearchX,
-  Sparkles,
+  MessageCircle,
   Unplug,
-  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Trame } from "@/api";
@@ -37,6 +35,11 @@ import { GithubReportState, MeetingReports, MeetingReportsIndex, RepoReport, Rep
 import { ReportDialog } from "@/components/ReportDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { EmptyState } from "@/components/EmptyState";
+import { IconAction } from "@/components/IconAction";
+import { ListSearch } from "@/components/ListSearch";
+import { ListSkeleton, LoadState } from "@/components/LoadState";
+import { PageHeader } from "@/components/PageHeader";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
@@ -320,44 +323,18 @@ export function Meetings({ trame }: { trame: Trame }) {
   return (
     <div className="flex flex-col gap-5 pb-6">
       {designing && <ReportDialog trame={trame} session={designing.session} onClose={closeDesign} />}
-      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
-        <div className="min-w-0">
-          <h1 className="text-lg font-semibold">Réunions</h1>
-          <p className="max-w-xl text-sm text-pretty text-muted-foreground">
-            Les transcriptions de tes réunions Teams terminées, enregistrées en <code>.vtt</code> sur ce poste pour un compte-rendu.
-            Trame les relit dans sa fenêtre Teams, sans rien y écrire.
-          </p>
-        </div>
-        <FolderButton trame={trame} directory={directory} onChange={setDirectory} onCopy={copyPath} />
-      </div>
+      <PageHeader
+        title="Réunions"
+        description={<>Les transcriptions de tes réunions Teams terminées, enregistrées en <code>.vtt</code> sur ce poste pour un compte-rendu. Trame les relit dans sa fenêtre Teams, sans rien y écrire.</>}
+        actions={<FolderButton trame={trame} directory={directory} onChange={setDirectory} onCopy={copyPath} />}
+      />
 
       <div className={cn("flex flex-col gap-5", selected && "grid grid-cols-[minmax(0,1fr)_24rem] items-start gap-x-8 3xl:grid-cols-[minmax(0,1fr)_28rem]")}>
       <div className="flex min-w-0 flex-col gap-5">
       {meetings && (
         <div className="flex flex-wrap items-center gap-2">
           {searchable && (
-            <div className="relative w-full max-w-64">
-              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                type="search"
-                aria-label="Filtrer les réunions par titre"
-                placeholder="Filtrer par titre"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => e.key === "Escape" && setQuery("")}
-                className="h-8 rounded-full pr-8 pl-9 text-sm [&::-webkit-search-cancel-button]:hidden"
-              />
-              {query && (
-                <button
-                  type="button"
-                  aria-label="Effacer le filtre"
-                  onClick={() => setQuery("")}
-                  className="absolute top-1/2 right-2 grid size-5 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
-                >
-                  <X className="size-3.5" />
-                </button>
-              )}
-            </div>
+            <ListSearch hotkey value={query} onChange={setQuery} placeholder="Rechercher une réunion" label="Rechercher une réunion par son titre" className="w-full sm:w-64" />
           )}
           <p className="min-w-0 flex-1 text-xs text-pretty text-muted-foreground tabular-nums" aria-live="polite">
             {plural(meetings.length, "réunion")}
@@ -383,14 +360,9 @@ export function Meetings({ trame }: { trame: Trame }) {
               </Button>
             )
           )}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Relire la liste dans Teams" onClick={load} disabled={loading || !!batch}>
-                <RefreshCw className={cn("size-4", loading && "animate-spin")} />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Relire la liste dans Teams</TooltipContent>
-          </Tooltip>
+          <IconAction label="Relire" hint="Relire la liste dans Teams" onClick={load} disabled={loading || !!batch}>
+            {loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+          </IconAction>
         </div>
       )}
 
@@ -408,27 +380,18 @@ export function Meetings({ trame }: { trame: Trame }) {
         ) : error ? (
           <ListProblem error={error} onRetry={load} />
         ) : (
-          <EmptyCard
-            icon={<CalendarClock className="size-5" />}
-            title="Tes réunions terminées"
-            text="Trame ouvre tour à tour tes conversations de réunion récentes dans sa fenêtre Teams, en lecture seule, pour trouver celles qui ont une transcription."
-            action={<Button className="rounded-full" onClick={load}>Chercher mes réunions</Button>}
-          />
+          <EmptyState compact icon={CalendarClock} title="Tes réunions terminées" action={<Button className="rounded-full" onClick={load}>Chercher mes réunions</Button>}>
+            Trame ouvre tour à tour tes conversations de réunion récentes dans sa fenêtre Teams, en lecture seule, pour trouver celles qui ont une transcription.
+          </EmptyState>
         )
       ) : meetings.length === 0 ? (
-        <EmptyCard
-          icon={<SearchX className="size-5" />}
-          title="Aucune réunion terminée"
-          text="Tes conversations de réunion récentes n'ont pas de récapitulatif. Une réunion apparaît ici une fois terminée."
-          action={<Button variant="outline" className="rounded-full" onClick={load} disabled={loading}>Relire la liste</Button>}
-        />
+        <EmptyState compact icon={CalendarClock} title="Aucune réunion terminée" action={<Button variant="outline" size="sm" className="rounded-full" onClick={load} disabled={loading}><RefreshCw /> Relire</Button>}>
+          Tes conversations de réunion récentes n'ont pas de récapitulatif. Une réunion apparaît ici une fois terminée.
+        </EmptyState>
       ) : visible.length === 0 ? (
-        <EmptyCard
-          icon={<SearchX className="size-5" />}
-          title={`Aucune réunion pour « ${query.trim()} »`}
-          text="Le filtre porte sur le titre de la réunion."
-          action={<Button variant="outline" className="rounded-full" onClick={() => setQuery("")}>Tout afficher</Button>}
-        />
+        <EmptyState compact icon={SearchX} title={`Aucune réunion pour « ${query.trim()} »`} action={<Button variant="outline" size="sm" className="rounded-full" onClick={() => setQuery("")}>Tout afficher</Button>}>
+          Le filtre porte sur le titre de la réunion.
+        </EmptyState>
       ) : (
         <div className="flex flex-col gap-5" aria-busy={loading}>
           {groups.map(({ period, items }) => (
@@ -698,7 +661,7 @@ function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, bat
 
       <div className={cn("min-w-0 flex-1", onSelect && "pointer-events-none")}>
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={cn("truncate text-sm font-medium", state === "none" && "text-muted-foreground")}>{m.title}</span>
+          <span className={cn("truncate text-sm font-semibold", state === "none" && "font-normal text-muted-foreground")}>{m.title}</span>
           {repeats > 1 && !filtered && (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -773,7 +736,7 @@ function MeetingRow({ meeting: m, relative, fetch, saved, repeats, filtered, bat
                 <>
                   {(state === "available" || ((state === "saved" || state === "partial") && path)) && <DropdownMenuSeparator />}
                   <DropdownMenuItem onSelect={onAsk}>
-                    <Sparkles className="size-4" /> Discuter avec Trame
+                    <MessageCircle className="size-4" /> Discuter de cette réunion
                   </DropdownMenuItem>
                 </>
               )}
@@ -846,7 +809,7 @@ function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, 
       {reportAction}
 
       <div className="flex flex-col gap-3 border-t pt-4">
-        <h3 className="text-sm font-medium text-muted-foreground">Transcription</h3>
+        <h3 className="text-sm font-semibold">Transcription</h3>
         {(state === "saved" || state === "partial") && path ? (
           <>
             <div className="flex flex-col gap-1">
@@ -934,7 +897,7 @@ function MeetingDetail({ meeting: m, fetch, saved, repeats, filtered, batching, 
       {onAsk && (
         <div className="border-t pt-3">
           <Button variant="ghost" size="sm" className="-ml-2.5 rounded-full text-muted-foreground hover:text-foreground" onClick={onAsk}>
-            <Sparkles className="size-4" /> Discuter avec Trame
+            <MessageCircle className="size-4" /> Discuter de cette réunion
           </Button>
         </div>
       )}
@@ -993,7 +956,7 @@ function RepoReportSection({ cr, repos, reason }: { cr?: MeetingReports; repos?:
   const where = repos?.length ? repos.map(repoName).join(", ") : "";
   return (
     <div className="flex flex-col gap-2.5 border-t pt-4" data-testid="repo-report-section">
-      <h3 className="text-sm font-medium text-muted-foreground">Compte-rendu sur GitHub</h3>
+      <h3 className="text-sm font-semibold">Compte-rendu sur GitHub</h3>
       {r ? (
         <a
           href={r.url}
@@ -1080,55 +1043,23 @@ function PublishedBadge({ state }: { state?: GithubReportState }) {
   );
 }
 
-function EmptyCard({ icon, title, text, action }: { icon: React.ReactNode; title: string; text: string; action?: React.ReactNode }) {
-  return (
-    <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed px-6 py-10 text-center">
-      <span className="grid size-10 place-items-center rounded-full bg-muted text-muted-foreground">{icon}</span>
-      <div className="text-sm font-medium">{title}</div>
-      <p className="max-w-md text-sm text-pretty text-muted-foreground">{text}</p>
-      {action && <div className="mt-2">{action}</div>}
-    </div>
-  );
-}
-
-/** Le moteur ne lit pas la liste : pilote sans transcriptions, partage d'écran, Teams injoignable. */
 function ListProblem({ error, onRetry }: { error: ListError; onRetry: () => void }) {
   if (error.status === 501)
     return (
-      <EmptyCard
-        icon={<Unplug className="size-5" />}
-        title="Réunions indisponibles avec ce mode Teams"
-        text={`${error.message} Les transcriptions se lisent avec « Teams intégré », le pilote normal de Trame.`}
-      />
+      <EmptyState compact icon={Unplug} title="Réunions indisponibles avec ce mode Teams">
+        {error.message} Les transcriptions se lisent avec « Teams intégré », le pilote normal de Trame.
+      </EmptyState>
     );
-  return (
-    <EmptyCard
-      icon={<AlertTriangle className="size-5" />}
-      title={error.status === 409 ? "Partage d'écran en cours" : "Liste non lue"}
-      text={error.message}
-      action={<Button variant="outline" className="rounded-full" onClick={onRetry}>Réessayer</Button>}
-    />
-  );
+  return <LoadState loading="" error={error.status === 409 ? `Partage d'écran en cours. ${error.message}` : error.message} onRetry={onRetry} />;
 }
 
-/** Squelette de la liste pendant que Trame parcourt Teams. */
 function LoadingList() {
   return (
-    <div className="flex flex-col gap-2" aria-busy="true">
-      <p role="status" className="ml-1 flex items-center gap-2 text-sm text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" /> Trame parcourt tes conversations de réunion dans Teams…
+    <div className="flex flex-col gap-2">
+      <p className="ml-1 flex items-center gap-2 text-sm text-muted-foreground">
+        <Loader2 className="size-4 animate-spin" aria-hidden /> Trame parcourt tes conversations de réunion dans Teams…
       </p>
-      <GroupList aria-hidden="true">
-        {[62, 48, 70, 55, 40].map((w, i) => (
-          <div key={i} className="flex items-center gap-3 px-4 py-2.5">
-            <span className="size-8 shrink-0 animate-pulse rounded-full bg-muted" />
-            <div className="flex-1 space-y-1.5">
-              <div className="h-3.5 animate-pulse rounded bg-muted" style={{ width: `${w}%` }} />
-              <div className="h-3 w-40 animate-pulse rounded bg-muted/70" />
-            </div>
-          </div>
-        ))}
-      </GroupList>
+      <GroupList><ListSkeleton label="Lecture des réunions…" /></GroupList>
     </div>
   );
 }

@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { MessagesSquare, Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, RefreshCw, Search, Users, Video, X } from "lucide-react";
+import { AlertTriangle, Loader2, MessagesSquare, Phone, PhoneIncoming, PhoneMissed, PhoneOff, PhoneOutgoing, RefreshCw, SearchX, Users, Video } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { InitialsAvatar } from "@/components/kit";
+import { Input } from "@/components/ui/input";
+import { IconAction } from "@/components/IconAction";
+import { EmptyState } from "@/components/EmptyState";
+import { ListSearch } from "@/components/ListSearch";
+import { ListSkeleton, LoadState } from "@/components/LoadState";
+import { PageHeader } from "@/components/PageHeader";
+import { InitialsAvatar, SectionLabel, Segment } from "@/components/kit";
 import { startCall, useCallState } from "@/components/CallControls";
 import type { TeamsCall, Trame } from "@/api";
 import type { CallsFilter, PersonSuggestion } from "@/types";
@@ -11,11 +16,11 @@ import { callBackTarget, callDurationLabel, callLabel, filterCalls, groupCallsBy
 import { callKind } from "@/lib/teamsActivity";
 import { cn } from "@/lib/utils";
 
-const FILTERS: { key: CallsFilter; label: string }[] = [
-  { key: "all", label: "Tous" },
-  { key: "missed", label: "Manqués" },
-  { key: "incoming", label: "Reçus" },
-  { key: "outgoing", label: "Passés" },
+const FILTERS: { value: CallsFilter; label: string }[] = [
+  { value: "all", label: "Tous" },
+  { value: "missed", label: "Manqués" },
+  { value: "incoming", label: "Reçus" },
+  { value: "outgoing", label: "Passés" },
 ];
 
 const timeOf = (iso: string | null) => {
@@ -83,74 +88,52 @@ export function Calls({ trame, onOpenConversation }: { trame: Trame; onOpenConve
   }, [calls]);
 
   return (
-    <section aria-labelledby="calls-title" className="mx-auto flex w-full max-w-3xl flex-col gap-4 pb-6">
-      <header className="flex items-start gap-3">
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <h2 id="calls-title" className="text-xl font-semibold tracking-tight">Appels</h2>
-          <p className="text-sm text-muted-foreground">Tes appels Teams, passés et reçus dans Trame. L'appel s'ouvre dans une fenêtre Teams de Trame, avec ta session.</p>
-        </div>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon" className="size-8 rounded-full text-muted-foreground" aria-label="Relire l'historique des appels" disabled={loading} onClick={() => void load()}>
-              <RefreshCw className={cn("size-4", loading && "animate-spin")} />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>Relire l'historique</TooltipContent>
-        </Tooltip>
-      </header>
+    <section aria-label="Appels" className="flex w-full max-w-6xl flex-col gap-5 pb-6">
+      <PageHeader
+        title="Appels"
+        description="Tes appels Teams, passés et reçus dans Trame. L'appel s'ouvre dans une fenêtre Teams de Trame, avec ta session."
+        actions={
+          <IconAction label="Relire" hint="Relire l'historique des appels" disabled={loading} onClick={() => void load()}>
+            {loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+          </IconAction>
+        }
+      />
 
-      <NewCall trame={trame} />
+      <div className="grid items-start gap-x-8 gap-y-5 xl:grid-cols-[minmax(0,1fr)_20rem]">
+      <div className="xl:col-start-2 xl:row-start-1">
+        <NewCall trame={trame} />
+      </div>
 
-      <div className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filtrer les appels">
-          {FILTERS.map((f) => (
-            <button
-              key={f.key}
-              type="button"
-              role="tab"
-              aria-selected={filter === f.key}
-              onClick={() => trame.setCallsFilter(f.key)}
-              className={cn(
-                "inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs",
-                filter === f.key ? "border-primary bg-primary text-primary-foreground" : "border-border hover:bg-accent",
-              )}
-            >
-              {f.label}
-              {counts[f.key] > 0 && (
-                <span className={cn("tabular-nums", filter === f.key ? "opacity-80" : f.key === "missed" ? "text-destructive" : "text-muted-foreground")}>{counts[f.key]}</span>
-              )}
-            </button>
-          ))}
-          <label className="relative ml-auto block w-full sm:w-56">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Chercher une personne"
-              aria-label="Chercher dans l'historique des appels"
-              className="h-8 w-full rounded-lg border border-input bg-transparent pr-8 pl-8 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
-            />
-            {query && (
-              <button type="button" onClick={() => setQuery("")} aria-label="Effacer" className="absolute top-1/2 right-1.5 grid size-6 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:bg-accent">
-                <X className="size-3.5" />
-              </button>
-            )}
-          </label>
+      <div className="flex min-w-0 flex-col gap-2 xl:col-start-1 xl:row-start-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <Segment
+            label="Filtrer les appels"
+            value={filter}
+            onChange={trame.setCallsFilter}
+            options={FILTERS.map((f) => (counts[f.value] > 0 ? { ...f, count: counts[f.value] } : f))}
+          />
+          <ListSearch hotkey value={query} onChange={setQuery} placeholder="Rechercher une personne" label="Rechercher dans l'historique des appels" className="ml-auto w-full sm:w-60" />
         </div>
 
         {!supported ? (
-          <Empty title="Historique indisponible" body="L'historique des appels se lit dans Teams intégré : vérifie-le dans Réglages › Connexions & APIs." />
+          <EmptyState compact icon={PhoneOff} title="Historique indisponible">L'historique des appels se lit dans Teams intégré : vérifie-le dans Réglages › Connexions & APIs.</EmptyState>
         ) : calls === null ? (
-          error ? <Empty title="Historique illisible" body={error} /> : <Empty title="Lecture de l'historique…" body="" />
+          error ? <LoadState loading="" error={error} onRetry={() => void load()} /> : <ListSkeleton label="Lecture de l'historique des appels…" />
         ) : (
           <>
-            {error && <p role="status" className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs">Historique incomplet : {error}</p>}
+            {error && (
+              <p role="status" className="flex items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+                <AlertTriangle className="size-3.5 shrink-0 text-warning" aria-hidden /> Historique incomplet : {error}
+              </p>
+            )}
             {days.length === 0 ? (
-              <Empty title={query || filter !== "all" ? "Aucun appel ne correspond" : "Aucun appel récent"} body={query || filter !== "all" ? "Change le filtre ou la recherche." : "Tes appels Teams apparaîtront ici."} />
+              query || filter !== "all"
+                ? <EmptyState compact icon={SearchX} title="Aucun appel ne correspond">Change le filtre ou la recherche.</EmptyState>
+                : <EmptyState compact icon={Phone} title="Aucun appel récent">Tes appels Teams apparaîtront ici.</EmptyState>
             ) : (
               days.map((d) => (
                 <div key={d.day} className="flex flex-col">
-                  <h3 className="sticky top-0 z-[1] bg-background/95 py-1.5 text-xs font-medium text-muted-foreground backdrop-blur">{d.day}</h3>
+                  <h2 className="sticky top-0 z-[1] bg-background px-2 pt-3 pb-1 text-xs font-semibold text-muted-foreground">{d.day}</h2>
                   <ul className="flex flex-col">
                     {d.calls.map((c, i) => (
                       <CallRow key={`${c.at}-${c.with}-${i}`} trame={trame} call={c} busy={Boolean(call.outgoing)} onOpenConversation={onOpenConversation} />
@@ -162,17 +145,8 @@ export function Calls({ trame, onOpenConversation }: { trame: Trame; onOpenConve
           </>
         )}
       </div>
+      </div>
     </section>
-  );
-}
-
-function Empty({ title, body }: { title: string; body: string }) {
-  return (
-    <div className="flex flex-col items-center gap-1 rounded-2xl border border-dashed px-6 py-10 text-center">
-      <Phone className="mb-1 size-6 text-muted-foreground" aria-hidden />
-      <p className="font-medium">{title}</p>
-      {body && <p className="max-w-sm text-sm text-muted-foreground">{body}</p>}
-    </div>
   );
 }
 
@@ -184,7 +158,7 @@ function CallRow({ trame, call, busy, onOpenConversation }: { trame: Trame; call
   const details = [callLabel(call), callKind(call.callType), callDurationLabel(call.durationS)].filter(Boolean).join(" · ");
   const back = (video: boolean) => target && void startCall(trame, target, who, video);
   return (
-    <li className="group flex items-center gap-3 rounded-xl px-2 py-2 hover:bg-accent/50" data-call-row>
+    <li className="group flex items-center gap-3 rounded-xl px-2 py-2 transition-colors hover:bg-accent/60" data-call-row>
       {group ? (
         <span className="grid size-9 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground" aria-hidden>
           <Users className="size-4" />
@@ -193,7 +167,7 @@ function CallRow({ trame, call, busy, onOpenConversation }: { trame: Trame; call
         <InitialsAvatar name={who} className="size-9" />
       )}
       <div className="flex min-w-0 flex-1 flex-col">
-        <span className={cn("truncate font-medium", call.missed && "text-destructive")}>{who}</span>
+        <span className={cn("truncate text-sm font-semibold", call.missed && "text-destructive")}>{who}</span>
         <span className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
           <Icon className={cn("size-3 shrink-0", call.missed && "text-destructive")} aria-hidden />
           <span className="truncate">{details}</span>
@@ -202,33 +176,18 @@ function CallRow({ trame, call, busy, onOpenConversation }: { trame: Trame; call
       <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{timeOf(call.at)}</span>
       <div className="flex shrink-0 items-center gap-0.5">
         {call.threadId && (
-          <RowAction label={`Ouvrir la conversation avec ${who}`} hint="Ouvrir la conversation" onClick={() => onOpenConversation(call.threadId!)}>
+          <IconAction label={`Ouvrir la conversation avec ${who}`} hint="Ouvrir la conversation" onClick={() => onOpenConversation(call.threadId!)}>
             <MessagesSquare className="size-4" />
-          </RowAction>
+          </IconAction>
         )}
-        <RowAction label={`Rappeler ${who} en audio`} hint={target ? "Rappeler (audio)" : "Correspondant inconnu : rappel impossible"} disabled={!target || busy} onClick={() => back(false)}>
+        <IconAction label={`Rappeler ${who} en audio`} hint={target ? "Rappeler (audio)" : "Correspondant inconnu : rappel impossible"} disabled={!target || busy} onClick={() => back(false)}>
           <Phone className="size-4" />
-        </RowAction>
-        <RowAction label={`Rappeler ${who} en vidéo`} hint={target ? "Rappeler (vidéo)" : "Correspondant inconnu : rappel impossible"} disabled={!target || busy} onClick={() => back(true)}>
+        </IconAction>
+        <IconAction label={`Rappeler ${who} en vidéo`} hint={target ? "Rappeler (vidéo)" : "Correspondant inconnu : rappel impossible"} disabled={!target || busy} onClick={() => back(true)}>
           <Video className="size-4" />
-        </RowAction>
+        </IconAction>
       </div>
     </li>
-  );
-}
-
-function RowAction({ label, hint, disabled, onClick, children }: { label: string; hint: string; disabled?: boolean; onClick: () => void; children: React.ReactNode }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span className="inline-flex">
-          <Button variant="ghost" size="icon" className="size-8 rounded-full text-muted-foreground hover:text-foreground" aria-label={label} disabled={disabled} onClick={onClick}>
-            {children}
-          </Button>
-        </span>
-      </TooltipTrigger>
-      <TooltipContent>{hint}</TooltipContent>
-    </Tooltip>
   );
 }
 
@@ -271,10 +230,13 @@ function NewCall({ trame }: { trame: Trame }) {
     void startCall(trame, picked.threadId ? { threadId: picked.threadId } : { name: picked.name }, picked.name, video);
   };
   return (
-    <div className="relative flex flex-wrap items-center gap-2 rounded-2xl border bg-card p-3">
-      <label className="relative min-w-0 flex-1">
-        <Phone className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-        <input
+    <section aria-label="Passer un appel" className="relative flex flex-wrap items-center gap-2 rounded-2xl border bg-card p-4">
+      <div className="w-full">
+        <SectionLabel>Passer un appel</SectionLabel>
+      </div>
+      <div className="relative min-w-52 flex-1 basis-full sm:basis-0 xl:basis-full">
+        <Phone aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+        <Input
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -291,12 +253,12 @@ function NewCall({ trame }: { trame: Trame }) {
               go(false);
             } else if (e.key === "Escape") setOpen(false);
           }}
-          placeholder="Appeler quelqu'un : tape un nom"
+          placeholder="Nom d'une personne"
           aria-label="Personne à appeler"
           role="combobox"
           aria-expanded={open && people.length > 0}
           aria-controls="new-call-people"
-          className="h-9 w-full rounded-xl border border-input bg-background pr-3 pl-9 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="rounded-full bg-background pr-3 pl-9"
         />
         {open && people.length > 0 && (
           <ul id="new-call-people" role="listbox" className="absolute top-full right-0 left-0 z-20 mt-1 max-h-72 overflow-auto rounded-xl border bg-popover p-1 shadow-lg">
@@ -313,13 +275,13 @@ function NewCall({ trame }: { trame: Trame }) {
             ))}
           </ul>
         )}
-      </label>
-      <Button className="rounded-full" disabled={!picked || Boolean(call.outgoing)} onClick={() => go(false)}>
+      </div>
+      <Button className="rounded-full xl:flex-1" disabled={!picked || Boolean(call.outgoing)} onClick={() => go(false)}>
         <Phone className="size-4" /> Audio
       </Button>
-      <Button variant="outline" className="rounded-full" disabled={!picked || Boolean(call.outgoing)} onClick={() => go(true)}>
+      <Button variant="outline" className="rounded-full xl:flex-1" disabled={!picked || Boolean(call.outgoing)} onClick={() => go(true)}>
         <Video className="size-4" /> Vidéo
       </Button>
-    </div>
+    </section>
   );
 }

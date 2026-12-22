@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { useAgentContext, useAgentScreen } from "@/lib/agentContext";
 import {
   AlertTriangle,
-  Sparkles,
   BookCheck,
   BookDashed,
   CalendarClock,
@@ -25,11 +24,13 @@ import {
   Lock,
   Mail,
   MapPin,
+  MessageCircle,
   MessagesSquare,
   NotebookPen,
   Pencil,
   RefreshCw,
   Repeat,
+  SlidersHorizontal,
   Users,
   Video,
   X,
@@ -42,6 +43,7 @@ import { IconAction } from "@/components/IconAction";
 import { Chip } from "@/components/Chip";
 import { MeetingBrief } from "@/components/MeetingBrief";
 import { briefTargetOf } from "@/lib/meetingBrief";
+import { PageHeader } from "@/components/PageHeader";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { CategoryDot, NewEvent, guestsOf, type NewEventSlot } from "@/components/NewEvent";
@@ -473,7 +475,8 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
   }, now);
   const selectedItem = items.find((item) => item.key === selectedId);
   const selectedMeeting = selectedItem?.meeting;
-  const displayed = days.flatMap((day) => perDay.get(isoDay(day)) ?? []).filter((item) => item.event?.source !== "google");
+  const visible = days.flatMap((day) => perDay.get(isoDay(day)) ?? []);
+  const displayed = visible.filter((item) => item.event?.source !== "google");
   const eventContext = displayed.find((item) => item.key === contextId);
   const period = rangeLabel(days);
   const slot = (item: Item) => [item.event?.private ? "Événement privé" : item.title, item.date,
@@ -555,7 +558,7 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
         )}
         {agent && e?.source !== "google" && (
           <Chip onClick={() => { setContextId(it.key); setSelectedId(null); agent.open(); }}
-            icon={<Sparkles className="size-3.5" />}>
+            icon={<MessageCircle className="size-3.5" />}>
             Discuter de cet événement
           </Chip>
         )}
@@ -644,25 +647,15 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
     }
   };
 
-  return (
-    <div className="flex h-full min-h-0 flex-col gap-4 pb-4">
-      {report && <ReportDialog trame={trame} session={report} onClose={() => setReport(null)} />}
-      <NewEvent trame={trame} slot={newSlot} categoryResult={categoryResult}
-        onReadCategories={() => setCategoryRefresh((count) => count + 1)}
-        onClose={() => setNewSlot(null)} onCreated={() => void readAgenda(span)} />
-      <CancelMeeting trame={trame} event={cancelling} onClose={() => setCancelling(null)} onDone={() => void readAgenda(span)} />
-
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <h1 className="text-lg font-semibold">Calendrier</h1>
-        <span className="text-base text-muted-foreground first-letter:uppercase tabular-nums" aria-live="polite">
-          {rangeLabel(days)}
-        </span>
-        <span className="rounded-md bg-secondary px-2 py-0.5 text-xs font-medium text-secondary-foreground tabular-nums">
-          Semaine {isoWeek(days[0])}
-        </span>
-        <div className="flex-1" />
+  // Quels agendas, et ce que veulent dire les couleurs présentes à l'écran : dans la colonne de
+  // gauche quand elle a sa place, sinon derrière « Affichage ». Jamais aux deux endroits.
+  const display = (
+    <div className="flex flex-col gap-4 px-1">
+      <div className="flex flex-col gap-2">
+        <span className="text-xs font-semibold">Agendas affichés</span>
         <Segment
           label="Agendas affichés"
+          className="w-full [&>button]:flex-1"
           value={trame.calendarSource}
           onChange={trame.setCalendarSource}
           options={[
@@ -671,36 +664,86 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
             { value: "both", label: "Les deux" },
           ]}
         />
-        {outlookOn && (
-          <Button size="sm" className="rounded-full" onClick={() => setNewSlot(nextSlot(days, new Date()))}>
-            <CalendarPlus className="size-4" /> Nouvelle réunion
-          </Button>
+        {outlookOn && agendaState !== "unavailable" && (
+          <label className="flex min-h-7 items-center justify-between gap-3 text-xs text-muted-foreground">
+            <span>Absences et événements perso</span>
+            <Switch size="sm" aria-label="Afficher les absences et les événements perso" checked={personal} onCheckedChange={trame.setCalendarPersonal} />
+          </label>
         )}
-        <Button variant="outline" size="sm" className="rounded-full" onClick={() => setAnchor(new Date())} disabled={onToday && view !== "day"}>
-          Aujourd'hui
-        </Button>
-        <div className="flex items-center gap-1">
-          <Button variant="outline" size="icon-sm" className="rounded-full" aria-label={view === "day" ? "Jour précédent" : "Semaine précédente"} onClick={() => step(-1)}>
-            <ChevronLeft className="size-4" />
-          </Button>
-          <Button variant="outline" size="icon-sm" className="rounded-full" aria-label={view === "day" ? "Jour suivant" : "Semaine suivante"} onClick={() => step(1)}>
-            <ChevronRight className="size-4" />
-          </Button>
-        </div>
-        <Segment
-          label="Vue du calendrier"
-          value={view}
-          onChange={trame.setCalendarView}
-          options={[
-            { value: "day", label: "Jour" },
-            { value: "work_week", label: "Semaine de travail" },
-            { value: "week", label: "Semaine" },
-          ]}
-        />
-        <IconAction label={refreshLabel} onClick={refresh} disabled={refreshing}>
-          <RefreshCw className={cn("size-4", refreshing && "animate-spin")} />
-        </IconAction>
+        {outlookOn && agendaState === "unavailable" && (
+          <p className="text-xs text-pretty text-muted-foreground">
+            Les réunions Teams que Trame a lues, terminées ou en cours. {meetings ? "" : "Aucune liste lue pour l'instant."}
+          </p>
+        )}
       </div>
+      <Legend
+        tones={new Set(visible.map(toneOf))}
+        marks={new Set(visible.map((it) => eventMark(it.event)))}
+        crs={new Set(visible.map(crOf))}
+        absence={absences.some((a) => a.allDay || a.ranges.length > 0)}
+        elsewhere={places.some(Boolean)}
+      />
+    </div>
+  );
+
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-4 pb-4">
+      {report && <ReportDialog trame={trame} session={report} onClose={() => setReport(null)} />}
+      <NewEvent trame={trame} slot={newSlot} categoryResult={categoryResult}
+        onReadCategories={() => setCategoryRefresh((count) => count + 1)}
+        onClose={() => setNewSlot(null)} onCreated={() => void readAgenda(span)} />
+      <CancelMeeting trame={trame} event={cancelling} onClose={() => setCancelling(null)} onDone={() => void readAgenda(span)} />
+
+      <PageHeader
+        title="Calendrier"
+        meta={
+          <div className="flex flex-wrap items-center gap-1">
+            <Button variant="outline" size="sm" className="mr-1 rounded-full" onClick={() => setAnchor(new Date())} disabled={onToday && view !== "day"}>
+              Aujourd'hui
+            </Button>
+            <IconAction label={view === "day" ? "Jour précédent" : "Semaine précédente"} className="size-8" onClick={() => step(-1)}>
+              <ChevronLeft className="size-4" />
+            </IconAction>
+            <IconAction label={view === "day" ? "Jour suivant" : "Semaine suivante"} className="size-8" onClick={() => step(1)}>
+              <ChevronRight className="size-4" />
+            </IconAction>
+            <span className="ml-1 text-sm font-semibold first-letter:uppercase tabular-nums" aria-live="polite">{rangeLabel(days)}</span>
+            <span className="ml-1 text-sm text-muted-foreground tabular-nums">Semaine {isoWeek(days[0])}</span>
+          </div>
+        }
+        actions={
+          <>
+            <IconAction label={refreshLabel} onClick={refresh} disabled={refreshing}>
+              <RefreshCw className={cn("size-4", refreshing && "animate-spin")} />
+            </IconAction>
+            {!wide && (
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button variant="outline" size="sm" className="rounded-full">
+                    <SlidersHorizontal className="size-4" /> Affichage
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" collisionPadding={16} className="w-72 rounded-2xl p-4">{display}</PopoverContent>
+              </Popover>
+            )}
+            <Segment
+              label="Vue du calendrier"
+              value={view}
+              onChange={trame.setCalendarView}
+              options={[
+                { value: "day", label: "Jour" },
+                { value: "work_week", label: "Semaine de travail" },
+                { value: "week", label: "Semaine" },
+              ]}
+            />
+            {outlookOn && (
+              <Button size="sm" className="rounded-full" onClick={() => setNewSlot(nextSlot(days, new Date()))}>
+                <CalendarPlus className="size-4" /> Nouvelle réunion
+              </Button>
+            )}
+          </>
+        }
+      />
 
       {outlookOn && error && (
         <div role="alert" className="flex items-center gap-2 rounded-xl bg-destructive/10 px-4 py-2.5 text-sm text-destructive">
@@ -731,20 +774,9 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
 
       <div className="flex min-h-0 flex-1 gap-5">
         {wide && (
-          <aside aria-label="Navigation du calendrier" className="flex w-60 shrink-0 flex-col gap-5 3xl:w-72">
+          <aside aria-label="Navigation du calendrier" className="flex w-60 shrink-0 flex-col gap-5 overflow-y-auto [scrollbar-width:none] 3xl:w-72">
             <MiniMonth anchor={anchor} days={days} today={today} busy={perDay} onPick={setAnchor} />
-            <Legend personal={personal} crLegend={outlookOn && crSearched} outlook={outlookOn} google={googleOn} />
-            {outlookOn && agendaState !== "unavailable" && (
-              <label className="flex items-center justify-between gap-3 px-1 text-xs text-muted-foreground">
-                <span>Absences et événements perso</span>
-                <Switch size="sm" aria-label="Afficher les absences et les événements perso" checked={personal} onCheckedChange={trame.setCalendarPersonal} />
-              </label>
-            )}
-            {outlookOn && <p className="px-1 text-xs text-pretty text-muted-foreground">
-              {agendaState === "unavailable"
-                ? `Les réunions Teams que Trame a lues, terminées ou en cours. ${meetings ? "" : "Aucune liste lue pour l'instant."}`
-                : "Ton agenda Outlook, avec les transcriptions Teams disponibles."}
-            </p>}
+            {display}
           </aside>
         )}
 
@@ -1054,7 +1086,7 @@ function Grid({
               {drag?.di === di && dragSlot && (
                 <div
                   aria-hidden
-                  className="pointer-events-none absolute inset-x-1 z-[4] rounded-lg border-2 border-primary bg-primary/15 px-2 py-1 text-xs font-medium text-primary tabular-nums"
+                  className="pointer-events-none absolute inset-x-1 z-[4] rounded-lg border-2 border-primary bg-primary/15 px-2 py-1 text-xs font-medium text-link tabular-nums"
                   style={{ top: ((dragSlot.start - range.from * 60) / 60) * hour, height: ((dragSlot.end - dragSlot.start) / 60) * hour }}
                 >
                   {hhmm(dragSlot.start)} à {hhmm(dragSlot.end)}
@@ -1078,7 +1110,7 @@ function Grid({
                   <div
                     key={`oof-${r.start}`}
                     title={`Absent ${minutesLabel(r.start)}–${minutesLabel(r.end)} : ${r.title}`}
-                    className="absolute inset-x-0 overflow-hidden border-y border-muted-foreground/20 px-1.5 pt-0.5 text-[10px] text-muted-foreground"
+                    className="absolute inset-x-0 overflow-hidden border-y border-muted-foreground/20 px-1.5 pt-0.5 text-3xs text-muted-foreground"
                     style={{ ...ABSENCE_HATCH, top, height: bottom - top }}
                   >
                     <span className="rounded-sm bg-background/80 px-1">{r.title}</span>
@@ -1296,6 +1328,8 @@ function EventBlock({
   const top = ((p.start + shift - from * 60) / 60) * hour;
   const height = Math.max(((p.end - p.start) / 60) * hour - 3, 20);
   const short = height < 44;
+  // Le titre va à la ligne tant que l'heure garde la sienne : un mot coupé n'apprend rien.
+  const titleLines = Math.max(1, Math.floor((height - 10 - 16) / 16));
   const slot = slotOf(m);
   const { start, end } = shift ? { start: hhmm(p.start + shift), end: hhmm(p.end + shift) } : slot;
   // Lieu, sinon organisation : une ligne de plus quand le bloc est assez haut et assez large.
@@ -1380,11 +1414,12 @@ function EventBlock({
             moved.current = false;
           }
         }}
-        title={onMove ? "Glisser pour déplacer" : undefined}
+        title={`${m.title}\n${start} à ${end}${onMove ? "\nGlisse pour déplacer" : ""}`}
         aria-label={markedLabel(`${m.title}, ${start} à ${end}, ${TONE[tone].label.toLowerCase()}${cr ? `, ${CR[cr].label.toLowerCase()}` : ""}${eventLabels(m.event)}`, mark)}
         className={cn(
-          "@container absolute z-[1] flex min-w-0 overflow-hidden rounded-lg border px-2 text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60",
-          short ? "items-center gap-1.5 py-0" : "flex-col py-1.5",
+          "@container absolute z-[1] flex min-w-0 overflow-hidden rounded-lg border text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60",
+          roomy || p.span / p.columns >= 0.5 ? "px-2" : "px-1",
+          short ? "items-center justify-between gap-1.5 py-0" : "flex-col py-1",
           joinUrl && (joinWide ? (chatShown ? (short ? "pr-32" : "pr-36") : short ? "pr-24" : "pr-28") : "pr-9"),
           !joinUrl && chatShown && "pr-9",
           TONE[tone].block,
@@ -1395,30 +1430,36 @@ function EventBlock({
         )}
       >
         <MarkDecor mark={mark} />
-        <span className={cn("flex min-w-0 items-center gap-1 truncate text-compact leading-tight font-medium @min-[10rem]:text-sm", TONE[tone].title)}>
+        <span className={cn("flex min-w-0 gap-1 text-xs leading-4 font-semibold @min-[12rem]:text-compact", short ? "items-center" : "items-start [&>svg]:mt-0.5", TONE[tone].title)}>
           {m.event?.private && <Lock className="size-3 shrink-0" aria-hidden />}
           <MarkIcon mark={mark} />
           <EventCategoryDots event={m.event} colors={categoryColors} />
-          <span className={cn("truncate", MARK_TITLE[mark ?? "none"])}>{m.title}</span>
+          <span
+            className={cn("min-w-0", short || titleLines === 1 ? "truncate" : "line-clamp-(--lines) hyphens-auto", MARK_TITLE[mark ?? "none"])}
+            style={{ "--lines": titleLines } as React.CSSProperties}
+          >
+            {m.title}
+          </span>
           {short && <CrIcon cr={cr} />}
         </span>
-        <span className={cn("truncate text-xs leading-tight text-muted-foreground tabular-nums", !short && cr && "flex items-center gap-1")}>
+        {/* L'heure en entier ou pas du tout : l'échelle à gauche la donne déjà. */}
+        <span className={cn("items-center gap-1 text-2xs leading-4 whitespace-nowrap tabular-nums", mark === "cancelled" || mark === "declined" ? "text-foreground" : "text-foreground/70", short ? "hidden shrink-0 @min-[9rem]:flex" : "flex")}>
           {!short && <CrIcon cr={cr} />}
-          {short ? start : `${start} à ${end}`}
+          {short ? start : <><span className="hidden @min-[2rem]:inline">{start}</span><span className="hidden @min-[5.5rem]:inline">à {end}</span></>}
         </span>
         {!short && height >= 60 && where && (
-          <span className="mt-0.5 hidden min-w-0 items-center gap-1 truncate text-xs leading-tight text-muted-foreground @min-[8rem]:flex">
+          <span className="mt-0.5 hidden min-w-0 items-center gap-1 truncate text-xs leading-tight text-foreground/70 @min-[8rem]:flex">
             {m.event?.location ? <MapPin className="size-3 shrink-0" /> : <Users className="size-3 shrink-0" />}
             <span className="truncate">{where}</span>
           </span>
         )}
         {!short && height > 76 && tone === "available" && (
-          <span className="mt-auto flex items-center gap-1 truncate text-xs text-muted-foreground">
+          <span className="mt-auto flex items-center gap-1 truncate text-xs text-foreground/70">
             <Download className="size-3 shrink-0" /> À récupérer
           </span>
         )}
         {!short && height > 76 && tone === "saved" && (
-          <span className="mt-auto flex items-center gap-1 truncate text-xs text-muted-foreground">
+          <span className="mt-auto flex items-center gap-1 truncate text-xs text-foreground/70">
             <FileText className="size-3 shrink-0" /> Transcription
           </span>
         )}
@@ -1614,8 +1655,8 @@ function MeetingCard({
 // Ce que Teams montre en plus de la couleur (voir eventMark) : barré et estompé pour une
 // réunion annulée ou refusée, liseré hachuré pour une invitation sans réponse ou provisoire.
 const MARK_BLOCK: Record<EventMark | "none", string> = {
-  cancelled: "opacity-60",
-  declined: "opacity-60",
+  cancelled: "opacity-75",
+  declined: "opacity-75",
   pending: "pl-3",
   tentative: "pl-3",
   free: "bg-transparent",
@@ -2188,38 +2229,43 @@ function MiniMonth({
   );
 }
 
-function Legend({ personal, crLegend, outlook, google }: { personal: boolean; crLegend: boolean; outlook: boolean; google: boolean }) {
+/** La légende de ce qui est à l'écran, et de rien d'autre : une couleur absente ne s'explique pas. */
+function Legend({ tones, marks, crs, absence, elsewhere }: {
+  tones: ReadonlySet<Tone>;
+  marks: ReadonlySet<EventMark | null>;
+  crs: ReadonlySet<CrState | null>;
+  absence: boolean;
+  elsewhere: boolean;
+}) {
+  const rows: { key: string; mark: React.ReactNode; label: string }[] = [
+    ...(Object.keys(TONE) as Tone[]).filter((t) => tones.has(t)).map((t) => ({
+      key: t,
+      mark: <span className={cn("size-2.5 rounded-sm", TONE[t].dot)} />,
+      label: TONE[t].label,
+    })),
+    ...(marks.has("pending") || marks.has("tentative")
+      ? [{ key: "pending", mark: <span className="size-2.5 rounded-sm opacity-70" style={HATCH} />, label: "Sans réponse ou provisoire" }] : []),
+    ...(marks.has("cancelled") || marks.has("declined")
+      ? [{ key: "cancelled", mark: <span className="w-2.5 text-center leading-none line-through">a</span>, label: "Annulée ou refusée" }] : []),
+    ...(absence ? [{ key: "absence", mark: <span className="size-2.5 rounded-sm bg-muted" style={ABSENCE_HATCH} />, label: "Absence" }] : []),
+    ...(elsewhere || marks.has("elsewhere") ? [{ key: "elsewhere", mark: <House className="size-2.5 shrink-0" />, label: "Travail à distance" }] : []),
+    ...(Object.keys(CR) as CrState[]).filter((k) => crs.has(k)).map((k) => {
+      const Icon = CR[k].icon;
+      return { key: k, mark: <Icon className={cn("size-2.5 shrink-0", CR[k].tone)} />, label: CR[k].label };
+    }),
+  ];
+  if (rows.length === 0) return null;
   return (
-    <ul className="flex flex-col gap-2 px-1 text-xs text-muted-foreground" aria-label="Légende">
-      {(Object.keys(TONE) as Tone[]).filter((t) => t === "google" ? google : outlook && (personal || t !== "personal")).map((t) => (
-        <li key={t} className="flex items-center gap-2">
-          <span className={cn("size-2.5 rounded-sm", TONE[t].dot)} /> {TONE[t].label}
-        </li>
-      ))}
-      <li className="flex items-center gap-2">
-        <span aria-hidden className="size-2.5 rounded-sm opacity-70" style={HATCH} /> Sans réponse ou provisoire
-      </li>
-      <li className="flex items-center gap-2">
-        <span aria-hidden className="w-2.5 text-center leading-none line-through">a</span> Annulée ou refusée
-      </li>
-      {outlook && personal && (
-        <li className="flex items-center gap-2">
-          <span aria-hidden className="size-2.5 rounded-sm bg-muted" style={ABSENCE_HATCH} /> Absence
-        </li>
-      )}
-      <li className="flex items-center gap-2">
-        <House aria-hidden className="size-2.5 shrink-0" /> Travail à distance
-      </li>
-      {crLegend &&
-        (["merged", "todo"] as const).map((k) => {
-          const Icon = CR[k].icon;
-          return (
-            <li key={k} className="flex items-center gap-2">
-              <Icon aria-hidden className={cn("size-2.5 shrink-0", CR[k].tone)} /> {CR[k].label}
-            </li>
-          );
-        })}
-    </ul>
+    <div className="flex flex-col gap-2">
+      <span className="text-xs font-semibold">Légende</span>
+      <ul className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+        {rows.map((r) => (
+          <li key={r.key} className="flex items-center gap-2">
+            <span aria-hidden className="grid w-2.5 place-items-center">{r.mark}</span> {r.label}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

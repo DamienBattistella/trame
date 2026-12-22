@@ -2,14 +2,18 @@ import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "rea
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { AnimatePresence, motion } from "motion/react";
 import { DndContext, DragOverlay, PointerSensor, useDraggable, useDroppable, useSensor, useSensors, type CollisionDetection, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from "@dnd-kit/core";
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, AtSign, Bell, BellOff, Bot, CheckCheck, ChevronRight, Clock, EllipsisVertical, History, Inbox as InboxIcon, Loader2, Search, SquarePen, Star, StarOff, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, AtSign, Bell, BellOff, Bot, CheckCheck, BookOpenText, ChevronRight, Clock, EllipsisVertical, History, Inbox as InboxIcon, Loader2, MessagesSquare, SquarePen, Star, StarOff } from "lucide-react";
 import { toast } from "sonner";
 import { IconAction } from "@/components/IconAction";
-import { Input } from "@/components/ui/input";
+import { ListSearch } from "@/components/ListSearch";
+import { EmptyState } from "@/components/EmptyState";
+import { PaneHeader } from "@/components/PageHeader";
+import { inboxCommands, sectionSearches } from "@/components/paletteCommands";
+import { askSection, onSectionRequest, type SectionRequest } from "@/lib/sectionRequest";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "@/components/ui/context-menu";
-import { AUTO_HINT, GroupAvatar, InitialsAvatar, spring } from "@/components/kit";
+import { AUTO_HINT, GroupAvatar, InitialsAvatar, Segment, spring } from "@/components/kit";
 import { DiscussionView } from "@/components/DiscussionView";
 import { NewConversation } from "@/components/NewConversation";
 import { OlderConversations } from "@/components/OlderConversations";
@@ -24,13 +28,13 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import { doneFlashes } from "@/lib/doneFlash";
 import { DoneBadge } from "@/components/ui/done-check";
-import { compareConversationActivity, compareConversationRank } from "@/lib/conversationOrder";
+import { compareConversationActivity, compareConversationRank, paletteOrder } from "@/lib/conversationOrder";
 import { useMedia } from "@/lib/useMedia";
 import { useAgentContext } from "@/lib/agentContext";
 import { Trame } from "@/api";
 import { MessageText } from "@/components/MessageText";
 import { QuickSwitcher } from "@/components/QuickSwitcher";
-import { conversationActionFromKey, isNewConversationKey, isSearchKey, isSwitcherKey, isTyping, overlayOpen, takeSwitcherRequest, pendingConversation, clearConversationRequest, altLetter, type ConversationAction } from "@/lib/shortcuts";
+import { conversationActionFromKey, isNewConversationKey, isSearchKey, isSwitcherKey, isTyping, overlayOpen, pendingConversation, clearConversationRequest, altLetter, type ConversationAction } from "@/lib/shortcuts";
 import type { PaletteCommand } from "@/lib/commandPalette";
 import { ATTENTION_LABEL, ATTENTION_TIP, toInboxFilter, type AttentionReason, type InboxFilter } from "@/lib/pending";
 import { DraftItem, MessageHit, WatchEntity } from "@/types";
@@ -55,10 +59,10 @@ const GROUPS: { id: GroupId; label: string }[] = [
 const OPEN_ALL: Record<GroupId, boolean> = { favorites: false, recent: false, archived: false };
 /** Ce que montre la liste : les discussions (favoris compris ; le compteur est celui de la pastille
  *  du rail), ou les équipes Teams et leurs canaux. */
-const VIEWS: { id: InboxFilter | "teams"; label: string; tip: string }[] = [
-  { id: "all", label: "Tout", tip: "Toutes les discussions" },
-  { id: "pending", label: ATTENTION_LABEL, tip: "Messages non lus, réponses à relire et relances" },
-  { id: "teams", label: "Équipes", tip: "Équipes et canaux de Teams, à parcourir" },
+const VIEWS: { value: InboxFilter | "teams"; label: string; tip: string }[] = [
+  { value: "all", label: "Tout", tip: "Toutes les discussions" },
+  { value: "pending", label: ATTENTION_LABEL, tip: "Messages non lus, réponses à relire et relances" },
+  { value: "teams", label: "Équipes", tip: "Équipes et canaux de Teams, à parcourir" },
 ];
 const FILTER_KEY = "trame.inboxFilter";
 const savedFilter = (): InboxFilter => {
@@ -69,6 +73,8 @@ const savedFilter = (): InboxFilter => {
   }
 };
 const KIND = { dm: "Conversation privée", group: "Groupe", channel: "Canal" } as const;
+/** La conversation ouverte, gardée pendant la session : passer par Mails ou Calendrier ne la ferme pas. */
+let lastOpened: string | null = null;
 const CHANNEL_ID = /@thread\.(tacv2|skype)$/;
 
 const norm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
@@ -78,11 +84,14 @@ export function Inbox({
   trame,
   onBrief,
   appCommands = [],
+  onSection,
 }: {
   trame: Trame;
   onBrief: (t: BriefTarget) => void;
   /** Commandes de l'application (sections, thème, pause…) ajoutées à la palette Ctrl+K. */
   appCommands?: PaletteCommand[];
+  /** Aller à une autre section (chercher dans les mails depuis la palette). */
+  onSection?: (section: "mail") => void;
 }) {
   const { watchlist, drafts, followUps, favorites, archived } = trame.state;
   const browsing = trame.inboxView === "teams";
@@ -91,7 +100,10 @@ export function Inbox({
   const isFavorite = (threadId: string) => favIndex.has(threadId);
   const [query, setQuery] = useState("");
   // Une conversation demandée depuis un autre onglet (Calendrier) s'ouvre d'emblée.
-  const [selected, setSelected] = useState<string | null>(pendingConversation);
+  const [selected, setSelected] = useState<string | null>(() => pendingConversation() ?? lastOpened);
+  useEffect(() => {
+    lastOpened = selected;
+  }, [selected]);
   // Message trouvé par la recherche : la discussion s'ouvre dessus.
   const [found, setFound] = useState<MessageHit | null>(null);
   const select = (threadId: string, hit: MessageHit | null = null) => {
@@ -188,7 +200,7 @@ export function Inbox({
   };
   const all = GROUPS.flatMap((g) => shownGroups[g.id]);
   // Pour Ctrl+K : toutes les conversations, même celles qu'une recherche cache ; favoris d'abord.
-  const everything = useMemo(() => GROUPS.flatMap((g) => grouped[g.id]), [grouped]);
+  const everything = useMemo(() => paletteOrder(items, favorites, archived), [items, favorites, archived]);
   // From every conversation, not the filtered ones: searching must not close the
   // open discussion and lose a reply being written.
   const listedCurrent = items.find((c) => c.threadId === selected) ?? null;
@@ -202,7 +214,7 @@ export function Inbox({
   }, [firstReview?.threadId, browsing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Clavier ────────────────────────────────────────────────────────────
-  const [switching, setSwitching] = useState(takeSwitcherRequest);
+  const [switching, setSwitching] = useState(false);
   const sidebar = useRef<HTMLElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const discussion = useRef<HTMLElement>(null);
@@ -301,33 +313,45 @@ export function Inbox({
   };
 
   // ── Palette Ctrl+K ─────────────────────────────────────────────────────
+  /** Ce que la barre de titre et la palette demandent à Discussions, ouvert ou non au moment du geste. */
+  const ask = (request: SectionRequest) => {
+    askSection(request);
+    if (request.to !== "inbox") onSection?.(request.to);
+  };
+  const onRequest = useRef<(r: SectionRequest) => void>(() => {});
+  onRequest.current = (r) => {
+    if (r.do === "search") {
+      if (r.query) setQuery(r.query);
+      requestAnimationFrame(focusSearch);
+    } else if (r.do === "palette") setSwitching(true);
+    else if (r.do === "new") setStarting(true);
+    else if (r.do === "catchup") void catchUp();
+    else if (r.do === "teams") trame.setInboxView("teams");
+    else if (r.do === "older") setBrowsingOlder(true);
+    else setBrowsingActivity(true);
+  };
+  useEffect(() => onSectionRequest("inbox", (r) => onRequest.current(r)), []);
+  const searches = useMemo(() => sectionSearches((r) => ask(r)), []); // eslint-disable-line react-hooks/exhaustive-deps
+
   const commands: PaletteCommand[] = [];
   if (current) {
     const c = current;
     const g = c.displayName;
     commands.push(
-      { id: "conv:favorite", group: g, label: isFavorite(c.threadId) ? "Retirer des favoris" : "Ajouter aux favoris", keys: ["Alt", "F"], keywords: ["épingler"], run: () => runOn(c, "favorite") },
+      { id: "conv:favorite", group: g, label: isFavorite(c.threadId) ? "Retirer des favoris" : "Ajouter aux favoris", icon: isFavorite(c.threadId) ? StarOff : Star, keys: ["Alt", "F"], keywords: ["épingler"], run: () => runOn(c, "favorite") },
       ...(channel
         ? []
         : [
-            { id: "conv:read", group: g, label: "Marquer comme traité", keys: ["Alt", "M"], keywords: ["lu"], run: () => runOn(c, "read") },
-            { id: "conv:mute", group: g, label: c.muted ? "Réactiver les notifications Teams" : "Couper les notifications Teams", keywords: ["sourdine", "silence", "muet"], run: () => void mute(c, !c.muted) },
-            { id: "conv:archive", group: g, label: c.threadId in archived ? "Désarchiver" : "Archiver", keys: ["Alt", "A"], run: () => runOn(c, "archive") },
+            { id: "conv:read", group: g, label: "Marquer comme traité", icon: CheckCheck, keys: ["Alt", "M"], keywords: ["lu"], run: () => runOn(c, "read") },
+            { id: "conv:mute", group: g, label: c.muted ? "Réactiver les notifications Teams" : "Couper les notifications Teams", icon: c.muted ? Bell : BellOff, keywords: ["sourdine", "silence", "muet"], run: () => void mute(c, !c.muted) },
+            { id: "conv:archive", group: g, label: c.threadId in archived ? "Désarchiver" : "Archiver", icon: c.threadId in archived ? ArchiveRestore : Archive, keys: ["Alt", "A"], run: () => runOn(c, "archive") },
           ]),
       ...(trame.briefPrefs.enabled
-        ? [{ id: "conv:brief", group: g, label: "Résumé de la conversation", keywords: ["brief", "synthèse"], run: () => (wide ? setDock("brief") : onBrief({ threadId: c.threadId, displayName: c.displayName })) }]
+        ? [{ id: "conv:brief", group: g, label: "Résumé de la conversation", icon: BookOpenText, keywords: ["brief", "synthèse"], run: () => (wide ? setDock("brief") : onBrief({ threadId: c.threadId, displayName: c.displayName })) }]
         : []),
     );
   }
-  commands.push(
-    { id: "new", group: "Discussions", label: "Nouvelle conversation", keys: ["Ctrl", "N"], keywords: ["écrire", "message"], run: () => setStarting(true) },
-    { id: "search", group: "Discussions", label: "Rechercher un message", keys: ["Ctrl", "F"], run: focusSearch },
-    { id: "catchup", group: "Discussions", label: "Rattraper les non-lus", keys: ["Alt", "R"], run: () => void catchUp() },
-    { id: "teams", group: "Discussions", label: "Équipes et canaux", keywords: ["parcourir", "teams", "canal"], run: () => trame.setInboxView("teams") },
-    { id: "older", group: "Discussions", label: "Anciennes conversations", keywords: ["historique"], run: () => setBrowsingOlder(true) },
-    { id: "activity", group: "Discussions", label: "Activité Teams", keywords: ["mentions", "réactions", "appels"], run: () => setBrowsingActivity(true) },
-    ...appCommands,
-  );
+  commands.push(...inboxCommands(ask), ...appCommands.filter((c) => c.id !== "go:inbox"));
 
   const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   onKeyRef.current = (e) => {
@@ -564,8 +588,10 @@ export function Inbox({
               active={c.threadId === current?.threadId}
               onClick={() => !dragged.current && select(c.threadId)}
             />
-            <RowMenuButton name={c.displayName} />
-            <FavoriteStar favorite={fav} name={c.displayName} onToggle={() => toggleFavorite(c)} />
+            <span className="absolute top-1 right-1 flex opacity-0 linger group-hover/row:opacity-100 group-hover/row:delay-0 group-has-[button:focus-visible]/row:opacity-100">
+              <FavoriteStar favorite={fav} name={c.displayName} onToggle={() => toggleFavorite(c)} />
+              <RowMenuButton name={c.displayName} />
+            </span>
             <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center">
               <DoneBadge flashKey={rowDone(c.threadId)} className="size-5 rounded-full bg-background p-0.5 shadow-xs" />
             </span>
@@ -645,6 +671,7 @@ export function Inbox({
         onOpenChange={setSwitching}
         items={everything}
         commands={commands}
+        searches={searches}
         attention={(c) => attention.has(c.threadId)}
         favorite={(c) => isFavorite(c.threadId)}
         onPick={(threadId) => {
@@ -663,36 +690,18 @@ export function Inbox({
         width={trame.paneWidths.conversationListWidth}
         onResize={(width) => trame.setPaneWidth("conversationListWidth", width)}
       >
-        <div className="flex items-center gap-1.5 p-3">
-          <div data-tour="search" className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              ref={searchInput}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Rechercher"
-              aria-label={browsing ? "Rechercher une équipe, un canal ou un message" : "Rechercher une discussion ou un message"}
-              className="h-9 rounded-full pl-9"
-            />
-            {query && (
-              <button
-                type="button"
-                aria-label="Effacer la recherche"
-                onClick={() => setQuery("")}
-                className="absolute top-1/2 right-2 grid size-6 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:bg-accent"
-              >
-                <X className="size-3.5" />
-              </button>
-            )}
-          </div>
-          <IconAction label="Rattraper les non-lus" className="size-9" disabled={catching} onClick={catchUp}>
-            {catching ? <Loader2 className="size-4 animate-spin" /> : <History className="size-4" />}
+        <PaneHeader title="Discussions">
+          <IconAction label="Rattraper les non-lus" hint="Rattraper les non-lus · Alt+R" disabled={catching} onClick={catchUp}>
+            {catching ? <Loader2 className="animate-spin" /> : <History />}
           </IconAction>
-          <IconAction label="Nouvelle conversation" className="size-9" onClick={() => setStarting(true)}>
-            <SquarePen className="size-4" />
+          <IconAction label="Activité Teams" hint="Activité Teams : mentions, réactions, appels" onClick={() => setBrowsingActivity(true)}>
+            <AtSign />
           </IconAction>
-          <IconAction label="Anciennes conversations" className="size-9" onClick={() => setBrowsingOlder(true)}>
-            <Clock className="size-4" />
+          <IconAction label="Anciennes conversations" onClick={() => setBrowsingOlder(true)}>
+            <Clock />
+          </IconAction>
+          <IconAction label="Nouvelle conversation" hint="Nouvelle conversation · Ctrl+N" onClick={() => setStarting(true)}>
+            <SquarePen />
           </IconAction>
           <OlderConversations
             trame={trame}
@@ -703,9 +712,6 @@ export function Inbox({
               setSelected(threadId);
             }}
           />
-          <IconAction label="Activité Teams" hint="Activité Teams : mentions, réactions, appels" className="size-9" onClick={() => setBrowsingActivity(true)}>
-            <AtSign className="size-4" />
-          </IconAction>
           <TeamsActivity
             trame={trame}
             open={browsingActivity}
@@ -724,6 +730,15 @@ export function Inbox({
               revealInList();
               setSelected(threadId);
             }}
+          />
+        </PaneHeader>
+        <div data-tour="search" className="px-3 pb-2">
+          <ListSearch
+            ref={searchInput}
+            value={query}
+            onChange={setQuery}
+            placeholder="Rechercher"
+            label={browsing ? "Rechercher une équipe, un canal ou un message" : "Rechercher une discussion ou un message"}
           />
         </div>
         {trame.connected && trame.state.readiness.page === "waiting" && (
@@ -747,31 +762,17 @@ export function Inbox({
           >
           <nav aria-label={browsing ? "Équipes et canaux" : "Discussions"} onKeyDown={onListKey} {...listHold.handlers} className="flex flex-col px-2 pb-3">
             {(!query || browsing) && (
-              <div role="radiogroup" aria-label="Ce que montre la liste" className="mx-2 mb-1 flex gap-1">
-                {VIEWS.map((f) => (
-                  <Tooltip key={f.id}>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={shownView === f.id}
-                        onClick={() => {
-                          if (f.id !== "teams") setFilter(f.id);
-                          trame.setInboxView(f.id === "teams" ? "teams" : "chats");
-                        }}
-                        className={cn(
-                          "rounded-full px-2.5 py-0.5 text-xs transition-colors",
-                          shownView === f.id ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                        )}
-                      >
-                        {f.label}
-                        {f.id === "pending" && attention.size > 0 && <span className="ml-1 tabular-nums">{attention.size}</span>}
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent>{f.tip}</TooltipContent>
-                  </Tooltip>
-                ))}
-              </div>
+              <Segment
+                variant="tabs"
+                className="mx-1 mb-1"
+                label="Ce que montre la liste"
+                value={shownView}
+                onChange={(v) => {
+                  if (v !== "teams") setFilter(v);
+                  trame.setInboxView(v === "teams" ? "teams" : "chats");
+                }}
+                options={VIEWS.map((v) => (v.value === "pending" && attention.size > 0 ? { ...v, count: attention.size } : v))}
+              />
             )}
             {browsing && (
               <TeamsBrowser
@@ -797,11 +798,11 @@ export function Inbox({
                     type="button"
                     aria-expanded={!closed}
                     onClick={() => setCollapsed((s) => ({ ...s, [g.id]: !s[g.id] }))}
-                    className="flex w-full items-center gap-1 px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+                    className="flex w-full items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
                   >
                     <ChevronRight className={cn("size-3.5 transition-transform", !closed && "rotate-90")} />
                     {g.label}
-                    <span className="ml-auto tabular-nums">{list.length}</span>
+                    <span className="ml-auto font-normal tabular-nums">{list.length}</span>
                   </button>
                   <AnimatePresence initial={false}>
                     {!closed && (
@@ -831,7 +832,13 @@ export function Inbox({
               );
             })}
             {!browsing && all.length === 0 && (
-              <p className="px-3 py-8 text-center text-sm text-muted-foreground">{query ? "Aucune discussion à ce nom." : filter === "pending" ? "Rien à traiter." : "Aucune discussion."}</p>
+              query ? (
+                <p className="px-3 py-6 text-center text-sm text-muted-foreground">Aucune discussion à ce nom.</p>
+              ) : filter === "pending" ? (
+                <EmptyState compact icon={CheckCheck} title="Rien à traiter">Les messages non lus et les réponses à relire arrivent ici.</EmptyState>
+              ) : (
+                <EmptyState compact icon={MessagesSquare} title="Aucune discussion">Tes conversations Teams s'affichent ici dès qu'elles sont lues.</EmptyState>
+              )
             )}
             <MessageSearchResults trame={trame} query={query} onOpen={(h) => h.threadId && select(h.threadId, h)} />
           </nav>
@@ -859,15 +866,9 @@ export function Inbox({
             autoReflection={wide}
           />
         ) : (
-          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-            <span className="grid size-12 place-items-center rounded-full bg-secondary text-muted-foreground">
-              <InboxIcon className="size-5" />
-            </span>
-            <p className="font-medium">{attention.size > 0 ? "Choisis une discussion" : "Rien à traiter"}</p>
-            <p className="max-w-xs text-sm text-muted-foreground">
-              Quand on t'écrit, la discussion remonte en haut avec la réponse proposée.
-            </p>
-          </div>
+          <EmptyState icon={attention.size > 0 ? InboxIcon : CheckCheck} title={attention.size > 0 ? "Choisis une discussion" : "Rien à traiter"}>
+            Quand on t'écrit, la discussion remonte en haut avec la réponse proposée.
+          </EmptyState>
         )}
       </main>
 
@@ -962,13 +963,14 @@ function SidebarItem({ c, draft, followUp, attention, active, onClick }: { c: Wa
           <span className={cn("min-w-0 flex-1 truncate text-sm", attention && "font-semibold")}>
             {c.displayName}
           </span>
-          {c.lastActivity && <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{c.lastActivity}</span>}
+          {/* Au survol, l'étoile et ⋮ prennent la place de l'heure : ils ne la recouvrent pas. */}
+          <span className={cn("shrink-0 text-xs text-muted-foreground tabular-nums group-hover/row:invisible group-hover/row:w-12 group-has-[button:focus-visible]/row:invisible group-has-[button:focus-visible]/row:w-12", !c.lastActivity && "w-0")}>{c.lastActivity}</span>
         </span>
         <span className="flex items-center gap-1.5">
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
             <MessageText text={preview} interactive={false} markdown />
           </span>
-          {markers.length > 0 && <RowMarkers markers={markers} forceOpen={keyboard} />}
+          {markers.length > 0 && <RowMarkers markers={markers} forceOpen={keyboard} onClose={() => setKeyboard(false)} />}
         </span>
       </span>
     </button>
@@ -996,10 +998,17 @@ function rowMarkers(c: WatchEntity, attention: AttentionReason | null): Marker[]
   return out;
 }
 
-function RowMarkers({ markers, forceOpen }: { markers: Marker[]; forceOpen: boolean }) {
+function RowMarkers({ markers, forceOpen, onClose }: { markers: Marker[]; forceOpen: boolean; onClose: () => void }) {
   const [hover, setHover] = useState(false);
   return (
-    <Tooltip open={forceOpen || hover} onOpenChange={setHover}>
+    <Tooltip
+      open={forceOpen || hover}
+      onOpenChange={(o) => {
+        setHover(o);
+        // Échap la ferme vraiment : restée ouverte, elle gardait la touche et une fenêtre ouverte par-dessus ne se fermait plus.
+        if (!o) onClose();
+      }}
+    >
       <TooltipTrigger asChild>
         <span aria-hidden className="flex shrink-0 items-center gap-1.5">
           {markers.map((m) =>
@@ -1039,9 +1048,9 @@ function FavoriteStar({ favorite, name, onToggle }: { favorite: boolean; name: s
             e.stopPropagation();
             onToggle();
           }}
-          className="absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-full bg-background/90 text-muted-foreground opacity-0 shadow-xs transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 hover:text-foreground focus-visible:opacity-100"
+          className="grid size-7 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
         >
-          <Star className={cn("size-3.5", favorite && "fill-warning text-warning")} />
+          <Star className={cn("size-4", favorite && "fill-favorite text-favorite")} />
         </button>
       </TooltipTrigger>
       <TooltipContent>{favorite ? "Retirer des favoris" : "Ajouter aux favoris"} · Alt+F</TooltipContent>
@@ -1196,9 +1205,9 @@ function RowMenuButton({ name }: { name: string }) {
             const r = e.currentTarget.getBoundingClientRect();
             e.currentTarget.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: r.left, clientY: r.bottom + 2 }));
           }}
-          className="absolute top-1.5 right-8 grid size-6 place-items-center rounded-full bg-background/90 text-muted-foreground opacity-0 shadow-xs transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 hover:text-foreground focus-visible:opacity-100"
+          className="grid size-7 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
         >
-          <EllipsisVertical className="size-3.5" />
+          <EllipsisVertical className="size-4" />
         </button>
       </TooltipTrigger>
       <TooltipContent>Actions · Maj+F10</TooltipContent>

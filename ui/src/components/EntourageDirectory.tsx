@@ -1,9 +1,11 @@
 import { useAgentScreen } from "@/lib/agentContext";
 import { useMemo, useState } from "react";
-import { ChevronRight, Network, Search } from "lucide-react";
+import { ChevronRight, Network, SearchX } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { EmptyState } from "@/components/EmptyState";
+import { ListSearch } from "@/components/ListSearch";
+import { NativeSelect } from "@/components/ui/select";
 import { GroupList, InitialsAvatar, Segment } from "@/components/kit";
 import { EntourageOrgChart } from "@/components/EntourageOrgChart";
 import { buildOrg, fold as orgKey } from "@/lib/orgChart";
@@ -26,15 +28,6 @@ export function entourageStats(people: Person[]) {
     notes: people.filter((p) => p.note).length,
     personal: people.some((p) => p.tone || p.note),
   };
-}
-
-function Tile({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="rounded-xl bg-secondary px-3 py-2.5">
-      <div className="truncate text-xs text-muted-foreground">{label}</div>
-      <div className="text-xl font-semibold tabular-nums">{value}</div>
-    </div>
-  );
 }
 
 function Detail({ label, children }: { label: string; children: React.ReactNode }) {
@@ -70,10 +63,7 @@ export function EntourageDirectory({
   // L'organigramme s'ouvre sur toi quand l'export dit qui tu es, sinon sur les sommets.
   const [focus, setFocus] = useState<string | null>(() => org.me);
   // Rattachements déduits (champ manager, relation à toi, responsable cité dans l'équipe).
-  const orgStats = useMemo(() => {
-    const persons = [...org.nodes.values()].filter((n) => n.kind === "person");
-    return { managers: persons.filter((n) => n.children.length > 0).length, managed: persons.filter((n) => n.parent).length };
-  }, [org]);
+  const managers = useMemo(() => [...org.nodes.values()].filter((n) => n.kind === "person" && n.children.length > 0).length, [org]);
 
   const stats = useMemo(() => entourageStats(people), [people]);
   // Filtre par relation si l'export en donne, sinon par équipe (organigramme livré avec Trame).
@@ -120,40 +110,23 @@ export function EntourageDirectory({
     setFacetValue("");
   };
 
-  return (
-    <div className="mt-4 flex flex-col gap-3">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <Tile label="Personnes" value={people.length} />
-        <Tile label="Équipes" value={stats.teams} />
-        {stats.personal ? (
-          <>
-            <Tile label="Ton personnalisé" value={stats.personalTone} />
-            <Tile label="Avec une note" value={stats.notes} />
-          </>
-        ) : (
-          <>
-            <Tile label="Responsables" value={orgStats.managers} />
-            <Tile label="Avec un responsable" value={orgStats.managed} />
-          </>
-        )}
-      </div>
+  // Le nombre de personnes est déjà dans l'en-tête ; un compte à zéro n'apprend rien.
+  const facts = [
+    [stats.teams, "équipe", "équipes"],
+    [managers, "responsable", "responsables"],
+    [stats.personalTone, "avec un ton personnalisé", "avec un ton personnalisé"],
+    [stats.notes, "avec une note", "avec une note"],
+  ].filter(([n]) => Number(n) > 0).map(([n, one, many]) => `${n} ${n === 1 ? one : many}`);
 
-      <div className="flex flex-wrap gap-2">
-        <div className="relative min-w-48 flex-1">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Nom, rôle, équipe ou responsable"
-            aria-label="Chercher une personne"
-            className="rounded-full pl-9"
-          />
-        </div>
-        <select
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <ListSearch hotkey value={query} onChange={setQuery} placeholder="Nom, rôle, équipe ou responsable" label="Rechercher une personne" className="min-w-48 flex-1" />
+        <NativeSelect
           value={facetValue}
           onChange={(e) => setFacetValue(e.target.value)}
           aria-label={facet === "relation" ? "Filtrer par relation" : "Filtrer par équipe"}
-          className="h-9 max-w-[45%] rounded-full border border-input bg-transparent px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30"
+          className="max-w-[45%] [&>select]:h-9"
         >
           <option value="">{facet === "relation" ? "Toutes les relations" : "Toutes les équipes"}</option>
           {facets.map(([name, n]) => (
@@ -161,7 +134,7 @@ export function EntourageDirectory({
               {name} ({n})
             </option>
           ))}
-        </select>
+        </NativeSelect>
         <Segment
           label="Vue de l'entourage"
           value={view}
@@ -173,19 +146,21 @@ export function EntourageDirectory({
         />
       </div>
 
+      {facts.length > 0 && <p className="px-1 text-xs text-muted-foreground tabular-nums">{facts.join(" · ")}</p>}
+
       {view === "org" && shown.length > 0 ? (
         <EntourageOrgChart org={org} hits={hits} focus={focus} onFocus={setFocus} depth={orgDepth} onDepth={onOrgDepth} myPhoto={myPhoto} />
       ) : shown.length === 0 ? (
-        <GroupList>
-          <div className="flex items-center justify-between gap-3 px-4 py-3">
-            <span className="text-sm text-muted-foreground">Personne ne correspond à cette recherche.</span>
-            <Button size="sm" variant="outline" className="rounded-full" onClick={reset}>
-              Tout afficher
-            </Button>
-          </div>
-        </GroupList>
+        <EmptyState
+          compact
+          icon={SearchX}
+          title="Personne ne correspond"
+          action={<Button size="sm" variant="outline" className="rounded-full" onClick={reset}>Tout afficher</Button>}
+        >
+          Essaie un autre nom, un rôle ou une équipe.
+        </EmptyState>
       ) : (
-        <GroupList className="max-h-[26rem] overflow-y-auto">
+        <GroupList>
           {shown.map((p) => {
             const expanded = open === p.name;
             const label = [p.role, p.team].filter(Boolean).join(" · ");
@@ -199,7 +174,7 @@ export function EntourageDirectory({
                 >
                   <InitialsAvatar name={p.name} className="size-8" />
                   <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-sm font-medium">{p.name}</span>
+                    <span className="truncate text-sm font-semibold">{p.name}</span>
                     {label && <span className="truncate text-xs text-muted-foreground">{label}</span>}
                   </span>
                   {p.relation && <Badge variant="secondary">{p.relation}</Badge>}

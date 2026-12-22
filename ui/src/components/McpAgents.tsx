@@ -85,8 +85,8 @@ function ScopeBlock({ agent, sources, disabled, onChange }: {
       {kind && (
         <div className="mt-2 flex flex-col gap-1.5">
           <Input value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQuery("")}
-            className="rounded-full" placeholder={kind === "conversation" ? "Chercher une discussion" : "Chercher une réunion"}
-            aria-label={kind === "conversation" ? "Chercher une discussion" : "Chercher une réunion"} />
+            className="rounded-full" placeholder={kind === "conversation" ? "Rechercher une discussion" : "Rechercher une réunion"}
+            aria-label={kind === "conversation" ? "Rechercher une discussion" : "Rechercher une réunion"} />
           {kind === "meeting" && meetings === undefined ? (
             <span className="px-1 text-xs text-muted-foreground">Lecture des réunions…</span>
           ) : kind === "meeting" && meetings === null ? (
@@ -106,7 +106,7 @@ function ScopeBlock({ agent, sources, disabled, onChange }: {
                       className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent">
                       <span className="min-w-0 flex-1 truncate">{c.label}</span>
                       {c.detail && <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{c.detail}</span>}
-                      {on && <Check className="size-4 shrink-0 text-primary" aria-hidden />}
+                      {on && <Check className="size-4 shrink-0 text-link" aria-hidden />}
                     </button>
                   </li>
                 );

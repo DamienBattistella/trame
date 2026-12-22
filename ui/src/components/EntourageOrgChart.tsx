@@ -69,15 +69,15 @@ function NodeCard({
       <Avatar
         node={node}
         myPhoto={myPhoto}
-        className={cn(compact ? "size-7 text-[10px]" : "size-9", isMe && "ring-2 ring-primary/35 ring-offset-1 ring-offset-card")}
+        className={cn(compact ? "size-7 text-3xs" : "size-9", isMe && "ring-2 ring-primary/35 ring-offset-1 ring-offset-card")}
       />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-center gap-1.5">
-          <span className={cn("truncate font-medium", compact ? "text-[13px] leading-tight" : "text-sm leading-tight")}>
+          <span className={cn("truncate font-medium", compact ? "text-compact leading-tight" : "text-sm leading-tight")}>
             {node.name}
           </span>
           {node.person?.relation && !compact && (
-            <span className="shrink-0 rounded-full bg-secondary px-1.5 py-px text-[10px] font-medium text-muted-foreground">
+            <span className="shrink-0 rounded-full bg-secondary px-1.5 py-px text-3xs font-medium text-muted-foreground">
               {node.person.relation}
             </span>
           )}
@@ -85,7 +85,7 @@ function NodeCard({
         {sub ? (
           <span className="truncate text-xs text-muted-foreground">{sub}</span>
         ) : isMe ? (
-          <span className="truncate text-xs text-primary/80">Votre position</span>
+          <span className="truncate text-xs text-link">Ta position</span>
         ) : (
           <span className="text-xs text-muted-foreground">&nbsp;</span>
         )}
@@ -93,7 +93,7 @@ function NodeCard({
       <span className="flex shrink-0 flex-col items-end gap-1">
         {node.size > 0 && (
           <span
-            className="inline-flex items-center gap-1 rounded-full bg-secondary/80 px-2 py-0.5 text-[11px] font-medium text-muted-foreground tabular-nums transition-colors group-hover:bg-secondary group-hover:text-foreground"
+            className="inline-flex items-center gap-1 rounded-full bg-secondary/80 px-2 py-0.5 text-2xs font-medium text-muted-foreground tabular-nums transition-colors group-hover:bg-secondary group-hover:text-foreground"
             title={`${plural(node.size, "personne", "personnes")} en dessous`}
           >
             <Users className="size-3" aria-hidden />
@@ -102,7 +102,7 @@ function NodeCard({
         )}
         {below > 0 && (
           <span
-            className="rounded-full bg-primary/15 px-1.5 py-px text-[11px] font-medium text-primary tabular-nums"
+            className="rounded-full bg-primary/15 px-1.5 py-px text-2xs font-medium text-link tabular-nums"
             title="Résultats de la recherche en dessous"
           >
             {plural(below, "trouvé", "trouvés")}
@@ -261,7 +261,7 @@ export function EntourageOrgChart({
                 onClick={() => onFocus(key)}
                 className={cn(
                   "rounded-full px-2.5 py-1 text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50",
-                  hits?.has(key) && "text-primary"
+                  hits?.has(key) && "text-link"
                 )}
               >
                 {org.nodes.get(key)!.name}
@@ -452,7 +452,7 @@ export function EntourageOrgChart({
                 <div className="flex flex-col gap-3">
                   {looseGroups.map(([label, keys]) => (
                     <div key={label} className="flex flex-col gap-1.5">
-                      <span className="ml-1 text-[11px] tracking-wide text-muted-foreground/80 uppercase">
+                      <span className="ml-1 text-2xs tracking-wide text-muted-foreground/80 uppercase">
                         {label} · {keys.length}
                       </span>
                       <div className="flex flex-wrap gap-1.5">

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, RefreshCw, Search } from "lucide-react";
+import { Activity, Clock } from "lucide-react";
 import type { Trame } from "@/api";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { EmptyState } from "@/components/EmptyState";
+import { ListSearch } from "@/components/ListSearch";
+import { LoadState } from "@/components/LoadState";
+import { PageHeader } from "@/components/PageHeader";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { GroupList, InitialsAvatar, PRESENCE, Segment } from "@/components/kit";
 import { cn } from "@/lib/utils";
@@ -24,12 +26,10 @@ export function PresencePage({ trame }: { trame: Trame }) {
   return (
     <ScrollArea className="min-h-0 flex-1 [&_[data-radix-scroll-area-viewport]>div]:!block">
       <div className="flex w-full max-w-7xl flex-col gap-6 pr-3 pb-6">
-        <header className="flex flex-col gap-1">
-          <h1 className="text-xl font-semibold tracking-tight">Présence</h1>
-          <p className="text-sm text-muted-foreground">
-            Ces estimations s’appuient sur les statuts Teams observés pendant que Trame tourne.
-          </p>
-        </header>
+        <PageHeader
+          title="Présence"
+          description="Ces estimations s’appuient sur les statuts Teams observés pendant que Trame tourne."
+        />
         {trame.labs.myDay && (
           <section aria-labelledby="presence-my-day" className="flex flex-col gap-3">
             <MyDay trame={trame} />
@@ -70,25 +70,6 @@ function usePolled<T>(read: () => Promise<{ ok: true; value: T } | { ok: false; 
   return { value, error, retry: load };
 }
 
-function LoadState({ what, error, onRetry }: { what: string; error: string | null; onRetry: () => void }) {
-  return (
-    <div className="flex items-center gap-2 px-1 py-3 text-sm text-muted-foreground">
-      {error ? (
-        <>
-          <span className="min-w-0 flex-1">{error}</span>
-          <Button variant="outline" size="sm" className="rounded-full" onClick={onRetry}>
-            <RefreshCw className="size-3.5" /> Réessayer
-          </Button>
-        </>
-      ) : (
-        <>
-          <Loader2 className="size-4 animate-spin" /> Lecture de {what}…
-        </>
-      )}
-    </div>
-  );
-}
-
 const isoDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 function MyDay({ trame }: { trame: Trame }) {
@@ -125,12 +106,12 @@ function MyDayDetails({ trame, day }: { trame: Trame; day: string }) {
     },
     [day, trame.connected],
   );
-  if (!value) return <LoadState what="ta journée" error={error} onRetry={retry} />;
+  if (!value) return <LoadState loading="Lecture de ta journée…" error={error} onRetry={() => void retry()} />;
   if (value.observedSeconds < 60) {
     return (
-      <p className="px-1 text-sm text-muted-foreground">
-        Rien d’observé pour ce jour. Trame note ta présence tant qu’il tourne et que l’essai est activé.
-      </p>
+      <EmptyState compact icon={Activity} title="Rien d’observé pour ce jour" className="rounded-2xl border border-dashed">
+        Trame note ta présence tant qu’il tourne et que l’essai est activé.
+      </EmptyState>
     );
   }
   return <MyDayBody s={value} />;
@@ -189,7 +170,7 @@ function MyDayBody({ s }: { s: MyDaySummary }) {
             );
           })}
         </div>
-        <div className="relative h-4 text-[10px] text-muted-foreground tabular-nums">
+        <div className="relative h-4 text-3xs text-muted-foreground tabular-nums">
           {hours.map((h) => (
             <span key={h} className="absolute -translate-x-1/2" style={{ left: `${((h - 7) / 13) * 100}%` }}>
               {h} h
@@ -223,35 +204,18 @@ function ReachTimes({ trame }: { trame: Trame }) {
     <div className="flex flex-col gap-3">
       {value && value.length > 0 && (
         <div className="flex items-center gap-3">
-          <div className="relative max-w-md min-w-48 flex-1">
-            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-            <Input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape" && query) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setQuery("");
-                }
-              }}
-              placeholder="Chercher une personne"
-              aria-label="Chercher une personne"
-              className="rounded-full pl-9"
-            />
-          </div>
+          <ListSearch hotkey value={query} onChange={setQuery} label="Rechercher une personne" className="max-w-md min-w-48 flex-1" />
           <span className="text-xs text-muted-foreground tabular-nums" aria-live="polite">
             {query.trim() ? `${shown.length} sur ${value.length}` : `${value.length} ${value.length > 1 ? "personnes" : "personne"}`}
           </span>
         </div>
       )}
       {!value ? (
-        <LoadState what="les tendances" error={error} onRetry={retry} />
+        <LoadState loading="Lecture des tendances…" error={error} onRetry={() => void retry()} />
       ) : !value.length ? (
-        <p className="px-1 text-sm text-muted-foreground">
-          Pas encore de tendance. Il faut quelques heures d’observation en semaine, Trame ouvert.
-        </p>
+        <EmptyState compact icon={Clock} title="Pas encore de tendance" className="rounded-2xl border border-dashed">
+          Il faut quelques heures d’observation en semaine, Trame ouvert.
+        </EmptyState>
       ) : (
         shown.length ? (
           <ReachList people={shown} />
@@ -268,7 +232,7 @@ const HOURS = Array.from({ length: 13 }, (_, i) => 7 + i);
 function ReachList({ people }: { people: ReachPerson[] }) {
   return (
     <GroupList>
-      <div className="flex items-center gap-3 px-4 pt-2.5 pb-1 text-[10px] text-muted-foreground">
+      <div className="flex items-center gap-3 px-4 pt-2.5 pb-1 text-3xs text-muted-foreground">
         <span className="w-8 shrink-0" />
         <span className="w-56 shrink-0 lg:w-80" />
         <div className="grid min-w-[16.25rem] flex-1 grid-cols-13 gap-1 tabular-nums" aria-hidden>

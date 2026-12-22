@@ -25,7 +25,7 @@ function DialogOverlay({ className, ...props }: React.ComponentProps<typeof Dial
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 z-50 bg-black/50 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
+        "fixed inset-0 z-50 bg-black/40 dark:bg-black/60 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
         className
       )}
       {...props}
@@ -33,12 +33,25 @@ function DialogOverlay({ className, ...props }: React.ComponentProps<typeof Dial
   )
 }
 
+/**
+ * Ce qui avait le focus avant la fenêtre. Un champ en `autoFocus` le prend avant que Radix ne regarde :
+ * sans cette mémoire, fermer la fenêtre renvoyait au début de la page.
+ */
+function OpenedFrom({ remember }: { remember: React.RefObject<Element | null> }) {
+  React.useState(() => {
+    remember.current = document.activeElement
+  })
+  return null
+}
+
 function DialogContent({
   className,
   children,
   showCloseButton = true,
+  onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & { showCloseButton?: boolean }) {
+  const openedFrom = React.useRef<Element | null>(null)
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
@@ -48,8 +61,16 @@ function DialogContent({
           "fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-2xl border bg-background p-6 shadow-lg duration-200 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
           className
         )}
+        onCloseAutoFocus={(e) => {
+          onCloseAutoFocus?.(e)
+          const from = openedFrom.current
+          if (e.defaultPrevented || !(from instanceof HTMLElement) || !from.isConnected || from === document.body) return
+          e.preventDefault()
+          from.focus()
+        }}
         {...props}
       >
+        <OpenedFrom remember={openedFrom} />
         {children}
         {showCloseButton && (
           <DialogPrimitive.Close

@@ -221,7 +221,7 @@ export function McpEnvironmentsMap({ servers, view, onViewChange, onServersChang
             onClick={refreshAll}
           >
             <RefreshCw className={cn("size-3.5", (refreshing || searching) && "animate-spin")} />
-            Actualiser
+            Relire
           </Button>
           <Button type="button" variant="outline" size="sm" className="h-8 rounded-full text-xs" onClick={() => openAdd()}>
             <Plus className="size-3.5" />
@@ -370,10 +370,10 @@ export function McpEnvironmentsMap({ servers, view, onViewChange, onServersChang
                 }}
                 className="relative mx-auto"
               >
-                <span className="absolute top-1 left-4 text-[11px] font-medium text-muted-foreground">
+                <span className="absolute top-1 left-4 text-2xs font-medium text-muted-foreground">
                   Cette application
                 </span>
-                <span className="absolute top-1 left-[435px] text-[11px] font-medium text-muted-foreground">
+                <span className="absolute top-1 left-[435px] text-2xs font-medium text-muted-foreground">
                   Serveurs Linux MCP
                 </span>
 
@@ -425,7 +425,7 @@ export function McpEnvironmentsMap({ servers, view, onViewChange, onServersChang
                       <div
                         style={{ top: `${targetY - 12}px`, left: `${midX - 48}px` }}
                         className={cn(
-                          "absolute flex h-6 w-24 items-center justify-center rounded-full border bg-background/95 px-2 text-[11px] font-medium",
+                          "absolute flex h-6 w-24 items-center justify-center rounded-full border bg-background/95 px-2 text-2xs font-medium",
                           srv.lastStatus === "online"
                             ? "border-emerald-500/60 text-emerald-400"
                             : "border-border text-muted-foreground",
@@ -451,7 +451,7 @@ export function McpEnvironmentsMap({ servers, view, onViewChange, onServersChang
                           </div>
                           <div className="flex min-w-0 flex-col">
                             <span className="truncate text-xs font-medium">{srv.name}</span>
-                            <span className="truncate text-[11px] text-muted-foreground">
+                            <span className="truncate text-2xs text-muted-foreground">
                               {srv.teamsAuthenticated && srv.outlookAuthenticated
                                 ? "Teams + Outlook actifs"
                                 : STATUS_LABEL[srv.lastStatus]}
@@ -476,7 +476,7 @@ export function McpEnvironmentsMap({ servers, view, onViewChange, onServersChang
             )}
 
             {/* Légende + contrôles de zoom */}
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2.5 text-[11px] text-muted-foreground">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2.5 text-2xs text-muted-foreground">
               <div className="flex items-center gap-4">
                 <span className="flex items-center gap-1.5">
                   <span className="inline-block h-0.5 w-3.5 bg-emerald-500" /> En ligne
@@ -529,7 +529,7 @@ export function McpEnvironmentsMap({ servers, view, onViewChange, onServersChang
                     <span className={cn("size-2.5 shrink-0 rounded-full", STATUS_DOT[srv.lastStatus])} />
                     <div className="flex min-w-0 flex-col">
                       <span className="truncate text-sm font-medium">{srv.name}</span>
-                      <span className="truncate font-mono text-[11px] text-muted-foreground">
+                      <span className="truncate font-mono text-2xs text-muted-foreground">
                         {srv.url} · {TRANSPORT_LABEL[srv.transport]} · {formatSyncDate(srv.lastSyncedAt)}
                       </span>
                     </div>

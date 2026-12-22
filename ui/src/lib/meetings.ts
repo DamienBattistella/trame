@@ -76,13 +76,14 @@ export interface Period {
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-/** Période d'une réunion : Aujourd'hui, Hier, Cette semaine, La semaine dernière,
+/** Période d'une réunion : À venir, Aujourd'hui, Hier, Cette semaine, La semaine dernière,
  *  Plus tôt ce mois-ci, puis le mois (« Octobre », « Septembre 2025 »). */
 export function periodOf(iso: string | null, now: Date): Period {
   const d = dayOf(iso);
   if (!d) return { key: "unknown", label: "Date inconnue", relative: false };
   const ago = daysBetween(now, d);
-  if (ago <= 0) return { key: "today", label: "Aujourd'hui", relative: true };
+  if (ago < 0) return { key: "upcoming", label: "À venir", relative: false };
+  if (ago === 0) return { key: "today", label: "Aujourd'hui", relative: true };
   if (ago === 1) return { key: "yesterday", label: "Hier", relative: true };
   const sinceMonday = (now.getDay() + 6) % 7;
   if (ago <= sinceMonday) return { key: "week", label: "Cette semaine", relative: false };

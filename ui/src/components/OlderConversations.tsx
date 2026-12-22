@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Hash, Loader2, Search, Users } from "lucide-react";
+import { AlertTriangle, Hash, Loader2, Users } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { ListSearch } from "@/components/ListSearch";
 import { InitialsAvatar } from "@/components/kit";
 import { cn } from "@/lib/utils";
 import { Trame } from "@/api";
@@ -87,17 +87,7 @@ export function OlderConversations({
           <DialogDescription>Celles que Teams garde et que la liste ne montre pas (canaux d'équipe compris), des plus récentes aux plus anciennes.</DialogDescription>
         </DialogHeader>
         <div className="px-5 pb-3">
-          <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              autoFocus
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Nom d'une personne ou d'un groupe"
-              aria-label="Filtrer les anciennes conversations"
-              className="h-10 rounded-full pl-9"
-            />
-          </div>
+          <ListSearch autoFocus value={query} onChange={setQuery} placeholder="Nom d'une personne ou d'un groupe" label="Rechercher une ancienne conversation" />
         </div>
         {!supported && (
           <p className="mx-5 mb-3 flex gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-sm" role="status">

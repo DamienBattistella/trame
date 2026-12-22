@@ -1,7 +1,7 @@
 import { useId, useMemo, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
-import { Circle, Hash, RefreshCw, Search, User, Users, X } from "lucide-react";
-import { Input } from "@/components/ui/input";
+import { motion } from "motion/react";
+import { Circle, Hash, RefreshCw, User, Users } from "lucide-react";
+import { ListSearch } from "@/components/ListSearch";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { GroupList, Segment, spring } from "@/components/kit";
 import { ATTENTION_LABEL } from "@/lib/pending";
@@ -141,29 +141,7 @@ export function ConversationList({
   return (
     <div className="flex w-full flex-col gap-3 text-left">
       {!few && (
-      <div className="relative">
-        <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-        <Input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={`Rechercher parmi ${items.length} conversations…`}
-          className="h-10 rounded-full pl-9 pr-9"
-        />
-        <AnimatePresence>
-          {query && (
-            <motion.button
-              initial={{ scale: 0, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0, opacity: 0 }}
-              onClick={() => setQuery("")}
-              aria-label="Effacer la recherche"
-              className="absolute right-2.5 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
-            >
-              <X className="size-3.5" />
-            </motion.button>
-          )}
-        </AnimatePresence>
-      </div>
+        <ListSearch value={query} onChange={setQuery} placeholder={`Rechercher parmi ${items.length} conversations`} label="Rechercher une conversation" />
       )}
 
       {filters && !few && (
@@ -223,7 +201,7 @@ export function ConversationList({
               className="flex items-center gap-1 font-medium text-link hover:underline disabled:opacity-60 disabled:hover:no-underline"
             >
               <RefreshCw className={cn("size-3", refreshing && "animate-spin")} aria-hidden />
-              {refreshing ? "Lecture de Teams…" : "Actualiser"}
+              {refreshing ? "Lecture de Teams…" : "Relire"}
             </button>
           )}
         </span>

@@ -55,6 +55,7 @@ Un verbe, une icône, sur tous les écrans. Le libellé est aussi l'infobulle et
 | Transférer un message | Transférer | `Forward` |
 | Traduire un message | Traduire / Afficher l'original | `Languages` |
 | Programmer un envoi | Programmer l'envoi ; Annuler l'envoi | `CalendarClock` |
+| Chercher dans une liste | Rechercher… (jamais « Chercher », « Filtrer ») | `Search` (`ListSearch`) |
 | Fiche avant réunion (`MeetingBrief`) | Préparer la fiche ; Préparer à nouveau ; marque « Déduit » sur ce que le modèle déduit | `ListChecks` ; `Sparkles` pour « Déduit » |
 
 Échecs : `toast.error("<Action> impossible", { description: <pourquoi et quoi faire> })`. Pas de « Pas archivé » d'un côté et « Archivage impossible » de l'autre.
@@ -69,13 +70,17 @@ On n'en réécrit pas un en local dans un écran. S'il manque quelque chose, on 
 | Action secondaire avec texte (carte, popover) | `Chip` (`components/Chip.tsx`) : `outline`, `h-8`, `rounded-full` |
 | Fiche avant réunion | `MeetingBrief` (`components/MeetingBrief.tsx`) : la même dans Calendrier (« Préparer ») et Réunions (réunion à venir) ; logique dans `lib/meetingBrief.ts` |
 | Image agrandie (message, corps d'un mail, pièce jointe, fichier à envoyer) | `ImageViewer` (`components/ImageViewer.tsx`) : plein écran, zoom, copie ; s'ouvre d'un clic sur l'image, curseur loupe et infobulle « Agrandir l'image » |
-| Choix exclusif (filtre, vue, mode) | `Segment` (kit), avec `count` si besoin |
+| Titre d'une page | `PageHeader` (`components/PageHeader.tsx`) : `h1` en `text-xl`, information courte à côté (`meta`), une phrase dessous, actions à droite. Le titre est au même endroit d'une section à l'autre |
+| Titre d'une colonne de liste (Discussions, Mails) | `PaneHeader` (même fichier) : une ligne de `h-12`, le titre à gauche, ses boutons icônes à droite |
+| Choix exclusif (filtre, vue, mode) | `Segment` (kit), avec `count` si besoin ; `variant="tabs"`, sans fond de piste, pour filtrer la liste juste en dessous |
+| Liste déroulante | `NativeSelect` (`components/ui/select.tsx`) : celle du système, aux couleurs de Trame |
 | Zone de saisie | `Composer` *(à créer)* : glisser-déposer, coller, `PendingFiles`, proposition, `Envoyer` |
 | Réponse à une invitation | `Rsvp` (`components/Rsvp.tsx`) : Accepter / Provisoire / Refuser, la réponse donnée enfoncée, prévenir l'organisateur, un mot ; `ANSWER_ICON` pour les menus ; toasts `rsvpDone` / `rsvpFailed` |
 | Rejoindre une réunion | `JoinMeeting` (bouton) ou `joinMeeting(url)` (menu) : toujours dans Trame, jamais `openExternal` |
-| Recherche dans une liste | `ListSearch` *(à créer)* : `rounded-full`, Échap efface, toujours visible |
-| Écran vide | `EmptyState` *(à créer)* : pastille d'icône `size-10`, titre, phrase, action éventuelle |
-| Chargement / erreur | `LoadState` *(à créer)* : texte « Lecture de … », erreur avec **Réessayer** (`RefreshCw`) toujours présent |
+| Recherche dans une liste | `ListSearch` (`components/ListSearch.tsx`) : `rounded-full`, Échap ou la croix efface, toujours visible ; `hotkey` sur la recherche principale d'une section, pour que Ctrl+F y mène partout |
+| Chercher ou agir de partout | `QuickSwitcher`, ouvert par Ctrl+K ou le champ au centre de la barre de titre : conversations, commandes, rubriques des Réglages (trouvées par le nom d'un réglage), puis la recherche du texte dans Discussions et Mails |
+| Écran vide | `EmptyState` (`components/EmptyState.tsx`) : pastille d'icône `size-10`, titre, phrase, action éventuelle ; `compact` dans une carte ou une liste |
+| Chargement / erreur | `LoadState` (`components/LoadState.tsx`) : texte « Lecture de … », erreur avec **Réessayer** (`RefreshCw`) toujours présent. `ListSkeleton` (même fichier) pour une liste dont on connaît déjà la forme |
 | Avatar d'une personne | rond partout (`InitialsAvatar` / `PersonAvatar`) ; `size-8` en liste, `size-9` en en-tête de message |
 | Dates | un seul module `lib/dates.ts` *(à créer)* (liste : relatif court ; message : date complète) |
 | Actions d'un message par les services de Teams | `components/MessageMore.tsx` : `useMessageActions` (état et gestes optimistes), `MessageMoreMenu`, `MessageMarks`, `MessageTranslation`, `ForwardDialog`, `ScheduleButton`, `ScheduledItems` ; libellés dans `lib/messageActions.ts`. Une action que Teams n'offre pas sur ce compte n'a pas de bouton |
@@ -84,6 +89,7 @@ On n'en réécrit pas un en local dans un écran. S'il manque quelque chose, on 
 
 - **Succès** : coche sur l'élément touché (`DoneBadge` / `DoneIcon`), pas de toast de succès.
 - **Geste réversible** (archiver, déplacer, marquer lu) : toast avec **Annuler**, sur tous les écrans.
+- **Où sort un toast** : en bas à gauche, à côté du rail, jamais sur la zone de saisie ni sur « Envoyer ». Seule l'icône porte la couleur ; l'action (**Annuler**, **Réessayer**) a sa propre ligne.
 - **Confirmation** (supprimer, envoyer un mail, annuler une réunion) : `Dialog`, bouton d'abandon `outline` libellé **Annuler**, bouton d'action à droite (`destructive` s'il détruit).
 - **Optimisme** : voir « Interface optimiste » dans `CLAUDE.md`.
 
@@ -91,7 +97,11 @@ On n'en réécrit pas un en local dans un écran. S'il manque quelque chose, on 
 
 - Liste à gauche (`ResizableListPane`), élément ouvert à droite, zone de saisie collée en bas.
 - Écran étroit : la liste et l'élément s'échangent ; le bouton retour porte le nom de la liste (« Boîte de réception », « Archivés », « Discussions »).
-- Chaque écran a un titre `h1` (visible ou non) puis le titre de l'élément ouvert en `h2`.
+- Chaque écran a un titre `h1` (`PageHeader` ou `PaneHeader`) puis le titre de l'élément ouvert en `h2`.
+- La hiérarchie se fait par la graisse, pas par la couleur : titres de ligne et de rubrique en `font-semibold` (Segoe UI n'a pas de 500, `font-medium` s'y affiche comme du normal), reste en `text-muted-foreground`.
+- Ce qui sert à chaque ligne sans être urgent (archiver, étoile, compte-rendu) ne se montre qu'au survol ou au focus, à la place de l'heure. Seuls restent visibles un état et **Réessayer**.
+- Un bouton trop à l'étroit passe dans un menu ⋯ ou à la ligne : jamais coupé par le bord.
+- Les Réglages sont rangés par thème (`SETTINGS_GROUPS`, `lib/settingsNav.ts`). Tout nouveau réglage ajoute son nom à `SETTINGS_INDEX`, pour qu'on le trouve depuis la colonne et depuis Ctrl+K.
 
 ## 7. Vérifier un écran
 

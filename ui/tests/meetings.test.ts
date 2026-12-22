@@ -56,6 +56,7 @@ test("périodes relatives au jour courant (semaine commençant le lundi)", () =>
   assert.equal(label("2026-10-29"), "Octobre");
   assert.equal(label("2025-12-03"), "Décembre 2025");
   assert.equal(label(null), "Date inconnue");
+  assert.equal(label("2026-11-27"), "À venir");
   assert.equal(periodOf("2026-11-26", NOW).relative, true);
   assert.equal(periodOf("2026-11-23", NOW).relative, false);
 });
