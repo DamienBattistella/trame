@@ -378,6 +378,9 @@ class UiSettings(BaseModel):
     conversation_notification_sound: NotificationSound = "off"
     mail_notification_sound: NotificationSound = "off"
     update_notification_sound: UpdateNotificationSound = DEFAULT_UPDATE_NOTIFICATION_SOUND
+    # Rappels du calendrier : 15 min avant un événement, puis à l'heure où il commence.
+    event_alerts: bool = True
+    event_notification_sound: NotificationSound = "Reminder"
     calendar_view: CalendarView = "week"
     # Absences, événements privés et événements sans réunion Teams dans le calendrier.
     calendar_source: CalendarSource = "outlook"
@@ -575,6 +578,8 @@ class UiPatch(_Patch):
     conversation_notification_sound: Optional[NotificationSound] = None
     mail_notification_sound: Optional[NotificationSound] = None
     update_notification_sound: Optional[UpdateNotificationSound] = None
+    event_alerts: Optional[bool] = None
+    event_notification_sound: Optional[NotificationSound] = None
     calendar_view: Optional[CalendarView] = None
     calendar_source: Optional[CalendarSource] = None
     calendar_personal: Optional[bool] = None
@@ -833,6 +838,8 @@ def _ui(u: dict) -> UiSettings:
         conversation_notification_sound=_notification_sound(u.get("conversation_notification_sound"), legacy_sound),
         mail_notification_sound=_notification_sound(u.get("mail_notification_sound"), legacy_sound),
         update_notification_sound="UpdateChime" if update_sound == "UpdateChime" else _notification_sound(update_sound),
+        event_alerts=u.get("event_alerts") is not False,
+        event_notification_sound=_notification_sound(u.get("event_notification_sound"), "Reminder"),
         calendar_view=view if (view := u.get("calendar_view")) in CALENDAR_VIEWS else "week",
         calendar_source=source if (source := u.get("calendar_source")) in CALENDAR_SOURCES else "outlook",
         calendar_personal=u.get("calendar_personal") is True,

@@ -302,6 +302,18 @@ class BriefNotice(BaseModel):
     at: str
 
 
+class EventNotice(BaseModel):
+    """A calendar reminder: 15 minutes before an event (`soon`), then when it starts (`start`).
+    The id is stable (kind, start time, title), so the same reminder is never shown twice."""
+    id: str
+    kind: Literal["soon", "start"]
+    title: str
+    start: str
+    end: Optional[str] = None
+    location: str = ""
+    join_url: str = ""
+
+
 class ReportNotice(BaseModel):
     """Outcome of an automatic meeting report: the UI turns it into a Windows notification
     (a toast when Trame is in front)."""
@@ -383,6 +395,7 @@ class AppState(BaseModel):
     missed_call_notices: list[MissedCallNotice] = Field(default_factory=list)
     report_notices: list[ReportNotice] = Field(default_factory=list)
     brief_notices: list[BriefNotice] = Field(default_factory=list)
+    event_notices: list[EventNotice] = Field(default_factory=list)
     capabilities: Capabilities = Field(default_factory=Capabilities)
     # Son propre statut Teams, tel que Teams l'affiche ; None quand il ne le dit pas.
     my_presence: Optional[Presence] = None

@@ -501,6 +501,12 @@ function SettingsView({ trame, pane, onPaneChange, onRestartSetup, onBrief }: {
           <ChangelogRow />
           <NotificationsRow trame={trame} />
           <ToggleRow
+            label="Me rappeler les événements du calendrier"
+            hint="15 minutes avant, puis à l'heure où l'événement commence."
+            checked={trame.eventAlerts}
+            onChange={(on) => void trame.setEventAlerts(on)}
+          />
+          <ToggleRow
             label="Me prévenir des nouveaux mails"
             hint="Pour les nouveaux mails non lus de la boîte Prioritaire."
             checked={trame.mailWatch}
@@ -1693,6 +1699,7 @@ const SOUNDS: { value: NotificationSound; label: string }[] = [
 const SOUND_SETTINGS = [
   { key: "conversationNotificationSound", label: "Nouveaux messages de conversation" },
   { key: "mailNotificationSound", label: "Nouveaux mails" },
+  { key: "eventNotificationSound", label: "Rappels du calendrier" },
   { key: "updateNotificationSound", label: "Nouvelle mise à jour" },
 ] as const;
 
@@ -1707,7 +1714,7 @@ function NotificationsRow({ trame }: { trame: Trame }) {
         <div className="flex min-w-0 flex-col">
           <Label htmlFor="notify-silent" className="font-normal">Mode silencieux</Label>
           <span id="notify-silent-help" className="text-xs text-muted-foreground">
-            Coupe les alertes de messages, de mails et de comptes-rendus. Les appels restent signalés,
+            Coupe les alertes de messages, de mails, de comptes-rendus et du calendrier. Les appels restent signalés,
             même aux heures calmes. Choisis « Occupé » dans Teams pour recevoir les appels de tout le monde.
           </span>
         </div>

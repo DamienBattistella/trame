@@ -34,6 +34,7 @@ import type { StatusChoice } from "@/types";
 import { cn } from "@/lib/utils";
 import { ENGINE_LOST_MS, connectionBadgeState } from "@/lib/connectionBadge";
 import { UndoAutoToasts } from "@/components/UndoAuto";
+import { EventAlerts } from "@/components/EventAlerts";
 import { MailWatch } from "@/components/MailWatch";
 import { OutlookWebRelay } from "@/components/OutlookWebRelay";
 import { Tour, tourDone } from "@/components/Tour";
@@ -350,6 +351,7 @@ export default function App() {
             ) : (
               <motion.div key="app" className="flex h-full min-w-0 flex-1" initial={{ opacity: 0, scale: 0.99 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.3 }}>
                 {configured && <MailWatch trame={trame} />}
+                <EventAlerts trame={trame} />
                 {railShown && (
                   <AppRail
                     trame={trame}

@@ -224,6 +224,7 @@ def test_settings_get(make_client):
         "ui": {"conversation_sort": "recent", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off",
             "conversation_list_width": None, "mail_list_width": None,
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
+            "event_alerts": True, "event_notification_sound": "Reminder",
             "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True, "mail_signature": "",
             "notifications": True, "notify_silent": False, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None, "mcp_servers_view": "map"},
@@ -554,6 +555,7 @@ def test_update_check_minutes_defaults_to_15_and_persists(make_client, fresh_hom
     assert ui == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off",
             "conversation_list_width": None, "mail_list_width": None,
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
+            "event_alerts": True, "event_notification_sound": "Reminder",
             "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True, "mail_signature": "",
             "notifications": True, "notify_silent": False, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None, "mcp_servers_view": "map"}
@@ -581,6 +583,7 @@ def test_theme_defaults_to_dark_and_persists_without_losing_other_ui_keys(make_c
     assert r.json()["settings"]["ui"] == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "light", "notification_sound": "off",
             "conversation_list_width": None, "mail_list_width": None,
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
+            "event_alerts": True, "event_notification_sound": "Reminder",
             "presence_calendar": True, "presence_idle_minutes": 5,
             "calendar_view": "week", "calendar_source": "outlook", "calendar_personal": False, "emoji_tone": 0, "send_delay": 5, "entourage_view": "list", "org_depth": 3, "mail_focus": "focused", "mail_folder": "inbox", "mail_source": "outlook", "activity_unread_only": False, "mail_watch": False, "mail_knowledge": True, "mail_signature": "",
             "notifications": True, "notify_silent": False, "notify_scope": "all", "notify_quiet": False, "notify_quiet_from": "19:00", "notify_quiet_to": "08:00", "calls_filter": "all", "calls_seen_at": None, "mcp_servers_view": "map"}

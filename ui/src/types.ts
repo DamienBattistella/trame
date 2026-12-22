@@ -177,6 +177,9 @@ export interface Settings {
     conversationNotificationSound: NotificationSound;
     mailNotificationSound: NotificationSound;
     updateNotificationSound: UpdateNotificationSound;
+    /** Rappels du calendrier : 15 min avant un événement, puis à l'heure où il commence. */
+    eventAlerts: boolean;
+    eventNotificationSound: NotificationSound;
     calendarView: CalendarView; calendarSource: CalendarSource; calendarPersonal: boolean; emojiTone: SkinTone; entourageView: EntourageView;
     presenceCalendar: boolean; presenceIdleMinutes: PresenceIdleMinutes;
     orgDepth: number; mailFocus: MailFocus; mailFolder: MailFolder; mailSource: MailSource; activityUnreadOnly: boolean;
