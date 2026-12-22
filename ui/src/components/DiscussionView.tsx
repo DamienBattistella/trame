@@ -667,6 +667,20 @@ function MessageActions({
 // par conversation et dernier message reçu : rouvrir le fil ne relance pas le cerveau.
 const autoProposals = new Map<string, string>();
 
+/** Un canal parcouru : ce que Trame n'y fait pas, et comment le suivre. */
+function NotFollowed() {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span tabIndex={0}>Hors de tes discussions</span>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-72">
+        Trame ne te prévient pas de ses messages et n'y prépare pas de réponse. Ajoute-le aux favoris ou écris-y pour le suivre dans Discussions.
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 export function DiscussionView({
   trame,
   conversation: c,
@@ -678,6 +692,7 @@ export function DiscussionView({
   autoReflection = false,
   favorite = false,
   onFavorite,
+  browsed = false,
 }: {
   trame: Trame;
   conversation: WatchEntity;
@@ -693,6 +708,9 @@ export function DiscussionView({
   /** En favori : épinglée en haut de la liste (étoile de l'en-tête, Alt+F). */
   favorite?: boolean;
   onFavorite?: () => void;
+  /** Canal lu depuis « Équipes » sans être dans la liste : pas de mode Auto, et aucune réponse
+   *  préparée d'office (« Proposer » reste là). */
+  browsed?: boolean;
 }) {
   const { discussionHistory } = trame;
   const cached = discussionHistory.peek(c.threadId);
@@ -1151,7 +1169,7 @@ export function DiscussionView({
       ? `${c.threadId}|${lastIncoming.id ?? `${lastIncoming.at}|${lastIncoming.text}`}`
       : null;
   useEffect(() => {
-    if (!historyReady || !waitingKey || draft?.proposal || ghost) return;
+    if (browsed || !historyReady || !waitingKey || draft?.proposal || ghost) return;
     if (!trame.connected && !trame.demoMode) return;
     const known = autoProposals.get(waitingKey);
     if (known !== undefined) {
@@ -1168,7 +1186,7 @@ export function DiscussionView({
       autoProposals.set(waitingKey, res.text);
       if (res.text) offer(res.text);
     });
-  }, [historyReady, waitingKey, trame.connected]);
+  }, [historyReady, waitingKey, trame.connected, browsed]);
   useEffect(() => setAutoProposing(false), [c.threadId]);
 
   const showGhost = !text && !!ghost && !ghostHidden;
@@ -1862,7 +1880,7 @@ export function DiscussionView({
             )}
           </span>
           <span className="truncate text-xs text-muted-foreground">
-            <Dotted parts={[meeting ? (meeting.live ? "Réunion en cours" : "Conversation de réunion") : KIND[c.surface], c.presence && PRESENCE[c.presence] ? <PresenceLabel presence={c.presence} /> : null, draft?.senderLabel]} />
+            <Dotted parts={[meeting ? (meeting.live ? "Réunion en cours" : "Conversation de réunion") : KIND[c.surface], c.presence && PRESENCE[c.presence] ? <PresenceLabel presence={c.presence} /> : null, browsed ? <NotFollowed /> : null, draft?.senderLabel]} />
           </span>
         </div>
         {c.surface !== "dm" && <GroupMembers trame={trame} threadId={c.threadId} onMention={caps.mentions ? mentionFromList : undefined} />}
@@ -1873,11 +1891,13 @@ export function DiscussionView({
         <JoinMeeting meeting={meeting} />
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1">
-            <AutoToggle
-              name={c.displayName}
-              mode={c.mode}
-              onChange={(v) => trame.setAuto(c.threadId, v === "auto").then((r) => !r.ok && toast.error("Modification impossible", { description: r.error }))}
-            />
+            {!browsed && (
+              <AutoToggle
+                name={c.displayName}
+                mode={c.mode}
+                onChange={(v) => trame.setAuto(c.threadId, v === "auto").then((r) => !r.ok && toast.error("Modification impossible", { description: r.error }))}
+              />
+            )}
             {onFavorite && (
               <IconAction label={favorite ? "Retirer des favoris" : "Ajouter aux favoris"} hint={`${favorite ? "Retirer des favoris" : "Épingler en haut de la liste, dans Favoris"} · Alt+F`} pressed={favorite} onClick={onFavorite}>
                 <Star className={cn("size-4", favorite && "fill-warning text-warning")} />

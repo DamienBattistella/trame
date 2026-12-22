@@ -252,6 +252,10 @@ class Watcher:
         # conversations ») : kept in the list even unfollowed. Saved with the list (« opened ») :
         # in memory only, they vanished at the next restart (seen live: an opened channel).
         self._started: set[str] = {str(t) for t in self.cfg.get("opened", []) if t}
+        # Canaux de la dernière liste « Équipes » : ils se lisent sans être dans la liste des
+        # conversations (ni alerte, ni brouillon, ni relance), qu'ils ne rejoignent qu'au premier
+        # geste de l'utilisateur (écrire, mettre en favori…).
+        self._channels: dict[str, WatchEntity] = {}
         # File d'envoi : pièces jointes et mentions des messages en attente (hors de l'état
         # diffusé à l'interface), et réveil du renvoi.
         self._outbox_payload: dict[str, dict] = {}
@@ -3187,7 +3191,12 @@ class Watcher:
                 blocked.add(item.thread_id)
 
     def _name_of(self, thread_id: str, fallback: str) -> str:
-        return next((w.display_name for w in self.state.watchlist if w.thread_id == thread_id), fallback)
+        known = self._known(thread_id)
+        return known.display_name if known is not None else fallback
+
+    def _known(self, thread_id: str) -> Optional[WatchEntity]:
+        """La conversation de la liste, ou le canal parcouru dans « Équipes ». Ne lit rien."""
+        return next((w for w in self.state.watchlist if w.thread_id == thread_id), None) or self._channels.get(thread_id)
 
     def _outbox_update(self, item: QueuedSend, **changes) -> None:
         with self._lock:
@@ -3349,7 +3358,7 @@ class Watcher:
         dans Teams : seulement ce que Trame vient de recevoir, d'envoyer ou de relire.
         Les canaux sont laissés de côté (une question y attend rarement une personne)."""
         try:
-            entity = next((w for w in self.state.watchlist if w.thread_id == thread_id), None)
+            entity = self._known(thread_id)
             surface = entity.surface if entity else next((m.surface for m in msgs if hasattr(m, "surface")), None)
             if surface == Surface.channel:
                 return
@@ -3580,7 +3589,7 @@ class Watcher:
         send = getattr(self.driver, "send_typing", None)
         if not callable(send) or not getattr(self.driver, "can_send_typing", False):
             return {"sent": False, "reason": "unsupported"}
-        if not any(w.thread_id == thread_id for w in self.state.watchlist):
+        if self._known(thread_id) is None:
             return {"sent": False, "reason": "unknown"}
         try:
             return {"sent": bool(send(thread_id, bool(active)))}
@@ -3619,7 +3628,7 @@ class Watcher:
     def search_messages(self, query: str, limit: int = 50) -> dict:
         """Messages already read by Trame that contain `query` (case and accents ignored).
         Reads nothing in Teams: only what the engine has seen since it started."""
-        names = {w.thread_id: w.display_name for w in self.state.watchlist}
+        names = {w.thread_id: w.display_name for w in [*self._channels.values(), *self.state.watchlist]}
         results = self.archive.search(query, names, self._is_mine, limit)
         return {"results": results, "scope": self.archive.scope()}
 
@@ -3686,7 +3695,7 @@ class Watcher:
         for r in found:
             name = r.get("conversation") or ""
             # The chat service names the conversation by its id: no guess on the name.
-            entity = known.get(r.get("thread_id") or "")
+            entity = self._known(r.get("thread_id") or "")
             if entity is None:
                 entity = next((w for w in self.state.watchlist if name and rail_label.same_name(w.display_name, name)), None)
             if entity is None and not name:
@@ -3782,6 +3791,8 @@ class Watcher:
         entity = self._conversation(thread_id)
         if not body and not files:
             raise ActionError(422, "Le message est vide.")
+        # Écrire dans un canal parcouru, c'est attendre une réponse : il rejoint la liste.
+        entity = self._join_channel(thread_id) or entity
         queued = self._send_manual(entity, thread_id, body, reply_to, mentions, files, force)
         if learn and body:
             self._observe_written(thread_id, entity.display_name, body)
@@ -3994,7 +4005,7 @@ class Watcher:
         cancelled answers 409 « Action annulée. », whatever the brain raised."""
         name = None
         if thread_id:
-            entity = next((w for w in self.state.watchlist if w.thread_id == thread_id), None)
+            entity = self._known(thread_id)
             name = entity.display_name if entity else None
         provider = self.brain.label or self.state.brain
         model = getattr(self.brain, "model", "") or "modèle par défaut"
@@ -4193,7 +4204,7 @@ class Watcher:
 
     def show_in_teams(self, thread_id: str) -> None:
         """Open the conversation in Teams for the user (Trame types nothing)."""
-        name = next((w.display_name for w in self.state.watchlist if w.thread_id == thread_id), thread_id)
+        name = self._name_of(thread_id, thread_id)
         with self._ui_lock:
             try:
                 ok = self.driver.show_thread(thread_id)
@@ -4429,6 +4440,7 @@ class Watcher:
                 out = self._message_action("Envoi programmé", f"Rien n'a été programmé pour « {entity.display_name} »",
                                            entity.display_name,
                                            lambda: driver.schedule_message(thread_id, body, int(when.timestamp() * 1000)))
+        self._join_channel(thread_id)
         self.log("sent", f"Envoi programmé à {entity.display_name} pour le {when.strftime('%d/%m à %H:%M')} : « {body[:60]} »")
         return {"id": out.get("id"), "at": when.isoformat(timespec="seconds"), "text": body}
 
@@ -4573,6 +4585,18 @@ class Watcher:
             raise ActionError(503, f"Anciennes conversations indisponibles : {e}")
         return {"supported": True, "total": total, "conversations": [json.loads(e.model_dump_json()) for e in items]}
 
+    def _join_list(self, entity: WatchEntity, said: str) -> WatchEntity:
+        """Une conversation ouverte par l'utilisateur rejoint la liste, et y reste aux relectures."""
+        with self._lock:
+            known = next((w for w in self.state.watchlist if w.thread_id == entity.thread_id), None)
+            if known is None:
+                self.state.watchlist = [entity, *self.state.watchlist]
+            self._started.add(entity.thread_id)
+        self._persist_watchlist()
+        self._thread_cache.pop(entity.thread_id, None)
+        self.log("info", said)
+        return known or entity
+
     def open_older(self, thread_id: str) -> WatchEntity:
         """Ouvre une conversation trouvée dans « Anciennes conversations » : elle rejoint la liste,
         (comme une nouvelle conversation), et se lit sans être ouverte dans Teams."""
@@ -4584,14 +4608,38 @@ class Watcher:
         entity = opener(thread_id) if opener is not None else None
         if entity is None:
             raise ActionError(404, "Conversation introuvable : relance la recherche des anciennes conversations.")
+        return self._join_list(entity, f"Ancienne conversation ouverte : {entity.display_name}")
+
+    # --- Équipes et canaux : parcourir sans suivre ---
+    CHANNEL_ID = re.compile(r"19:[A-Za-z0-9_.:=-]{1,200}@thread\.(tacv2|skype)")
+
+    def teams_channels(self, fresh: bool = False) -> dict:
+        """Équipes de l'utilisateur et leurs canaux, dans l'ordre de Teams. Les parcourir n'ajoute
+        rien à la liste des conversations. `complete` faux : Teams n'a pas rendu ses équipes, la
+        liste s'arrête aux canaux qu'il a déjà montrés au service de chat."""
+        read = getattr(self.driver, "teams_channels", None)
+        if read is None or not getattr(self.driver, "can_browse_teams", False):
+            return {"supported": False, "complete": False, "teams": []}
+        try:
+            out = read(fresh)
+        except Exception as e:
+            raise ActionError(503, f"Équipes Teams indisponibles : {e}")
+        self._channels = {
+            c["thread_id"]: WatchEntity(thread_id=c["thread_id"], display_name=c["label"], surface=Surface.channel,
+                                        last_activity=c["last_activity"], last_activity_at=c["last_activity_at"])
+            for t in out["teams"] for c in t["channels"]}
+        return {"supported": True, **out}
+
+    def _join_channel(self, thread_id: str) -> Optional[WatchEntity]:
+        """Le canal parcouru dans « Équipes » rejoint la liste des conversations. None s'il n'est pas
+        dans la dernière liste lue, ou si le pilote ne le reconnaît pas."""
         with self._lock:
-            if not any(w.thread_id == entity.thread_id for w in self.state.watchlist):
-                self.state.watchlist = [entity, *self.state.watchlist]
-            self._started.add(entity.thread_id)
-        self._persist_watchlist()
-        self._thread_cache.pop(entity.thread_id, None)
-        self.log("info", f"Ancienne conversation ouverte : {entity.display_name}")
-        return entity
+            known = next((w for w in self.state.watchlist if w.thread_id == thread_id), None)
+        if known is not None or thread_id not in self._channels:
+            return known
+        opener = getattr(self.driver, "open_channel", None)
+        entity = opener(thread_id) if opener is not None else None
+        return self._join_list(entity, f"Canal ajouté à la liste : {entity.display_name}") if entity is not None else None
 
     def open_meeting_chat(self, chat_id: str) -> WatchEntity:
         """Ouvre la conversation d'une réunion du calendrier : elle rejoint la liste,
@@ -4610,14 +4658,7 @@ class Watcher:
             raise ActionError(503, f"Conversation de réunion indisponible : {e}")
         if entity is None:
             raise ActionError(404, "Conversation de réunion introuvable : relis l'agenda, puis réessaie.")
-        with self._lock:
-            if not any(w.thread_id == entity.thread_id for w in self.state.watchlist):
-                self.state.watchlist = [entity, *self.state.watchlist]
-            self._started.add(entity.thread_id)
-        self._persist_watchlist()
-        self._thread_cache.pop(entity.thread_id, None)
-        self.log("info", f"Conversation de réunion ouverte : {entity.display_name}")
-        return entity
+        return self._join_list(entity, f"Conversation de réunion ouverte : {entity.display_name}")
 
     def start_conversation(self, name: str) -> WatchEntity:
         """Open (or create) the private chat with `name` in Teams and add it to the list,
@@ -4644,15 +4685,7 @@ class Watcher:
             reason = self.driver.last_error or (f"Teams affiche « {entity.display_name} »" if entity else None)
             self.log("warn", f"Nouvelle conversation avec {name} refusée : {reason or 'non confirmée'}")
             raise ActionError(409, f"Conversation avec « {name} » non ouverte : {reason or 'non confirmée dans Teams'}.")
-        with self._lock:
-            entity = next((w for w in self.state.watchlist if w.thread_id == entity.thread_id), None) or entity
-            if entity not in self.state.watchlist:
-                self.state.watchlist = [entity, *self.state.watchlist]
-            self._started.add(entity.thread_id)
-        self._persist_watchlist()
-        self._thread_cache.pop(entity.thread_id, None)
-        self.log("info", f"Conversation ouverte avec {entity.display_name}")
-        return entity
+        return self._join_list(entity, f"Conversation ouverte avec {entity.display_name}")
 
     def edit_draft(self, draft_id: str, text: str) -> Draft:
         body = (text or "").strip()
@@ -4703,7 +4736,8 @@ class Watcher:
                 self.log("warn", f"Sauvegarde de la pause impossible: {e}")
 
     def _entity(self, thread_id: str) -> WatchEntity:
-        entity = next((w for w in self.state.watchlist if w.thread_id == thread_id), None)
+        # Un réglage sur un canal parcouru (favori, sourdine, mode…) le fait rejoindre la liste.
+        entity = self._join_channel(thread_id)
         if entity is None:
             raise ActionError(404, "Conversation introuvable dans la watchlist.")
         return entity
@@ -5143,7 +5177,11 @@ class Watcher:
 
     # --- conversation brief ---
     def _conversation(self, thread_id: str) -> WatchEntity:
-        entity = next((w for w in self.state.watchlist if w.thread_id == thread_id), None)
+        entity = self._known(thread_id)
+        if entity is None and self.CHANNEL_ID.fullmatch(thread_id):
+            # Canal ouvert dans « Équipes » avant un redémarrage du moteur : la liste est relue une fois.
+            self.teams_channels()
+            entity = self._channels.get(thread_id)
         if entity is None:
             try:
                 entity = next((c for c in self.driver.list_conversations() if c.thread_id == thread_id), None)

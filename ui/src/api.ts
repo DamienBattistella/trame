@@ -1,6 +1,8 @@
 import { backgroundLane, isBackground } from "@/lib/requestLane";
+import { mapTeams, toInboxView, toTeamsOpen, type InboxView, type TeamsListing } from "@/lib/teamsBrowse";
 import { agentPatchToWire, applyAgentPatch, toAgents, type McpCall } from "@/lib/mcp";
 import { demoHistory } from "@/demoThread";
+import { DEMO_TEAMS, demoChannelMessages } from "@/demoTeams";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentScreen } from "@/lib/agentContext";
 import { NO_MESSAGE_ACTIONS, offerOf, type MessageActionsOffer, type ScheduledMessage } from "@/lib/messageActions";
@@ -568,6 +570,8 @@ function mapSettings(s: any): Settings {
       activityUnreadOnly: s?.ui?.activity_unread_only === true,
       callsFilter: (CALLS_FILTERS as readonly unknown[]).includes(s?.ui?.calls_filter) ? s.ui.calls_filter : "all",
       callsSeenAt: typeof s?.ui?.calls_seen_at === "string" && SEEN_AT.test(s.ui.calls_seen_at) ? s.ui.calls_seen_at : null,
+      inboxView: toInboxView(s?.ui?.inbox_view),
+      teamsOpen: toTeamsOpen(s?.ui?.teams_open),
       mcpServersView: s?.ui?.mcp_servers_view === "list" ? "list" : "map",
       mailWatch: s?.ui?.mail_watch === true,
       mailKnowledge: s?.ui?.mail_knowledge !== false,
@@ -891,6 +895,8 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.activityUnreadOnly !== undefined) u.activity_unread_only = p.ui.activityUnreadOnly;
     if (p.ui.callsFilter !== undefined) u.calls_filter = p.ui.callsFilter;
     if (p.ui.callsSeenAt !== undefined && p.ui.callsSeenAt !== null) u.calls_seen_at = p.ui.callsSeenAt;
+    if (p.ui.inboxView !== undefined) u.inbox_view = p.ui.inboxView;
+    if (p.ui.teamsOpen !== undefined) u.teams_open = p.ui.teamsOpen;
     if (p.ui.mcpServersView !== undefined) u.mcp_servers_view = p.ui.mcpServersView;
     if (p.ui.notifications !== undefined) u.notifications = p.ui.notifications;
     if (p.ui.notifyScope !== undefined) u.notify_scope = p.ui.notifyScope;
@@ -1025,7 +1031,7 @@ let localSettings: Settings = {
     presenceCalendar: true, presenceIdleMinutes: 5,
     mailFocus: "focused", mailFolder: "inbox", mailSource: "outlook", mailSignature: "", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,
     notifications: true, notifyScope: "all", notifySilent: false, notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00",
-    callsFilter: "all", callsSeenAt: null, mcpServersView: "map",
+    callsFilter: "all", callsSeenAt: null, inboxView: "chats", teamsOpen: [], mcpServersView: "map",
   },
 };
 const localBriefs = new Map<string, Brief>();
@@ -1927,6 +1933,11 @@ export function useTrame() {
   // Section Appels : filtre et dernière visite (les manqués d'après comptent sur le rail), dans config.json.
   const [callsFilter, setCallsFilterState] = useState<CallsFilter>(localSettings.ui.callsFilter);
   const [callsSeenAt, setCallsSeenAtState] = useState<string | null>(localSettings.ui.callsSeenAt);
+  // Section Discussions : la vue ouverte et les équipes dépliées, dans config.json.
+  const [inboxView, setInboxViewState] = useState<InboxView>(localSettings.ui.inboxView);
+  const [teamsOpen, setTeamsOpenState] = useState<string[]>(localSettings.ui.teamsOpen);
+  const inboxPatch = useRef<Partial<Pick<Settings["ui"], "inboxView" | "teamsOpen">>>({});
+  const inboxSaving = useRef(false);
   // Notifications Windows (interrupteur, portée, heures calmes), enregistrées dans config.json.
   // Tant que l'ancien stockage local n'a pas été repris, c'est lui qui vaut au démarrage.
   const [notifyUi, setNotifyUi] = useState(() => ({ ...localSettings.ui, ...legacyNotify() }));
@@ -1954,6 +1965,11 @@ export function useTrame() {
     setActivityUnreadOnlyState(s.ui.activityUnreadOnly);
     setCallsFilterState(s.ui.callsFilter);
     setCallsSeenAtState(s.ui.callsSeenAt);
+    // Un choix en cours d'enregistrement n'est pas recouvert par une réponse plus ancienne.
+    if (!inboxSaving.current) {
+      setInboxViewState(s.ui.inboxView);
+      setTeamsOpenState(s.ui.teamsOpen);
+    }
     setNotifyUi(s.ui);
     setConversationSortState(s.ui.conversationSort);
     setUpdateCheckMinutesState(s.ui.updateCheckMinutes);
@@ -2436,6 +2452,23 @@ export function useTrame() {
     setCallsFilterState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { callsFilter: next } });
   };
+  /** Vue et équipes dépliées : un enregistrement à la fois, le dernier choix l'emporte. */
+  const saveInboxUi = async (patch: typeof inboxPatch.current) => {
+    if (patch.inboxView) setInboxViewState(patch.inboxView);
+    if (patch.teamsOpen) setTeamsOpenState(patch.teamsOpen);
+    if (!connectedRef.current && !demoRef.current) return;
+    inboxPatch.current = { ...inboxPatch.current, ...patch };
+    if (inboxSaving.current) return;
+    inboxSaving.current = true;
+    while (Object.keys(inboxPatch.current).length) {
+      const sending = inboxPatch.current;
+      inboxPatch.current = {};
+      await updateSettings({ ui: sending });
+    }
+    inboxSaving.current = false;
+  };
+  const setInboxView = (next: InboxView) => void (next !== inboxView && saveInboxUi({ inboxView: next }));
+  const setTeamsOpen = (next: string[]) => void saveInboxUi({ teamsOpen: next });
   /** La section Appels vient d'être vue : les manqués d'avant ne comptent plus sur le rail. */
   const markCallsSeen = (at: string) => {
     if (!SEEN_AT.test(at)) return;
@@ -2754,6 +2787,16 @@ export function useTrame() {
     if (!res.ok) return res;
     return { ok: true, supported: Boolean(res.supported), total: Number(res.total) || 0, conversations: (res.conversations ?? []).map(mapWatch) };
   };
+  /** Vue « Équipes » : les équipes Teams et leurs canaux. Rien ne rejoint la liste. */
+  const teamsChannels = async (fresh = false): Promise<Result<{ listing: TeamsListing }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      await wait(500);
+      return { ok: true, listing: DEMO_TEAMS };
+    }
+    const res = await request<Record<string, unknown>>("GET", `/api/teams/channels${fresh ? "?fresh=true" : ""}`);
+    return res.ok ? { ok: true, listing: mapTeams(res) } : res;
+  };
   /** Ajoute à la liste une conversation trouvée dans les anciennes. */
   const openOlder = async (threadId: string): Promise<Result<{ conversation: WatchEntity }>> => {
     if (!connectedRef.current) return { ok: false, error: OFFLINE };
@@ -2882,6 +2925,8 @@ export function useTrame() {
       await wait(700);
       const meeting = demoMeeting(threadId);
       if (demoStarted.has(threadId)) return { ok: true, messages: [], top: true, meeting };
+      const posts = demoChannelMessages(threadId);
+      if (posts) return { ok: true, messages: posts, top: true, meeting: null };
       const conv = stateRef.current.watchlist.find((w) => w.threadId === threadId);
       const who = conv?.displayName ?? "Quelqu'un";
       const messages: ThreadMessage[] = [
@@ -4773,6 +4818,11 @@ export function useTrame() {
     setTypingIndicator,
     callsFilter,
     setCallsFilter,
+    inboxView,
+    setInboxView,
+    teamsOpen,
+    setTeamsOpen,
+    teamsChannels,
     callsSeenAt,
     markCallsSeen,
     callLink,

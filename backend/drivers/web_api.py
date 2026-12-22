@@ -200,6 +200,9 @@ class _ChatState:
         # -> (id Teams, nom, sorte, heure du dernier message). Seule une entrée de cette liste
         # peut être ouverte (open_older) : l'id Teams vient du service, jamais de l'interface.
         self.older: dict[str, tuple[str, str, Surface, int]] = {}
+        # Canaux de la dernière liste « Équipes » : thread_id -> (id Teams, « Équipe › Canal », heure
+        # du dernier message). Seul un canal de cette liste peut rejoindre la liste (open_channel).
+        self.channels: dict[str, tuple[str, str, int]] = {}
         # Conversations de réunion vues dans l'agenda (id Teams -> sujet) : avec les lignes du
         # service, les seules qu'open_meeting_chat accepte d'ouvrir.
         self.calendar: dict[str, str] = {}
@@ -273,6 +276,8 @@ ACTIONS += ("attach",)
 ACTIONS += ("save_message", "pin_message", "forward", "translate", "schedule")
 # Lecture enrichie (§ 23) : activité marquée lue, accusés de lecture, saisie signalée, fenêtre.
 ACTIONS += ("activity_read", "receipts", "typing", "jump")
+# Équipes et canaux dont l'utilisateur est membre (§ 24), API seule.
+ACTIONS += ("teams",)
 
 
 class WebApiDriver:
@@ -284,6 +289,7 @@ class WebApiDriver:
     API_ACTIONS = API_ACTIONS | {"attach"}
     API_ACTIONS = API_ACTIONS | {"save_message", "pin_message", "forward", "translate", "schedule"}
     API_ACTIONS = API_ACTIONS | {"activity_read", "receipts", "typing", "jump"}
+    API_ACTIONS = API_ACTIONS | {"teams"}
     # Présence des tête-à-tête : relue sur le service au plus toutes les PRESENCE_EVERY secondes.
     PRESENCE_EVERY = 60.0
     # Note de statut sans échéance : « jamais ». Teams écrit minuit le 31/12/9999 en heure locale
@@ -314,6 +320,9 @@ class WebApiDriver:
         object.__setattr__(self, "_page_entities_cache", None)
         object.__setattr__(self, "_realtime", _Realtime())
         object.__setattr__(self, "_realtime_thread", None)
+        # Équipes et canaux : (valable jusqu'à, équipes, raison d'un refus), et un seul appel à la fois.
+        object.__setattr__(self, "_teams_cache", None)
+        object.__setattr__(self, "_teams_lock", threading.Lock())
 
     def wake_watch(self) -> None:
         self._watch_wake.set()
@@ -729,6 +738,101 @@ class WebApiDriver:
                 table[thread_id] = value
         return WatchEntity(thread_id=thread_id, display_name=name, surface=surface,
                            last_activity=_list_label(ts), last_activity_at=ts or None)
+
+    # --- Équipes et canaux (§ 24) ---------------------------------------------------------
+    # La réponse de l'agrégateur est lourde et bouge peu : gardée TEAMS_TTL s ; un refus n'est pas
+    # redemandé avant TEAMS_RETRY s. L'heure des derniers messages, elle, vient des lignes du
+    # service de chat : recalculée à chaque appel.
+    TEAMS_TTL = 600.0
+    TEAMS_RETRY = 60.0
+    OTHER_TEAM = "other"
+
+    @property
+    def can_browse_teams(self) -> bool:
+        return callable(getattr(self._inner, "teams_channels_api", None))
+
+    def _teams_listing(self, fresh: bool) -> tuple[list[dict], str]:
+        """Équipes rendues par l'agrégateur, ou ([], raison du refus)."""
+        with self._teams_lock:
+            now = time.monotonic()
+            if not fresh and self._teams_cache is not None and now < self._teams_cache[0]:
+                return self._teams_cache[1], self._teams_cache[2]
+            try:
+                teams, reason = self._inner.teams_channels_api(), ""
+            except Exception as e:
+                teams, reason = [], str(e) or type(e).__name__
+            if not teams:
+                reason = reason or "aucune équipe rendue par Teams"
+            until = time.monotonic() + (self.TEAMS_TTL if teams else self.TEAMS_RETRY)
+            object.__setattr__(self, "_teams_cache", (until, teams, reason))
+            self._route("teams", "api", f"liste réduite aux canaux déjà vus : {reason}" if reason else None)
+            return teams, reason
+
+    def teams_channels(self, fresh: bool = False) -> dict:
+        """Équipes de l'utilisateur et leurs canaux : {complete, teams}, dans l'ordre de Teams (les
+        équipes masquées, puis les archivées, à la fin). Rien n'est ouvert ni relié : un canal lu
+        ici se lit par son id Teams et ne rejoint pas la liste.
+        La source est l'agrégateur de Teams (toutes les équipes, dans leur ordre) ; s'il refuse,
+        les canaux déjà vus par le service de chat (`complete` faux). Lève RuntimeError si aucun
+        des deux ne répond."""
+        st = self._chat
+        if not st.ok:
+            self._refresh_chat()
+        teams, reason = self._teams_listing(fresh)
+        complete = not reason
+        if not complete:
+            if not st.ok:
+                raise RuntimeError(reason)
+            teams = self._teams_from_rows()
+        rows = st.rows
+        by_cid = {c: t for t, c in st.mapped.items()}
+        channels: dict[str, tuple[str, str, int]] = {}
+        out = []
+        for t in sorted(teams, key=lambda t: (t["archived"], t["hidden"])):
+            shown = []
+            for c in t["channels"]:
+                cid = c["id"]
+                tid = by_cid.get(cid, cid)
+                last = (rows.get(cid) or {}).get("last") or {}
+                at = int(last.get("ts", 0) or 0)
+                label = c["name"] if t["id"] == self.OTHER_TEAM else f"{t['name']} › {c['name']}"
+                channels[tid] = (cid, label, at)
+                shown.append({"thread_id": tid, "name": c["name"], "label": label, "general": c["general"], "kind": c["kind"],
+                              "last_activity": _list_label(at) if at else None, "last_activity_at": at or None,
+                              # Le dernier message d'une personne : le fil ouvert se relit quand il change.
+                              "last_message_id": str(last["id"]) if last.get("id") and last.get("user") else None})
+            shown.sort(key=lambda c: (not c["general"], self._fold(c["name"])))
+            out.append({"id": t["id"], "name": t["name"], "archived": t["archived"], "channels": shown})
+        st.channels = channels
+        return {"complete": complete, "teams": out}
+
+    def _teams_from_rows(self) -> list[dict]:
+        """Repli : les canaux que le service de chat a rendus, groupés par équipe. Une équipe sans
+        nom connu range ses canaux à part (OTHER_TEAM), plutôt que sous un nom inventé."""
+        rows = self._chat.rows
+        groups: dict[str, dict] = {}
+        for r in list(rows.values()):
+            cid = str(r.get("id") or "")
+            if r.get("kind") != "channel" or not cid:
+                continue
+            space = str(r.get("space") or "") or cid
+            name = str(r.get("team") or (rows.get(space) or {}).get("team") or "").strip()
+            key = space if name else self.OTHER_TEAM
+            team = groups.setdefault(key, {"id": key, "name": name or "Autres canaux", "archived": False,
+                                           "hidden": False, "channels": []})
+            general = cid == space
+            team["channels"].append({"id": cid, "name": str(r.get("topic") or "").strip() or "Général",
+                                     "general": general, "kind": "standard"})
+        return sorted(groups.values(), key=lambda t: (t["id"] == self.OTHER_TEAM, self._fold(t["name"])))
+
+    def open_channel(self, thread_id: str) -> Optional[WatchEntity]:
+        """Relie un canal de la dernière liste « Équipes », pour le suivre comme une conversation de
+        la liste. None s'il n'y est pas : l'id vient de Teams, jamais de l'interface."""
+        hit = self._chat.channels.get(thread_id)
+        if hit is None:
+            return None
+        cid, label, ts = hit
+        return self._link(thread_id, cid, label, Surface.channel, ts)
 
     def open_meeting_chat(self, chat_id: str) -> Optional[WatchEntity]:
         """Relie la conversation d'une réunion (« 19:meeting_… ») pour l'ouvrir depuis le calendrier,

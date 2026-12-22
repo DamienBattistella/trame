@@ -15,6 +15,9 @@ import { NewConversation } from "@/components/NewConversation";
 import { OlderConversations } from "@/components/OlderConversations";
 import { TeamsActivity } from "@/components/TeamsActivity";
 import { MessageSearchResults } from "@/components/MessageSearchResults";
+import { TeamsBrowser } from "@/components/TeamsBrowser";
+import { channelEntity, findChannel, pendingChannels } from "@/lib/teamsBrowse";
+import { useTeamsListing } from "@/lib/useTeamsListing";
 import { ReflectionPanel } from "@/components/ReflectionPanel";
 import { ResizableListPane } from "@/components/ResizableListPane";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -50,10 +53,12 @@ const GROUPS: { id: GroupId; label: string }[] = [
   { id: "archived", label: "Archivées" },
 ];
 const OPEN_ALL: Record<GroupId, boolean> = { favorites: false, recent: false, archived: false };
-/** Filtre de toute la liste, favoris compris : son compteur est celui de la pastille du rail. */
-const FILTERS: { id: InboxFilter; label: string; tip: string }[] = [
+/** Ce que montre la liste : les discussions (favoris compris ; le compteur est celui de la pastille
+ *  du rail), ou les équipes Teams et leurs canaux. */
+const VIEWS: { id: InboxFilter | "teams"; label: string; tip: string }[] = [
   { id: "all", label: "Tout", tip: "Toutes les discussions" },
   { id: "pending", label: ATTENTION_LABEL, tip: "Messages non lus, réponses à relire et relances" },
+  { id: "teams", label: "Équipes", tip: "Équipes et canaux de Teams, à parcourir" },
 ];
 const FILTER_KEY = "trame.inboxFilter";
 const savedFilter = (): InboxFilter => {
@@ -64,6 +69,7 @@ const savedFilter = (): InboxFilter => {
   }
 };
 const KIND = { dm: "Conversation privée", group: "Groupe", channel: "Canal" } as const;
+const CHANNEL_ID = /@thread\.(tacv2|skype)$/;
 
 const norm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
@@ -79,6 +85,7 @@ export function Inbox({
   appCommands?: PaletteCommand[];
 }) {
   const { watchlist, drafts, followUps, favorites, archived } = trame.state;
+  const browsing = trame.inboxView === "teams";
   const attention = trame.attention;
   const favIndex = useMemo(() => new Map(favorites.map((t, i) => [t, i])), [favorites]);
   const isFavorite = (threadId: string) => favIndex.has(threadId);
@@ -123,6 +130,10 @@ export function Inbox({
     return m;
   }, [followUps]);
 
+  // Équipes et canaux : lus quand la vue est ouverte, ou quand un canal hors de la liste est ouvert.
+  const readingChannel = selected !== null && CHANNEL_ID.test(selected) && !watchlist.some((w) => w.threadId === selected);
+  const teams = useTeamsListing(trame, browsing || readingChannel);
+
   const items = useMemo<WatchEntity[]>(() => {
     const known = new Set(watchlist.map((w) => w.threadId));
     const base: WatchEntity[] = [
@@ -131,6 +142,8 @@ export function Inbox({
         .filter((d) => !known.has(d.threadId))
         .map((d) => ({ threadId: d.threadId, displayName: d.from, surface: d.surface, watch: true, mode: d.mode, namedPeople: [], rank: -1 })),
     ];
+    // Un canal mis en favori depuis « Équipes » : le moteur l'ajoute à la liste, montré sans l'attendre.
+    base.push(...pendingChannels(teams.listing?.teams ?? [], favorites, known));
     const listed = new Set(base.map((c) => c.threadId));
     return [
       ...base,
@@ -138,7 +151,7 @@ export function Inbox({
         .filter((f) => !listed.has(f.threadId))
         .map((f) => ({ threadId: f.threadId, displayName: f.conversation, surface: "dm" as const, watch: false, mode: "draft" as const, namedPeople: [] })),
     ];
-  }, [watchlist, draftOf, followUpOf]);
+  }, [watchlist, draftOf, followUpOf, teams.listing, favorites]);
 
   // La section ne dépend que de tes choix (épingler, archiver) : un message reçu fait
   // monter la conversation dans sa section, il ne la change pas de section.
@@ -178,12 +191,15 @@ export function Inbox({
   const everything = useMemo(() => GROUPS.flatMap((g) => grouped[g.id]), [grouped]);
   // From every conversation, not the filtered ones: searching must not close the
   // open discussion and lose a reply being written.
-  const current = items.find((c) => c.threadId === selected) ?? null;
+  const listedCurrent = items.find((c) => c.threadId === selected) ?? null;
+  // Canal ouvert depuis « Équipes » (ou une recherche) : lu à droite sans être dans la liste.
+  const channel = listedCurrent ? null : findChannel(teams.listing?.teams ?? [], selected);
+  const current = listedCurrent ?? (channel ? channelEntity(channel) : null);
 
   // Première ouverture : la première réponse à relire, sinon rien de choisi.
   useEffect(() => {
-    if (!selected && firstReview) select(firstReview.threadId);
-  }, [firstReview?.threadId]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!selected && firstReview && !browsing) select(firstReview.threadId);
+  }, [firstReview?.threadId, browsing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Clavier ────────────────────────────────────────────────────────────
   const [switching, setSwitching] = useState(takeSwitcherRequest);
@@ -198,6 +214,7 @@ export function Inbox({
     const target = items.find((c) => c.threadId === threadId);
     if (!target) return;
     const inList = sidebar.current?.contains(document.activeElement) ?? false;
+    if (browsing) trame.setInboxView("chats");
     setCollapsed((s) => ({ ...s, [groupOf(target)]: false }));
     // Un filtre pourrait la cacher : on revient à « Tout ».
     if (filter === "pending" && !attention.has(threadId)) setFilter("all");
@@ -217,6 +234,15 @@ export function Inbox({
     clearConversationRequest();
     if (asked) goTo(asked, "composer");
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Une conversation ouverte d'ailleurs (anciennes, activité, nouvelle) : la liste la montre, son
+   *  groupe déplié (elle peut tomber dans un groupe replié). */
+  const revealInList = () => {
+    setQuery("");
+    setCollapsed(OPEN_ALL);
+    setFilter("all");
+    if (browsing) trame.setInboxView("chats");
+  };
 
   /** Alt+↓/↑ : conversation à traiter suivante ; Alt+Maj+↓/↑ : suivante dans la liste. */
   const step = (dir: 1 | -1, anyConversation: boolean) => {
@@ -265,6 +291,7 @@ export function Inbox({
   /** Ce que font Alt+F, Alt+M et Alt+A, et leurs commandes dans la palette. */
   const runOn = (c: WatchEntity, action: ConversationAction) => {
     if (action === "favorite") toggleFavorite(c);
+    else if (c.threadId === channel?.threadId) return; // canal parcouru : ni à traiter, ni à archiver
     else if (action === "read") void markHandled(c);
     else void archive(c, !(c.threadId in archived));
   };
@@ -280,9 +307,13 @@ export function Inbox({
     const g = c.displayName;
     commands.push(
       { id: "conv:favorite", group: g, label: isFavorite(c.threadId) ? "Retirer des favoris" : "Ajouter aux favoris", keys: ["Alt", "F"], keywords: ["épingler"], run: () => runOn(c, "favorite") },
-      { id: "conv:read", group: g, label: "Marquer comme traité", keys: ["Alt", "M"], keywords: ["lu"], run: () => runOn(c, "read") },
-      { id: "conv:mute", group: g, label: c.muted ? "Réactiver les notifications Teams" : "Couper les notifications Teams", keywords: ["sourdine", "silence", "muet"], run: () => void mute(c, !c.muted) },
-      { id: "conv:archive", group: g, label: c.threadId in archived ? "Désarchiver" : "Archiver", keys: ["Alt", "A"], run: () => runOn(c, "archive") },
+      ...(channel
+        ? []
+        : [
+            { id: "conv:read", group: g, label: "Marquer comme traité", keys: ["Alt", "M"], keywords: ["lu"], run: () => runOn(c, "read") },
+            { id: "conv:mute", group: g, label: c.muted ? "Réactiver les notifications Teams" : "Couper les notifications Teams", keywords: ["sourdine", "silence", "muet"], run: () => void mute(c, !c.muted) },
+            { id: "conv:archive", group: g, label: c.threadId in archived ? "Désarchiver" : "Archiver", keys: ["Alt", "A"], run: () => runOn(c, "archive") },
+          ]),
       ...(trame.briefPrefs.enabled
         ? [{ id: "conv:brief", group: g, label: "Résumé de la conversation", keywords: ["brief", "synthèse"], run: () => (wide ? setDock("brief") : onBrief({ threadId: c.threadId, displayName: c.displayName })) }]
         : []),
@@ -292,6 +323,7 @@ export function Inbox({
     { id: "new", group: "Discussions", label: "Nouvelle conversation", keys: ["Ctrl", "N"], keywords: ["écrire", "message"], run: () => setStarting(true) },
     { id: "search", group: "Discussions", label: "Rechercher un message", keys: ["Ctrl", "F"], run: focusSearch },
     { id: "catchup", group: "Discussions", label: "Rattraper les non-lus", keys: ["Alt", "R"], run: () => void catchUp() },
+    { id: "teams", group: "Discussions", label: "Équipes et canaux", keywords: ["parcourir", "teams", "canal"], run: () => trame.setInboxView("teams") },
     { id: "older", group: "Discussions", label: "Anciennes conversations", keywords: ["historique"], run: () => setBrowsingOlder(true) },
     { id: "activity", group: "Discussions", label: "Activité Teams", keywords: ["mentions", "réactions", "appels"], run: () => setBrowsingActivity(true) },
     ...appCommands,
@@ -311,7 +343,7 @@ export function Inbox({
       // Échap dans la discussion : retour à la liste, sur la conversation ouverte.
       // La discussion reste ouverte : un brouillon en cours n'est jamais perdu.
       if (!current || sidebar.current?.contains(document.activeElement)) return;
-      const button = itemButton(current.threadId) ?? sidebar.current?.querySelector<HTMLButtonElement>("[data-conv]");
+      const button = itemButton(current.threadId) ?? sidebar.current?.querySelector<HTMLButtonElement>("[data-conv], [data-team]");
       if (!button) return;
       e.preventDefault();
       (document.activeElement as HTMLElement | null)?.blur();
@@ -365,7 +397,7 @@ export function Inbox({
     }
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
-    const buttons = [...(sidebar.current?.querySelectorAll<HTMLButtonElement>("[data-conv]") ?? [])];
+    const buttons = [...(sidebar.current?.querySelectorAll<HTMLButtonElement>("[data-conv], [data-team]") ?? [])];
     const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
     if (at < 0 || !buttons.length) return;
     e.preventDefault();
@@ -604,6 +636,8 @@ export function Inbox({
     toast[n > 0 ? "success" : "info"](n > 0 ? `${n} réponse${n > 1 ? "s" : ""} à relire` : "Aucun message non lu");
   };
 
+  const shownView = browsing ? "teams" : filter;
+
   return (
     <div className="flex h-full min-h-0">
       <QuickSwitcher
@@ -637,7 +671,7 @@ export function Inbox({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Rechercher"
-              aria-label="Rechercher une discussion ou un message"
+              aria-label={browsing ? "Rechercher une équipe, un canal ou un message" : "Rechercher une discussion ou un message"}
               className="h-9 rounded-full pl-9"
             />
             {query && (
@@ -665,9 +699,7 @@ export function Inbox({
             open={browsingOlder}
             onOpenChange={setBrowsingOlder}
             onOpened={(threadId) => {
-              setQuery("");
-              setCollapsed(OPEN_ALL);
-              setFilter("all");
+              revealInList();
               setSelected(threadId);
             }}
           />
@@ -679,9 +711,7 @@ export function Inbox({
             open={browsingActivity}
             onOpenChange={setBrowsingActivity}
             onOpened={(threadId, hit) => {
-              setQuery("");
-              setCollapsed(OPEN_ALL);
-              setFilter("all");
+              revealInList();
               // Sur le message concerné quand la ligne en désigne un (mention, réaction, enregistré).
               select(threadId, hit ?? null);
             }}
@@ -691,10 +721,7 @@ export function Inbox({
             open={starting}
             onOpenChange={setStarting}
             onOpened={(threadId) => {
-              // La conversation peut tomber dans un groupe replié (« Autres ») : on l'ouvre.
-              setQuery("");
-              setCollapsed(OPEN_ALL);
-              setFilter("all");
+              revealInList();
               setSelected(threadId);
             }}
           />
@@ -718,20 +745,23 @@ export function Inbox({
             onDragCancel={endDrag}
             accessibility={{ announcements, screenReaderInstructions: { draggable: "" } }}
           >
-          <nav aria-label="Discussions" onKeyDown={onListKey} {...listHold.handlers} className="flex flex-col px-2 pb-3">
-            {!query && (
-              <div role="radiogroup" aria-label="Filtrer les discussions" className="mx-2 mb-1 flex gap-1">
-                {FILTERS.map((f) => (
+          <nav aria-label={browsing ? "Équipes et canaux" : "Discussions"} onKeyDown={onListKey} {...listHold.handlers} className="flex flex-col px-2 pb-3">
+            {(!query || browsing) && (
+              <div role="radiogroup" aria-label="Ce que montre la liste" className="mx-2 mb-1 flex gap-1">
+                {VIEWS.map((f) => (
                   <Tooltip key={f.id}>
                     <TooltipTrigger asChild>
                       <button
                         type="button"
                         role="radio"
-                        aria-checked={filter === f.id}
-                        onClick={() => setFilter(f.id)}
+                        aria-checked={shownView === f.id}
+                        onClick={() => {
+                          if (f.id !== "teams") setFilter(f.id);
+                          trame.setInboxView(f.id === "teams" ? "teams" : "chats");
+                        }}
                         className={cn(
                           "rounded-full px-2.5 py-0.5 text-xs transition-colors",
-                          filter === f.id ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                          shownView === f.id ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
                         )}
                       >
                         {f.label}
@@ -743,7 +773,18 @@ export function Inbox({
                 ))}
               </div>
             )}
-            {GROUPS.map((g) => {
+            {browsing && (
+              <TeamsBrowser
+                {...teams}
+                query={query}
+                opened={trame.teamsOpen}
+                active={current?.threadId ?? null}
+                onToggle={trame.setTeamsOpen}
+                onOpen={select}
+                onRetry={teams.reload}
+              />
+            )}
+            {!browsing && GROUPS.map((g) => {
               const list = shownGroups[g.id];
               // Pendant un glisser, chaque section s'affiche même vide : on peut y déposer.
               const empty = list.length === 0;
@@ -789,7 +830,7 @@ export function Inbox({
                 </DropSection>
               );
             })}
-            {all.length === 0 && (
+            {!browsing && all.length === 0 && (
               <p className="px-3 py-8 text-center text-sm text-muted-foreground">{query ? "Aucune discussion à ce nom." : filter === "pending" ? "Rien à traiter." : "Aucune discussion."}</p>
             )}
             <MessageSearchResults trame={trame} query={query} onOpen={(h) => h.threadId && select(h.threadId, h)} />
@@ -809,6 +850,7 @@ export function Inbox({
             conversation={current}
             draft={draftOf.get(current.threadId) ?? null}
             found={found?.threadId === current.threadId ? found : null}
+            browsed={channel !== null}
             favorite={isFavorite(current.threadId)}
             onFavorite={() => toggleFavorite(current)}
             onBrief={(t) => (wide ? setDock((d) => (d === "brief" ? null : "brief")) : onBrief(t))}

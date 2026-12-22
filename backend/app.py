@@ -886,6 +886,11 @@ def create_app(
                 # Dernier alignement des favoris de Trame sur les épinglées (None : pas encore).
                 "pinned_sync": getattr(watcher, "pinned_sync", None)}
 
+    @app.get("/api/teams/channels")
+    def teams_channels(fresh: bool = False):
+        """Équipes Teams de l'utilisateur et leurs canaux (lecture seule)."""
+        return {"ok": True, **watcher.teams_channels(fresh)}
+
     @app.post("/api/calls/link")
     def call_link(body: CallBody):
         """Le lien Teams d'un appel (audio ou vidéo) vers une conversation ou une personne de
