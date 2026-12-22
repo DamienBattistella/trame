@@ -18,6 +18,32 @@ export const isTrackingPixel = (width?: number, height?: number): boolean =>
   (width !== undefined && width <= 2 && (height === undefined || height <= 2)) ||
   (height !== undefined && height <= 2 && width === undefined);
 
+/** Côté maximal d'une icône (réseau social, téléphone de signature), en pixels. */
+const ICON_MAX = 48;
+/** Une image s'agrandit au clic, sauf une icône (toutes ses dimensions connues sous 48 px) et
+ *  une image posée dans un lien : là, le clic ouvre le lien, comme dans Outlook. */
+export const isZoomableImage = ({ linked, width, height }: { linked: boolean; width?: number; height?: number }): boolean => {
+  const sides = [width, height].filter((side) => side !== undefined);
+  return !linked && !(sides.length > 0 && sides.every((side) => side <= ICON_MAX));
+};
+
+interface Aligned {
+  localName: string;
+  parentElement: Aligned | null;
+  getAttribute(name: string): string | null;
+}
+/** Un tableau centré par ce qui le contient (`<td align="center">`, `<center>`), comme dans Outlook :
+ *  l'attribut `align` centre aussi les blocs, contrairement à `text-align`. Le plus proche décide,
+ *  sans sortir du tableau englobant. */
+export function centredByParent(table: Aligned): boolean {
+  for (let el = table.parentElement; el && el.localName !== "table"; el = el.parentElement) {
+    if (el.localName === "center") return true;
+    const align = el.getAttribute("align");
+    if (align) return align.toLowerCase() === "center";
+  }
+  return false;
+}
+
 /** Longueur au-delà de laquelle une fin de mail n'est plus une mention légale qu'on replie. */
 const LEGAL_MAX = 3000;
 const BLOCKS = new Set(["address", "blockquote", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ol", "p", "pre", "table", "td", "th", "tr", "ul"]);
@@ -56,7 +82,7 @@ export function signatureContactIcons(table: HTMLTableElement): ReadonlyMap<Elem
     const images = icon.querySelectorAll("img");
     if (images.length !== 1) continue;
     const [image] = images;
-    if ((dimension(image, "width") ?? 0) > 48 || (dimension(image, "height") ?? 0) > 48) continue;
+    if ((dimension(image, "width") ?? 0) > ICON_MAX || (dimension(image, "height") ?? 0) > ICON_MAX) continue;
     const links = Array.from(details.querySelectorAll<HTMLAnchorElement>("a[href]")).filter(
       (link) => !isBlankText(link.textContent || "") && (link.protocol === "mailto:" || link.protocol === "tel:"),
     );

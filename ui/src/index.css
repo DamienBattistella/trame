@@ -30,6 +30,8 @@
 :root {
   --font-emoji: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", "Trame Emoji";
   --radius: 0.65rem;
+  /* Largeur de lecture du texte d'un mail (DESIGN.md, « Largeurs et points de rupture »). */
+  --mail-measure: 105ch;
   --background: oklch(1 0 0);
   --foreground: oklch(0.141 0.005 285.823);
   --card: oklch(1 0 0);
@@ -243,8 +245,9 @@
   .mail-rich-body :where(td, th, li, blockquote) > :where(:last-child) {
     margin-block-end: 0;
   }
-  .mail-rich-body :where(p, li, blockquote, h1, h2, h3, h4, h5, h6, pre, dl) {
-    max-inline-size: 80ch;
+  /* Le texte garde une largeur de lecture ; un tableau, un code ou un bloc prend toute la carte. */
+  .mail-rich-body :where(p, li, blockquote, h1, h2, h3, h4, h5, h6, dl) {
+    max-inline-size: var(--mail-measure);
   }
   .mail-rich-body :where(ol, ul) {
     padding-inline-start: 1.5em;
@@ -297,6 +300,24 @@
     max-inline-size: 100%;
     block-size: auto;
     vertical-align: middle;
+  }
+  /* Une image agrandie au clic : le bouton épouse l'image, sans rien changer à la mise en page du mail. */
+  .mail-image {
+    display: inline-block;
+    max-inline-size: 100%;
+    vertical-align: middle;
+    border-radius: 0.375rem;
+    cursor: zoom-in;
+    transition: box-shadow 150ms;
+  }
+  .mail-image > img {
+    display: block;
+    border-radius: inherit;
+  }
+  .mail-image:hover { box-shadow: 0 0 0 2px var(--border); }
+  .mail-image:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--ring);
   }
   .mail-table-scroll {
     max-inline-size: 100%;

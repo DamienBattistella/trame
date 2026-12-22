@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isBlankText, isTrackingPixel } from "../src/lib/mailHtml.ts";
+import { centredByParent, isBlankText, isTrackingPixel, isZoomableImage } from "../src/lib/mailHtml.ts";
 import { isLegalStart, mailPreview } from "../src/lib/mail.ts";
 
 test("une ligne faite d'espaces insécables ou invisibles est vide", () => {
@@ -16,6 +16,26 @@ test("un pixel de suivi est écarté, une vraie image jamais", () => {
   assert.equal(isTrackingPixel(undefined, undefined), false);
   assert.equal(isTrackingPixel(1, 40), false);
   assert.equal(isTrackingPixel(120, 40), false);
+});
+
+test("une capture s'agrandit au clic, pas une icône ni une image posée dans un lien", () => {
+  assert.equal(isZoomableImage({ linked: false, width: 604, height: 298 }), true);
+  assert.equal(isZoomableImage({ linked: false }), true); // taille inconnue : une image comme une autre
+  assert.equal(isZoomableImage({ linked: false, width: 24, height: 24 }), false);
+  assert.equal(isZoomableImage({ linked: false, width: 24 }), false);
+  assert.equal(isZoomableImage({ linked: false, width: 600, height: 40 }), true); // un bandeau n'est pas une icône
+  assert.equal(isZoomableImage({ linked: true, width: 604, height: 298 }), false); // le clic ouvre le lien
+});
+
+test("un tableau est centré par la cellule la plus proche qui dit son alignement", () => {
+  type El = Parameters<typeof centredByParent>[0];
+  const inside = (...path: [string, string?][]) =>
+    path.reduce<El | null>((parentElement, [localName, align]) => ({ localName, parentElement, getAttribute: () => align ?? null }), null)!;
+  assert.equal(centredByParent(inside(["table"], ["tr"], ["td", "center"], ["table"])), true);
+  assert.equal(centredByParent(inside(["center"], ["div"], ["table"])), true);
+  assert.equal(centredByParent(inside(["tr", "center"], ["td", "left"], ["table"])), false);
+  // L'alignement d'un tableau, ou de ce qui l'entoure, ne passe pas aux tableaux imbriqués.
+  assert.equal(centredByParent(inside(["td", "center"], ["table", "center"], ["tr"], ["td"], ["table"])), false);
 });
 
 test("début d'une mention légale", () => {
