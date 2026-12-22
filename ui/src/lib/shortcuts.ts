@@ -140,7 +140,7 @@ export const SHORTCUTS: ShortcutGroup[] = [
       { keys: [["Ctrl", "K"]], label: "Palette : aller à une conversation, ou « > » pour les commandes" },
       { keys: [["Ctrl", "F"]], label: "Rechercher une discussion ou un message" },
       { keys: [["Ctrl", "N"]], label: "Nouvelle conversation" },
-      { keys: [["Alt", "↓"], ["Alt", "↑"]], label: "Conversation non lue ou à relire suivante / précédente" },
+      { keys: [["Alt", "↓"], ["Alt", "↑"]], label: "Conversation à traiter suivante / précédente" },
       { keys: [["Alt", "Maj", "↓"], ["Alt", "Maj", "↑"]], label: "Conversation suivante / précédente dans la liste" },
       { keys: [["↓"], ["↑"]], label: "Parcourir la liste (une fois dedans)" },
       { keys: [["Échap"]], label: "Revenir de la discussion à la liste" },
@@ -150,10 +150,10 @@ export const SHORTCUTS: ShortcutGroup[] = [
     title: "Conversation",
     items: [
       { keys: [["Alt", "F"]], label: "Épingler ou retirer la conversation des favoris" },
-      { keys: [["Alt", "M"]], label: "Marquer la conversation comme lue" },
+      { keys: [["Alt", "M"]], label: "Marquer la conversation comme traitée" },
       { keys: [["Alt", "A"]], label: "Archiver ou désarchiver la conversation" },
       { keys: [["Ctrl", "Maj", "↑"], ["Ctrl", "Maj", "↓"]], label: "Monter / descendre le favori (dans la liste)" },
-      { keys: [["Maj", "F10"]], label: "Menu de la conversation : favoris, marquer comme lu, archiver" },
+      { keys: [["Maj", "F10"]], label: "Menu de la conversation : favoris, marquer comme traité, archiver" },
     ],
   },
   {

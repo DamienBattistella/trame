@@ -328,6 +328,7 @@ export function Wizard({ trame, onStart, onFinish }: { trame: Trame; onStart?: (
           : `Trame les suit toutes et te prépare des brouillons. Le robot le laisse répondre seul, après ${countdown} s.`,
       body: (
         <ConversationList
+          attention={trame.attention}
           className="h-[clamp(6rem,calc(100dvh-30rem),26rem)]"
           items={convs}
           renderRow={(c) => {
@@ -337,10 +338,10 @@ export function Wizard({ trame, onStart, onFinish }: { trame: Trame; onStart?: (
                 <div className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pl-4">
                   <InitialsAvatar name={c.displayName} presence={c.presence} className="size-8" />
                   <span className="flex min-w-0 flex-1 flex-col text-left">
-                    <span className={cn("truncate transition-colors", c.unread && "font-semibold text-foreground")}>{c.displayName}</span>
+                    <span className={cn("truncate transition-colors", trame.attention.has(c.threadId) && "font-semibold text-foreground")}>{c.displayName}</span>
                     <span className="truncate text-xs text-muted-foreground">{SURFACE_HINT[c.surface]}</span>
                   </span>
-                  <ConversationMeta c={c} />
+                  <ConversationMeta c={c} attention={trame.attention.has(c.threadId)} />
                 </div>
                 <AutoToggle name={c.displayName} mode={auto ? "auto" : "draft"} onChange={(v) => setAuto(c.threadId, v === "auto")} />
               </div>

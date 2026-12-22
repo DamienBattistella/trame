@@ -58,6 +58,6 @@ export function filterPalette<C>(
     const s = best([item.label, item.group, ...(item.keywords ?? [])].map((t) => score(t, q)));
     if (s !== null) ranked.push({ entry: { kind: "command", item }, rank: s * 4 + 2 });
   }
-  // Tri stable : à rang égal, l'ordre de la liste (favoris, à relire, non lues…) est gardé.
+  // Tri stable : à rang égal, l'ordre de la liste (favoris, discussions…) est gardé.
   return ranked.sort((a, b) => a.rank - b.rank).slice(0, max).map((r) => r.entry);
 }

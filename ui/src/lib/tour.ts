@@ -42,7 +42,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     id: "sidebar",
     title: "Tes conversations",
-    body: "Favoris en haut, puis les discussions dans l'ordre de Teams, les archivées en bas. Un point signale un non-lu ; clic droit pour épingler, marquer comme lu ou archiver.",
+    body: "Favoris en haut, puis les discussions dans l'ordre de Teams, les archivées en bas. Un point signale une conversation à traiter ; clic droit pour épingler, marquer comme traité ou archiver.",
     target: '[data-tour="sidebar"]',
     tab: "inbox",
     side: "right",
