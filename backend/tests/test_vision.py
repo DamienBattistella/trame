@@ -8,7 +8,7 @@ from brain import claude as claude_mod
 from brain.base import build_prompt, image_block
 from drivers.mock import MockTeamsDriver
 from models import ImageRef, IncomingMessage, MessageRef, Surface
-from conftest import FakeBrain
+from conftest import FakeBrain, at_noon
 
 DM = "19:bb22@thread.v2"
 JPEG = "data:image/jpeg;base64," + "A" * 40
@@ -108,6 +108,7 @@ def test_reply_to_an_image_only_message_finds_it_and_sees_it(make_client):
 def test_auto_draft_context_keeps_the_images(make_client):
     brain = SeeingBrain()
     _client, watcher, _driver = make_client(driver=ScreenshotDriver(interval=9999), brain=brain)
+    at_noon(watcher)
     summary = watcher._summary(DM, 15)
     assert summary.startswith("Lucas Bernard: [image 1]\n[image]\n[image 2]")
     assert watcher._history_images[DM] == [JPEG, PNG]

@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from conftest import FakeBrain, RefusingDriver
+from conftest import FakeBrain, RefusingDriver, at_noon
 from drivers.mock import MockTeamsDriver
 from models import IncomingMessage, Surface
 
@@ -348,5 +348,6 @@ def test_thread_read_falls_back_to_opening_the_conversation(make_client):
 
 def test_draft_context_is_read_without_opening_the_conversation(make_client):
     _client, watcher, driver = make_client(driver=_looking_at(DirectReader(interval=9999)))
+    at_noon(watcher)
     text = watcher._summary(DM_DRAFT, 10)
     assert "Ana: API 2" in text and driver.opened == []

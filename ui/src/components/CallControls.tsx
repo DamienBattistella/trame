@@ -1,6 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Loader2, Phone, PhoneOff, Video } from "lucide-react";
+import { Loader2, PanelRightOpen, Phone, PhoneOff, Video } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -18,8 +18,8 @@ import {
   teamsWebOpen,
   teamsWebVisible,
 } from "@/desktop";
-import { callWindowUrl, inAppMeetingUrl } from "@/lib/calls";
-import { callCommand, callState, dispatchCall, onParkAfterCall, subscribeCalls } from "@/lib/callStore";
+import { type CallWindow, callWindowUrl, inAppMeetingUrl, stagedCall } from "@/lib/calls";
+import { callCommand, callState, callView, dispatchCall, onParkAfterCall, subscribeCalls } from "@/lib/callStore";
 import { canNotifyCall } from "@/lib/notifyPrefs";
 import { cn } from "@/lib/utils";
 
@@ -32,8 +32,8 @@ export type CallTarget = { threadId?: string | null; mri?: string | null; name?:
 
 /**
  * Passe un appel : « Préparation de l'appel… » tout de suite, le moteur nomme qui sonnerait,
- * puis la fenêtre d'appel de Trame s'ouvre sur Teams web. Un refus retire l'indicateur et le dit.
- * Un appel déjà ouvert n'est jamais remplacé : sa fenêtre passe devant.
+ * puis la page d'appel (Teams web) s'ouvre dans Trame, ou dans sa fenêtre si c'est la disposition
+ * choisie. Un refus retire l'indicateur et le dit. Un appel déjà ouvert n'est jamais remplacé.
  */
 export async function startCall(trame: Trame, target: CallTarget, label: string, video: boolean): Promise<void> {
   const now = callState();
@@ -42,7 +42,7 @@ export async function startCall(trame: Trame, target: CallTarget, label: string,
     return;
   }
   if (now.active === "teams-web") {
-    toast.info("Un appel est déjà en cours", { description: "Termine-le avant d'en passer un autre.", action: { label: "Afficher", onClick: () => void teamsWebOpen(true) } });
+    toast.info("Un appel est déjà en cours", { description: "Termine-le avant d'en passer un autre.", action: isStaged() ? undefined : { label: "Afficher", onClick: () => void teamsWebOpen(true) } });
     return;
   }
   if (!isDesktop()) {
@@ -58,32 +58,35 @@ export async function startCall(trame: Trame, target: CallTarget, label: string,
     toast.error(`Appel impossible${label ? ` avec ${label}` : ""}`, { description: res.ok ? "Lien d'appel refusé." : res.error });
     return;
   }
-  const opened = await teamsCallOpen(url);
+  const opened = await teamsCallOpen(url, callView() !== "window");
   if (typeof opened === "object") {
     dispatchCall({ type: "dial-failed", key });
-    toast.error("La fenêtre d'appel ne s'ouvre pas", { description: opened.error });
+    toast.error("L'appel ne s'ouvre pas", { description: opened.error });
     return;
   }
   dispatchCall({ type: "dial-open", key });
-  if (opened === "focused") toast.info("Un appel est déjà ouvert", { description: "Sa fenêtre passe devant. Raccroche avant d'en passer un autre." });
+  if (opened === "focused") toast.info("Un appel est déjà ouvert", { description: "Raccroche avant d'en passer un autre." });
 }
 
-/** Rejoint une réunion dans la fenêtre d'appel de Trame, ou ouvre Teams depuis le navigateur. */
-export async function joinMeeting(rawUrl: string): Promise<void> {
+/** Rejoint une réunion dans Trame, ou ouvre Teams depuis le navigateur. */
+export async function joinMeeting(rawUrl: string, title = ""): Promise<void> {
   const url = inAppMeetingUrl(rawUrl);
   if (!url) return;
   if (!isDesktop()) {
     await openExternal(rawUrl).catch((e) => toast.error("Ouverture de la réunion impossible", { description: String(e) }));
     return;
   }
-  const opened = await teamsCallOpen(url);
+  const opened = await teamsCallOpen(url, callView() !== "window");
   if (typeof opened === "object") {
     toast.error("Impossible de rejoindre la réunion dans Trame", { description: opened.error });
     return;
   }
-  dispatchCall({ type: "call-window-open" });
-  if (opened === "focused") toast.info("Un appel est déjà ouvert", { description: "Sa fenêtre passe devant. Raccroche avant de rejoindre la réunion." });
+  dispatchCall({ type: "call-window-open", label: title });
+  if (opened === "focused") toast.info("Un appel est déjà ouvert", { description: "Raccroche avant de rejoindre la réunion." });
 }
+
+/** L'appel est-il déjà sous les yeux, dans la fenêtre de Trame ? */
+const isStaged = () => stagedCall(callState(), callView()) !== null;
 
 /** Un geste d'appel dans Teams intégré ; la réponse du pont, ou null s'il ne répond pas. */
 async function bridgeCall(op: string, args: Record<string, unknown> = {}) {
@@ -97,12 +100,13 @@ async function bridgeCall(op: string, args: Record<string, unknown> = {}) {
 
 async function answer(video: boolean) {
   dispatchCall({ type: "answer" });
-  // L'appel se déroule dans Teams intégré : il se montre d'abord (micro et caméra s'y autorisent).
-  if (!(await teamsWebVisible()) && (await teamsWebOpen(true)) === null) dispatchCall({ type: "shown-for-call" });
+  // L'appel se déroule dans Teams intégré : il se montre d'abord (micro et caméra s'y autorisent),
+  // dans Trame (CallStage le place dès cet état) ou dans sa fenêtre.
+  if (!(await teamsWebVisible()) && (callView() !== "window" || (await teamsWebOpen(true)) === null)) dispatchCall({ type: "shown-for-call" });
   const r = await bridgeCall("callanswer", { video });
   if (!r?.ok) {
     dispatchCall({ type: "answer-failed" });
-    toast.error("Réponse impossible depuis Trame", { description: `${r?.error ?? "Teams intégré ne répond pas"}. Réponds dans la fenêtre Teams.` });
+    toast.error("Réponse impossible depuis Trame", { description: `${r?.error ?? "Teams intégré ne répond pas"}. Réponds dans la page Teams affichée.` });
   }
 }
 
@@ -115,13 +119,29 @@ async function decline() {
   }
 }
 
-async function hangUp(where: "teams-web" | "teams-call") {
+async function hangUp(where: CallWindow) {
   if (where === "teams-call") return void teamsCallClose();
   const r = await bridgeCall("callhangup");
   if (!r?.ok) {
-    toast.error("Raccrocher depuis Trame n'a pas marché", { description: `${r?.error ?? "Teams intégré ne répond pas"}. Raccroche dans la fenêtre Teams.` });
-    void teamsWebOpen(true);
+    toast.error("Raccrocher depuis Trame n'a pas marché", { description: `${r?.error ?? "Teams intégré ne répond pas"}. Raccroche dans la page Teams affichée.` });
+    if (!isStaged()) void teamsWebOpen(true);
   }
+}
+
+/** « Raccrocher », le même dans la barre de l'appel et sur l'indicateur d'un appel dans sa fenêtre. */
+export function HangUpButton({ where }: { where: CallWindow }) {
+  return (
+    <Button size="sm" variant="destructive" className="h-7 shrink-0 rounded-full" onClick={() => void hangUp(where)}>
+      <PhoneOff className="size-3.5" /> Raccrocher
+    </Button>
+  );
+}
+
+/** Ramène dans Trame un appel ouvert dans sa fenêtre. */
+function bringBack(trame: Trame) {
+  trame.setCallView("side");
+  if (callState().active === "teams-web") dispatchCall({ type: "shown-for-call" });
+  dispatchCall({ type: "view", view: "side" });
 }
 
 /** Boutons d'appel d'une conversation (tête-à-tête ou groupe) : audio et vidéo. */
@@ -163,8 +183,8 @@ export function CallButtons({ trame, threadId, label, className }: { trame: Tram
 
 /**
  * L'appel du moment, par-dessus toutes les sections : un appel entrant (Répondre en vidéo, en
- * audio, Refuser), un appel en préparation, ou l'appel en cours (Afficher, Raccrocher). Prévient
- * aussi par une notification Windows quand Trame n'est pas au premier plan.
+ * audio, Refuser), un appel en préparation, ou un appel ouvert dans sa fenêtre (Afficher, Ramener
+ * dans Trame, Raccrocher) ; montré dans Trame, il a sa propre barre (CallStage). Prévient aussi par une notification Windows quand Trame n'est pas au premier plan.
  */
 export function CallOverlay({ trame }: { trame: Trame }) {
   const call = useCallState();
@@ -234,19 +254,20 @@ export function CallOverlay({ trame }: { trame: Trame }) {
               {call.outgoing.label ? <> avec <span className="font-medium">{call.outgoing.label}</span></> : null}…
             </span>
           </motion.div>
-        ) : call.active ? (
+        ) : call.active && !stagedCall(call, trame.callView) ? (
           <motion.div key="active" role="status" initial={{ opacity: 0, y: -12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -12 }} transition={spring} className={cn(pill, "py-1.5")}>
             <span className="relative flex size-2" aria-hidden>
               <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-75" />
               <span className="relative inline-flex size-2 rounded-full bg-success" />
             </span>
-            <span className="text-sm font-medium">{call.active === "teams-call" ? "Fenêtre d'appel ouverte" : "Appel en cours"}</span>
+            <span className="text-sm font-medium">Appel en cours</span>
             <Button size="sm" variant="outline" className="h-7 rounded-full" onClick={() => void (call.active === "teams-call" ? teamsCallShow() : teamsWebOpen(true))}>
               Afficher
             </Button>
-            <Button size="sm" variant="destructive" className="h-7 rounded-full" onClick={() => void hangUp(call.active!)}>
-              <PhoneOff className="size-3.5" /> Raccrocher
+            <Button size="sm" variant="outline" className="h-7 rounded-full" onClick={() => bringBack(trame)}>
+              <PanelRightOpen className="size-3.5" /> Ramener dans Trame
             </Button>
+            <HangUpButton where={call.active} />
           </motion.div>
         ) : null}
       </AnimatePresence>

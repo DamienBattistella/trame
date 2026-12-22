@@ -1889,7 +1889,7 @@ export function DiscussionView({
         {c.surface !== "channel" && !meeting && !c.threadId.startsWith("19:meeting_") && (
           <CallButtons trame={trame} threadId={c.threadId} label={c.displayName} />
         )}
-        <JoinMeeting meeting={meeting} />
+        <JoinMeeting meeting={meeting} title={c.displayName} />
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1">
             {!browsed && (

@@ -532,8 +532,8 @@ filtre « Enregistrés » du panneau Activité Teams. `48:reminders` répond 404
 
 ### 16. Appels — ops `calltargets`, `callstate`, `callanswer`, `calldecline`, `callhangup`
 
-Trame ne parle à aucun service d'appel : un appel passé s'ouvre dans la fenêtre « Appel · Trame »
-(`teams_call_open`, Tauri) sur un lien Teams, et Teams web fait l'appel. Cette fenêtre partage le
+Trame ne parle à aucun service d'appel : un appel passé s'ouvre dans une page Teams web à part
+(`teams_call_open`, Tauri) sur un lien Teams, et Teams web fait l'appel. Cette page partage le
 profil WebView2 de Teams intégré (mêmes options de lancement, sans quoi WebView2 refuse le
 profil) mais **pas le pont** : sa page n'appelle rien dans Trame. Une seule à la fois ; déjà
 ouverte, elle passe devant et rien n'est remplacé. Seuls les liens `/l/call/…`,
@@ -566,8 +566,24 @@ gardent Teams dans la page web au lieu de proposer l'application.
   bouge jamais. Les lectures sur les services passent.
 - Diagnostic : `call` dans `diagnose` (phase, boutons repérés), jamais un nom.
 
-Micro et caméra : la demande d'autorisation de WebView2 s'affiche dans la fenêtre visible (fenêtre
-d'appel, ou Teams intégré montré pour répondre). **Pas encore vérifié en direct** : les libellés de
+**Où se montre l'appel** (`CallStage`, `ui/src/lib/calls.ts`, `src-tauri/src/dock.rs`). La page
+de l'appel (celle d'un appel passé, ou Teams intégré pour un appel reçu) s'affiche dans la fenêtre
+de Trame : à la place de la section, ou dans une colonne à côté ; ou dans sa propre fenêtre
+(« Appel · Trame »). Le choix est retenu dans `ui.call_view` (`full`, `side`, `window`) ; ouvrir une
+section pendant un appel en grand le met à côté, pour cet appel seulement.
+
+- `call_view_place` fait de la fenêtre Teams une fenêtre **enfant** de celle de Trame (`SetParent`)
+  et la pose sur le rectangle mesuré par l'interface ; `call_view_float` et `teams_web_hide` lui
+  rendent son style et son indépendance. La page n'est jamais rechargée : l'appel continue d'une
+  disposition à l'autre. Seules `teams-call` et `teams-web` sont acceptées.
+- C'est une vue native, toujours au-dessus de l'interface : `placeCall` la resserre pour un toast ou
+  le panneau de l'agent, et la retire hors de la vue (sans la cacher, une page cachée est gelée) le
+  temps d'un dialogue. Un nouvel élément qui passe par-dessus une section porte un `role` de
+  dialogue ou de menu, ou `data-trame-overlay`.
+- À la fin d'un appel reçu, Teams intégré retourne hors écran.
+
+Micro et caméra : la demande d'autorisation de WebView2 s'affiche au coin de la page visible (dans
+Trame, dans la fenêtre d'appel, ou Teams intégré montré pour répondre). **Pas encore vérifié en direct** : les libellés de
 la notification d'appel entrant et du bouton Raccrocher de Teams v2, et le passage des liens
 `/l/call/` sans page d'accueil. `diagnose` rend de quoi les ajuster.
 

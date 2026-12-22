@@ -5,17 +5,17 @@ import { joinMeeting } from "@/components/CallControls";
 import { meetingUrl } from "@/lib/meeting";
 import type { MeetingLink } from "@/types";
 
-/** « Rejoindre » d'une conversation ou d'un événement de réunion : la réunion s'ouvre dans la
- *  fenêtre d'appel de Trame (Teams web, même session) ; hors de l'application de bureau, dans
+/** « Rejoindre » d'une conversation ou d'un événement de réunion : la réunion s'ouvre
+ *  dans Trame (Teams web, même session) ; hors de l'application de bureau, dans
  *  Teams comme avant. Mis en avant quand la réunion est en cours. */
-export function JoinMeeting({ meeting }: { meeting: MeetingLink | null | undefined }) {
+export function JoinMeeting({ meeting, title }: { meeting: MeetingLink | null | undefined; title?: string }) {
   const url = meetingUrl(meeting?.url);
   if (!url) return null;
   const live = meeting?.live === true;
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button size="sm" variant={live ? "default" : "outline"} className="shrink-0 rounded-full" onClick={() => void joinMeeting(url)}>
+        <Button size="sm" variant={live ? "default" : "outline"} className="shrink-0 rounded-full" onClick={() => void joinMeeting(url, title)}>
           {live ? (
             <span className="relative flex size-2" aria-hidden>
               <span className="absolute inline-flex size-full animate-ping rounded-full bg-current opacity-75" />

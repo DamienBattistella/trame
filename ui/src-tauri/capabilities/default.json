@@ -48,6 +48,8 @@
     "allow-teams-call-open",
     "allow-teams-call-show",
     "allow-teams-call-close",
+    "allow-call-view-place",
+    "allow-call-view-float",
     "allow-notify",
     "allow-save-mail-eml",
     "allow-set-tray-badge",

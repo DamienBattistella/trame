@@ -91,7 +91,7 @@ export function Calls({ trame, onOpenConversation }: { trame: Trame; onOpenConve
     <section aria-label="Appels" className="flex w-full max-w-6xl flex-col gap-5 pb-6">
       <PageHeader
         title="Appels"
-        description="Tes appels Teams, passés et reçus dans Trame. L'appel s'ouvre dans une fenêtre Teams de Trame, avec ta session."
+        description="Tes appels Teams, passés et reçus dans Trame. L'appel s'ouvre ici même, avec ta session Teams."
         actions={
           <IconAction label="Relire" hint="Relire l'historique des appels" disabled={loading} onClick={() => void load()}>
             {loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}

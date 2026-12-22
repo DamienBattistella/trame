@@ -16,6 +16,8 @@ fn main() {
             "teams_call_open",
             "teams_call_show",
             "teams_call_close",
+            "call_view_place",
+            "call_view_float",
             "outlook_web_open",
             "outlook_web_close",
             "outlook_web_net",

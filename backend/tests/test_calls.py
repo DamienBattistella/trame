@@ -131,6 +131,23 @@ def test_calls_preferences_are_saved_and_survive_other_saves(make_client, fresh_
     assert (saved["calls_filter"], saved["calls_seen_at"], saved["future_option"]) == ("outgoing", "2026-12-11T08:00:00", 7)
 
 
+def test_call_view_is_saved_and_survives_other_saves(make_client, fresh_home):
+    from settings import from_config
+
+    assert from_config({}).ui.call_view == "full"
+    assert from_config({"ui": {"call_view": "plafond"}}).ui.call_view == "full"
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("ui", {})["future_option"] = 7
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    client, _watcher, _driver = make_client()
+    assert client.put("/api/settings", json={"ui": {"call_view": "side"}}).status_code == 200
+    assert client.put("/api/settings", json={"ui": {"calls_filter": "missed"}}).status_code == 200
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert (saved["call_view"], saved["calls_filter"], saved["future_option"]) == ("side", "missed", 7)
+    assert client.get("/api/settings").json()["settings"]["ui"]["call_view"] == "side"
+
+
 def test_calls_preferences_refuse_bad_values_and_default_when_absent(make_client):
     from settings import from_config
 

@@ -188,6 +188,8 @@ export interface Settings {
     notifyQuiet: boolean; notifyQuietFrom: string; notifyQuietTo: string;
     /** Section Appels : le filtre choisi, et la dernière visite (ISO, heure locale). */
     callsFilter: CallsFilter; callsSeenAt: string | null;
+    /** Où se montre un appel en cours. */
+    callView: CallView;
     /** Section Discussions : la vue ouverte (conversations, ou équipes et canaux), et les équipes dépliées. */
     inboxView: "chats" | "teams"; teamsOpen: string[];
     mcpServersView: "map" | "list";
@@ -197,6 +199,10 @@ export interface Settings {
 /** Section Appels : tout l'historique, les manqués, les reçus ou les passés. */
 export type CallsFilter = "all" | "missed" | "incoming" | "outgoing";
 export const CALLS_FILTERS: readonly CallsFilter[] = ["all", "missed", "incoming", "outgoing"];
+
+/** Un appel en cours : à la place de la section, dans une colonne à côté, ou dans sa fenêtre. */
+export type CallView = "full" | "side" | "window";
+export const CALL_VIEWS: readonly CallView[] = ["full", "side", "window"];
 
 export type ConversationSort = "recent" | "alpha";
 export type Theme = "dark" | "light";

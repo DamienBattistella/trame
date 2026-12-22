@@ -182,14 +182,14 @@ export async function teamsWebEval(script: string): Promise<boolean> {
   }
 }
 
-/** Ouvre un appel ou une réunion dans la fenêtre d'appel de Trame (Teams web, même session que
- *  Teams intégré). « opened » : nouvelle fenêtre ; « focused » : un appel y était déjà, il passe
+/** Ouvre un appel ou une réunion : dans Trame (`docked`, la page attend alors sa place, voir
+ *  `callViewPlace`) ou dans la fenêtre d'appel (Teams web, même session que Teams intégré). « opened » : nouvelle fenêtre ; « focused » : un appel y était déjà, il passe
  *  devant et rien n'est remplacé ; sinon le message d'erreur. */
-export async function teamsCallOpen(url: string): Promise<"opened" | "focused" | { error: string }> {
+export async function teamsCallOpen(url: string, docked: boolean): Promise<"opened" | "focused" | { error: string }> {
   const t = tauri();
   if (!t?.core) return { error: "Les appels s'ouvrent dans l'application de bureau Trame." };
   try {
-    return (await t.core.invoke("teams_call_open", { url })) === false ? "focused" : "opened";
+    return (await t.core.invoke("teams_call_open", { url, docked })) === false ? "focused" : "opened";
   } catch (e) {
     return { error: String(e) };
   }
@@ -209,6 +209,27 @@ export async function teamsCallClose(): Promise<void> {
     await tauri()?.core?.invoke("teams_call_close");
   } catch {
     /* déjà fermée */
+  }
+}
+
+/** Montre l'appel dans la fenêtre de Trame, à cette place (pixels CSS), ou l'y cache sans
+ *  l'interrompre (null). Le message d'erreur, ou null. */
+export async function callViewPlace(window: "teams-web" | "teams-call", rect: { x: number; y: number; width: number; height: number } | null): Promise<string | null> {
+  try {
+    // Pixels de l'écran : devicePixelRatio compte l'échelle de Windows et le zoom de l'interface.
+    const px = (v: number) => Math.round(v * globalThis.devicePixelRatio);
+    await tauri()?.core?.invoke("call_view_place", { window, rect: rect && { x: px(rect.x), y: px(rect.y), width: px(rect.width), height: px(rect.height) } });
+    return null;
+  } catch (e) {
+    return String(e);
+  }
+}
+/** Sort l'appel de Trame, dans sa propre fenêtre, sans le couper. */
+export async function callViewFloat(window: "teams-web" | "teams-call"): Promise<void> {
+  try {
+    await tauri()?.core?.invoke("call_view_float", { window });
+  } catch {
+    /* appel déjà fini */
   }
 }
 

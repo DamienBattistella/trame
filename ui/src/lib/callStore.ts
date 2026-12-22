@@ -1,7 +1,8 @@
 // L'état d'appel de l'interface, partagé hors de React : le relais du pont (TeamsWebRelay) y
 // verse les événements de Teams intégré, les boutons d'appel y posent leurs gestes. Les
 // composants le lisent par useSyncExternalStore. Les règles sont dans calls.ts (callReducer).
-import { type CallAction, type CallState, NO_CALL, callReducer, parkAfter } from "./calls.ts";
+import type { CallView } from "../types.ts";
+import { type CallAction, type CallState, NO_CALL, callReducer, parkAfter, stagedCall } from "./calls.ts";
 
 let state: CallState = NO_CALL;
 const listeners = new Set<() => void>();
@@ -9,6 +10,20 @@ const parkers = new Set<() => void>();
 
 export function callState(): CallState {
   return state;
+}
+
+// La disposition retenue dans les réglages, pour les gestes faits hors de React.
+let preferred: CallView = "full";
+export function setPreferredCallView(view: CallView): void {
+  preferred = view;
+}
+/** La disposition de l'appel : celle choisie pour lui, sinon celle des réglages. */
+export const callView = (): CallView => state.view ?? preferred;
+
+/** L'utilisateur va ailleurs dans Trame : l'appel qui prenait toute la place passe à côté, pour
+ *  cet appel seulement (la disposition retenue ne change pas). */
+export function makeRoomForSection(): void {
+  if (stagedCall(state, preferred) && callView() === "full") dispatchCall({ type: "view", view: "side" });
 }
 
 export function subscribeCalls(fn: () => void): () => void {
@@ -63,5 +78,6 @@ export function takeCallReply(payload: { id?: unknown; ok?: boolean; result?: un
 /** Pour les tests : repartir de zéro. */
 export function resetCalls(): void {
   state = NO_CALL;
+  preferred = "full";
   waiting.clear();
 }
