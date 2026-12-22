@@ -1,11 +1,11 @@
 // Appels dans Trame : liens de la fenêtre d'appel, historique de la section Appels, et état
 // d'un appel (entrant, en cours, en préparation). Fonctions pures, testées dans tests/calls.test.ts.
 //
-// Un appel passe par Teams web dans une fenêtre de Trame (« Appel · Trame ») : Trame choisit le
-// lien, Teams fait le reste. Un appel reçu sonne dans Teams intégré : le pont l'annonce, Trame
+// Un appel passe par une page Teams web montrée dans Trame (à la place de la section, à côté, ou
+// dans la fenêtre « Appel · Trame ») : Trame choisit le lien, Teams fait le reste. Un appel reçu sonne dans Teams intégré : le pont l'annonce, Trame
 // propose Répondre / Refuser, et l'interface suit l'appel jusqu'à sa fin.
 import type { TeamsCall } from "../api.ts";
-import type { CallsFilter } from "../types.ts";
+import type { CallsFilter, CallView } from "../types.ts";
 import { meetingUrl } from "./meeting.ts";
 import { dayLabel } from "./teamsActivity.ts";
 
@@ -127,7 +127,7 @@ export function callDurationLabel(s: number): string {
 
 // --- État d'un appel -----------------------------------------------------------------------
 
-/** Où se déroule un appel en cours : Teams intégré (appel reçu) ou la fenêtre d'appel (passé). */
+/** La page où se déroule un appel : Teams intégré (appel reçu) ou celle ouverte pour un appel passé. */
 export type CallWindow = "teams-web" | "teams-call";
 
 export type IncomingCall = {
@@ -144,13 +144,17 @@ export type CallState = {
   incoming: IncomingCall | null;
   /** Un appel en cours, et où. */
   active: CallWindow | null;
+  /** Avec qui, ou quelle réunion ; "" si Trame ne le sait pas. */
+  label: string;
   /** Teams intégré a été montré par Trame pour cet appel : il retourne hors écran à la fin. */
   shownForCall: boolean;
+  /** Disposition choisie pour cet appel ; null : celle retenue dans les réglages. */
+  view: CallView | null;
   /** Un appel en préparation (lien demandé au moteur, fenêtre pas encore ouverte). */
   outgoing: OutgoingCall | null;
 };
 
-export const NO_CALL: CallState = { incoming: null, active: null, shownForCall: false, outgoing: null };
+export const NO_CALL: CallState = { incoming: null, active: null, label: "", shownForCall: false, view: null, outgoing: null };
 
 export type CallAction =
   | { type: "bridge"; event: "ringing" | "active" | "idle"; id: number; caller: string; video: boolean }
@@ -162,8 +166,9 @@ export type CallAction =
   | { type: "dial"; key: string; label: string; video: boolean }
   | { type: "dial-open"; key: string }
   | { type: "dial-failed"; key: string }
-  | { type: "call-window-open" }
-  | { type: "call-window-closed" };
+  | { type: "call-window-open"; label?: string }
+  | { type: "call-window-closed" }
+  | { type: "view"; view: CallView };
 
 /** L'état suivant. Un geste se voit tout de suite (« Connexion… », carte retirée), et un refus
  *  ramène l'état d'avant ; seul un événement du pont dit qu'un appel a été pris ou s'est fini. */
@@ -177,14 +182,10 @@ export function callReducer(state: CallState, action: CallAction): CallState {
           : { id: action.id, caller: action.caller, video: action.video, phase: "ringing" };
         return { ...state, incoming };
       }
-      if (action.event === "active") return { ...state, incoming: null, active: "teams-web" };
+      if (action.event === "active") return { ...state, incoming: null, active: "teams-web", label: state.incoming?.caller || action.caller };
       // idle : l'appel reçu ne sonne plus (pris ailleurs, refusé, raccroché) ou s'est fini.
-      return {
-        ...state,
-        incoming: null,
-        active: state.active === "teams-web" ? null : state.active,
-        shownForCall: state.active === "teams-web" ? false : state.shownForCall,
-      };
+      if (state.active === "teams-call") return { ...state, incoming: null, shownForCall: false };
+      return { ...NO_CALL, outgoing: state.outgoing };
     }
     case "answer":
       return state.incoming ? { ...state, incoming: { ...state.incoming, phase: "answering" } } : state;
@@ -198,18 +199,60 @@ export function callReducer(state: CallState, action: CallAction): CallState {
     case "dial":
       return { ...state, outgoing: { key: action.key, label: action.label, video: action.video } };
     case "dial-open":
-      return state.outgoing?.key === action.key ? { ...state, outgoing: null, active: "teams-call" } : state;
+      return state.outgoing?.key === action.key ? { ...state, outgoing: null, active: "teams-call", label: state.outgoing.label } : state;
     case "dial-failed":
       return state.outgoing?.key === action.key ? { ...state, outgoing: null } : state;
     case "call-window-open":
-      return state.active === "teams-call" ? state : { ...state, active: "teams-call" };
+      return state.active === "teams-call" ? state : { ...state, active: "teams-call", label: action.label ?? "" };
     case "call-window-closed":
-      return state.active === "teams-call" ? { ...state, active: null } : state;
+      return state.active === "teams-call" ? { ...state, active: null, label: "", view: null } : state;
+    case "view":
+      return state.view === action.view ? state : { ...state, view: action.view };
   }
 }
 
 /** Ce que l'état demande de faire de Teams intégré à la fin d'un appel : le remettre hors écran
  *  s'il avait été montré pour l'appel (jamais s'il était déjà ouvert par l'utilisateur). */
 export function parkAfter(prev: CallState, next: CallState): boolean {
-  return prev.active === "teams-web" && next.active !== "teams-web" && prev.shownForCall;
+  return prev.shownForCall && !next.shownForCall;
+}
+
+// --- L'appel dans la fenêtre de Trame --------------------------------------------------------
+
+/** La page Teams à montrer dans Trame, ou null : pas d'appel, ou un appel dans sa fenêtre. Teams
+ *  intégré ne s'y montre que pour un appel (`shownForCall`), dès « Répondre » : le micro et la
+ *  caméra s'autorisent dans la page. */
+export function stagedCall(state: CallState, preferred: CallView): CallWindow | null {
+  if ((state.view ?? preferred) === "window") return null;
+  if (state.active === "teams-call") return "teams-call";
+  return state.shownForCall ? "teams-web" : null;
+}
+
+export type Box = { x: number; y: number; width: number; height: number };
+
+/** Sous cette taille, la page d'appel n'est plus lisible : mieux vaut la cacher un instant. */
+const MIN_STAGE = { width: 240, height: 180 };
+
+/**
+ * La place de la page Teams dans la sienne (`slot`), sans rien recouvrir de Trame. C'est une vue
+ * native : elle passe au-dessus de toute l'interface, donc un toast, un menu ou un dialogue de
+ * Trame s'afficherait dessous. Elle se resserre pour laisser un petit élément visible, et se
+ * retire (null, l'appel continue) quand il ne reste pas assez de place.
+ */
+export function placeCall(slot: Box, obstacles: readonly Box[]): Box | null {
+  let [left, top, right, bottom] = [slot.x, slot.y, slot.x + slot.width, slot.y + slot.height];
+  for (const o of obstacles) {
+    const [ox, oy, oRight, oBottom] = [o.x, o.y, o.x + o.width, o.y + o.height];
+    if (o.width <= 0 || o.height <= 0 || ox >= right || oRight <= left || oy >= bottom || oBottom <= top) continue;
+    const cuts = [
+      [left, top, right, oy],
+      [left, oBottom, right, bottom],
+      [left, top, ox, bottom],
+      [oRight, top, right, bottom],
+    ];
+    const area = ([l, t, r, b]: number[]) => Math.max(0, r - l) * Math.max(0, b - t);
+    [left, top, right, bottom] = cuts.reduce((best, c) => (area(c) > area(best) ? c : best));
+  }
+  const box = { x: left, y: top, width: right - left, height: bottom - top };
+  return box.width < MIN_STAGE.width || box.height < MIN_STAGE.height ? null : box;
 }

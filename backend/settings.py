@@ -354,6 +354,9 @@ NOTIFY_SCOPES = ("all", "direct", "mentions")
 # Appels : tout l'historique, les manqués, les reçus ou les passés.
 CallsFilter = Literal["all", "missed", "incoming", "outgoing"]
 CALLS_FILTERS = ("all", "missed", "incoming", "outgoing")
+# Où se montre un appel : toute la section, une colonne à côté, ou sa propre fenêtre.
+CallView = Literal["full", "side", "window"]
+CALL_VIEWS = ("full", "side", "window")
 # Instant ISO (« 2026-12-10T09:30:00 ») : la dernière visite de la section Appels.
 SEEN_AT = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?$"
 PresenceIdleMinutes = Literal[0, 1, 3, 5, 10, 15, 30, 60]
@@ -424,6 +427,7 @@ class UiSettings(BaseModel):
     notify_quiet_to: str = "08:00"
     # Section Appels : le filtre choisi, et la dernière visite (les manqués d'après comptent sur le rail).
     calls_filter: CallsFilter = "all"
+    call_view: CallView = "full"
     calls_seen_at: Optional[str] = None
     # Section Discussions : la vue ouverte (conversations, ou équipes et canaux), et les équipes dépliées.
     inbox_view: InboxView = "chats"
@@ -617,6 +621,7 @@ class UiPatch(_Patch):
     notify_quiet_from: Optional[str] = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     notify_quiet_to: Optional[str] = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     calls_filter: Optional[CallsFilter] = None
+    call_view: Optional[CallView] = None
     calls_seen_at: Optional[str] = Field(default=None, pattern=SEEN_AT)
     inbox_view: Optional[InboxView] = None
     teams_open: Optional[list[Annotated[str, Field(pattern=TEAM_ID)]]] = Field(default=None, max_length=TEAMS_OPEN_MAX)
@@ -879,6 +884,7 @@ def _ui(u: dict) -> UiSettings:
         notify_quiet_from=_hhmm(u.get("notify_quiet_from"), "19:00"),
         notify_quiet_to=_hhmm(u.get("notify_quiet_to"), "08:00"),
         calls_filter=cf if (cf := u.get("calls_filter")) in CALLS_FILTERS else "all",
+        call_view=cv if (cv := u.get("call_view")) in CALL_VIEWS else "full",
         calls_seen_at=seen if isinstance(seen := u.get("calls_seen_at"), str) and re.fullmatch(SEEN_AT, seen) else None,
         inbox_view="teams" if u.get("inbox_view") == "teams" else "chats",
         teams_open=_teams_open(u.get("teams_open")),

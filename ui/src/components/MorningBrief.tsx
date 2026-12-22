@@ -617,7 +617,7 @@ export function MorningBrief({
                             )}
                           </div>
                           {ev.joinUrl && (
-                            <JoinMeeting meeting={{ url: ev.joinUrl, live: false }} />
+                            <JoinMeeting meeting={{ url: ev.joinUrl, live: false }} title={ev.title} />
                           )}
                         </div>
                       ))

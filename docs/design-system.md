@@ -45,6 +45,8 @@ Un verbe, une icône, sur tous les écrans. Le libellé est aussi l'infobulle et
 | Relire depuis la source | Relire | `RefreshCw` |
 | Ouvrir ailleurs | Ouvrir dans Teams / Ouvrir dans Outlook | `ExternalLink` |
 | Rejoindre une réunion | Rejoindre | composant `JoinMeeting` (rejoint dans Trame) |
+| Disposition d'un appel | Mettre l'appel à côté ; Agrandir l'appel ; Ouvrir dans une fenêtre ; Ramener dans Trame | `Columns2` ; `Maximize2` ; `PictureInPicture2` ; `PanelRightOpen` |
+| Finir un appel | Raccrocher | composant `HangUpButton` |
 | Parler à l'agent | Discuter de ce mail / de cette conversation / de cet événement | `MessageCircle` |
 | Proposer une réponse | Proposer / Autre proposition | `PenLine` (`ProposeReplyButton`) |
 | Joindre | Joindre un fichier | `Paperclip` |
@@ -77,6 +79,7 @@ On n'en réécrit pas un en local dans un écran. S'il manque quelque chose, on 
 | Zone de saisie | `Composer` *(à créer)* : glisser-déposer, coller, `PendingFiles`, proposition, `Envoyer` |
 | Réponse à une invitation | `Rsvp` (`components/Rsvp.tsx`) : Accepter / Provisoire / Refuser, la réponse donnée enfoncée, prévenir l'organisateur, un mot ; `ANSWER_ICON` pour les menus ; toasts `rsvpDone` / `rsvpFailed` |
 | Rejoindre une réunion | `JoinMeeting` (bouton) ou `joinMeeting(url)` (menu) : toujours dans Trame, jamais `openExternal` |
+| Appel ou visio en cours | `CallStage` (`components/CallStage.tsx`) : dans la fenêtre de Trame, en grand ou à côté de la section ; c'est une vue native, au-dessus de l'interface (voir `docs/teams-web-api.md` §16) |
 | Recherche dans une liste | `ListSearch` (`components/ListSearch.tsx`) : `rounded-full`, Échap ou la croix efface, toujours visible ; `hotkey` sur la recherche principale d'une section, pour que Ctrl+F y mène partout |
 | Chercher ou agir de partout | `QuickSwitcher`, ouvert par Ctrl+K ou le champ au centre de la barre de titre : conversations, commandes, rubriques des Réglages (trouvées par le nom d'un réglage), puis la recherche du texte dans Discussions et Mails |
 | Écran vide | `EmptyState` (`components/EmptyState.tsx`) : pastille d'icône `size-10`, titre, phrase, action éventuelle ; `compact` dans une carte ou une liste |

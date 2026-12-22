@@ -79,6 +79,8 @@ import {
   isMailSubFolder,
   MAIL_FOLDERS,
   CALLS_FILTERS,
+  CALL_VIEWS,
+  type CallView,
   type CallsFilter,
   type MailSource,
   type MailMessage, MailReactionKey,
@@ -569,6 +571,7 @@ function mapSettings(s: any): Settings {
       mailSource: s?.ui?.mail_source === "teams" ? "teams" : "outlook",
       activityUnreadOnly: s?.ui?.activity_unread_only === true,
       callsFilter: (CALLS_FILTERS as readonly unknown[]).includes(s?.ui?.calls_filter) ? s.ui.calls_filter : "all",
+      callView: (CALL_VIEWS as readonly unknown[]).includes(s?.ui?.call_view) ? s.ui.call_view : "full",
       callsSeenAt: typeof s?.ui?.calls_seen_at === "string" && SEEN_AT.test(s.ui.calls_seen_at) ? s.ui.calls_seen_at : null,
       inboxView: toInboxView(s?.ui?.inbox_view),
       teamsOpen: toTeamsOpen(s?.ui?.teams_open),
@@ -894,6 +897,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.mailSignature !== undefined) u.mail_signature = p.ui.mailSignature;
     if (p.ui.activityUnreadOnly !== undefined) u.activity_unread_only = p.ui.activityUnreadOnly;
     if (p.ui.callsFilter !== undefined) u.calls_filter = p.ui.callsFilter;
+    if (p.ui.callView !== undefined) u.call_view = p.ui.callView;
     if (p.ui.callsSeenAt !== undefined && p.ui.callsSeenAt !== null) u.calls_seen_at = p.ui.callsSeenAt;
     if (p.ui.inboxView !== undefined) u.inbox_view = p.ui.inboxView;
     if (p.ui.teamsOpen !== undefined) u.teams_open = p.ui.teamsOpen;
@@ -1031,7 +1035,7 @@ let localSettings: Settings = {
     presenceCalendar: true, presenceIdleMinutes: 5,
     mailFocus: "focused", mailFolder: "inbox", mailSource: "outlook", mailSignature: "", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,
     notifications: true, notifyScope: "all", notifySilent: false, notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00",
-    callsFilter: "all", callsSeenAt: null, inboxView: "chats", teamsOpen: [], mcpServersView: "map",
+    callsFilter: "all", callsSeenAt: null, callView: "full", inboxView: "chats", teamsOpen: [], mcpServersView: "map",
   },
 };
 const localBriefs = new Map<string, Brief>();
@@ -1932,6 +1936,7 @@ export function useTrame() {
   const [typingIndicator, setTypingIndicatorState] = useState<boolean>(localSettings.teamsWeb.typing);
   // Section Appels : filtre et dernière visite (les manqués d'après comptent sur le rail), dans config.json.
   const [callsFilter, setCallsFilterState] = useState<CallsFilter>(localSettings.ui.callsFilter);
+  const [callView, setCallViewState] = useState<CallView>(localSettings.ui.callView);
   const [callsSeenAt, setCallsSeenAtState] = useState<string | null>(localSettings.ui.callsSeenAt);
   // Section Discussions : la vue ouverte et les équipes dépliées, dans config.json.
   const [inboxView, setInboxViewState] = useState<InboxView>(localSettings.ui.inboxView);
@@ -1964,6 +1969,7 @@ export function useTrame() {
     setLabsState(s.labs);
     setActivityUnreadOnlyState(s.ui.activityUnreadOnly);
     setCallsFilterState(s.ui.callsFilter);
+    setCallViewState(s.ui.callView);
     setCallsSeenAtState(s.ui.callsSeenAt);
     // Un choix en cours d'enregistrement n'est pas recouvert par une réponse plus ancienne.
     if (!inboxSaving.current) {
@@ -2451,6 +2457,12 @@ export function useTrame() {
   const setCallsFilter = (next: CallsFilter) => {
     setCallsFilterState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { callsFilter: next } });
+  };
+  /** Où se montre un appel : change tout de suite, retenu pour les suivants. */
+  const setCallView = (next: CallView) => {
+    if (next === callView) return;
+    setCallViewState(next);
+    if (connectedRef.current || demoRef.current) void updateSettings({ ui: { callView: next } });
   };
   /** Vue et équipes dépliées : un enregistrement à la fois, le dernier choix l'emporte. */
   const saveInboxUi = async (patch: typeof inboxPatch.current) => {
@@ -4817,6 +4829,8 @@ export function useTrame() {
     typingIndicator,
     setTypingIndicator,
     callsFilter,
+    callView,
+    setCallView,
     setCallsFilter,
     inboxView,
     setInboxView,

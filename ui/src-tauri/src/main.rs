@@ -12,6 +12,7 @@ use tauri_plugin_shell::ShellExt;
 use tauri_plugin_updater::UpdaterExt;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
+mod dock;
 mod tray;
 
 struct Backend(Mutex<Option<CommandChild>>);
@@ -349,6 +350,7 @@ fn reinject_if_stale(app: &AppHandle, w: &tauri::WebviewWindow) {
 const TEAMS_ARGS: &str = "--disable-features=CalculateNativeWinOcclusion --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
 
 fn park(w: &tauri::WebviewWindow) {
+    dock::undock(w);
     let _ = w.set_skip_taskbar(true);
     let _ = w.unminimize();
     let _ = w.set_position(tauri::PhysicalPosition::new(-32000, -32000));
@@ -356,6 +358,7 @@ fn park(w: &tauri::WebviewWindow) {
 }
 
 fn unpark(w: &tauri::WebviewWindow) {
+    dock::undock(w);
     let _ = w.set_skip_taskbar(false);
     let _ = w.unminimize();
     let _ = w.center();
@@ -416,38 +419,45 @@ fn call_link(raw: &str) -> Option<tauri::Url> {
     known.then_some(url)
 }
 
-/// Un appel ou une réunion dans une fenêtre de Trame (« Appel · Trame ») : Teams web, dans la
+/// Un appel ou une réunion dans Trame (`docked` : la page attend, cachée, que l'interface lui
+/// donne sa place, `call_view_place`) ou dans sa fenêtre (« Appel · Trame ») : Teams web, dans la
 /// session de Teams intégré (même profil WebView2, mêmes options de lancement, sans quoi
 /// WebView2 refuse de partager le profil), mais sans le pont : sa page n'appelle rien dans
 /// Trame. Une seule à la fois : déjà ouverte, elle passe devant et rien n'est remplacé (un
 /// appel en cours n'est jamais coupé) ; la réponse est alors `false`. Micro et caméra : la
-/// demande d'autorisation de WebView2 s'affiche dans cette fenêtre, visible.
+/// demande d'autorisation de WebView2 s'affiche dans cette page, visible.
 #[tauri::command]
-async fn teams_call_open(app: AppHandle, url: String) -> Result<bool, String> {
+async fn teams_call_open(app: AppHandle, url: String, docked: Option<bool>) -> Result<bool, String> {
     let link = call_link(&url).ok_or("lien d'appel refusé")?;
-    if let Some(w) = app.get_webview_window(TEAMS_CALL) {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
+    if teams_call_show(app.clone()) {
         return Ok(false);
     }
+    let docked = docked.unwrap_or(false);
     let profile = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("teams-web");
     let w = tauri::WebviewWindowBuilder::new(&app, TEAMS_CALL, tauri::WebviewUrl::External(link))
         .title(if is_trial(&app) { "Appel · Trame (essai)" } else { "Appel · Trame" })
         .inner_size(1100.0, 760.0)
         .center()
+        .visible(!docked)
+        .skip_taskbar(docked)
         .data_directory(profile)
         .additional_browser_args(TEAMS_ARGS)
         .build()
         .map_err(|e| e.to_string())?;
-    let _ = w.set_focus();
+    if !docked {
+        let _ = w.set_focus();
+    }
     Ok(true)
 }
 
 /// La fenêtre d'appel passe devant (« Afficher » de l'appel en cours). false : pas d'appel ouvert.
+/// Ancrée dans Trame, elle est déjà là où l'interface la montre : rien ne bouge.
 #[tauri::command]
 fn teams_call_show(app: AppHandle) -> bool {
     let Some(w) = app.get_webview_window(TEAMS_CALL) else { return false };
+    if dock::is_docked(&w) {
+        return true;
+    }
     let _ = w.unminimize();
     let _ = w.show();
     let _ = w.set_focus();
@@ -460,6 +470,37 @@ fn teams_call_close(app: AppHandle) {
     if let Some(w) = app.get_webview_window(TEAMS_CALL) {
         let _ = w.destroy();
     }
+}
+
+/// Les deux pages Teams où un appel se déroule, et rien d'autre : l'interface ne peut ancrer ni
+/// détacher aucune autre fenêtre.
+fn call_window(app: &AppHandle, window: &str) -> Result<tauri::WebviewWindow, String> {
+    if window != TEAMS_CALL && window != TEAMS_WEB {
+        return Err("fenêtre d'appel inconnue".into());
+    }
+    app.get_webview_window(window).ok_or_else(|| "l'appel n'est plus ouvert".into())
+}
+
+/// Montre l'appel dans la fenêtre de Trame, à la place donnée (pixels de l'écran), ou l'y
+/// cache sans l'interrompre (`rect` absent : un dialogue de Trame passe devant). La page n'est ni
+/// rechargée ni recréée : l'appel continue. Synchrone, donc sur le fil des fenêtres.
+#[tauri::command]
+fn call_view_place(app: AppHandle, window: String, rect: Option<dock::Rect>) -> Result<(), String> {
+    let main = app.get_webview_window("main").ok_or("fenêtre principale absente")?;
+    dock::place(&main, &call_window(&app, &window)?, rect)
+}
+
+/// « Ouvrir dans une fenêtre » : l'appel quitte Trame pour sa propre fenêtre, sans coupure.
+#[tauri::command]
+fn call_view_float(app: AppHandle, window: String) -> Result<(), String> {
+    let w = call_window(&app, &window)?;
+    dock::undock(&w);
+    // Sur l'écran de Trame : centrée depuis sa place hors écran, elle irait sur un autre.
+    if let Some(at) = app.get_webview_window("main").and_then(|m| m.outer_position().ok()) {
+        let _ = w.set_position(tauri::PhysicalPosition::new(at.x.max(-30000) + 48, at.y.max(-30000) + 48));
+    }
+    unpark(&w);
+    Ok(())
 }
 
 /// Relevé natif du réseau d'Outlook web : la page ne voit pas les appels de ses workers, le
@@ -754,6 +795,9 @@ fn teams_web_hide(app: AppHandle) {
 #[tauri::command]
 fn teams_web_visible(app: AppHandle) -> bool {
     let Some(w) = app.get_webview_window(TEAMS_WEB) else { return false };
+    if dock::is_docked(&w) {
+        return true;
+    }
     if !w.is_visible().unwrap_or(false) {
         return false;
     }
@@ -1147,6 +1191,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Backend(Mutex::new(None)))
         .manage(OutlookNet::default())
+        .manage(dock::Docked::default())
         .manage(tray::Tray::new())
         .invoke_handler(tauri::generate_handler![
             restart_backend,
@@ -1164,6 +1209,8 @@ fn main() {
             teams_call_open,
             teams_call_show,
             teams_call_close,
+            call_view_place,
+            call_view_float,
             outlook_web_open,
             outlook_web_close,
             outlook_web_net,
@@ -1201,6 +1248,9 @@ fn main() {
         })
         .on_window_event(|window, event| {
             // Fenêtre d'appel fermée : l'interface retire son « Appel en cours ».
+            if matches!(event, WindowEvent::Destroyed) {
+                dock::forget(window.app_handle(), window.label());
+            }
             if matches!(event, WindowEvent::Destroyed) && window.label() == TEAMS_CALL {
                 let _ = window.app_handle().emit_to("main", "teams-call-closed", ());
                 return;

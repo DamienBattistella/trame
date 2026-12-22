@@ -23,7 +23,7 @@ serde_json = "1"
 # Frappe réelle dans Teams intégré (protocole DevTools de WebView2) : mêmes versions que wry.
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_SystemInformation"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 opt-level = "s"

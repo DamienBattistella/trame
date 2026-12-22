@@ -16,9 +16,11 @@ import {
   missedNoticesSince,
   missedSince,
   parkAfter,
+  placeCall,
+  stagedCall,
   type CallState,
 } from "../src/lib/calls.ts";
-import { callCommand, callState, dispatchCall, onParkAfterCall, resetCalls, takeCallReply } from "../src/lib/callStore.ts";
+import { callCommand, callState, callView, dispatchCall, makeRoomForSection, onParkAfterCall, resetCalls, setPreferredCallView, takeCallReply } from "../src/lib/callStore.ts";
 import type { TeamsCall } from "../src/api.ts";
 
 const MEETUP = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_ff66%40thread.v2/0?context=%7b%22Tid%22%3a%22demo%22%7d";
@@ -208,6 +210,59 @@ test("le magasin d'appel prévient ses abonnés et remet Teams intégré hors é
   assert.equal(parked, 1);
   off();
   resetCalls();
+});
+
+test("un appel passé se montre dans Trame, sauf si la fenêtre à part est choisie", () => {
+  const s = callReducer(callReducer(NO_CALL, { type: "dial", key: "a", label: "Nora", video: true }), { type: "dial-open", key: "a" });
+  assert.equal(s.label, "Nora");
+  assert.equal(stagedCall(s, "full"), "teams-call");
+  assert.equal(stagedCall(s, "window"), null);
+  // Le choix fait pour cet appel l'emporte sur celui retenu, et s'oublie avec l'appel.
+  const side = callReducer(s, { type: "view", view: "side" });
+  assert.equal(stagedCall(side, "window"), "teams-call");
+  const over = callReducer(side, { type: "call-window-closed" });
+  assert.deepEqual([over.view, over.label, stagedCall(over, "full")], [null, "", null]);
+});
+
+test("un appel reçu se montre dès Répondre, et se retire s'il s'arrête avant d'être pris", () => {
+  assert.equal(stagedCall(ring(NO_CALL), "full"), null);
+  let s = callReducer(ring(NO_CALL), { type: "answer" });
+  s = callReducer(s, { type: "shown-for-call" });
+  assert.equal(stagedCall(s, "full"), "teams-web");
+  const hungUp = callReducer(s, { type: "bridge", event: "idle", id: 1, caller: "", video: false });
+  assert.equal(stagedCall(hungUp, "full"), null);
+  assert.equal(parkAfter(s, hungUp), true);
+  const taken = callReducer(s, { type: "bridge", event: "active", id: 1, caller: "", video: false });
+  assert.deepEqual([stagedCall(taken, "full"), taken.label], ["teams-web", s.incoming?.caller]);
+});
+
+test("aller dans une section met l'appel à côté, sans changer la disposition retenue", () => {
+  resetCalls();
+  makeRoomForSection();
+  assert.equal(callState().view, null, "sans appel, rien ne change");
+  dispatchCall({ type: "call-window-open", label: "Point hebdo" });
+  makeRoomForSection();
+  assert.equal(callView(), "side");
+  dispatchCall({ type: "call-window-closed" });
+  assert.equal(callView(), "full");
+  setPreferredCallView("window");
+  dispatchCall({ type: "call-window-open" });
+  makeRoomForSection();
+  assert.equal(callView(), "window");
+  resetCalls();
+});
+
+test("la vue de l'appel ne recouvre jamais un élément de Trame", () => {
+  const slot = { x: 60, y: 100, width: 900, height: 600 };
+  assert.deepEqual(placeCall(slot, []), slot);
+  assert.deepEqual(placeCall(slot, [{ x: 0, y: 0, width: 50, height: 800 }]), slot, "à côté : rien à céder");
+  // Un toast en bas à gauche : la vue s'arrête au-dessus.
+  assert.deepEqual(placeCall(slot, [{ x: 70, y: 620, width: 356, height: 70 }]), { x: 60, y: 100, width: 900, height: 520 });
+  // Le panneau de l'agent, à droite, sur toute la hauteur : la vue s'arrête à son bord.
+  assert.deepEqual(placeCall(slot, [{ x: 640, y: 48, width: 400, height: 700 }]), { x: 60, y: 100, width: 580, height: 600 });
+  // Un dialogue et son voile : plus de place, elle se retire.
+  assert.equal(placeCall(slot, [{ x: 0, y: 0, width: 1040, height: 720 }]), null);
+  assert.equal(placeCall({ x: 0, y: 0, width: 0, height: 0 }, []), null);
 });
 
 test("les réponses du pont aux gestes d'appel leur reviennent, pas au moteur", async () => {

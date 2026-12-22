@@ -8,6 +8,8 @@ import { Logo } from "@/Logo";
 import { useTrame } from "@/api";
 import { TeamsWebRelay } from "@/components/TeamsWebRelay";
 import { CallOverlay } from "@/components/CallControls";
+import { CallStage } from "@/components/CallStage";
+import { makeRoomForSection } from "@/lib/callStore";
 import { WhatsNew } from "@/components/Changelog";
 import { UpdateLed } from "@/components/UpdateLed";
 import { AppRail } from "@/components/AppRail";
@@ -110,6 +112,8 @@ export default function App() {
   useEffect(() => {
     if (selectedTab !== panelTab) setPanelTab(panelTab);
   }, [selectedTab, panelTab]);
+  // Changer de section pendant un appel en grand le met à côté : la section demandée se voit.
+  useEffect(makeRoomForSection, [panelTab]);
   const [settingsPane, setSettingsPane] = useState<SettingsPane>("general");
   const configured = view === "panel";
   const [agentOpen, setAgentOpen] = useState(false);
@@ -228,6 +232,7 @@ export default function App() {
 
   const openSection = (tab: PanelTab) => {
     if (!sectionAvailable(tab)) return false;
+    makeRoomForSection();
     if (tab === "settings" && panelTab !== "settings") setSettingsPane("general");
     setPanelTab(tab);
     return true;
@@ -258,6 +263,7 @@ export default function App() {
   };
   const openConversation = (threadId: string) => {
     requestConversation(threadId);
+    makeRoomForSection();
     setPanelTab("inbox");
   };
 
@@ -405,6 +411,7 @@ export default function App() {
                     isSectionAvailable={sectionAvailable}
                   />
                 )}
+                <div className="relative flex h-full min-w-0 flex-1">
                 <div className="h-full min-w-0 flex-1">
                 <Suspense fallback={null}>
                   {configured ? (
@@ -439,6 +446,8 @@ export default function App() {
                     if (!tourDone()) startTour();
                   }} />}
                 </Suspense>
+                </div>
+                {configured && <CallStage trame={trame} />}
                 </div>
               </motion.div>
             )}

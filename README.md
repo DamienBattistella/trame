@@ -61,7 +61,7 @@ Ouvre **Organigram** dans la barre latérale avec **Ctrl+5**. Le fichier `ENTOUR
 
 ### 📞 Appels
 
-Appelle en audio ou en vidéo sans quitter Trame : depuis l'en-tête d'une conversation, depuis **Appels** (**Ctrl+6** : un nom, puis Audio ou Vidéo) ou en rappelant quelqu'un de l'historique. L'appel s'ouvre dans une fenêtre Teams de Trame, dans ta session. Un appel reçu s'annonce dans Trame avec *Répondre en vidéo*, *Répondre en audio* et *Refuser*. Les réunions se rejoignent aussi dans Trame. La section liste tes appels Teams par jour (manqués, reçus, passés), et le rail compte les manqués depuis ta dernière visite.
+Appelle en audio ou en vidéo sans quitter Trame : depuis l'en-tête d'une conversation, depuis **Appels** (**Ctrl+6** : un nom, puis Audio ou Vidéo) ou en rappelant quelqu'un de l'historique. L'appel se déroule dans la fenêtre de Trame, en grand ou à côté de tes discussions pour écrire en parlant, ou dans sa propre fenêtre si tu préfères ; passer de l'un à l'autre ne le coupe pas. Un appel reçu s'annonce dans Trame avec *Répondre en vidéo*, *Répondre en audio* et *Refuser*. Les réunions se rejoignent aussi dans Trame. La section liste tes appels Teams par jour (manqués, reçus, passés), et le rail compte les manqués depuis ta dernière visite.
 
 ### Journaux
 

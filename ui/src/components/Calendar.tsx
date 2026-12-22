@@ -564,7 +564,7 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
         )}
       </>
     );
-    const join = e?.online && e.joinUrl && !e.ended && !e.cancelled ? <JoinMeeting meeting={{ url: e.joinUrl, live: e.started }} /> : null;
+    const join = e?.online && e.joinUrl && !e.ended && !e.cancelled ? <JoinMeeting meeting={{ url: e.joinUrl, live: e.started }} title={e.title} /> : null;
     const people = e && e.attendees.length > 0 ? <Attendees key={e.id} event={e} /> : null;
     const invitation = e && e.source !== "google" && !e.private && e.eventId
       ? <InvitationContent key={`invitation-${e.id}`} read={() => trame.calendarEventBody(e.eventId, e.date)} />
@@ -1346,7 +1346,7 @@ function EventBlock({
   const joinButton = joinUrl && (
     <button
       type="button"
-      onClick={() => void joinMeeting(joinUrl)}
+      onClick={() => void joinMeeting(joinUrl, m.title)}
       aria-label={`Rejoindre ${m.title} dans Trame`}
       title="Rejoindre dans Trame"
       style={{ top: top + (short ? 2 : 5), right: `calc(${(1 - (p.column + p.span) / p.columns) * 100}% + 8px)` }}

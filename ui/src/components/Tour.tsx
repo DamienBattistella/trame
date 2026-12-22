@@ -179,6 +179,7 @@ export function Tour({ ready, onTab }: { ready: boolean; onTab: (t: TourTab) => 
       aria-describedby={`${titleId}-body`}
       data-state="open"
       data-testid="tour"
+      data-trame-overlay
       className="fixed inset-0 z-[60]"
     >
       {/* Voile : le trou autour de la cible est une ombre géante, sans masque SVG. Sans cible, voile plein. */}
