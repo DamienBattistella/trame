@@ -330,6 +330,20 @@
         return creds.get(String(rawUrl)) || null;
       }
     };
+    // Auths valides pour une image du stockage de Teams (asyncgw), la meilleure d'abord : celle de
+    // l'hôte demandé, puis celles posées sur une autre région du MÊME service. Teams sert une image
+    // depuis la région de son auteur (`de-prod`) et n'a parfois signé que la nôtre (`eu-prod`).
+    const ASYNCGW = /(^|\.)asyncgw\.teams\.microsoft\.com$/i;
+    const imageCreds = (rawUrl) => {
+      const others = Array.from(creds.entries())
+        .filter(([host, v]) => ASYNCGW.test(host) && /^Bearer /i.test(v.authorization))
+        .map(([, v]) => v)
+        .sort((a, b) => (b.at || 0) - (a.at || 0));
+      const out = [];
+      for (const v of [credsFor(rawUrl), ...others])
+        if (v && !dead(v) && !out.some((o) => o.authorization === v.authorization)) out.push(v);
+      return out.slice(0, 3);
+    };
     // PRIVÉ À LA PAGE. Jetons que le serveur a refusés (401) alors que leur échéance est encore
     // loin (révocation, changement de mot de passe) : traités comme expirés. Par VALEUR : nos
     // propres appels repassent par le hook et reposent le même jeton, ce qui ne le ranime pas ;
@@ -619,7 +633,7 @@
       }
       return b;
     };
-    return { note, noteSocket, noteFrame, authNames, rememberCreds, credsFor, signable, reject, scopesFor, credsSource, grants, mtBearer, whenMtBearer, mtState, mtStamp, wanted: () => wantedAt, mtBase, summary, safeProbe: () => probeUrl };
+    return { note, noteSocket, noteFrame, authNames, rememberCreds, credsFor, imageCreds, signable, reject, scopesFor, credsSource, grants, mtBearer, whenMtBearer, mtState, mtStamp, wanted: () => wantedAt, mtBase, summary, safeProbe: () => probeUrl };
   })();
 
   // --- Source de jetons MSAL, PRIVÉE À LA PAGE -------------------------------------------
@@ -1979,22 +1993,35 @@
       }
       if (u.protocol === "https:" && GIF_HOSTS.test(u.hostname)) return gifBlob(u.toString());
       if (u.protocol !== "https:" || !IMAGE_HOSTS.test(u.hostname)) return null;
-      try {
-        const headers = {};
-        if (/asm\.skype\.com$/i.test(u.hostname)) {
-          const s = await ensure(false);
-          headers.Authorization = `skype_token ${s.token}`;
-        } else {
-          const c = apiCapture.credsFor(u.toString());
-          if (c && c.authorization) headers.Authorization = c.authorization;
-          if (c && c.xSkypetoken) headers["X-Skypetoken"] = c.xSkypetoken;
-        }
-        const res = await fetch(u.toString(), { credentials: "omit", headers });
-        const blob = res.ok ? await res.blob() : null;
-        return blob && /^image\//.test(blob.type || "") ? blob : null;
-      } catch {
-        return null;
+      const url = u.toString();
+      // Le jeton du chat ne passe jamais par le fetch enveloppé du pont : la capture le retiendrait.
+      const withChatToken = async () => {
+        const s = await ensure(false);
+        return attachPorts.call(url, { credentials: "omit", headers: { Authorization: `skype_token ${s.token}` } });
+      };
+      const tries = /asm\.skype\.com$/i.test(u.hostname)
+        ? [withChatToken]
+        : [
+            ...apiCapture.imageCreds(url).map((c) => () => {
+              const headers = {};
+              if (c.authorization) headers.Authorization = c.authorization;
+              if (c.xSkypetoken) headers["X-Skypetoken"] = c.xSkypetoken;
+              return fetch(url, { credentials: "omit", headers });
+            }),
+            withChatToken,
+          ];
+      for (const attempt of tries) {
+        try {
+          const res = await attempt();
+          if (res.ok) {
+            const blob = await res.blob();
+            return blob && /^image\//.test(blob.type || "") ? blob : null;
+          }
+          // Seul un refus d'auth justifie un autre jeton : une image absente l'est pour tous.
+          if (res.status !== 401 && res.status !== 403) return null;
+        } catch {}
       }
+      return null;
     };
     // --- Stockage des images de Teams (AMS), pour l'envoi d'une image dans un message (§ 21) ---
     // L'adresse vient de la réponse d'authz (`regionGtms.ams`, à défaut `amsV2`) : https, port
@@ -3503,6 +3530,9 @@
         const blob = res.ok ? await res.blob() : null;
         if (blob && /^image\//.test(blob.type || res.headers.get("content-type") || "")) return blob;
       } catch {}
+      // Image d'une autre région que celle que Teams a signée : mêmes essais que la lecture par l'API.
+      const other = await chatsvc.image(u.toString());
+      if (other) return other;
     }
     return null;
   };

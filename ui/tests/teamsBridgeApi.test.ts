@@ -1042,6 +1042,56 @@ test("chatread avec since : s'arrête au premier message plus ancien et ne garde
   assert.equal(chatCalls, 1); // pas besoin de remonter plus loin
 });
 
+// Teams sert une image depuis la région de son auteur : `de-prod` alors que Teams n'a signé
+// ici que `eu-prod`. Demandée sans jeton, elle revenait en 401 et le fil montrait une puce « Image ».
+const IMG_EU = "https://eu-prod.asyncgw.teams.microsoft.com/v1/objects/0-weu-1/views/imgo";
+const IMG_DE = "https://de-prod.asyncgw.teams.microsoft.com/v1/objects/0-dec-2/views/imgpsh_fullsize";
+const readImage = async (accept: (authorization: string) => number, euToken: string | null = "Bearer EU-SECRET") => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  if (euToken) await p.ctx.window.fetch(IMG_EU, { headers: { authorization: euToken } });
+  await new Promise((r) => setImmediate(r));
+  p.ctx.createImageBitmap = async () => ({ width: 1600, height: 400 });
+  p.ctx.document.createElement = () => ({ getContext: () => ({ drawImage: () => {} }), toDataURL: () => "data:image/jpeg;base64,AAAA" });
+  const T = Date.UTC(2026, 11, 22, 9, 25);
+  const content = `<p>deux captures</p><p><img itemtype="http://schema.skype.com/AMSImage" src="${IMG_DE}"></p>`;
+  const tried: string[] = [];
+  p.setResponse((url: string, init: any) => {
+    if (url.includes("/authsvc/")) return fakeResponse(AUTHZ_BODY);
+    if (url !== IMG_DE) return fakeResponse(JSON.stringify({ messages: [msg(T, "", { content })], _metadata: {} }));
+    const authorization = String(init?.headers?.Authorization || "");
+    tried.push(authorization);
+    const status = accept(authorization);
+    return { ...fakeResponse("", { status, contentType: "image/png" }), blob: async () => ({ type: "image/png", size: 10 }) };
+  });
+  const r = await p.run("chatread", { thread: "19:a@thread.v2", last: 5 });
+  const diag = await p.run("diagnose");
+  assert.ok(!/EU-SECRET|SKYPE-CHAT-SECRET/.test(JSON.stringify([r, diag])), "jeton dans une réponse au moteur");
+  return { image: r.result.messages[0].images[0], tried };
+};
+
+test("chatread : l'image d'une autre région est signée avec le jeton que Teams pose sur le même service", async () => {
+  const { image, tried } = await readImage((a) => (a === "Bearer EU-SECRET" ? 200 : 401));
+  assert.deepEqual(tried, ["Bearer EU-SECRET"]);
+  assert.equal(image.data, "data:image/jpeg;base64,AAAA");
+});
+
+test("chatread : jeton de l'autre région refusé, expiré ou absent, le jeton du chat prend le relais", async () => {
+  const chat = "skype_token SKYPE-CHAT-SECRET";
+  const accept = (a: string) => (a === chat ? 200 : 401);
+  const refused = await readImage(accept);
+  assert.deepEqual(refused.tried, ["Bearer EU-SECRET", chat]);
+  assert.ok(refused.image.data);
+  assert.deepEqual((await readImage(accept, mtJwt(-600, undefined, "EU-SECRET"))).tried, [chat]);
+  assert.deepEqual((await readImage(accept, null)).tried, [chat]);
+});
+
+test("chatread : une image introuvable n'est pas redemandée avec d'autres jetons et reste une puce", async () => {
+  const { image, tried } = await readImage(() => 404);
+  assert.equal(tried.length, 1);
+  assert.equal(image.data, null);
+});
+
 test("chatread remonte l'échec du service pour que le moteur lise la page", async () => {
   const p = teamsPage();
   await withTeamsBearer(p);
