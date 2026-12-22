@@ -1,7 +1,7 @@
 // Annuler un déplacement, gestes sur un fil trouvé, passage d'un fil à l'autre.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { foundTargets, insertMails, mailIds, neighborConversation, replaceMail, undoStack, type MovedThread } from "../src/lib/mailUndo.ts";
+import { foundTargets, insertMails, mailIds, neighborConversation, reopensMoved, replaceMail, undoStack, type MovedThread } from "../src/lib/mailUndo.ts";
 import type { MailMessage } from "../src/types.ts";
 
 const me = { name: "Damien", address: "damien@dedalus.fr" };
@@ -61,4 +61,12 @@ test("fil suivant, précédent, ou non lu seulement", () => {
   assert.equal(neighborConversation(order, null, 1), "a");
   assert.equal(neighborConversation(order, null, -1), "d");
   assert.equal(neighborConversation(order, "a", 1, (c) => c === "d"), "d");
+});
+
+test("un déplacement refusé ou annulé rouvre le fil, sans arracher l'utilisateur à ce qu'il fait", () => {
+  const moved = { ...entry("a"), advancedTo: 4 };
+  assert.equal(reopensMoved(moved, 4, false), true);
+  assert.equal(reopensMoved(moved, 5, false), false);
+  assert.equal(reopensMoved(moved, 4, true), false);
+  assert.equal(reopensMoved(entry("a"), 4, false), false);
 });

@@ -40,7 +40,7 @@ import {
 import { toast } from "sonner";
 import { CANCELLED, type Result, type Trame } from "@/api";
 import { MAIL_REACTIONS, reactionPeople, type MailAttachment, type MailFocus, type MailFolder, type MailFolderCounts, type MailMessage, type MailPerson, type MailReactionKey, type MailSubFolder, type MeetingAnswer, type PendingFile, type ReactionCount } from "@/types";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { MeetingCard, MeetingStrip, type Answer } from "@/components/MailMeeting";
 import { AGENT_PANEL_ID } from "@/components/AgentPanel";
 import { useAgentContext, useAgentScreen } from "@/lib/agentContext";
@@ -75,7 +75,7 @@ import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailWatch, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
 import { announcesAttachment, applyConfirmedMailReactions, reactOnMail, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, mailWaiting, mailTransient, mailFailureView, mailRetryDelay, MAIL_QUIET_TRIES, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
 import { outlookRows, SEARCH_MAX } from "@/lib/mailSearch";
-import { foundTargets, insertMails, mailIds, neighborConversation, replaceMail, undoStack, type MovedThread } from "@/lib/mailUndo";
+import { foundTargets, insertMails, mailIds, neighborConversation, reopensMoved, replaceMail, undoStack, type MovedThread } from "@/lib/mailUndo";
 import { useMailSearch } from "@/lib/useMailSearch";
 import { PREFETCH_DELAY_MS, PREFETCH_PAUSE_MS, prefetchTargets, runPrefetch } from "@/lib/mailPrefetch";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
@@ -786,7 +786,8 @@ export function MailBox({ trame }: { trame: Trame }) {
     };
   };
 
-  // Archiver ou supprimer : le fil quitte la liste au clic ; chaque mail est ensuite déplacé
+  // Archiver ou supprimer : le fil quitte la liste au clic, et s'il était ouvert le fil suivant
+  // s'ouvre aussitôt, sans attendre Outlook ; chaque mail est ensuite déplacé
   // (Archive, ou Éléments supprimés, récupérable depuis Outlook), vérifié puis prouvé par la page.
   // Un mail qui n'a pas pu l'être revient dans la liste, à réessayer.
   const MOVES = {
@@ -797,7 +798,6 @@ export function MailBox({ trame }: { trame: Trame }) {
     const targets = liveOf(conv);
     if (!targets.length) return;
     const words = MOVES[action];
-    const opened = wanted.current === conv ? selection.current : null;
     const before = [...shownRows, ...foundRows];
     const ids = new Set(targets.map((m) => m.id));
     const seenIn = (l: readonly MailMessage[] | null | undefined) => new Set((l ?? []).filter((m) => ids.has(m.id)).map((m) => m.id));
@@ -810,6 +810,14 @@ export function MailBox({ trame }: { trame: Trame }) {
     if (voieB) {
       undos.push(entry);
       pendingMoves.current.set(entry, gesture);
+    }
+    if (wanted.current === conv) {
+      const view = mailView.current;
+      const remaining = mailRows(liveList(), view.focus, view.query);
+      const next = mailConversationAfterMove(before, [...remaining, ...outlookRows(found(), remaining)], conv);
+      if (next) openThread(next);
+      else setOpen(null);
+      entry.advancedTo = selection.current;
     }
     void runGestures(
       gesture,
@@ -833,13 +841,9 @@ export function MailBox({ trame }: { trame: Trame }) {
       if (entry.cancelled) return;
       // Annulable seulement si Outlook a dit d'où vient chaque mail.
       if (!ok || entry.moved.size < targets.length) undos.take(entry);
-      if (!ok) return;
-      const view = mailView.current;
-      if (selection.current === opened && view.source === trame.mailSource && view.folder === folderRef.current && !liveList().some((m) => m.conversationId === conv)) {
-        const remaining = mailRows(liveList(), view.focus, view.query);
-        const next = mailConversationAfterMove(before, [...remaining, ...outlookRows(found(), remaining)], conv);
-        if (next) openThread(next);
-        else setOpen(null);
+      if (!ok) {
+        reopenMoved(entry);
+        return;
       }
       // Prouvé : le dossier de destination montre une coche ; le toast ne sert qu'à annuler.
       doneFlashes.flash(folderDone(action === "archive" ? "archive" : "deleteditems"), words.done + (action === "delete" ? ", récupérable depuis Outlook" : ""));
@@ -848,6 +852,13 @@ export function MailBox({ trame }: { trame: Trame }) {
           id: UNDO_TOAST, description: targets[0].subject || "(sans objet)", action: { label: "Annuler", onClick: () => undoMove(entry) },
         });
     });
+  };
+
+  // Refusé ou annulé : le fil se rouvre si tu es resté sur celui que Trame a ouvert à sa place.
+  const reopenMoved = (entry: MovedThread) => {
+    const el = document.activeElement as HTMLElement | null;
+    const writing = Boolean(el && (el.isContentEditable || el.matches("input, textarea, select")));
+    if (reopensMoved(entry, selection.current, writing)) openThread(entry.conv);
   };
 
   // Annuler un déplacement : le fil revient à l'écran au geste, là où il était ; Outlook le remet
@@ -897,6 +908,7 @@ export function MailBox({ trame }: { trame: Trame }) {
       if (wanted.current === entry.conv) void readThread(entry.conv, true);
     });
     gestures.current = run.catch(() => {});
+    reopenMoved(entry);
   };
 
   // Répondre à une invitation (accepter, provisoire, refuser) : une seule réponse à la fois, jamais
@@ -1145,7 +1157,7 @@ export function MailBox({ trame }: { trame: Trame }) {
               )}
             >
               {canArchive(conv) && (
-                <IconAction label="Archiver" size="sm" className="hover:bg-background" disabled={busy} onClick={() => void move(conv, "archive")}><Archive /></IconAction>
+                <IconAction label="Archiver" hint="Archiver · Alt+A" aria-keyshortcuts="Alt+A" size="sm" className="hover:bg-background" disabled={busy} onClick={() => void move(conv, "archive")}><Archive /></IconAction>
               )}
               {!isOpen && (
                 <IconAction label="Plus d'actions" size="sm" className="hover:bg-background" aria-haspopup="menu" onClick={(e) => {
@@ -1214,6 +1226,7 @@ export function MailBox({ trame }: { trame: Trame }) {
           {canArchive(conv) && (
             <ContextMenuItem disabled={busy} onSelect={() => void move(conv, "archive")}>
               <Archive /> Archiver
+              <ContextMenuShortcut>Alt+A</ContextMenuShortcut>
             </ContextMenuItem>
           )}
           {canDelete(conv) && (
@@ -1404,7 +1417,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                           <IconAction label="Marquer comme non lu" onClick={() => void setRead(open, false)}><MailOpen /></IconAction>
                         )}
                         {!archiveInList && canArchive(open) && (
-                          <IconAction label="Archiver" onClick={() => void move(open, "archive")}><Archive /></IconAction>
+                          <IconAction label="Archiver" hint="Archiver · Alt+A" aria-keyshortcuts="Alt+A" onClick={() => void move(open, "archive")}><Archive /></IconAction>
                         )}
                         {canDelete(open) && (
                           <IconAction label="Supprimer" danger onClick={() => void move(open, "delete")}><Trash2 /></IconAction>

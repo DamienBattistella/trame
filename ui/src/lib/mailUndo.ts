@@ -13,7 +13,13 @@ export type MovedThread = {
   moved: Map<string, { id: string; from: string }>;
   settled: boolean;
   cancelled: boolean;
+  /** Le fil était ouvert : la sélection que Trame a faite à sa place (fil suivant, ou aucun). */
+  advancedTo?: number;
 };
+
+/** Refusé ou annulé, un fil se rouvre sauf si l'utilisateur a changé de fil ou écrit depuis. */
+export const reopensMoved = (entry: MovedThread, selection: number, writing: boolean): boolean =>
+  entry.advancedTo === selection && !writing;
 
 /** Les derniers déplacements, du plus ancien au plus récent : chacun s'annule une fois. */
 export function undoStack(max = 10) {

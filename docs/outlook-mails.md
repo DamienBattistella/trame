@@ -326,6 +326,9 @@ jeton qu'Outlook pose lui-même ; ce jeton ne quitte jamais la page.
 - **Clic droit sur un mail de la liste** : Accepter / Provisoire / Refuser (invitation), Rejoindre
   la réunion Teams, Répondre, Répondre à tous, Transférer, Supprimer, Archiver, Marquer comme lu /
   non lu, Assurer un suivi (indicateur), Ouvrir dans Outlook.
+- **Archiver ou supprimer le fil ouvert** ouvre tout de suite le fil suivant de la liste (le
+  précédent s'il était le dernier), sans attendre Outlook. Refusé ou annulé, le fil se rouvre, sauf
+  si un autre fil a été choisi ou une réponse commencée entre-temps.
 - **Annuler un archivage ou une suppression** : le message « Archivé » ou « Supprimé » propose
   **Annuler** (touche `Z` ou `Ctrl+Z`, dix derniers gestes). Chaque mail repart dans le dossier d'où
   il vient : le geste rend `moved_to` et `moved_from`, et `restore` (avec `folder_id`) n'est dit fait
