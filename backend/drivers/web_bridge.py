@@ -905,12 +905,14 @@ class WebBridgeDriver(RelayChannel, MailOps, TeamsDriver):
     _QUIET_OPS = _QUIET_OPS | {"msgaction", "msgactionshape"}
     # Lecture enrichie (§ 23, API seule) : un refus du service ne dit rien des repères de la page.
     _QUIET_OPS = _QUIET_OPS | {"chatfeedread", "chatreceipts", "chattyping", "chatwindow"}
+    # Équipes et canaux (§ 24, API seule) : un refus de l'agrégateur ne dit rien des repères.
+    _QUIET_OPS = _QUIET_OPS | {"teamslist"}
 
     _READ_OPS = frozenset({
         "ping", "title", "probe", "diagnose", "msalprobe", "list", "read", "open", "recaps", "transcript",
         "photos", "myphoto", "mystatus", "search", "calltargets", "chatevents", "chatlist", "chatread",
         "chatmembers", "chatroster", "chatactivity", "chatprefs", "chatstarred", "chatsearch", "chatmeetings",
-        "chatreceipts", "chatwindow", "chatsvc", "chatdm", "meetingshapes", "graphpins", "graphtranscript",
+        "teamslist", "chatreceipts", "chatwindow", "chatsvc", "chatdm", "meetingshapes", "graphpins", "graphtranscript",
         "sptranscript", "sptranscriptshape", "substratesearch", "substrateshape", "msgactionshape",
         "calendarevents", "calendareventbody", "calendarreminderprobe", "maillist", "mailfolders", "mailfiles",
         "mailcount", "mailthread", "mailsearch", "mailready", "mailattachment", "mailanalysisfiles"})
@@ -1345,6 +1347,34 @@ class WebBridgeDriver(RelayChannel, MailOps, TeamsDriver):
                         "teams_id": thread if CHAT_ID.fullmatch(thread) else None,
                         "message_id": mid if re.fullmatch(r"\d{10,20}", mid) else None})
         return {"saved": out, "format": _one_line(res.get("format"), 120)}
+
+    # Fil d'une équipe ou d'un canal (« @thread.skype » : équipes créées avant 2019).
+    CHANNEL_ID = re.compile(r"19:[A-Za-z0-9_.:=-]{1,200}@thread\.(tacv2|skype)")
+    CHANNEL_KINDS = frozenset({"standard", "private", "shared"})
+
+    def teams_channels_api(self) -> list[dict]:
+        """Équipes dont l'utilisateur est membre, dans l'ordre de Teams, chacune avec ses canaux, lues
+        DANS la page (docs/teams-web-api.md, § 24). Lève ApiError sur un refus."""
+        res = self._rpc("teamslist", timeout=45)
+        if not isinstance(res, dict) or not res.get("ok"):
+            raise self.ApiError((res or {}).get("error") if isinstance(res, dict) else "réponse illisible de la page",
+                                status=res.get("status") if isinstance(res, dict) else None)
+
+        def entry(raw: Any) -> Optional[dict]:
+            tid = str(raw.get("id") or "") if isinstance(raw, dict) else ""
+            name = _one_line(raw.get("name"), 200) if isinstance(raw, dict) else ""
+            return {"id": tid, "name": name} if name and self.CHANNEL_ID.fullmatch(tid) else None
+
+        out = []
+        for t in res.get("teams") or []:
+            team = entry(t)
+            if team is None:
+                continue
+            channels = [{**c, "general": raw.get("general") is True,
+                         "kind": raw.get("kind") if raw.get("kind") in self.CHANNEL_KINDS else "standard"}
+                        for raw in (t.get("channels") or []) if (c := entry(raw)) is not None]
+            out.append({**team, "archived": t.get("archived") is True, "hidden": t.get("hidden") is True, "channels": channels})
+        return out
 
     def teams_pin_api(self, thread_id: str, pinned: bool) -> dict:
         """Épingle (ou désépingle) la conversation dans Teams par le service de chat, DANS la

@@ -37,6 +37,8 @@ Un verbe, une icône, sur tous les écrans. Le libellé est aussi l'infobulle et
 | Suivi (mail Outlook) | Assurer un suivi / Retirer le suivi | `Flag` / `FlagOff` (jamais l'étoile pour un mail) |
 | Lu | Marquer comme lu / Marquer comme non lu | `MailCheck` / `MailOpen` |
 | Conversation qui attend quelque chose de toi (non-lu, réponse à relire, relance) | À traiter (`ATTENTION_LABEL`, `lib/pending.ts`) ; jamais une deuxième catégorie « Non lus » pour une conversation | point `bg-link` |
+| Parcourir les équipes Teams et leurs canaux | Équipes (vue de Discussions) | canal : `Hash` ; privé : `Lock` ; partagé : `Share2` |
+| Canal lu sans être suivi | Hors de tes discussions (infobulle : comment l'y ajouter) | aucune |
 | Traité (conversation) : lue dans Teams, réponse et relance écartées | Marquer comme traité | `CheckCheck` |
 | Archiver | Archiver | `Archive` |
 | Supprimer | Supprimer | `Trash2` |

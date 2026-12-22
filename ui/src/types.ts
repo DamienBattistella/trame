@@ -188,6 +188,8 @@ export interface Settings {
     notifyQuiet: boolean; notifyQuietFrom: string; notifyQuietTo: string;
     /** Section Appels : le filtre choisi, et la dernière visite (ISO, heure locale). */
     callsFilter: CallsFilter; callsSeenAt: string | null;
+    /** Section Discussions : la vue ouverte (conversations, ou équipes et canaux), et les équipes dépliées. */
+    inboxView: "chats" | "teams"; teamsOpen: string[];
     mcpServersView: "map" | "list";
   };
 }

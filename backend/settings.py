@@ -367,6 +367,17 @@ def _list_width(value: object) -> Optional[int]:
     return value if isinstance(value, int) and not isinstance(value, bool) and 240 <= value <= 640 else None
 
 
+InboxView = Literal["chats", "teams"]
+# Une équipe Teams par l'id de son fil, ou « other » (canaux dont l'équipe n'est pas connue).
+TEAM_ID = r"^(other|19:[A-Za-z0-9_.:=-]{1,200}@thread\.(tacv2|skype))$"
+TEAMS_OPEN_MAX = 500
+
+
+def _teams_open(value: object) -> list[str]:
+    ids = [t for t in value if isinstance(t, str) and re.fullmatch(TEAM_ID, t)] if isinstance(value, list) else []
+    return list(dict.fromkeys(ids))[:TEAMS_OPEN_MAX]
+
+
 class UiSettings(BaseModel):
     """Interface preferences, kept in config.json (in %APPDATA%) so updates keep them."""
     conversation_sort: ConversationSort = "recent"
@@ -414,6 +425,9 @@ class UiSettings(BaseModel):
     # Section Appels : le filtre choisi, et la dernière visite (les manqués d'après comptent sur le rail).
     calls_filter: CallsFilter = "all"
     calls_seen_at: Optional[str] = None
+    # Section Discussions : la vue ouverte (conversations, ou équipes et canaux), et les équipes dépliées.
+    inbox_view: InboxView = "chats"
+    teams_open: list[str] = Field(default_factory=list)
     mcp_servers_view: Literal["map", "list"] = "map"
 
 
@@ -604,6 +618,8 @@ class UiPatch(_Patch):
     notify_quiet_to: Optional[str] = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     calls_filter: Optional[CallsFilter] = None
     calls_seen_at: Optional[str] = Field(default=None, pattern=SEEN_AT)
+    inbox_view: Optional[InboxView] = None
+    teams_open: Optional[list[Annotated[str, Field(pattern=TEAM_ID)]]] = Field(default=None, max_length=TEAMS_OPEN_MAX)
     mcp_servers_view: Optional[Literal["map", "list"]] = None
 
 
@@ -864,6 +880,8 @@ def _ui(u: dict) -> UiSettings:
         notify_quiet_to=_hhmm(u.get("notify_quiet_to"), "08:00"),
         calls_filter=cf if (cf := u.get("calls_filter")) in CALLS_FILTERS else "all",
         calls_seen_at=seen if isinstance(seen := u.get("calls_seen_at"), str) and re.fullmatch(SEEN_AT, seen) else None,
+        inbox_view="teams" if u.get("inbox_view") == "teams" else "chats",
+        teams_open=_teams_open(u.get("teams_open")),
         mcp_servers_view="list" if u.get("mcp_servers_view") == "list" else "map",
     )
 

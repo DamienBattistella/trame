@@ -2157,7 +2157,37 @@
       throttled_s: Math.max(0, Math.ceil((throttledUntil - Date.now()) / 1000)),
       ...events,
     });
-    return { get, write, putUserProperty, selftest, image, people, whoami, routing, me: () => (session ? session.me : ""), last: () => lastTest };
+    // Équipes et canaux (§ 24) : l'agrégateur de Teams (CSA) reçoit, comme du client Teams, le bearer
+    // de SON audience et le jeton du chat. Une seule adresse, en lecture seule, sur l'hôte de Teams
+    // donné ; ni le jeton du chat ni le bearer ne sortent dans la réponse.
+    const CSA_TEAMS = "/api/v1/teams/users/me?isPrefetch=false&enableMembershipSummary=true";
+    const teams = async (origin, bearer) => {
+      if (!/^https:\/\/teams\.(cloud\.microsoft|microsoft\.com)$/.test(String(origin || ""))) return { ok: false, status: 0, error: "hôte Teams inconnu" };
+      try {
+        let res = null;
+        // Jeton du chat expiré ou révoqué : une seule nouvelle session.
+        for (const force of [false, true]) {
+          const s = await ensure(force);
+          const region = String(s.region || "").toLowerCase();
+          if (!/^[a-z]{2,12}$/.test(region)) return { ok: false, status: 0, error: "région du service Teams inconnue" };
+          res = await fetch(`${origin}/api/csa/${region}${CSA_TEAMS}`, {
+            method: "GET",
+            credentials: "omit",
+            headers: { Authorization: bearer, "x-skypetoken": s.token, "x-csendpoint": s.bases[0], Accept: "application/json" },
+          });
+          if (res.status !== 401) break;
+        }
+        if (!res.ok) return { ok: false, status: res.status, error: `équipes refusées par Teams (HTTP ${res.status})` };
+        try {
+          return { ok: true, status: res.status, json: JSON.parse(await res.text()) };
+        } catch {
+          return { ok: false, status: res.status, error: "réponse non JSON" };
+        }
+      } catch (err) {
+        return { ok: false, stage: err.stage || "csa", status: err.status || 0, error: String((err && err.message) || err) };
+      }
+    };
+    return { get, write, putUserProperty, selftest, image, people, whoami, routing, teams, me: () => (session ? session.me : ""), last: () => lastTest };
   })();
 
   // Pose les hooks passifs. La capture de STRUCTURE ne retient que les NOMS d'en-têtes d'auth.
@@ -8912,6 +8942,60 @@
   })();
   /* msgactions:fin */
 
+  /* teamslist:début */
+  // --- Équipes et canaux dont l'utilisateur est membre (§ 24, lecture seule) -------------
+  // L'agrégateur de Teams (CSA) rend les équipes dans l'ordre de sa barre latérale, chacune avec
+  // ses canaux. La réponse porte bien plus (conversations, derniers messages, onglets) : seuls
+  // sortent les ids, les noms et l'état d'une équipe ou d'un canal. Requête portée du projet
+  // rusty-teams (MIT, crates/chatsvc/src/pins/teams.rs).
+  const teamsList = (() => {
+    const THREAD = /^19:[A-Za-z0-9_.:=-]{1,200}@thread\.(tacv2|skype)$/;
+    const MAX_TEAMS = 500;
+    const MAX_CHANNELS = 500;
+    const HOST = "https://teams.cloud.microsoft";
+    const host = () => (/^https:\/\/teams\.(cloud\.microsoft|microsoft\.com)$/.test(String(location.origin || "")) ? location.origin : HOST);
+    const name = (v) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+    const alive = (o) => Boolean(o) && typeof o === "object" && o.isDeleted !== true && THREAD.test(String(o.id || ""));
+    // channelType : 0 standard, 1 privé, 2 partagé ; une autre valeur n'est pas devinée.
+    const kind = (c) => (c.isShared === true || c.channelType === 2 ? "shared" : c.channelType === 1 ? "private" : "standard");
+    const channelOf = (team) => (c) => {
+      const general = c.isGeneral === true || String(c.id) === String(team.id);
+      return { id: String(c.id), name: general ? "Général" : name(c.displayName), general, kind: kind(c) };
+    };
+    // Dernier essai, pour `diagnose` : statut et comptes seulement.
+    let last = null;
+    const read = async () => {
+      let bearer = "";
+      try {
+        bearer = await bearers.for("https://chatsvcagg.teams.microsoft.com", { scope: "user_impersonation" });
+      } catch {}
+      if (!bearer) return { ok: false, status: 0, error: "jeton Teams indisponible pour la liste des équipes" };
+      const r = await chatsvc.teams(host(), bearer);
+      if (!r.ok) return { ok: false, status: r.status || 0, error: r.error };
+      if (!r.json || !Array.isArray(r.json.teams)) return { ok: false, status: r.status || 0, error: "liste des équipes illisible" };
+      const teams = r.json.teams
+        .filter(alive)
+        .slice(0, MAX_TEAMS)
+        .map((t) => ({
+          id: String(t.id),
+          name: name(t.displayName),
+          archived: t.isArchived === true,
+          // Rangée sous « Équipes masquées » dans Teams.
+          hidden: t.isFavorite === false,
+          channels: (Array.isArray(t.channels) ? t.channels : []).filter(alive).slice(0, MAX_CHANNELS).map(channelOf(t)).filter((c) => c.name),
+        }))
+        .filter((t) => t.name);
+      return { ok: true, status: r.status, teams };
+    };
+    const run = async () => {
+      const r = await read().catch((err) => ({ ok: false, status: 0, error: String((err && err.message) || err) }));
+      last = { ok: r.ok, status: r.status, teams: r.ok ? r.teams.length : 0, channels: r.ok ? r.teams.reduce((n, t) => n + t.channels.length, 0) : 0, at: Date.now() };
+      return r;
+    };
+    return { run, state: () => last };
+  })();
+  /* teamslist:fin */
+
   // --- Sonde des conversations de réunion (découverte, lecture seule) ---
   // Pour câbler les réunions sur le service de chat, il faut savoir quel message porte la carte
   // « La réunion est terminée » de la page. La sonde ne rend que de la STRUCTURE : id et type de
@@ -9997,6 +10081,8 @@
     chatprefs: () => chatPrefs(),
     chatpin: (args) => chatPin(args || {}),
     chatstarred: (args) => chatStarred(args || {}),
+    // Équipes et canaux dont l'utilisateur est membre (API seule, lecture).
+    teamslist: () => teamsList.run(),
     // Actions sur un message par les services de Teams (enregistrer, épingler, transférer,
     // traduire, programmer), API seule, et leur sonde de structure (jamais une valeur).
     msgaction: (args) => msgActions.run(args || {}),
@@ -11164,6 +11250,7 @@
       attach: chatAttach.diag(),
       // Actions sur un message (§ 22) : dernier essai par action (issue et statut) ; ni jeton ni contenu.
       msgactions: msgActions.state(),
+      teamslist: teamsList.state(),
       // Lecture enrichie (§ 23) : comptes, statuts et noms de champs des dernières réponses ; jamais une valeur.
       readside: readside.state(),
       // Appel entrant ou en cours dans cette page : phase et boutons repérés, jamais un nom.
@@ -11247,7 +11334,7 @@
         // ne touchent jamais au DOM et ne lisent jamais `late()` : elles tournent en parallèle sans
         // attendre ni écraser le délai d'un geste de page en cours.
         const graphOnly =
-          op === ops.msgaction || op === ops.msgactionshape ||
+          op === ops.msgaction || op === ops.msgactionshape || op === ops.teamslist ||
           op === ops.substratesearch || op === ops.substrateshape ||
           op === ops.chatattach || op === ops.chatattachtest ||
           op === ops.chatfeedread || op === ops.chatreceipts || op === ops.chattyping || op === ops.chatwindow ||

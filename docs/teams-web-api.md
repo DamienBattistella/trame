@@ -1615,6 +1615,48 @@ et `crates/app-state/src/typing.rs` (cadence). Propres à Trame : la vérificati
 la preuve par relecture, les tables fermées, les codes de raison, le compteur d'indices et la
 sonde.
 
+### 24. Équipes et canaux — op `teamslist`
+
+**Non vérifié en direct.** La requête est portée de rusty-teams et testée ici sur une réponse
+fabriquée d'après son relevé. Refusée, elle laisse la vue « Équipes » sur les canaux déjà vus par
+le service de chat, et l'interface le dit. La marche à suivre pour vérifier est en fin de section.
+
+La vue « Équipes » de Discussions liste les équipes dont l'utilisateur est membre et leurs canaux.
+Une seule requête, en lecture, **dans la page** (module `teamsList` de `teams-bridge.js`, entre
+`/* teamslist:début */` et `/* teamslist:fin */`, et `chatsvc.teams`) :
+
+`GET {hôte}/api/csa/{région}/api/v1/teams/users/me?isPrefetch=false&enableMembershipSummary=true`
+
+- **Hôte et région** : comme au § 22 (origine de la page si c'est un hôte de Teams, région reçue
+  d'authsvc et vérifiée). L'adresse est figée ; seul l'hôte passe en paramètre, dans une liste de deux.
+- **En-têtes** : `Authorization` (MSAL `https://chatsvcagg.teams.microsoft.com` /
+  `user_impersonation`), `x-skypetoken` (jeton de la session du chat) et `x-csendpoint` (service de
+  chat de la région). `credentials: "omit"`. Sur un 401, une seule nouvelle session, un seul rejeu.
+- **Ce qui sort de la page** : par équipe `{id, name, archived, hidden, channels}`, par canal
+  `{id, name, general, kind}` (`standard`, `private`, `shared`). Le reste de la réponse (messages,
+  onglets, membres) n'en sort pas, les jetons non plus. Le moteur revérifie chaque champ
+  (`teams_channels_api`) : un id est un fil `19:…@thread.tacv2` ou `@thread.skype`, un nom une ligne.
+- **Moteur** (`WebApiDriver.teams_channels`, `GET /api/teams/channels?fresh=`) : réponse gardée 10 min,
+  un refus 1 min. L'heure du dernier message vient des lignes du service de chat, relue à chaque
+  appel. Équipes dans l'ordre de Teams, les masquées puis les archivées à la fin ; « Général » en
+  tête, les autres canaux par ordre alphabétique.
+- **Repli** : agrégateur refusé, la liste vient des canaux que le service de chat a rendus
+  (`complete: false`), sous « Autres canaux » quand l'équipe n'a pas de nom connu.
+- **Parcourir n'est pas suivre.** Un canal ouvert depuis cette vue se lit par son id Teams, sans
+  rejoindre la liste, sans être marqué lu dans Teams et sans proposition d'office. Il rejoint
+  Discussions quand l'utilisateur y écrit, y programme un envoi, ou le met en favori, en sourdine ou
+  en archive. Seul un canal de la dernière liste peut le faire (`open_channel`) : l'id vient de Teams,
+  jamais de l'interface.
+
+**Vérifier en direct** : ouvrir Discussions › Équipes, puis `diagnose_teams` →
+`diagnose.page.teamslist` : `ok`, `status` 200, nombre d'équipes et de canaux (jamais un nom).
+Statut 0 : jeton `chatsvcagg` ou région absents ; 401 / 403 : jeton refusé ; 404 : chemin ou région.
+À regarder aussi : les canaux privés et partagés portent leur icône (`channelType`, `isShared`).
+
+**Origine.** Requête portée du projet [rusty-teams](https://github.com/danieldaeschle/rusty-teams)
+(licence MIT, © 2026 Daniel Däschle) : `crates/chatsvc/src/pins/teams.rs`. Propres à Trame : le tri
+des champs, le repli, la lecture sans suivi.
+
 ### Anciennes conversations, à la demande
 
 La liste ne montre que les conversations récentes (celles de la page, complétées par les groupes et
@@ -1657,3 +1699,4 @@ ouverte : l'id Teams vient du service, jamais de l'interface.
 13. Lecture enrichie (§ 23) : à vérifier en direct avec `teams_web.readside` ; ensuite, id de
    message dans les résultats de `chatsearch`, compteur de la cloche, pastilles dans la carte
    « API Teams web », fenêtre dans un fil de canal, outils MCP (lire autour d'un message).
+14. Équipes et canaux (§ 24) : à vérifier en direct avec `teamslist` dans `diagnose_teams`.

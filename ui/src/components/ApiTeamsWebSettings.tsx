@@ -24,6 +24,7 @@ const GROUPS: { label: string; actions: Record<string, string> }[] = [
       preferences: "Épinglées et réactions récentes",
       saved: "Messages enregistrés",
       members: "Membres des groupes",
+      teams: "Équipes et canaux",
     },
   },
   {

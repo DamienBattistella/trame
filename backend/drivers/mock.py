@@ -216,6 +216,43 @@ _RECAP_TRANSCRIPTS = {
 }
 
 
+# Équipes et canaux fictifs (aperçu de l'interface et tests) : (nom, archivée, canaux), un canal
+# étant (nom, sorte, minutes depuis son dernier message, messages).
+_TEAMS: list[tuple[str, bool, list[tuple[str, str, Optional[int], list[tuple[str, str, str]]]]]] = [
+    ("Plateforme Interop", False, [
+        ("Général", "standard", 95, [
+            ("08:40", "Céline Morel", "Bienvenue à Nora, qui rejoint l'équipe aujourd'hui."),
+            ("08:52", "Lucas Bernard", "Bienvenue ! Le guide d'installation est épinglé dans le canal Déploiements."),
+        ]),
+        ("Déploiements", "standard", 12, [
+            ("09:30", "Marc Lefèvre", "Recette mise à jour en 9.4.2, les flux ORU repassent en vert."),
+            ("09:41", "Sofia Marino", "Vérifié côté labo, les résultats arrivent bien."),
+            ("10:05", "Marc Lefèvre", "La production suit jeudi à 7 h, sans coupure prévue."),
+        ]),
+        ("Incidents clients", "private", 60 * 27, [
+            ("17:10", "Chiara Rossi", "Le site de Lyon a confirmé la reprise du flux ADT."),
+        ]),
+    ]),
+    ("Communauté Développeurs", False, [
+        ("Général", "standard", 60 * 50, [("11:00", "Eva Lemaire", "Le prochain atelier porte sur les tests de contrat.")]),
+        ("Entraide", "standard", 60 * 3, [("14:20", "Lucas Bernard", "Quelqu'un a déjà migré un runner vers Java 21 ?")]),
+        ("Partenaires", "shared", None, []),
+    ]),
+    ("Migration 2024", True, [
+        ("Général", "standard", 60 * 24 * 200, [("16:00", "Céline Morel", "Le projet est clos, merci à toutes et à tous.")]),
+    ]),
+]
+
+
+def _teams_seed() -> list[dict]:
+    return [{"id": f"19:team{t}@thread.tacv2", "name": name, "archived": archived,
+             "channels": [{"thread_id": f"19:team{t}@thread.tacv2" if c == 0 else f"19:team{t}canal{c}@thread.tacv2",
+                           "name": channel, "label": f"{name} › {channel}", "general": c == 0, "kind": kind, "last_message_id": None,
+                           "ago": ago, "history": history}
+                          for c, (channel, kind, ago, history) in enumerate(channels)]}
+            for t, (name, archived, channels) in enumerate(_TEAMS)]
+
+
 class MockTeamsDriver(TeamsDriver):
     PRESENCE_STEP = 120.0
     supports_transcripts = True
@@ -249,6 +286,29 @@ class MockTeamsDriver(TeamsDriver):
         self.deleted: set[str] = set()
         # Messages modifiés : nouveau texte, par « conversation/id ».
         self.edited: dict[str, str] = {}
+        self._teams = _teams_seed()
+        self._channels = {c["thread_id"]: c for t in self._teams for c in t["channels"]}
+
+    # Équipes et canaux : parcourus sans rejoindre la liste des conversations.
+    can_browse_teams = True
+
+    def teams_channels(self, fresh: bool = False) -> dict:
+        now = datetime.now()
+
+        def shown(c: dict) -> dict:
+            at = now - timedelta(minutes=c["ago"]) if c["ago"] is not None else None
+            label = None if at is None else f"{at:%H:%M}" if at.date() == now.date() else f"{at:%d/%m}"
+            return {**{k: v for k, v in c.items() if k not in ("ago", "history")},
+                    "last_activity": label, "last_activity_at": int(at.timestamp() * 1000) if at else None}
+        return {"complete": True, "teams": [{**t, "channels": [shown(c) for c in t["channels"]]} for t in self._teams]}
+
+    def open_channel(self, thread_id: str) -> Optional[WatchEntity]:
+        channel = self._channels.get(thread_id)
+        if channel is None:
+            return None
+        entity = WatchEntity(thread_id=thread_id, display_name=channel["label"], surface=Surface.channel)
+        self._convs.append(entity)
+        return entity.model_copy()
 
     def _thread(self, thread_id: str) -> list[tuple[str, str, str, str]]:
         """(id, heure, auteur, texte) : ids stables, à la position du message dans le fil.
@@ -257,7 +317,8 @@ class MockTeamsDriver(TeamsDriver):
         def shown(key: str, text: str) -> str:
             return DELETED_TEXT if key in self.deleted else self.edited.get(key, text)
         rows = [(f"m{i}", at, sender, shown(f"{thread_id}/m{i}", text))
-                for i, (at, sender, text) in enumerate(_HISTORY.get(thread_id, []))]
+                for i, (at, sender, text) in enumerate(
+                    self._channels[thread_id]["history"] if thread_id in self._channels else _HISTORY.get(thread_id, []))]
         # Aperçu de l'interface (TRAME_MOCK_ECHO_SENT=1) : ce que l'utilisateur envoie d'ici apparaît
         # dans le fil, comme Teams le rend (ids « s… »). Sans cela son dernier message n'y est jamais,
         # et « Vu par … » n'a rien à montrer. Coupé par défaut : les tests gardent le fil d'exemple.
@@ -347,7 +408,8 @@ class MockTeamsDriver(TeamsDriver):
 
     def read_context(self, thread_id: str, last_n: int) -> list[IncomingMessage]:
         self._note_meeting(thread_id, _MEETINGS.get(thread_id))
-        surface = next((c.surface for c in self._convs if c.thread_id == thread_id), Surface.dm)
+        surface = next((c.surface for c in self._convs if c.thread_id == thread_id),
+                       Surface.channel if thread_id in self._channels else Surface.dm)
         history = self._thread(thread_id)[-last_n:] if last_n > 0 else []
         return [
             IncomingMessage(thread_id=thread_id, sender=sender, text=text, received_at=at, surface=surface,
@@ -359,7 +421,7 @@ class MockTeamsDriver(TeamsDriver):
         ]
 
     def open_thread(self, thread_id: str) -> bool:
-        if not any(c.thread_id == thread_id for c in self._convs):
+        if thread_id not in self._channels and not any(c.thread_id == thread_id for c in self._convs):
             return False
         self._active = thread_id
         self.opened.append(thread_id)
