@@ -247,6 +247,7 @@ function Watchlist({ trame, onBrief }: { trame: Trame; onBrief: OpenBrief }) {
   return (
     <div className="flex flex-col gap-3">
       <ConversationList
+        attention={trame.attention}
         items={trame.state.watchlist}
         sort={trame.conversationSort}
         onSortChange={trame.setConversationSort}
@@ -267,7 +268,7 @@ function Watchlist({ trame, onBrief }: { trame: Trame; onBrief: OpenBrief }) {
             >
               <InitialsAvatar name={c.displayName} presence={c.presence} className="size-8" />
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className={cn("truncate transition-colors duration-200", c.unread && "font-semibold text-foreground")}>{c.displayName}</span>
+                <span className={cn("truncate transition-colors duration-200", trame.attention.has(c.threadId) && "font-semibold text-foreground")}>{c.displayName}</span>
                 {c.namedPeople.length > 0 && (
                   <span className="truncate text-xs text-muted-foreground">réagit à {c.namedPeople.join(", ")}</span>
                 )}
@@ -277,7 +278,7 @@ function Watchlist({ trame, onBrief }: { trame: Trame; onBrief: OpenBrief }) {
               <ContextButton trame={trame} onBrief={onBrief} compact target={{ threadId: c.threadId, displayName: c.displayName }} />
             </span>
             <span className="flex w-16 justify-end">
-              <ConversationMeta c={c} />
+              <ConversationMeta c={c} attention={trame.attention.has(c.threadId)} />
             </span>
             <AutoToggle
               name={c.displayName}

@@ -4,29 +4,30 @@ import { Circle, Hash, RefreshCw, Search, User, Users, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { GroupList, Segment, spring } from "@/components/kit";
+import { ATTENTION_LABEL } from "@/lib/pending";
 import { cn } from "@/lib/utils";
 import { ConversationSort as Sort, Surface, WatchEntity } from "@/types";
 
-type Filter = "all" | Surface | "unread";
+type Filter = "all" | Surface | "pending";
 
 const FILTERS: { id: Filter; label: string; icon?: React.ElementType }[] = [
   { id: "all", label: "Tous" },
   { id: "dm", label: "1:1", icon: User },
   { id: "group", label: "Groupes", icon: Users },
   { id: "channel", label: "Canaux", icon: Hash },
-  { id: "unread", label: "Non lus", icon: Circle },
+  { id: "pending", label: ATTENTION_LABEL, icon: Circle },
 ];
 
 const byName = (a: WatchEntity, b: WatchEntity) => sortKey(a).localeCompare(sortKey(b), "fr", { sensitivity: "base" });
 const byRecent = (a: WatchEntity, b: WatchEntity) =>
   (a.rank ?? Number.MAX_SAFE_INTEGER) - (b.rank ?? Number.MAX_SAFE_INTEGER) || byName(a, b);
 
-/** Heure du dernier message et pastille de non-lu, à droite d'une ligne (comme dans Teams). */
-export function ConversationMeta({ c }: { c: WatchEntity }) {
-  if (!c.lastActivity && !c.unread) return null;
+/** Heure du dernier message et point « À traiter », à droite d'une ligne. */
+export function ConversationMeta({ c, attention }: { c: WatchEntity; attention: boolean }) {
+  if (!c.lastActivity && !attention) return null;
   return (
     <span className="flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-muted-foreground">
-      {c.unread && <span className="size-2 rounded-full bg-link" aria-label="Non lu" />}
+      {attention && <span role="img" className="size-2 rounded-full bg-link" aria-label={ATTENTION_LABEL} />}
       {c.lastActivity}
     </span>
   );
@@ -40,6 +41,7 @@ const norm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCa
  *  fixe. Partagée par le wizard et le panneau. Toutes sont suivies : rien à cocher. */
 export function ConversationList({
   items,
+  attention,
   renderRow,
   onRefresh,
   filters = true,
@@ -50,6 +52,8 @@ export function ConversationList({
   onSortChange,
 }: {
   items: WatchEntity[];
+  /** Conversations « À traiter » (`trame.attention`). */
+  attention: ReadonlyMap<string, unknown>;
   /** Tri imposé (enregistré ailleurs) ; sans lui, les plus récentes d'abord. */
   sort?: Sort;
   onSortChange?: (sort: Sort) => void;
@@ -90,9 +94,9 @@ export function ConversationList({
       dm: base.filter((c) => c.surface === "dm").length,
       group: base.filter((c) => c.surface === "group").length,
       channel: base.filter((c) => c.surface === "channel").length,
-      unread: base.filter((c) => c.unread).length,
+      pending: base.filter((c) => attention.has(c.threadId)).length,
     } as Record<Filter, number>;
-  }, [items, query]);
+  }, [items, attention, query]);
 
   const visible = useMemo(
     () =>
@@ -101,10 +105,10 @@ export function ConversationList({
         .filter(
           (c) =>
             filter === "all" ||
-            (filter === "unread" ? c.unread : c.surface === filter)
+            (filter === "pending" ? attention.has(c.threadId) : c.surface === filter)
         )
         .sort(sort !== "alpha" && hasRecency ? byRecent : byName),
-    [items, query, filter, sort, hasRecency]
+    [items, attention, query, filter, sort, hasRecency]
   );
 
   const rows = (
@@ -177,7 +181,7 @@ export function ConversationList({
                 <motion.span layoutId={`filter-${id}`} transition={spring} className="absolute inset-0 rounded-full bg-primary/12 ring-1 ring-primary/30" />
               )}
               <span className="relative flex items-center gap-1.5">
-                {f.icon && <f.icon className={cn("size-3.5", f.id === "unread" && "size-2.5 fill-current")} aria-hidden />}
+                {f.icon && <f.icon className={cn("size-3.5", f.id === "pending" && "size-2.5 fill-current")} aria-hidden />}
                 {f.label} <span className="tabular-nums">{counts[f.id]}</span>
               </span>
             </button>

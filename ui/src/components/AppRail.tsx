@@ -64,12 +64,10 @@ export function AppRail({
   onTab: (t: PanelTab) => void;
   isSectionAvailable: (t: PanelTab) => boolean;
 }) {
-  const drafts = trame.state.drafts.length;
+  // Conversations à traiter : le même compte que le filtre de la liste et la zone de notification.
+  const pending = trame.connected || trame.demoMode ? trame.attention.size : 0;
   // Fils Prioritaire non lus, à la dernière lecture de la boîte (veille ou section Mails).
   const mailUnread = useSyncExternalStore(subscribeMailWatch, () => mailWatchState().unread);
-  // Conversations non lues (hors sourdines, comme Teams) : une LED sur Discussions quand aucun
-  // brouillon n'attend ; s'il y en a, le compteur des réponses à relire suffit.
-  const unread = trame.connected || trame.demoMode ? trame.state.watchlist.filter((c) => c.unread && !c.muted).length : 0;
   // Appels manqués depuis la dernière visite de la section Appels ; une LED pendant un appel.
   const missedCalls = tab === "calls" ? 0 : missedNoticesSince(trame.state.missedCallNotices, trame.callsSeenAt);
   const inCall = useSyncExternalStore(subscribeCalls, () => Boolean(callState().active || callState().incoming));
@@ -80,13 +78,12 @@ export function AppRail({
           if (!isSectionAvailable(s.id)) return null;
           const Icon = s.icon;
           const active = tab === s.id;
-          const count = s.id === "inbox" ? drafts : s.id === "mail" ? mailUnread : s.id === "calls" ? missedCalls : 0;
-          const led = (s.id === "inbox" && count === 0 && unread > 0) || (s.id === "calls" && count === 0 && inCall);
+          const count = s.id === "inbox" ? pending : s.id === "mail" ? mailUnread : s.id === "calls" ? missedCalls : 0;
+          const led = s.id === "calls" && count === 0 && inCall;
           const label = [
             s.label,
-            count && s.id === "inbox" ? `${count} réponse${count > 1 ? "s" : ""} à relire` : null,
+            count && s.id === "inbox" ? `${count} conversation${count > 1 ? "s" : ""} à traiter` : null,
             count && s.id === "mail" ? `${count} fil${count > 1 ? "s" : ""} non lu${count > 1 ? "s" : ""}` : null,
-            s.id === "inbox" && unread ? `${unread} conversation${unread > 1 ? "s" : ""} non lue${unread > 1 ? "s" : ""}` : null,
             count && s.id === "calls" ? `${count} appel${count > 1 ? "s" : ""} manqué${count > 1 ? "s" : ""}` : null,
             s.id === "calls" && inCall ? "appel en cours" : null,
           ]
@@ -129,16 +126,13 @@ export function AppRail({
                       {led && (
                         <motion.span
                           key="led"
-                          data-testid={s.id === "calls" ? "rail-call-led" : "rail-unread-led"}
+                          data-testid="rail-call-led"
                           initial={{ scale: 0 }}
                           animate={{ scale: 1 }}
                           exit={{ scale: 0 }}
                           transition={spring}
                           aria-hidden
-                          className={cn(
-                            "absolute -top-0.5 -right-1 size-2.5 rounded-full ring-2 ring-sidebar",
-                            s.id === "calls" ? "animate-pulse bg-success shadow-[0_0_6px_var(--color-success)]" : "bg-link shadow-[0_0_6px_var(--color-link)]"
-                          )}
+                          className="absolute -top-0.5 -right-1 size-2.5 animate-pulse rounded-full bg-success shadow-[0_0_6px_var(--color-success)] ring-2 ring-sidebar"
                         />
                       )}
                     </AnimatePresence>

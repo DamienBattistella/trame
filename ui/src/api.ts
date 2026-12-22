@@ -1,7 +1,7 @@
 import { backgroundLane, isBackground } from "@/lib/requestLane";
 import { agentPatchToWire, applyAgentPatch, toAgents, type McpCall } from "@/lib/mcp";
 import { demoHistory } from "@/demoThread";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentScreen } from "@/lib/agentContext";
 import { NO_MESSAGE_ACTIONS, offerOf, type MessageActionsOffer, type ScheduledMessage } from "@/lib/messageActions";
 import {
@@ -126,6 +126,7 @@ import { demoCorrect } from "@/lib/demoCorrect";
 import { playDemoReflection, type DemoPlan } from "@/lib/demoReflection";
 import { demoSkills } from "@/lib/demoSkills";
 import { demoCreateIssues, demoOutcome, demoPrompt, demoSession, demoTurn } from "@/lib/demoReport";
+import { attentionOf } from "@/lib/pending";
 import { setPhotos } from "@/lib/photos";
 import { lostAnswer, mailMatches } from "@/lib/mail";
 import { DiscussionHistoryCache, type DiscussionHistory } from "@/lib/discussionHistory";
@@ -1806,6 +1807,8 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Live state via WebSocket, with mock fallback when the backend is offline. */
 export function useTrame() {
   const [state, setState] = useState<TrameState>(mockState);
+  const { watchlist, drafts, followUps, archived } = state;
+  const attention = useMemo(() => attentionOf({ watchlist, drafts, followUps, archived }), [watchlist, drafts, followUps, archived]);
   const [discussionHistory] = useState(() => new DiscussionHistoryCache());
   const [connected, setConnected] = useState(false);
   const [everConnected, setEverConnected] = useState(false);
@@ -4606,6 +4609,8 @@ export function useTrame() {
     connected,
     everConnected,
     demoMode,
+    /** Conversations « À traiter » et leur raison : la seule source des compteurs et repères. */
+    attention,
     setPaused,
     getMyStatus,
     setMyStatus,

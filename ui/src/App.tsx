@@ -32,7 +32,6 @@ import {
 } from "@/desktop";
 import type { StatusChoice } from "@/types";
 import { cn } from "@/lib/utils";
-import { pendingCount } from "@/lib/pending";
 import { ENGINE_LOST_MS, connectionBadgeState } from "@/lib/connectionBadge";
 import { UndoAutoToasts } from "@/components/UndoAuto";
 import { MailWatch } from "@/components/MailWatch";
@@ -139,9 +138,9 @@ export default function App() {
   const togglePauseRef = useRef(togglePause);
   togglePauseRef.current = togglePause;
   useEffect(() => onTrayTogglePause(() => togglePauseRef.current(!pausedRef.current)), []);
-  // Pastille de l'icône de la zone de notification, comme Teams : une conversation attend
-  // tant qu'elle est non lue (hors sourdine) ou qu'un brouillon est à relire. Moteur injoignable : éteinte.
-  const pending = trame.connected ? pendingCount(trame.state.watchlist, trame.state.drafts) : 0;
+  // Pastille de l'icône de la zone de notification : les conversations à traiter, comme le
+  // rail Discussions. Moteur injoignable : éteinte.
+  const pending = trame.connected ? trame.attention.size : 0;
   useEffect(() => void setTrayBadge(pending), [pending]);
   // Statut Teams dans la zone de notification, comme Teams : pastille sur l'icône et
   // sous-menu « Statut ». Le choix passe par le moteur, qui le vérifie dans Teams.

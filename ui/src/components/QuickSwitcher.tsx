@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { InitialsAvatar } from "@/components/kit";
 import { COMMAND_PREFIX, filterPalette, type PaletteCommand, type PaletteEntry } from "@/lib/commandPalette";
+import { ATTENTION_LABEL } from "@/lib/pending";
 import { cn } from "@/lib/utils";
 import type { WatchEntity } from "@/types";
 
@@ -16,17 +17,18 @@ export function QuickSwitcher({
   onOpenChange,
   items,
   commands,
-  status,
+  attention,
   favorite,
   onPick,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Dans l'ordre de la liste : favoris, à relire, non lues, suivies, autres. */
+  /** Dans l'ordre de la liste : favoris, discussions, archivées. */
   items: WatchEntity[];
   /** Actions de l'application ; celles de la conversation ouverte en tête. */
   commands: PaletteCommand[];
-  status: (c: WatchEntity) => "review" | "unread" | null;
+  /** Conversation « À traiter » (lib/pending.ts). */
+  attention: (c: WatchEntity) => boolean;
   /** Les favoris passent en premier, même parmi les résultats d'une recherche. */
   favorite: (c: WatchEntity) => boolean;
   onPick: (threadId: string) => void;
@@ -128,7 +130,7 @@ export function QuickSwitcher({
                   onClick={() => pick(entry)}
                   className={cn("flex cursor-pointer items-center gap-3 rounded-xl px-2 py-2 text-sm", i === active && "bg-secondary")}
                 >
-                  {entry.kind === "conversation" ? <ConversationRow c={entry.item} s={status(entry.item)} fav={favorite(entry.item)} /> : <CommandRow c={entry.item} />}
+                  {entry.kind === "conversation" ? <ConversationRow c={entry.item} todo={attention(entry.item)} fav={favorite(entry.item)} /> : <CommandRow c={entry.item} />}
                 </li>
               </Fragment>
             );
@@ -150,17 +152,13 @@ export function QuickSwitcher({
   );
 }
 
-function ConversationRow({ c, s, fav }: { c: WatchEntity; s: "review" | "unread" | null; fav: boolean }) {
+function ConversationRow({ c, todo, fav }: { c: WatchEntity; todo: boolean; fav: boolean }) {
   return (
     <>
       <InitialsAvatar name={c.displayName} presence={c.presence} className="size-7" />
-      <span className={cn("min-w-0 flex-1 truncate", s && "font-semibold")}>{c.displayName}</span>
+      <span className={cn("min-w-0 flex-1 truncate", todo && "font-semibold")}>{c.displayName}</span>
       {fav && <Star className="size-3.5 shrink-0 fill-warning text-warning" aria-label="Favori" />}
-      {s === "review" ? (
-        <span className="text-xs text-warning">À relire</span>
-      ) : s === "unread" ? (
-        <span className="text-xs text-link">Non lu</span>
-      ) : null}
+      {todo && <span className="text-xs text-link">{ATTENTION_LABEL}</span>}
     </>
   );
 }

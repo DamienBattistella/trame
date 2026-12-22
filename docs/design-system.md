@@ -36,6 +36,7 @@ Un verbe, une icône, sur tous les écrans. Le libellé est aussi l'infobulle et
 | Favori (conversation Teams) | Ajouter aux favoris / Retirer des favoris | `Star` / `StarOff` |
 | Suivi (mail Outlook) | Assurer un suivi / Retirer le suivi | `Flag` / `FlagOff` (jamais l'étoile pour un mail) |
 | Lu | Marquer comme lu / Marquer comme non lu | `MailCheck` / `MailOpen` |
+| Conversation qui attend quelque chose de toi (non-lu, réponse à relire, relance) | À traiter (`ATTENTION_LABEL`, `lib/pending.ts`) ; jamais une deuxième catégorie « Non lus » pour une conversation | point `bg-link` |
 | Archiver | Archiver | `Archive` |
 | Supprimer | Supprimer | `Trash2` |
 | Relire depuis la source | Relire | `RefreshCw` |
