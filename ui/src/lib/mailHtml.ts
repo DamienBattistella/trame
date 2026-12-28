@@ -27,6 +27,16 @@ export const isZoomableImage = ({ linked, width, height }: { linked: boolean; wi
   return !linked && !(sides.length > 0 && sides.every((side) => side <= ICON_MAX));
 };
 
+/** Attributs d'un lien de mail : `open` est seul à l'ouvrir. Jamais de `target="_blank"` : le plugin
+ *  shell de Tauri ouvre lui-même ces liens-là, même après `preventDefault`, donc une deuxième fois. */
+export function mailLinkProps(href: string, open: (url: string) => void) {
+  const onClick = (event: { preventDefault(): void }) => {
+    event.preventDefault();
+    open(href);
+  };
+  return { href, rel: "noopener noreferrer", onClick, onAuxClick: onClick };
+}
+
 interface Aligned {
   localName: string;
   parentElement: Aligned | null;

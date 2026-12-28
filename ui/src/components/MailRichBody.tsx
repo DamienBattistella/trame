@@ -3,7 +3,7 @@ import { ChevronRight, ImageOff, Mail, Phone } from "lucide-react";
 import { ImageViewer } from "@/components/ImageViewer";
 import { openExternal } from "@/desktop";
 import { isTeamsRule } from "@/lib/mailMeeting";
-import { centredByParent, isTrackingPixel, isZoomableImage, signatureContactIcons, splitLegal, splitQuotedHistory, tidyMail, type ContactIcon } from "@/lib/mailHtml";
+import { centredByParent, isTrackingPixel, isZoomableImage, mailLinkProps, signatureContactIcons, splitLegal, splitQuotedHistory, tidyMail, type ContactIcon } from "@/lib/mailHtml";
 import { backgroundColor, cssBorder, cssLength, cssPadding, fontSize, fontTagSize, textColor } from "@/lib/mailCss";
 import { extractMarkdownFromHtmlFragment, parseMailInline, parseMailMarkdown } from "@/lib/mailMarkdown";
 import { cn } from "@/lib/utils";
@@ -208,16 +208,9 @@ function renderMailNode(node: Node, key: number, depth: number, images: InlineIm
   if (tag === "a") {
     const href = urlFor(node.getAttribute("href"), LINKS);
     if (!href) return createElement("span", props, children);
-    props.href = href;
+    Object.assign(props, mailLinkProps(href, openExternal));
     // Une URL collée en texte du lien peut se couper n'importe où ; un mot court (« LINK ») jamais.
     if (/\S{30,}/.test(node.textContent || "")) props.className = "mail-long-link";
-    props.target = "_blank";
-    props.rel = "noopener noreferrer";
-    props.onClick = (event: React.MouseEvent) => {
-      event.preventDefault();
-      void openExternal(href);
-    };
-    props.onAuxClick = props.onClick;
   }
   if (tag === "th" || tag === "td") {
     const cell = node as HTMLTableCellElement;
@@ -279,20 +272,7 @@ function renderMailInline(text: string, prefix = "in"): ReactNode[] {
     const href = urlFor(segment.href, ["https:", "http:"]);
     if (!href) return segment.text;
     return (
-      <a
-        key={key}
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        onClick={(event) => {
-          event.preventDefault();
-          void openExternal(href);
-        }}
-        onAuxClick={(event) => {
-          event.preventDefault();
-          void openExternal(href);
-        }}
-      >
+      <a key={key} {...mailLinkProps(href, openExternal)}>
         {segment.text}
       </a>
     );

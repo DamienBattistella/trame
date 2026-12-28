@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { centredByParent, isBlankText, isTrackingPixel, isZoomableImage } from "../src/lib/mailHtml.ts";
+import { centredByParent, isBlankText, isTrackingPixel, isZoomableImage, mailLinkProps } from "../src/lib/mailHtml.ts";
 import { isLegalStart, mailPreview } from "../src/lib/mail.ts";
 
 test("une ligne faite d'espaces insécables ou invisibles est vide", () => {
@@ -47,4 +47,16 @@ test("début d'une mention légale", () => {
 test("l'aperçu d'un mail ne garde pas les lignes de séparation", () => {
   assert.equal(mailPreview("Bonjour\n________________\nRéunion Microsoft Teams"), "Bonjour Réunion Microsoft Teams");
   assert.equal(mailPreview("Note -- à relire"), "Note -- à relire");
+});
+
+test("un clic sur un lien de mail ne l'ouvre qu'une fois, malgré le plugin shell de Tauri", () => {
+  const opened: string[] = [];
+  const link: ReturnType<typeof mailLinkProps> & { target?: string } =
+    mailLinkProps("https://example.com/", (url) => void opened.push(url));
+  let prevented = false;
+  link.onClick({ preventDefault: () => { prevented = true; } });
+  // Règle du script injecté par tauri-plugin-shell : il ouvre tout lien `_blank`, même déjà traité.
+  if (link.target === "_blank") opened.push(link.href);
+  assert.deepEqual(opened, ["https://example.com/"]);
+  assert.equal(prevented, true);
 });
