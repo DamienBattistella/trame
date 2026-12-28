@@ -1974,14 +1974,16 @@ class Watcher:
                              + (f", mise à jour envoyée à {n} personne{'s' if n > 1 else ''}" if n else ""))
         return out
 
-    def calendar_cancel(self, event_id: str, text: str = "", label: str = "") -> dict:
+    def calendar_cancel(self, event_id: str, text: str = "", label: str = "", scope: str = "this") -> dict:
         """Annuler une réunion que j'organise, par Outlook web (voie B) : les participants reçoivent
-        l'annulation ; sans participant, l'événement est supprimé. Jamais rejouée."""
+        l'annulation ; sans participant, l'événement est supprimé. `scope` : cette occurrence, elle et
+        les suivantes (`following`) ou toute la série (`all`). Jamais rejouée."""
         if not self.CALENDAR_EVENT_ID.fullmatch(str(event_id or "")):
             raise ActionError(422, "Événement illisible.")
         name = f"« {label[:60]} »" if label else "une réunion"
         out = self._calendar_write("calendar_cancel", "Annuler", "Réunion non annulée", name,
-                                   lambda f: f(event_id, str(text or "")))
+                                   lambda f: f(event_id, str(text or ""), scope))
+        name += {"following": ", avec les suivantes", "all": ", toute la série"}.get(scope, "")
         n = int(out.get("notified") or 0)
         self.log("info", (f"Réunion annulée depuis le calendrier : {name}, {n} personne{'s' if n > 1 else ''} prévenue{'s' if n > 1 else ''}"
                           if n else f"Événement supprimé depuis le calendrier : {name}"))

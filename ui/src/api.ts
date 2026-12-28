@@ -1,3 +1,4 @@
+import { cutFrom } from "@/lib/calendarDelete";
 import { backgroundLane, isBackground } from "@/lib/requestLane";
 import { mapTeams, toInboxView, toTeamsOpen, type InboxView, type TeamsListing } from "@/lib/teamsBrowse";
 import { agentPatchToWire, applyAgentPatch, toAgents, type McpCall } from "@/lib/mcp";
@@ -69,6 +70,7 @@ import {
   type NotificationSound,
   type CalendarView,
   type CalendarSource,
+  type CalendarDeleteScope,
   type GoogleCalendarStatus,
   type MailAttachment,
   type MailCalendarAction,
@@ -1461,13 +1463,27 @@ const DEMO_CALENDAR_CATEGORIES: CalendarCategory[] = [
 /** Les réunions de démo modifiées (champs changés) ou annulées, le temps de la session. */
 const demoEdits = new Map<string, Partial<CalendarEvent>>();
 const demoGone = new Set<string>();
+/** Les séries de démo arrêtées : titre → premier jour retiré (« » : toute la série). */
+const demoCuts = new Map<string, string>();
+const demoKept = (e: CalendarEvent) => !demoGone.has(e.eventId) && !(e.recurring && demoCuts.has(e.title) && e.date >= demoCuts.get(e.title)!);
+function demoRemove(eventId: string, scope: CalendarDeleteScope, event?: CalendarEvent) {
+  const from = event ? cutFrom(event, scope) : null;
+  if (event && from !== null) demoCuts.set(event.title, from);
+  else demoGone.add(eventId);
+}
 function demoGoogleCalendar(start: string, end: string): CalendarEvent[] {
   const today = new Date();
-  const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
-  const date = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
-  if (date < start || date > end) return [];
-  return [mapEvent({ id: "google:demo", event_id: "google:demo", title: "Rendez-vous personnel", date,
-    start: "10:30", end: "11:30", show_as: "busy" }, "google")];
+  const on = (offset: number) => {
+    const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() + offset);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  const event = (id: string, title: string, date: string, from: string, to: string, recurring: boolean) =>
+    mapEvent({ id: `google:${id}`, event_id: `google:${id}`, title, date, start: from, end: to, show_as: "busy", recurring }, "google");
+  return [
+    event("demo", "Rendez-vous personnel", on(1), "10:30", "11:30", false),
+    // Une série : un jour sur deux, de part et d'autre de demain.
+    ...Array.from({ length: 21 }, (_, k) => on(2 * k - 19)).map((date) => event(`demo_${date}`, "Cours de guitare", date, "17:30", "18:30", true)),
+  ].filter((e) => demoKept(e) && e.date >= start && e.date <= end);
 }
 
 /** L'agenda de démo : chaque réunion de démo, une réunion à venir et une absence. */
@@ -1533,7 +1549,7 @@ function demoCalendar(start: string, end: string, meetings: Meeting[]): Calendar
     joinUrl: "https://teams.microsoft.com/l/meetup-join/19%3ameeting_demo_mine%40thread.v2/0" });
   out.push(...demoCreated);
   return out
-    .filter((e) => !demoGone.has(e.eventId))
+    .filter(demoKept)
     .map((e) => (demoEdits.has(e.eventId) ? { ...e, ...demoEdits.get(e.eventId)!, id: e.id } : e))
     .filter((e) => e.date >= start && e.date <= end);
 }
@@ -3156,10 +3172,27 @@ export function useTrame() {
   };
   const configureGoogleCalendar = (clientId: string, clientSecret: string): Promise<Result<GoogleCalendarStatus>> =>
     request("PUT", "/api/calendar/google/client", { client_id: clientId, client_secret: clientSecret });
-  const connectGoogleCalendar = (): Promise<Result<GoogleCalendarStatus>> =>
-    request("POST", "/api/calendar/google/connect");
-  const disconnectGoogleCalendar = (): Promise<Result> =>
-    request("DELETE", "/api/calendar/google/connection");
+  /** `renew` : redemander l'accord Google d'un compte déjà connecté (droit de supprimer). */
+  const connectGoogleCalendar = (renew = false): Promise<Result<GoogleCalendarStatus>> =>
+    request("POST", `/api/calendar/google/connect${renew ? "?renew=true" : ""}`);
+  /** `pending` : n'abandonner que l'accord en cours, le compte reste connecté. */
+  const disconnectGoogleCalendar = (pending = false): Promise<Result> =>
+    request("DELETE", `/api/calendar/google/connection${pending ? "?pending=true" : ""}`);
+  /** Supprimer un événement Google, lui et les suivants, ou toute sa série. Jamais rejoué. */
+  const googleCalendarDelete = async (r: { eventId: string; label?: string; scope: CalendarDeleteScope }, demoEvent?: CalendarEvent):
+    Promise<Result<{ notified: number; deleted: boolean }>> => {
+    if (demoRef.current) {
+      await wait(700);
+      demoRemove(r.eventId, r.scope, demoEvent);
+      return { ok: true, notified: 0, deleted: true };
+    }
+    if (!connectedRef.current) return { ok: false, error: OFFLINE };
+    const res = await request("POST", "/api/calendar/google/delete", { event_id: r.eventId, label: r.label?.slice(0, 255) || null, scope: r.scope });
+    if (res.ok) return { ok: true, notified: 0, deleted: true };
+    if (res.status === undefined && !res.code)
+      return { ok: false, code: "uncertain", error: "Le moteur n'a pas répondu : vérifie l'agenda avant de recommencer." };
+    return res;
+  };
   const googleCalendar = async (start: string, end: string): Promise<Result<{ events: CalendarEvent[] }>> => {
     if (demoRef.current) return demo(300, { events: demoGoogleCalendar(start, end) });
     const query = new URLSearchParams({ start, end });
@@ -3299,17 +3332,17 @@ export function useTrame() {
    * Annuler une réunion que j'organise : les participants reçoivent l'annulation (avec un mot) ;
    * sans participant, l'événement est supprimé. Jamais rejouée.
    */
-  const calendarCancel = async (r: { eventId: string; text?: string; label?: string }, demoEvent?: CalendarEvent):
+  const calendarCancel = async (r: { eventId: string; text?: string; label?: string; scope?: CalendarDeleteScope }, demoEvent?: CalendarEvent):
     Promise<Result<{ notified: number; deleted: boolean }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       await wait(700);
-      demoGone.add(r.eventId);
+      demoRemove(r.eventId, r.scope ?? "this", demoEvent);
       const notified = (demoEdits.get(r.eventId)?.attendees ?? demoEvent?.attendees ?? []).filter((a) => a.response !== "organizer").length;
       return { ok: true, notified, deleted: notified === 0 };
     }
     const res = await request<{ notified?: number; deleted?: boolean }>("POST", "/api/calendar/cancel", {
-      event_id: r.eventId, text: r.text || null, label: r.label || null,
+      event_id: r.eventId, text: r.text || null, label: r.label || null, scope: r.scope ?? "this",
     });
     if (res.ok) return { ok: true, notified: Number(res.notified) || 0, deleted: res.deleted === true };
     if (res.status === undefined && !res.code)
@@ -4899,6 +4932,7 @@ export function useTrame() {
     configureGoogleCalendar,
     connectGoogleCalendar,
     disconnectGoogleCalendar,
+    googleCalendarDelete,
     calendarRespond,
     calendarCreate,
     calendarCategories,

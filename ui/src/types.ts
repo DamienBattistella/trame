@@ -211,9 +211,12 @@ export type PresenceIdleMinutes = (typeof PRESENCE_IDLE_MINUTES)[number];
 /** Vue du calendrier : la semaine en colonnes, ou un seul jour. */
 /** « week » : 7 jours ; « work_week » : lundi au vendredi, comme Teams ; « day » : un jour. */
 export type CalendarView = "week" | "work_week" | "day";
+/** Suppression dans une série : cette occurrence, elle et les suivantes, ou toute la série. */
+export type CalendarDeleteScope = "this" | "following" | "all";
 export type CalendarSource = "outlook" | "google" | "both";
 export type GoogleCalendarStatus =
-  | { state: "connecting"; url: string }
+  /** `renewing` : un compte déjà connecté, dont Google redemande l'accord ; son agenda reste lu. */
+  | { state: "connecting"; url: string; renewing?: boolean }
   | { state: "unconfigured" | "disconnected" | "connected"; error?: string | null };
 /** Mails : l'onglet de la boîte, comme dans Outlook (Prioritaire, Autres), ou tout. */
 export type MailFocus = "focused" | "other" | "all";

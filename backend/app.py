@@ -615,6 +615,14 @@ class CalendarCancelBody(BaseModel):
     event_id: str = Field(min_length=8, max_length=600)
     text: Optional[str] = Field(default=None, max_length=2000)
     label: Optional[str] = Field(default=None, max_length=255)
+    # Événement d'une série : lui seul, lui et les suivants, ou toute la série.
+    scope: Literal["this", "following", "all"] = "this"
+
+
+class GoogleCalendarDeleteBody(BaseModel):
+    event_id: str = Field(min_length=8, max_length=1100)
+    label: Optional[str] = Field(default=None, max_length=255)
+    scope: Literal["this", "following", "all"] = "this"
 
 
 class CalendarScheduleBody(BaseModel):
@@ -1263,14 +1271,29 @@ def create_app(
         return {"ok": True, **google.status()}
 
     @app.post("/api/calendar/google/connect")
-    def google_calendar_connect(response: Response):
+    def google_calendar_connect(response: Response, renew: bool = False):
         response.headers["Cache-Control"] = "no-store"
-        return {"ok": True, **google.connect()}
+        return {"ok": True, **google.connect(renew)}
 
     @app.delete("/api/calendar/google/connection")
-    def google_calendar_disconnect():
-        google.disconnect()
+    def google_calendar_disconnect(pending: bool = False):
+        """`pending` : abandonne seulement le consentement en cours, le compte déjà connecté reste."""
+        google.cancel() if pending else google.disconnect()
         return {"ok": True}
+
+    @app.post("/api/calendar/google/delete")
+    def google_calendar_delete(body: GoogleCalendarDeleteBody):
+        """Supprimer un événement Google, lui et les suivants, ou toute sa série : jamais rejoué."""
+        name = f"« {body.label[:60]} »" if body.label else "un événement"
+        try:
+            out = google.delete(body.event_id, body.scope)
+        except ActionError as e:
+            if e.code == "uncertain":
+                watcher.log("warn", f"Suppression de {name} dans Google Agenda non confirmée : vérifie l'agenda avant de recommencer")
+            raise
+        extent = {"this": "", "following": ", avec les suivants", "all": ", toute la série"}[body.scope]
+        watcher.log("info", f"Événement supprimé de Google Agenda : {name}{extent}")
+        return {"ok": True, **out}
 
     @app.get("/api/calendar/google")
     def google_calendar_events(start: date, end: date, response: Response):
@@ -1305,7 +1328,7 @@ def create_app(
     @app.post("/api/calendar/cancel")
     def calendar_cancel(body: CalendarCancelBody):
         """Annuler une réunion que j'organise (prévient les participants) ou supprimer un événement sans participant."""
-        return {"ok": True, **watcher.calendar_cancel(body.event_id, body.text or "", body.label or "")}
+        return {"ok": True, **watcher.calendar_cancel(body.event_id, body.text or "", body.label or "", body.scope)}
 
     @app.post("/api/calendar/schedule")
     def calendar_schedule(body: CalendarScheduleBody):

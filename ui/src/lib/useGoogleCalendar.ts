@@ -45,7 +45,7 @@ export function useGoogleEvents(trame: Trame, enabled: boolean, start: string, e
   const [revision, refresh] = useState(0);
   const readEvents = useRef(trame.googleCalendar);
   readEvents.current = trame.googleCalendar;
-  const connected = enabled && status?.state === "connected";
+  const connected = enabled && (status?.state === "connected" || (status?.state === "connecting" && Boolean(status.renewing)));
 
   useEffect(() => {
     if (!connected) return;

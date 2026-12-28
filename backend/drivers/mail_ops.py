@@ -190,12 +190,15 @@ class MailOps:
         changed = [c for c in (res.get("changed") or []) if c in ("subject", "start", "end", "location", "attendees")]
         return {"ok": True, "changed": changed, "notified": max(0, int(res.get("notified") or 0))}
 
-    def calendar_cancel_api(self, event_id: str, text: str = "") -> dict:
+    def calendar_cancel_api(self, event_id: str, text: str = "", scope: str = "this") -> dict:
         """Annuler une réunion que j'organise : les participants reçoivent l'annulation (avec un mot),
-        un événement sans participant est supprimé. Une écriture, prouvée par relecture. Lève ApiError."""
+        un événement sans participant est supprimé. `scope` étend le geste aux occurrences suivantes
+        (`following`) ou à toute la série (`all`). Une écriture, prouvée par relecture. Lève ApiError."""
         if not self.CALENDAR_EVENT_ID.fullmatch(str(event_id or "")):
             raise ValueError("événement illisible : rien n'est annulé")
-        res = self._mail_call("calendarcancel", timeout=60, eventId=str(event_id), text=str(text or "")[:2000])
+        if scope not in ("this", "following", "all"):
+            raise ValueError("portée de l'annulation inconnue : rien n'est annulé")
+        res = self._mail_call("calendarcancel", timeout=60, eventId=str(event_id), text=str(text or "")[:2000], scope=scope)
         return {"ok": True, "notified": max(0, int(res.get("notified") or 0)), "deleted": res.get("deleted") is True}
 
     SCHEDULE_STATUS = ("free", "tentative", "busy", "oof", "workingElsewhere")

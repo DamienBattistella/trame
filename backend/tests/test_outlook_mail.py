@@ -610,7 +610,9 @@ def test_engine_updates_and_cancels_my_meeting_through_outlook_only(make_client)
                            "removeAttendees": ["Léa Roux"]}
     r, cmd = via("/api/calendar/cancel", cancel, {"ok": True, "notified": 2, "deleted": False})
     assert r.status_code == 200 and r.json() == {"ok": True, "notified": 2, "deleted": False}, r.text
-    assert cmd["op"] == "calendarcancel" and cmd["args"] == {"eventId": "AAMkMINE00001", "text": "Reporté à janvier"}
+    assert cmd["op"] == "calendarcancel" and cmd["args"] == {"eventId": "AAMkMINE00001", "text": "Reporté à janvier", "scope": "this"}
+    r, cmd = via("/api/calendar/cancel", {**cancel, "scope": "following"}, {"ok": True, "notified": 2, "deleted": False})
+    assert r.status_code == 200 and cmd["args"]["scope"] == "following", r.text
     r, _cmd = via("/api/calendar/cancel", cancel, {"ok": False, "reason": "error", "error": "seul l'organisateur peut modifier ou annuler cette réunion"})
     assert r.status_code >= 400 and "organisateur" in r.json()["error"], r.text
     r, _cmd = via("/api/calendar/update", update, {"ok": False, "reason": "uncertain", "error": "Outlook ne montre pas encore la modification"})

@@ -47,9 +47,11 @@ export function GoogleCalendarSettings({ trame }: { trame: Trame }) {
   const disconnect = async () => {
     setBusy(true);
     setError(null);
-    const result = await trame.disconnectGoogleCalendar();
+    // Un accord redemandé puis abandonné laisse le compte connecté comme avant.
+    const renewing = status?.state === "connecting" && Boolean(status.renewing);
+    const result = await trame.disconnectGoogleCalendar(renewing);
     setBusy(false);
-    if (result.ok) setStatus({ state: "disconnected" });
+    if (result.ok) setStatus({ state: renewing ? "connected" : "disconnected" });
     else setError(result.error);
   };
 
@@ -62,7 +64,7 @@ export function GoogleCalendarSettings({ trame }: { trame: Trame }) {
         <CalendarDays className="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden />
         <div className="space-y-1">
           <h3 className="text-sm font-semibold">Agenda principal Google</h3>
-          <p className="text-sm text-muted-foreground">Trame affiche les événements de l’agenda principal du compte que tu choisis, en lecture seule.</p>
+          <p className="text-sm text-muted-foreground">Trame affiche les événements de l’agenda principal du compte que tu choisis. Il n’y change rien, sauf quand tu supprimes un événement.</p>
         </div>
       </div>
       {!status && !statusError && <p role="status" className="text-sm text-muted-foreground">Vérification de la connexion…</p>}

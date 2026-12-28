@@ -70,6 +70,10 @@ export function mailActionFromKey(e: KeyboardEvent): MailAction | null {
   return e.key === "Delete" && !e.shiftKey ? "delete" : null;
 }
 
+/** Suppr : supprimer l'événement sélectionné dans le calendrier (jamais pendant la saisie). */
+export const isDeleteEventKey = (e: KeyboardEvent) =>
+  e.key === "Delete" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat && !isTyping(e);
+
 /** Ouvre l'aide des raccourcis depuis ailleurs que le clavier (la palette, par exemple). */
 export const SHORTCUTS_HELP_EVENT = "trame:shortcuts-help";
 export const openShortcutsHelp = () => window.dispatchEvent(new Event(SHORTCUTS_HELP_EVENT));
@@ -162,6 +166,10 @@ export const SHORTCUTS: ShortcutGroup[] = [
       { keys: [["Alt", "M"]], label: "Marquer comme lu / non lu" },
       { keys: [["Alt", "F"]], label: "Assurer ou retirer un suivi" },
     ],
+  },
+  {
+    title: "Calendrier",
+    items: [{ keys: [["Suppr"]], label: "Supprimer l'événement sélectionné (avec confirmation)" }],
   },
   {
     title: "Zone de réponse",
