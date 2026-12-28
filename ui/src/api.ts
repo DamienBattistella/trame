@@ -139,7 +139,7 @@ import { lostAnswer, mailMatches } from "@/lib/mail";
 import { DiscussionHistoryCache, type DiscussionHistory } from "@/lib/discussionHistory";
 import type { MessageReceipt, ThreadReceipts } from "@/lib/receipts";
 import type { WindowPage } from "@/lib/threadWindow";
-import { ListWidthPreferences, toListWidth, type ListWidths } from "@/lib/listWidths";
+import { ListWidthPreferences, MAX_CALL_WIDTH, MIN_CALL_WIDTH, toListWidth, type ListWidths } from "@/lib/listWidths";
 import type { Availability, PersonSchedule } from "@/lib/calendar";
 import {
   automationsToWire, DEFAULT_AUTOMATIONS, mergeAutomations, readAutomations,
@@ -551,6 +551,7 @@ function mapSettings(s: any): Settings {
       conversationSort: toSort(s?.ui?.conversation_sort),
       conversationListWidth: toListWidth(s?.ui?.conversation_list_width),
       mailListWidth: toListWidth(s?.ui?.mail_list_width),
+      callPaneWidth: toListWidth(s?.ui?.call_pane_width, MIN_CALL_WIDTH, MAX_CALL_WIDTH),
       updateCheckMinutes: toCheckMinutes(s?.ui?.update_check_minutes),
       theme: s?.ui?.theme === "light" ? "light" : "dark",
       notificationSound: legacySound,
@@ -875,6 +876,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.conversationSort !== undefined) u.conversation_sort = p.ui.conversationSort;
     if (p.ui.conversationListWidth !== undefined) u.conversation_list_width = p.ui.conversationListWidth;
     if (p.ui.mailListWidth !== undefined) u.mail_list_width = p.ui.mailListWidth;
+    if (p.ui.callPaneWidth !== undefined) u.call_pane_width = p.ui.callPaneWidth;
     if (p.ui.updateCheckMinutes !== undefined) u.update_check_minutes = p.ui.updateCheckMinutes;
     if (p.ui.theme !== undefined) u.theme = p.ui.theme;
     if (p.ui.notificationSound !== undefined) u.notification_sound = p.ui.notificationSound;
@@ -1030,7 +1032,7 @@ let localSettings: Settings = {
   automations: DEFAULT_AUTOMATIONS,
   ui: {
     conversationSort: "recent", updateCheckMinutes: 15, theme: "dark", notificationSound: "off",
-    conversationListWidth: null, mailListWidth: null,
+    conversationListWidth: null, mailListWidth: null, callPaneWidth: null,
     conversationNotificationSound: "off", mailNotificationSound: "off", updateNotificationSound: DEFAULT_UPDATE_NOTIFICATION_SOUND,
     eventAlerts: true, eventNotificationSound: "Reminder",
     calendarView: "week", calendarSource: "outlook", calendarPersonal: false, emojiTone: 0, entourageView: "list", orgDepth: 3,
@@ -1901,6 +1903,7 @@ export function useTrame() {
   const [paneWidths, setPaneWidths] = useState<ListWidths>(() => ({
     conversationListWidth: localSettings.ui.conversationListWidth,
     mailListWidth: localSettings.ui.mailListWidth,
+    callPaneWidth: localSettings.ui.callPaneWidth,
   }));
   const [listWidthPreferences] = useState(() => new ListWidthPreferences(paneWidths));
   // Fréquence de recherche des mises à jour, enregistrée dans config.json et transmise à l'application.

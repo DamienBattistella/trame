@@ -1,27 +1,37 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { cn } from "@/lib/utils";
-import { MAX_LIST_WIDTH as MAX_WIDTH, MIN_LIST_WIDTH as MIN_WIDTH } from "@/lib/listWidths";
+import { MAX_LIST_WIDTH, MIN_LIST_WIDTH } from "@/lib/listWidths";
 
 const KEY_STEP = 16;
 
+/** Une colonne dont on tire le bord : `edge` est celui qui porte la poignée, côté contenu voisin. */
 export function ResizableListPane({
   as: Pane = "div",
   paneRef,
   "data-tour": tourId,
+  "aria-label": ariaLabel,
   label,
   className,
   enabled = true,
+  edge = "right",
+  minWidth: MIN_WIDTH = MIN_LIST_WIDTH,
+  maxWidth: MAX_WIDTH = MAX_LIST_WIDTH,
   reservedWidth = 300,
   width,
   onResize,
   children,
 }: {
-  as?: "aside" | "div";
+  as?: "aside" | "div" | "section";
   paneRef?: Ref<HTMLElement>;
   "data-tour"?: string;
+  "aria-label"?: string;
+  /** Nom de la poignée. */
   label: string;
   className: string;
   enabled?: boolean;
+  edge?: "left" | "right";
+  minWidth?: number;
+  maxWidth?: number;
   reservedWidth?: number;
   width: number | null;
   onResize: (width: number) => void;
@@ -50,6 +60,7 @@ export function ResizableListPane({
   }, [enabled]);
 
   const maxWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, availableWidth - reservedWidth));
+  const grow = edge === "right" ? 1 : -1;
   const canResize = enabled && maxWidth > MIN_WIDTH;
   const bound = (value: number) => Math.max(MIN_WIDTH, Math.min(maxWidth, Math.round(value)));
   const cancelDrag = () => {
@@ -73,6 +84,7 @@ export function ResizableListPane({
       }}
       id={id}
       data-tour={tourId}
+      aria-label={ariaLabel}
       className={cn("relative", className)}
       style={enabled ? {
         width: dragWidth ?? width ?? undefined,
@@ -92,7 +104,10 @@ export function ResizableListPane({
           aria-valuenow={bound(actualWidth)}
           aria-valuetext={`${actualWidth} pixels`}
           data-dragging={dragWidth !== null || undefined}
-          className="group absolute inset-y-0 -right-2 z-20 grid w-3 touch-none cursor-col-resize select-none place-items-center focus-visible:outline-none"
+          className={cn(
+            "group absolute inset-y-0 z-20 grid w-3 touch-none cursor-col-resize select-none place-items-center focus-visible:outline-none",
+            edge === "right" ? "-right-2" : "-left-1",
+          )}
           onPointerDown={(event) => {
             if (!event.isPrimary || event.button !== 0 || drag.current) return;
             event.preventDefault();
@@ -105,12 +120,12 @@ export function ResizableListPane({
           onPointerMove={(event) => {
             const active = drag.current;
             if (active?.pointer !== event.pointerId) return;
-            setDragWidth(bound(active.startWidth + event.clientX - active.startX));
+            setDragWidth(bound(active.startWidth + grow * (event.clientX - active.startX)));
           }}
           onPointerUp={(event) => {
             const active = drag.current;
             if (active?.pointer !== event.pointerId) return;
-            const next = bound(active.startWidth + event.clientX - active.startX);
+            const next = bound(active.startWidth + grow * (event.clientX - active.startX));
             cancelDrag();
             if (next !== active.startWidth) onResize(next);
           }}
@@ -124,8 +139,8 @@ export function ResizableListPane({
             const current = pane.current?.offsetWidth ?? actualWidth;
             let next: number;
             switch (event.key) {
-              case "ArrowLeft": next = bound(current - KEY_STEP); break;
-              case "ArrowRight": next = bound(current + KEY_STEP); break;
+              case "ArrowLeft": next = bound(current - grow * KEY_STEP); break;
+              case "ArrowRight": next = bound(current + grow * KEY_STEP); break;
               case "Home": next = MIN_WIDTH; break;
               case "End": next = maxWidth; break;
               default: return;

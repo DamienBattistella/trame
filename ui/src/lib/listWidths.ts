@@ -1,17 +1,21 @@
 export const MIN_LIST_WIDTH = 240;
 export const MAX_LIST_WIDTH = 640;
+/** L'appel à côté d'une section : plus étroit, la page de Teams n'est plus lisible. */
+export const MIN_CALL_WIDTH = 320;
+export const MAX_CALL_WIDTH = 2400;
 
 export type ListWidths = {
   conversationListWidth: number | null;
   mailListWidth: number | null;
+  callPaneWidth: number | null;
 };
 
 type Pane = keyof ListWidths;
 type Writes = Partial<Record<Pane, Promise<void>>>;
 
-export function toListWidth(value: unknown): number | null {
+export function toListWidth(value: unknown, min = MIN_LIST_WIDTH, max = MAX_LIST_WIDTH): number | null {
   return typeof value === "number" && Number.isInteger(value)
-    && value >= MIN_LIST_WIDTH && value <= MAX_LIST_WIDTH ? value : null;
+    && value >= min && value <= max ? value : null;
 }
 
 export class ListWidthPreferences {
@@ -22,6 +26,7 @@ export class ListWidthPreferences {
     this.confirmed = {
       conversationListWidth: initial.conversationListWidth,
       mailListWidth: initial.mailListWidth,
+      callPaneWidth: initial.callPaneWidth,
     };
   }
 
@@ -31,7 +36,7 @@ export class ListWidthPreferences {
 
   load(widths: ListWidths, beforeRead: Writes): Partial<ListWidths> {
     const loaded: Partial<ListWidths> = {};
-    for (const pane of ["conversationListWidth", "mailListWidth"] as const) {
+    for (const pane of ["conversationListWidth", "mailListWidth", "callPaneWidth"] as const) {
       if (beforeRead[pane] === this.pending[pane]) loaded[pane] = widths[pane];
     }
     this.confirmed = { ...this.confirmed, ...loaded };

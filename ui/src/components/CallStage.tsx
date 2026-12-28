@@ -4,13 +4,18 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { IconAction } from "@/components/IconAction";
 import { HangUpButton, useCallState } from "@/components/CallControls";
+import { ResizableListPane } from "@/components/ResizableListPane";
 import { AGENT_PANEL_ID } from "@/components/AgentPanel";
 import type { Trame } from "@/api";
 import type { CallView } from "@/types";
 import { callViewFloat, callViewPlace, teamsWebVisible } from "@/desktop";
 import { type CallWindow, placeCall, stagedCall } from "@/lib/calls";
 import { callState, dispatchCall, setPreferredCallView } from "@/lib/callStore";
+import { MAX_CALL_WIDTH, MIN_CALL_WIDTH } from "@/lib/listWidths";
 import { cn } from "@/lib/utils";
+
+/** Ce qui reste à la section voisine : une liste au plus étroit et l'élément ouvert. */
+const SECTION_WIDTH = 540;
 
 /** Ce que Trame affiche par-dessus une section, et que la page d'appel, vue native, couvrirait. */
 const OBSTACLES = [
@@ -99,9 +104,18 @@ export function CallStage({ trame }: { trame: Trame }) {
   };
   const label = call.label || call.incoming?.caller || "";
   return (
-    <section
+    <ResizableListPane
+      as="section"
       aria-label={label ? `Appel : ${label}` : "Appel en cours"}
       className={cn("flex min-w-0 flex-col bg-background", view === "full" ? "absolute inset-0 z-10" : "h-full w-[clamp(20rem,38vw,38rem)] shrink-0 border-l")}
+      label="Largeur de l'appel"
+      edge="left"
+      enabled={view !== "full"}
+      minWidth={MIN_CALL_WIDTH}
+      maxWidth={MAX_CALL_WIDTH}
+      reservedWidth={SECTION_WIDTH}
+      width={trame.paneWidths.callPaneWidth}
+      onResize={(width) => void trame.setPaneWidth("callPaneWidth", width)}
     >
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
         <span className="relative flex size-2 shrink-0" aria-hidden>
@@ -123,12 +137,13 @@ export function CallStage({ trame }: { trame: Trame }) {
         </IconAction>
         {call.active && <HangUpButton where={call.active} />}
       </header>
-      {/* La marge laisse les bords de la fenêtre de Trame à la souris : ils la redimensionnent. */}
+      {/* La marge laisse les bords de la fenêtre de Trame à la souris : ils la redimensionnent, et le bord
+          gauche porte la poignée de largeur, que la page de Teams, vue native, couvrirait. */}
       <div className="min-h-0 flex-1 p-2">
         <div ref={slot} className="grid size-full place-items-center rounded-lg bg-muted px-4 text-center text-sm text-muted-foreground">
           L'appel continue. Il réapparaît ici dès que la place est libre.
         </div>
       </div>
-    </section>
+    </ResizableListPane>
   );
 }

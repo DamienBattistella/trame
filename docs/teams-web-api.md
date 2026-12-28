@@ -570,7 +570,8 @@ gardent Teams dans la page web au lieu de proposer l'application.
 de l'appel (celle d'un appel passé, ou Teams intégré pour un appel reçu) s'affiche dans la fenêtre
 de Trame : à la place de la section, ou dans une colonne à côté ; ou dans sa propre fenêtre
 (« Appel · Trame »). Le choix est retenu dans `ui.call_view` (`full`, `side`, `window`) ; ouvrir une
-section pendant un appel en grand le met à côté, pour cet appel seulement.
+section pendant un appel en grand le met à côté, pour cet appel seulement. À côté, la colonne se
+redimensionne par son bord gauche ; sa largeur est retenue dans `ui.call_pane_width`.
 
 - `call_view_place` fait de la fenêtre Teams une fenêtre **enfant** de celle de Trame (`SetParent`)
   et la pose sur le rectangle mesuré par l'interface ; `call_view_float` et `teams_web_hide` lui
