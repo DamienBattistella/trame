@@ -1739,14 +1739,61 @@
   };
   // Annuler : avec des participants, l'annulation leur est envoyée (POST /cancel, avec un mot) ;
   // sans participant, l'événement est supprimé. Prouvé par une relecture (404 ou annulé).
-  const owaCalendarCancel = async ({ eventId = "", text = "" } = {}, beforeWrite) => {
+  // `scope` : cette occurrence, elle et les suivantes (la série s'arrête la veille) ou toute la série.
+  const owaCalendarCancel = async ({ eventId = "", text = "", scope = "this" } = {}, beforeWrite) => {
     const mine = await owaMine(eventId, Boolean(beforeWrite));
     if (mine.error) return mine.error;
-    const { target, event } = mine;
-    const rejected = beforeWrite?.(event);
+    const rejected = beforeWrite?.(mine.event);
     if (rejected) return rejected;
+    if (scope === "this") return owaCancelEvent(mine, text, beforeWrite ? mine.event["@odata.etag"] : "");
+    if (scope !== "following" && scope !== "all") return { ok: false, reason: "error", error: "portée de l'annulation inconnue" };
+    const link = await signedGet(`${mine.target}?$select=SeriesMasterId,OriginalStart,IsAllDay`, { readBody: true, headers: OWA_UTC });
+    if (!owaOk(link) || !link.json) return owaFailure(link, "série illisible");
+    if (!link.json.SeriesMasterId) return { ok: false, reason: "error", error: "cet événement ne fait partie d'aucune série" };
+    const series = await owaMine(link.json.SeriesMasterId);
+    if (series.error) return series.error;
+    return scope === "all" ? owaCancelEvent(series, text) : owaCutSeries(series, mine, link.json, text);
+  };
+  // Arrêter une série la veille d'une occurrence, dans le fuseau de la série. Outlook envoie la mise
+  // à jour aux participants ; à la première occurrence, c'est toute la série qui part.
+  const owaCutSeries = async (series, { target, event }, link, text) => {
+    const r = await signedGet(`${series.target}?$select=Recurrence,OriginalStartTimeZone`, { readBody: true, headers: OWA_UTC });
+    const recurrence = r && r.json && r.json.Recurrence;
+    if (!owaOk(r) || !recurrence || !recurrence.Pattern || !recurrence.Range) return owaFailure(r, "récurrence illisible");
+    const range = recurrence.Range;
+    const zone = String(range.RecurrenceTimeZone || r.json.OriginalStartTimeZone || "");
+    const unreadable = { ok: false, reason: "error", error: "jour de l'occurrence illisible : arrête la série depuis Outlook" };
+    if (!/^[\w .,:/()+-]{1,80}$/.test(zone)) return unreadable;
+    const local = await signedGet(`${target}?$select=Start`, { readBody: true, headers: { Prefer: `outlook.timezone="${zone}"` } });
+    const start = owaOk(local) && local.json && local.json.Start;
+    if (!start || (start.TimeZone !== zone && link.IsAllDay !== true)) return unreadable;
+    let day = String(start.DateTime || "").slice(0, 10);
+    if (String(event.Type || "").toLowerCase() === "exception") {
+      // Occurrence déplacée : c'est sa date d'origine qui compte dans la série.
+      const shift = Date.parse(`${String(start.DateTime).slice(0, 19)}Z`) - Date.parse(owaUtc(event.Start));
+      const original = Date.parse(link.OriginalStart);
+      if (link.IsAllDay === true || !Number.isFinite(shift + original)) return unreadable;
+      day = new Date(original + shift).toISOString().slice(0, 10);
+    }
+    const first = String(range.StartDate || "").slice(0, 10);
+    if (![day, first].every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))) return unreadable;
+    if (day <= first) return owaCancelEvent(series, text);
+    const last = new Date(Date.parse(`${day}T00:00:00Z`) - 24 * 3600_000).toISOString().slice(0, 10);
+    const notified = owaGuests(series.event).length;
+    const w = await signedWrite(series.target, "PATCH", {
+      Recurrence: { Pattern: recurrence.Pattern, Range: { Type: "EndDate", StartDate: first, EndDate: last, RecurrenceTimeZone: zone } },
+    });
+    if (w && w.status >= 400 && w.status < 500) return owaFailure(w, "série non arrêtée");
+    for (let i = 0; i < 3; i++) {
+      const back = await signedGet(`${series.target}?$select=Recurrence`, { readBody: true });
+      const now = owaOk(back) && back.json && back.json.Recurrence && back.json.Recurrence.Range;
+      if (now && String(now.EndDate || "").slice(0, 10) === last) return { ok: true, notified, deleted: !notified };
+      await sleep(1000);
+    }
+    return { ok: false, reason: "uncertain", error: "Outlook ne montre pas encore la fin de la série : vérifie l'agenda avant de recommencer" };
+  };
+  const owaCancelEvent = async ({ target, event }, text, etag = "") => {
     const notified = owaGuests(event).length;
-    const etag = beforeWrite ? event["@odata.etag"] : "";
     const r = notified
       ? await signedWrite(`${target}/cancel`, "POST", { Comment: String(text || "").slice(0, 2000) }, etag)
       : await signedWrite(target, "DELETE", null, etag);

@@ -92,15 +92,17 @@ Trame se met à jour tout seul.
 
 1. Dans Google Cloud Console, active l’API Google Calendar et configure l’écran de consentement OAuth. Si l’application OAuth est en mode test, ajoute le compte Google à connecter aux utilisateurs de test.
 2. Crée un client OAuth de type **Application de bureau**, puis télécharge le fichier JSON du client.
-3. Dans Trame, ouvre **Réglages → Google Agenda**, importe le fichier JSON et clique sur **Connecter Google Agenda**. Choisis ton compte dans le navigateur et autorise la lecture.
+3. Dans Trame, ouvre **Réglages → Google Agenda**, importe le fichier JSON et clique sur **Connecter Google Agenda**. Choisis ton compte dans le navigateur et autorise l’accès aux événements (lecture, et suppression quand tu la demandes).
 4. Dans **Calendrier**, choisis **Google** ou **Les deux** pour afficher les événements de l’agenda principal.
+
+Pour supprimer un événement Outlook ou Google, sélectionne-le puis appuie sur **Suppr**. Pour un événement récurrent, Trame demande s’il faut supprimer cet événement seulement, aussi les suivants, ou toute la série. Une connexion Google faite avant cette possibilité reste en lecture seule : Trame propose d’autoriser la suppression à la première demande.
 
 Sur Windows, Trame conserve les identifiants OAuth dans le Gestionnaire d’identification Windows. Le bouton **Déconnecter Google Agenda** retire l’autorisation enregistrée dans Trame.
 
 Un agent connecté à Trame via **MCP** peut utiliser la même connexion Google Agenda.
 
 1. Depuis le poste Trame, donne à l’agent le chemin absolu du fichier OAuth téléchargé. Il appelle `configure_google_calendar` avec `client_file`. Si le client OAuth a déjà été importé dans Trame, passe à l’étape suivante.
-2. L’agent appelle `connect_google_calendar` et te présente le lien Google. Ouvre-le dans le navigateur du poste Trame, choisis ton compte et autorise la lecture. L’agent peut vérifier le résultat avec `get_google_calendar_status`.
+2. L’agent appelle `connect_google_calendar` et te présente le lien Google. Ouvre-le dans le navigateur du poste Trame, choisis ton compte et autorise l’accès. L’agent peut vérifier le résultat avec `get_google_calendar_status`.
 3. Demande à l’agent d’actualiser l’agenda avec `sync_google_calendar`. Par exemple, `{"start":"2026-12-07","end":"2026-12-13"}` relit cette semaine et actualise l’affichage Google dans Trame. L’outil lit l’agenda principal du compte connecté et renvoie ses événements.
 
 L’import, la connexion et `disconnect_google_calendar` sont réservés au poste Trame. Si l’accès MCP par réseau local est activé, un agent authentifié sur ce réseau peut consulter l’état et actualiser l’agenda.

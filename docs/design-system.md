@@ -42,6 +42,7 @@ Un verbe, une icône, sur tous les écrans. Le libellé est aussi l'infobulle et
 | Traité (conversation) : lue dans Teams, réponse et relance écartées | Marquer comme traité | `CheckCheck` |
 | Archiver | Archiver | `Archive` |
 | Supprimer | Supprimer | `Trash2` |
+| Supprimer dans une série | Cet événement seulement ; Cet événement et les suivants ; Toute la série (`DELETE_SCOPES`, `lib/calendarDelete.ts`) | choix dans la confirmation |
 | Relire depuis la source | Relire | `RefreshCw` |
 | Ouvrir ailleurs | Ouvrir dans Teams / Ouvrir dans Outlook | `ExternalLink` |
 | Rejoindre une réunion | Rejoindre | composant `JoinMeeting` (rejoint dans Trame) |

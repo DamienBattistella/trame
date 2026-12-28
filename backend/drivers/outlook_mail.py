@@ -159,8 +159,8 @@ class OutlookMailBridge(RelayChannel, MailOps):
     def calendar_update(self, event_id: str, **changes) -> dict:
         return self.calendar_update_api(event_id, **changes)
 
-    def calendar_cancel(self, event_id: str, text: str = "") -> dict:
-        return self.calendar_cancel_api(event_id, text)
+    def calendar_cancel(self, event_id: str, text: str = "", scope: str = "this") -> dict:
+        return self.calendar_cancel_api(event_id, text, scope)
 
     def calendar_schedule(self, addresses: list, start: str, end: str, interval: int = 30) -> dict:
         return self.calendar_schedule_api(addresses, start, end, interval)

@@ -244,7 +244,7 @@ TOOLS: list[dict] = [
           ["client_file"], LOCAL),
     _tool("connect_google_calendar", "Connecter Google Agenda",
           "Démarre la connexion avec le client OAuth déjà configuré. Présente à l’utilisateur l’URL renvoyée "
-          "pour qu’il choisisse son compte et autorise la lecture dans le navigateur du poste Trame.",
+          "pour qu’il choisisse son compte et autorise l’accès dans le navigateur du poste Trame.",
           annotations={**LOCAL, "openWorldHint": True}),
     _tool("sync_google_calendar", "Actualiser Google Agenda",
           "Relit l’agenda Google principal en lecture seule et actualise l’affichage dans Trame. "

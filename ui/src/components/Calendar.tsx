@@ -31,13 +31,14 @@ import {
   RefreshCw,
   Repeat,
   SlidersHorizontal,
+  Trash2,
   Users,
   Video,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { Result, Trame } from "@/api";
-import type { CalendarCategory, CalendarEvent, MailMessage, Meeting, MeetingAnswer, MeetingResponse, ThreadMessage } from "@/types";
+import type { CalendarCategory, CalendarDeleteScope, CalendarEvent, MailMessage, Meeting, MeetingAnswer, MeetingResponse, ThreadMessage } from "@/types";
 import { Button } from "@/components/ui/button";
 import { IconAction } from "@/components/IconAction";
 import { Chip } from "@/components/Chip";
@@ -64,6 +65,8 @@ import { openExternal } from "@/desktop";
 import { mailWatchState, READ_MS, setMailInbox, subscribeMailWatch } from "@/lib/mailWatch";
 import { useMedia } from "@/lib/useMedia";
 import { useGoogleEvents } from "@/lib/useGoogleCalendar";
+import { DELETE_SCOPES, deleteRefusal, guestCount } from "@/lib/calendarDelete";
+import { isDeleteEventKey } from "@/lib/shortcuts";
 import { ANSWERS, rsvpDone, rsvpFailed } from "@/lib/mailMeeting";
 import { Rsvp } from "@/components/Rsvp";
 import { durationLabel, durationMinutes, fold, occurrences, shortPath, slotOf } from "@/lib/meetings";
@@ -535,6 +538,39 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
     toast.success(done.title, { description: `${e.title} · ${done.description}` });
   };
 
+  // Supprimer l'événement sélectionné : depuis sa fiche ou par Suppr, toujours avec confirmation.
+  const askDelete = (e: CalendarEvent) => {
+    const refusal = deleteRefusal(e);
+    if (refusal) {
+      toast.info("Suppression impossible", { description: refusal });
+      return;
+    }
+    setSelectedId(null);
+    setCancelling(e);
+  };
+  const onDeleteKey = useRef<(e: KeyboardEvent) => void>(() => {});
+  onDeleteKey.current = (key) => {
+    const e = selectedItem?.event;
+    // La fiche de l'événement est elle-même un volet ouvert : seul un autre dialogue garde la touche.
+    if (!e || !isDeleteEventKey(key) || document.querySelector('[data-slot="dialog-content"][data-state="open"]')) return;
+    key.preventDefault();
+    askDelete(e);
+  };
+  useEffect(() => {
+    const listen = (key: KeyboardEvent) => onDeleteKey.current(key);
+    window.addEventListener("keydown", listen);
+    return () => window.removeEventListener("keydown", listen);
+  }, []);
+  const afterDelete = (e: CalendarEvent) => {
+    if (e.source === "google") return google.refresh();
+    // Une série touche aussi les autres semaines déjà lues : elles seront relues à leur ouverture.
+    if (e.recurring) {
+      agenda.clear();
+      setEvents((all) => (all[span.start] ? { [span.start]: all[span.start] } : {}));
+    }
+    void readAgenda(span);
+  };
+
   const detail = (it: Item) => {
     const e = it.event;
     const categories = e?.categories.length ? (
@@ -577,7 +613,7 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
       </div>
     ) : null;
     // Une réunion que j'organise : la modifier (titre, créneau, lieu, participants) ou l'annuler.
-    const manage = e && canManage(e) ? (
+    const manage = e && deleteRefusal(e) === null ? (
       <div className="flex flex-wrap items-center gap-2">
         {canMove(e) && (
           <Chip
@@ -591,13 +627,10 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
           </Chip>
         )}
         <Chip
-          icon={<CalendarX className="size-3.5" />}
-          onClick={() => {
-            setSelectedId(null);
-            setCancelling(e);
-          }}
+          icon={guestCount(e) ? <CalendarX className="size-3.5" /> : <Trash2 className="size-3.5" />}
+          onClick={() => askDelete(e)}
         >
-          {guestsOf(e).length || e.attendeesTotal ? "Annuler la réunion" : "Supprimer"}
+          {guestCount(e) ? "Annuler la réunion" : "Supprimer"}
         </Chip>
       </div>
     ) : null;
@@ -692,7 +725,7 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
       <NewEvent trame={trame} slot={newSlot} categoryResult={categoryResult}
         onReadCategories={() => setCategoryRefresh((count) => count + 1)}
         onClose={() => setNewSlot(null)} onCreated={() => void readAgenda(span)} />
-      <CancelMeeting trame={trame} event={cancelling} onClose={() => setCancelling(null)} onDone={() => void readAgenda(span)} />
+      <CancelMeeting trame={trame} event={cancelling} onClose={() => setCancelling(null)} onDone={afterDelete} />
 
       <PageHeader
         title="Calendrier"
@@ -1736,39 +1769,59 @@ const canManage = (e: CalendarEvent) => e.source !== "google" && e.response === 
 const canMove = (e: CalendarEvent) => canManage(e) && Boolean(e.start && e.end) && e.start! < e.end! && e.start !== "00:00";
 
 /**
- * Annuler une réunion que j'organise : les participants reçoivent l'annulation, avec un mot
- * facultatif ; sans participant, l'événement est supprimé. Jamais rejouée.
+ * Supprimer un événement (Suppr, ou le bouton de sa fiche). Une réunion que j'organise est annulée :
+ * les participants Outlook reçoivent l'annulation, avec un mot facultatif. Dans une série, on choisit
+ * jusqu'où va le geste. Jamais rejoué.
  */
-function CancelMeeting({ trame, event: e, onClose, onDone }: { trame: Trame; event: CalendarEvent | null; onClose: () => void; onDone: () => void }) {
+function CancelMeeting({ trame, event: e, onClose, onDone }: { trame: Trame; event: CalendarEvent | null; onClose: () => void; onDone: (e: CalendarEvent) => void }) {
   const [note, setNote] = useState("");
+  const [scope, setScope] = useState<CalendarDeleteScope>("this");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; readOnly: boolean } | null>(null);
   useEffect(() => {
     setNote("");
+    setScope("this");
     setError(null);
   }, [e]);
-  const guests = e ? Math.max(guestsOf(e).length, e.attendeesTotal - e.attendees.filter((a) => a.response === "organizer").length) : 0;
+  const google = e?.source === "google";
+  const guests = e ? guestCount(e) : 0;
+  // Arrêter une série passe par sa date de fin : Outlook n'y joint pas de mot.
+  const withNote = guests > 0 && scope !== "following";
   const go = async () => {
     if (!e || busy) return;
     setBusy(true);
     setError(null);
-    const res = await trame.calendarCancel({ eventId: e.eventId, text: guests ? note.trim() || undefined : undefined, label: e.title }, e);
+    const res = google
+      ? await trame.googleCalendarDelete({ eventId: e.eventId, label: e.title, scope }, e)
+      : await trame.calendarCancel({ eventId: e.eventId, text: withNote ? note.trim() || undefined : undefined, label: e.title, scope }, e);
     setBusy(false);
     if (!res.ok) {
       if (res.code === "uncertain") {
-        toast.warning("Annulation non confirmée", { description: res.error });
-        onDone();
+        toast.warning(guests ? "Annulation non confirmée" : "Suppression non confirmée", { description: res.error });
+        onDone(e);
         onClose();
         return;
       }
-      setError(res.error);
+      setError({ message: res.error, readOnly: res.code === "google_read_only" });
       return;
     }
-    toast.success(res.deleted ? "Événement supprimé" : "Réunion annulée", {
+    const done = res.deleted
+      ? { this: "Événement supprimé", following: "Événements supprimés", all: "Série supprimée" }
+      : { this: "Réunion annulée", following: "Réunions annulées", all: "Série annulée" };
+    toast.success(done[scope], {
       description: res.notified ? `${e.title} · ${res.notified} participant${res.notified > 1 ? "s" : ""} prévenu${res.notified > 1 ? "s" : ""}` : e.title,
     });
-    onDone();
+    onDone(e);
     onClose();
+  };
+  const authorize = async () => {
+    setBusy(true);
+    const res = await trame.connectGoogleCalendar(true);
+    setBusy(false);
+    if (!res.ok) return setError({ message: res.error, readOnly: true });
+    if (res.state !== "connecting") return;
+    void openExternal(res.url);
+    setError({ message: "Donne ton accord dans le navigateur, puis reviens supprimer l'événement ici.", readOnly: true });
   };
   return (
     <Dialog open={e !== null} onOpenChange={(o) => !o && !busy && onClose()}>
@@ -1782,23 +1835,44 @@ function CancelMeeting({ trame, event: e, onClose, onDone }: { trame: Trame; eve
                 {e.start && e.end ? `, ${e.start} à ${e.end}` : ""}.{" "}
                 {guests
                   ? `${guests} participant${guests > 1 ? "s" : ""} recevr${guests > 1 ? "ont" : "a"} l'annulation d'Outlook.`
-                  : "Il disparaît de ton agenda."}
-                {e.recurring && " Seule cette occurrence est concernée."}
+                  : google
+                    ? "Si tu as invité du monde, Google prévient les invités."
+                    : "Il disparaît de ton agenda."}
               </>
             )}
           </DialogDescription>
         </DialogHeader>
-        {guests > 0 && (
+        {e?.recurring && (
+          <fieldset className="flex flex-col gap-1" disabled={busy}>
+            <legend className="mb-1.5 text-sm font-semibold">C'est un événement récurrent</legend>
+            {DELETE_SCOPES.map(({ value, label }) => (
+              <label key={value} className="flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg px-2 text-sm hover:bg-accent">
+                <input type="radio" name="delete-scope" className="size-4 accent-primary" value={value} checked={scope === value} onChange={() => setScope(value)} />
+                {label}
+              </label>
+            ))}
+          </fieldset>
+        )}
+        {withNote && (
           <Textarea aria-label="Mot pour les participants" placeholder="Un mot pour les participants (facultatif)" value={note} maxLength={2000} rows={3} onChange={(x) => setNote(x.target.value)} />
         )}
-        {error && <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
+        {error && (
+          <div role="alert" className="flex flex-col items-start gap-2 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+            <p>{error.message}</p>
+            {error.readOnly && (
+              <Button type="button" variant="outline" size="sm" className="text-foreground" onClick={() => void authorize()} disabled={busy}>
+                Autoriser la suppression
+              </Button>
+            )}
+          </div>
+        )}
         <DialogFooter>
-          <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>
-            Garder
+          <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
+            {guests ? "Garder" : "Annuler"}
           </Button>
           <Button type="button" variant="destructive" onClick={() => void go()} disabled={busy}>
-            {busy ? <Loader2 className="size-4 animate-spin" /> : <CalendarX className="size-4" />}
-            {guests ? `Annuler et prévenir ${guests} participant${guests > 1 ? "s" : ""}` : "Supprimer l'événement"}
+            {busy ? <Loader2 className="size-4 animate-spin" /> : guests ? <CalendarX className="size-4" /> : <Trash2 className="size-4" />}
+            {guests ? `Annuler et prévenir ${guests} participant${guests > 1 ? "s" : ""}` : "Supprimer"}
           </Button>
         </DialogFooter>
       </DialogContent>
