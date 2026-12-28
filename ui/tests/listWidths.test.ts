@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ListWidthPreferences } from "../src/lib/listWidths.ts";
 
-const initial = { conversationListWidth: 290, mailListWidth: 320 };
+const initial = { conversationListWidth: 290, mailListWidth: 320, callPaneWidth: null };
 
 test("une largeur s’affiche immédiatement et reprend la dernière largeur enregistrée au refus", async () => {
   const preferences = new ListWidthPreferences(initial);
@@ -32,7 +32,7 @@ test("une lecture en cours ne remplace pas une largeur modifiée entre-temps", a
   const preferences = new ListWidthPreferences(initial);
   const beforeRead = preferences.pending;
   const saved = preferences.save("mailListWidth", 450, async () => true, () => {});
-  assert.deepEqual(preferences.load(initial, beforeRead), { conversationListWidth: 290 });
+  assert.deepEqual(preferences.load(initial, beforeRead), { conversationListWidth: 290, callPaneWidth: null });
   await saved;
   assert.deepEqual(preferences.load({ ...initial, mailListWidth: 450 }, preferences.pending), {
     ...initial, mailListWidth: 450,

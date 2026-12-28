@@ -148,6 +148,24 @@ def test_call_view_is_saved_and_survives_other_saves(make_client, fresh_home):
     assert client.get("/api/settings").json()["settings"]["ui"]["call_view"] == "side"
 
 
+def test_call_pane_width_is_saved_and_keeps_other_ui_choices(make_client, fresh_home):
+    from settings import from_config
+
+    assert from_config({"ui": {"call_pane_width": 100}}).ui.call_pane_width is None
+    path = fresh_home / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault("ui", {}).update({"call_view": "side", "mail_list_width": 480, "future_option": 7})
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    client, _watcher, _driver = make_client()
+    # Plus large qu'une liste : l'appel a ses propres bornes.
+    assert client.put("/api/settings", json={"ui": {"call_pane_width": 900}}).status_code == 200
+    assert client.put("/api/settings", json={"ui": {"call_pane_width": 319}}).status_code == 422
+    assert client.put("/api/settings", json={"ui": {"calls_filter": "missed"}}).status_code == 200
+    saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
+    assert (saved["call_pane_width"], saved["call_view"], saved["mail_list_width"], saved["future_option"]) == (900, "side", 480, 7)
+    assert client.get("/api/settings").json()["settings"]["ui"]["call_pane_width"] == 900
+
+
 def test_calls_preferences_refuse_bad_values_and_default_when_absent(make_client):
     from settings import from_config
 

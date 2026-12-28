@@ -222,7 +222,7 @@ def test_settings_get(make_client):
         "labs": {"my_day": False, "reach_times": False, "morning_brief": False},
         "reports": {"format": ""},
         "ui": {"conversation_sort": "recent", "update_check_minutes": 15, "theme": "dark", "notification_sound": "off",
-            "conversation_list_width": None, "mail_list_width": None,
+            "conversation_list_width": None, "mail_list_width": None, "call_pane_width": None,
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
             "event_alerts": True, "event_notification_sound": "Reminder",
             "presence_calendar": True, "presence_idle_minutes": 5,
@@ -553,7 +553,7 @@ def test_update_check_minutes_defaults_to_15_and_persists(make_client, fresh_hom
     assert r.status_code == 200
     ui = r.json()["settings"]["ui"]
     assert ui == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "dark", "notification_sound": "off",
-            "conversation_list_width": None, "mail_list_width": None,
+            "conversation_list_width": None, "mail_list_width": None, "call_pane_width": None,
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
             "event_alerts": True, "event_notification_sound": "Reminder",
             "presence_calendar": True, "presence_idle_minutes": 5,
@@ -581,7 +581,7 @@ def test_theme_defaults_to_dark_and_persists_without_losing_other_ui_keys(make_c
     r = client.put("/api/settings", json={"ui": {"theme": "light", "notification_sound": "off"}})
     assert r.status_code == 200
     assert r.json()["settings"]["ui"] == {"conversation_sort": "recent", "update_check_minutes": 60, "theme": "light", "notification_sound": "off",
-            "conversation_list_width": None, "mail_list_width": None,
+            "conversation_list_width": None, "mail_list_width": None, "call_pane_width": None,
             "conversation_notification_sound": "off", "mail_notification_sound": "off", "update_notification_sound": "UpdateChime",
             "event_alerts": True, "event_notification_sound": "Reminder",
             "presence_calendar": True, "presence_idle_minutes": 5,

@@ -173,6 +173,8 @@ export interface Settings {
     conversationSort: ConversationSort; updateCheckMinutes: UpdateCheckMinutes; theme: Theme;
     conversationListWidth: number | null;
     mailListWidth: number | null;
+    /** Largeur de l'appel mis à côté d'une section ; null : celle par défaut. */
+    callPaneWidth: number | null;
     notificationSound: NotificationSound;
     conversationNotificationSound: NotificationSound;
     mailNotificationSound: NotificationSound;
