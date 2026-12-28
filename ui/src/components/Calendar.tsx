@@ -45,7 +45,7 @@ import { Chip } from "@/components/Chip";
 import { MeetingBrief } from "@/components/MeetingBrief";
 import { briefTargetOf } from "@/lib/meetingBrief";
 import { PageHeader } from "@/components/PageHeader";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { CategoryDot, NewEvent, guestsOf, type NewEventSlot } from "@/components/NewEvent";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -600,7 +600,12 @@ export function Calendar({ trame, onOpenConversation, onGoogleSettings }: {
         )}
       </>
     );
-    const join = e?.online && e.joinUrl && !e.ended && !e.cancelled ? <JoinMeeting meeting={{ url: e.joinUrl, live: e.started }} title={e.title} /> : null;
+    // Rejoindre ferme le volet : resté ouvert, il repousserait la page de l'appel (voir placeCall).
+    const join = e?.online && e.joinUrl && !e.ended && !e.cancelled ? (
+      <PopoverClose asChild>
+        <JoinMeeting meeting={{ url: e.joinUrl, live: e.started }} title={e.title} />
+      </PopoverClose>
+    ) : null;
     const people = e && e.attendees.length > 0 ? <Attendees key={e.id} event={e} /> : null;
     const invitation = e && e.source !== "google" && !e.private && e.eventId
       ? <InvitationContent key={`invitation-${e.id}`} read={() => trame.calendarEventBody(e.eventId, e.date)} />

@@ -412,7 +412,8 @@ export default function App() {
                   />
                 )}
                 <div className="relative flex h-full min-w-0 flex-1">
-                <div className="h-full min-w-0 flex-1">
+                {/* isolate : les en-têtes collants de la section restent sous l'appel affiché en grand. */}
+                <div className="isolate h-full min-w-0 flex-1">
                 <Suspense fallback={null}>
                   {configured ? (
                     <Panel
