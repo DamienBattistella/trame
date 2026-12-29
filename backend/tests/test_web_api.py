@@ -40,12 +40,44 @@ def test_page_open_matches_the_teams_id_when_the_group_title_changed(monkeypatch
 
     def open_in_page(op, **args):
         assert op == "open"
-        assert args == {"name": "Ancien titre", "id": chat_id}
+        assert (args["name"], args["id"]) == ("Ancien titre", chat_id)
         return {"ok": True, "title": "Conversation | Nouveau titre | Microsoft Teams", "id": chat_id}
 
     monkeypatch.setattr(driver, "_rpc", open_in_page)
     assert driver.open_thread(thread_id)
     assert driver._names[thread_id] == "Nouveau titre"
+
+
+def test_group_titled_by_its_members_is_typed_under_the_window_title(monkeypatch):
+    # Groupe sans sujet : la liste dit « Anthony et Maxime », la fenêtre « Anthony MARTIN +2 ».
+    driver = WebBridgeDriver()
+    chat_id = "19:fixture@thread.v2"
+    thread_id = f"title-{chat_id}"
+    row = {"label": "Anthony et Maxime 15:28", "id": f"title-chat-list-item_{chat_id}"}
+    title = "Conversation | Anthony MARTIN +2 | Microsoft Teams"
+    typed = []
+
+    def page(op, **args):
+        if op == "list":
+            return [row]
+        if op == "title":
+            return title
+        if op == "open":
+            return {"ok": True, "title": title, "id": chat_id, "titled": True}
+        assert op == "type"
+        typed.append(args["name"])
+        return {"ok": True}
+
+    monkeypatch.setattr(driver, "_rpc", page)
+    [conv] = driver.list_conversations()
+    assert conv.thread_id == thread_id
+    assert driver.open_thread(thread_id)
+    # Un coup d'œil à la liste entre l'ouverture et la saisie ne fait pas oublier le titre,
+    # et le titre ne renomme pas la conversation.
+    assert driver.list_conversations()[0].display_name == conv.display_name
+    assert driver._type_into_active(thread_id, "Bonjour", True)
+    assert typed == ["Anthony MARTIN +2"]
+    assert driver.active_thread() == thread_id
 
 
 def test_webapi_routes_lists_every_action_read_on_the_chat_service():
