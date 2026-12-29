@@ -134,6 +134,7 @@ import { playDemoReflection, type DemoPlan } from "@/lib/demoReflection";
 import { demoSkills } from "@/lib/demoSkills";
 import { demoCreateIssues, demoOutcome, demoPrompt, demoSession, demoTurn } from "@/lib/demoReport";
 import { attentionOf, handledItems, UNDO_HANDLED_MS, withoutHandled } from "@/lib/pending";
+import { withReading } from "@/lib/readOnView";
 import { setPhotos } from "@/lib/photos";
 import { lostAnswer, mailMatches } from "@/lib/mail";
 import { DiscussionHistoryCache, type DiscussionHistory } from "@/lib/discussionHistory";
@@ -361,6 +362,7 @@ function mapDraft(d: any): DraftItem {
     senderLabel: d.sender_label ?? undefined,
     replyTo: d.reply_to ? { id: d.reply_to.id ?? null, sender: d.reply_to.sender ?? "", text: d.reply_to.text, at: d.reply_to.at ?? "" } : null,
     stale: Boolean(d.stale),
+    seen: Boolean(d.seen),
   };
 }
 function mapState(s: any): TrameState {
@@ -1855,7 +1857,18 @@ export function useTrame() {
     handledRef.current = next;
     setHandled(next);
   };
-  const shownState = useMemo(() => withoutHandled(state, handled), [state, handled]);
+  // Conversations lues à l'instant, que Teams n'a pas encore confirmées : plus montrées non lues.
+  const [reading, setReading] = useState<ReadonlyMap<string, string | null>>(new Map());
+  const holdReading = (threadId: string, lastId: string | null, on: boolean) =>
+    setReading((prev) => {
+      // Fin d'un geste : un plus récent, pour un nouveau message, reste en cours.
+      if (!on && prev.get(threadId) !== lastId) return prev;
+      const next = new Map(prev);
+      if (on) next.set(threadId, lastId);
+      else next.delete(threadId);
+      return next;
+    });
+  const shownState = useMemo(() => withReading(withoutHandled(state, handled), reading), [state, handled, reading]);
   const { watchlist, drafts, followUps, archived } = shownState;
   const attention = useMemo(() => attentionOf({ watchlist, drafts, followUps, archived }), [watchlist, drafts, followUps, archived]);
   const [discussionHistory] = useState(() => new DiscussionHistoryCache());
@@ -2282,6 +2295,11 @@ export function useTrame() {
     connectedRef.current ? request("POST", `/api/drafts/${encodeURIComponent(id)}/compose`, { text }) : demo(900, {});
   const removeDraft = (id: string) =>
     setState((s) => ({ ...s, drafts: s.drafts.filter((d) => d.id !== id) }));
+  /** La réponse préparée est sous les yeux, dans sa conversation : elle ne la signale plus. */
+  const markDraftSeen = (id: string): void => {
+    setState((s) => ({ ...s, drafts: s.drafts.map((d) => (d.id === id ? { ...d, seen: true } : d)) }));
+    if (connectedRef.current) void request("POST", `/api/drafts/${encodeURIComponent(id)}/seen`);
+  };
   const dismissDraft = async (id: string): Promise<Result> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
@@ -4172,10 +4190,17 @@ export function useTrame() {
   /** Lu : la pastille non lu s'éteint tout de suite, et se rallume si Teams refuse. */
   const markRead = async (threadId: string): Promise<Result> => {
     if (!connectedRef.current && !demoRef.current) return { ok: false, error: OFFLINE };
-    const undo = patchEntity(threadId, "unread", false);
-    if (!connectedRef.current) return demo(200, {});
+    if (!connectedRef.current) {
+      patchEntity(threadId, "unread", false);
+      return demo(200, {});
+    }
+    const lastId = () => stateRef.current.watchlist.find((w) => w.threadId === threadId)?.lastPreviewMessageId ?? null;
+    const read = lastId();
+    holdReading(threadId, read, true);
     const res = await request("POST", `/api/threads/${encodeURIComponent(threadId)}/read`);
-    if (!res.ok) undo();
+    // Confirmé : l'état du moteur le dira au prochain envoi ; un message arrivé entre-temps reste non lu.
+    if (res.ok && lastId() === read) patchEntity(threadId, "unread", false);
+    holdReading(threadId, read, false);
     return res;
   };
   /**
@@ -4790,6 +4815,7 @@ export function useTrame() {
     composeDraft,
     removeDraft,
     dismissDraft,
+    markDraftSeen,
     catchUp,
     getSettings,
     updateSettings,

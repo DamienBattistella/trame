@@ -55,3 +55,10 @@ test("traité : disparaît au geste, revient à l'annulation, une nouvelle répo
   assert.equal(attentionOf(withoutHandled(refreshed, ids)).get("a"), "draft");
   assert.equal(attentionOf(withoutHandled(state, new Set())).get("a"), "draft");
 });
+
+test("à traiter : une réponse préparée vue ne signale plus sa conversation, un nouveau message si", () => {
+  const drafts = [{ threadId: "a", seen: true }];
+  assert.equal(attentionOf({ ...none, watchlist: [{ threadId: "a" }], drafts }).size, 0);
+  assert.equal(attentionOf({ ...none, watchlist: [{ threadId: "a", unread: true }], drafts }).get("a"), "unread");
+  assert.equal(attentionOf({ ...none, drafts, followUps: [{ threadId: "a" }] }).get("a"), "followUp");
+});

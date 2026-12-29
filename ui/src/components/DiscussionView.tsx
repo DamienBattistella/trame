@@ -23,6 +23,7 @@ import { MessageText } from "@/components/MessageText";
 import { MessageAttachments } from "@/components/MessageAttachments";
 import { ScrollTimeline, type TimelineItem } from "@/components/ScrollTimeline";
 import { JumpToBottom } from "@/components/JumpToBottom";
+import { ReadOnView } from "@/components/ReadOnView";
 import { arrivals, unseenCount } from "@/lib/threadScroll";
 import { atPresent, foundIndex as indexOfFound, liveSpan, mergeNewer, mergeOlder, needsWindow, openWindow, type ThreadWindow } from "@/lib/threadWindow";
 import { OutgoingTyping, typingAllowed } from "@/lib/typingSignal";
@@ -937,13 +938,6 @@ export function DiscussionView({
     return true;
   };
 
-  // Lu dans Trame, lu dans Teams : la conversation n'y reste pas en non-lu et tes
-  // collègues voient que tu l'as lue. Seulement quand le fil est affiché sous tes yeux ;
-  // un échec est noté dans le Journal, sans gêner la lecture.
-  const markRead = () => {
-    if (document.hasFocus()) void trame.markRead(c.threadId);
-  };
-
   // La suite d'une fenêtre, plus ancienne ou plus récente, à partir du repère rendu par Teams.
   const loadWindow = async (direction: "older" | "newer") => {
     const win = windowedNow.current;
@@ -1068,12 +1062,24 @@ export function DiscussionView({
   const previewId = c.lastPreviewMessageId ?? null;
   const opened = useRef(false);
   const lastNotice = trame.state.notices.find((n) => n.threadId === c.threadId)?.id ?? "";
-  const seenNotice = useRef(lastNotice);
+  // Lu dans Trame, lu dans Teams : la conversation n'y reste pas en non-lu et tes
+  // collègues voient que tu l'as lue. Seulement quand le dernier message est sous tes yeux
+  // (<ReadOnView>, dans le fil) ; un échec est noté dans le Journal, sans gêner la lecture.
+  // Un message annoncé compte tout de suite, sans attendre que la liste le dise non lu.
+  // Un canal seulement parcouru depuis « Équipes » n'est jamais marqué lu.
+  const [readNotice, setReadNotice] = useState(lastNotice);
+  const unread = !browsed && (Boolean(c.unread) || Boolean(lastNotice && lastNotice !== readNotice));
+  const latestShown = useMemo(
+    () => historyReady && !windowed && messages !== null && containsPreviewMessage({ messages }, previewId),
+    [historyReady, windowed, messages, previewId]
+  );
+  const markRead = () => {
+    setReadNotice(lastNotice);
+    void trame.markRead(c.threadId);
+  };
   useEffect(() => {
     const opening = !opened.current;
     opened.current = true;
-    const received = Boolean(lastNotice && lastNotice !== seenNotice.current);
-    seenNotice.current = lastNotice;
     const reused = opening && !c.unread ? discussionHistory.reuse(c.threadId, version) : undefined;
     if (reused && containsPreviewMessage(reused, previewId)) {
       want.current = reused.last;
@@ -1098,10 +1104,7 @@ export function DiscussionView({
           showHistory(history);
           hasHistory = true;
         }
-        if (caughtUp) {
-          if (c.unread || received) markRead();
-          return;
-        }
+        if (caughtUp) return;
       }
       // Teams peut publier l'aperçu avant que son historique soit à jour. La prochaine
       // tentative contourne le cache, même si aucun autre message n'arrive.
@@ -2262,6 +2265,14 @@ export function DiscussionView({
         {/* Dans une fenêtre autour d'un ancien message, le bas affiché n'est pas le dernier message :
             « Revenir aux derniers messages » (en bas de la fenêtre) y mène, un seul bouton pour cela. */}
         {messages !== null && !windowed && <JumpToBottom unseen={unseen} onSeen={() => setUnseen(0)} />}
+        <ReadOnView
+          latest={latestShown}
+          unread={unread}
+          lastId={`${previewId ?? ""}|${lastNotice}`}
+          draftKey={draft && !draft.seen ? `${draft.id}|${draft.proposal}` : null}
+          onRead={markRead}
+          onDraftSeen={() => draft && trame.markDraftSeen(draft.id)}
+        />
       </StickToBottom>
 
       <motion.div

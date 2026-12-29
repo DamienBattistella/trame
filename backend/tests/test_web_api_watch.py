@@ -520,3 +520,29 @@ def test_author_is_proven_only_when_my_id_is_known():
         got = tick(d)
         assert [(m.text, m.from_me) for m in got] == [("entre deux", expected), ("dernier", expected)]
         assert [m.from_me for m in d.list_unread()] == [expected]
+
+
+def test_a_conversation_just_read_stays_read_while_the_list_lags_but_not_past_a_new_message():
+    page = FakePage([row(GROUP, "group", "Projet X", 2000, horizon=1000)])
+    page.chat_gesture = lambda kind, thread_id, **args: {"ok": True}
+    d = WebApiDriver(page)
+    unread = {}
+    page.on_conversations = lambda shown: unread.update({e.thread_id: e.unread for e in shown})
+    tick(d)
+    assert unread["title-" + GROUP] is True
+    assert d.mark_read("title-" + GROUP) is True
+    # La liste du service rend encore l'ancien horizon : la conversation ne repasse pas en non-lu.
+    tick(d)
+    assert unread["title-" + GROUP] is False
+    page.rows = [row(GROUP, "group", "Projet X", 3000, horizon=1000)]
+    tick(d)
+    assert unread["title-" + GROUP] is True
+
+
+def test_the_list_says_when_the_last_message_is_mine():
+    page = FakePage([row(GROUP, "group", "Projet X", 2000), row(DM, "dm", "Ana Martin", 3000, frm=ME)])
+    d = WebApiDriver(page)
+    seen = {}
+    page.on_conversations = lambda shown: seen.update({e.thread_id: e.last_own_message_id for e in shown})
+    tick(d)
+    assert seen == {"title-" + GROUP: None, "name:Ana Martin": "3000"}

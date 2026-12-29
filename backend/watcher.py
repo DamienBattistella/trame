@@ -268,6 +268,7 @@ class Watcher:
         self._outbox_wake = threading.Event()
         # Réponses envoyées seules (horodatage, conversation, nom, texte) : plafond et « aujourd'hui ».
         self._auto_sent: list[tuple[float, str, str, str]] = []
+        self._last_own: dict[str, int] = {}  # dernier message connu de l'utilisateur, par conversation (id Teams)
         self.last_catchup_unread = 0  # non-lus vus au dernier rattrapage (brouillon ou non)
         # Dernier échec du cerveau (heure et raison), pour la page Santé.
         self._brain_error: Optional[str] = None
@@ -2481,6 +2482,26 @@ class Watcher:
                 ids = {d.id for d in hit}
                 self.state.drafts = [d.model_copy(update={"stale": True}) if d.id in ids else d for d in self.state.drafts]
 
+    def _drop_answered_drafts(self, thread_id: str, own_ids: Iterable[Optional[str]]) -> None:
+        """Tu as répondu toi-même (dans Teams, ou ici avec ton propre texte) après le message
+        auquel une réponse préparée répondait : elle n'attend plus rien, elle est écartée. Les
+        identifiants de Teams sont chronologiques. Jamais une réponse en cours d'envoi, ni un
+        texte déposé par un assistant, qui ne répond à aucun message précis."""
+        mine = [int(i) for i in own_ids if i and i.isdigit()]
+        if not mine:
+            return
+        with self._lock:
+            last = self._last_own[thread_id] = max(*mine, self._last_own.get(thread_id, 0))
+            gone = [d for d in self.state.drafts if d.thread_id == thread_id and d.id not in self._in_flight
+                    and d.message_id and d.message_id.isdigit() and int(d.message_id) < last]
+            if not gone:
+                return
+            ids = {d.id for d in gone}
+            self.state.drafts = [d for d in self.state.drafts if d.id not in ids]
+            for i in ids:
+                self._proposed.pop(i, None)
+        self.log("info", f"Réponse préparée écartée : tu as déjà répondu à {gone[0].from_}")
+
     def _notice(self, msg: IncomingMessage) -> None:
         """Announce a received message, followed conversation or not. Never the user's
         own messages nor the replies Trame just sent."""
@@ -2652,6 +2673,9 @@ class Watcher:
             else:
                 self.log("warn", f"Envoi à {msg.sender} non effectué : réponse gardée en brouillon")
             return "draft"
+        if msg.id and msg.id.isdigit() and int(msg.id) < self._last_own.get(msg.thread_id, 0):
+            self.log("info", f"Réponse à {msg.sender} pas gardée : tu as répondu pendant sa rédaction")
+            return None
         self._queue_draft(msg, proposal, entity.mode, gh_ref)
         self.log("draft", f"Réponse à relire pour {msg.sender}")
         return "draft"
@@ -3009,6 +3033,7 @@ class Watcher:
                 surface=msg.surface, incoming=msg.text, proposal=proposal,
                 received_at=msg.received_at, mode=mode,  # type: ignore[arg-type]
                 used_github=gh_ref, sender_label=self._sender_label(msg.sender), reply_to=reply_to,
+                message_id=msg.id,
             ))
             self.state.drafts = drafts
             live = {d.id for d in drafts}
@@ -3372,6 +3397,8 @@ class Watcher:
                 self._sync_follow_ups()
         except Exception:
             pass
+        self._drop_answered_drafts(thread_id, [m.id for m in msgs if isinstance(m, IncomingMessage)
+                                               and not m.deleted and self._is_mine(m.sender, m.from_me)])
 
     def _sync_follow_ups(self) -> None:
         items = [FollowUp(id=e.id, thread_id=e.thread_id, conversation=self._name_of(e.thread_id, e.conversation),
@@ -4700,6 +4727,12 @@ class Watcher:
             d.proposal = body[:4000]
         return d
 
+    def draft_seen(self, draft_id: str) -> None:
+        """L'utilisateur a la réponse préparée sous les yeux, dans sa conversation : elle y reste
+        proposée, sans plus signaler la conversation. Rien ne change dans Teams."""
+        with self._lock:
+            self._draft(draft_id).seen = True
+
     def dismiss_draft(self, draft_id: str, learn: bool = False) -> None:
         with self._lock:
             gone = next((x for x in self.state.drafts if x.id == draft_id), None)
@@ -4776,6 +4809,7 @@ class Watcher:
                 if e.last_preview:
                     w.last_preview = e.last_preview
                     w.last_preview_message_id = e.last_preview_message_id
+                w.last_own_message_id = e.last_own_message_id
                 w.faces = self.group_faces.get(w.thread_id, w.faces)
             rest = sorted((w for w in self.state.watchlist if w.thread_id not in seen and w.rank is not None),
                           key=lambda w: w.rank or 0)
@@ -4783,6 +4817,9 @@ class Watcher:
                 w.rank = i
             if added:
                 self.state.watchlist = self.state.watchlist + added
+        for e in shown:
+            if e.last_own_message_id:
+                self._drop_answered_drafts(e.thread_id, [e.last_own_message_id])
         if added:
             self._persist_watchlist()
 
@@ -5166,7 +5203,7 @@ class Watcher:
             cfg = dict(self.cfg)
             cfg["watchlist"] = [json.loads(w.model_dump_json(exclude={
                 "rank", "last_activity", "last_activity_at", "unread", "is_self", "own_preview",
-                "presence", "muted", "last_preview", "last_preview_message_id", "faces",
+                "presence", "muted", "last_preview", "last_preview_message_id", "last_own_message_id", "faces",
             }))
                                 for w in self.state.watchlist]
             listed = {w.thread_id for w in self.state.watchlist}

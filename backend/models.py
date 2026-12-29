@@ -42,6 +42,9 @@ class WatchEntity(BaseModel):
     # Aperçu du dernier message, comme la liste de Teams (« Toi : … », « Marion : … »).
     last_preview: Optional[str] = None
     last_preview_message_id: Optional[str] = None
+    # Identifiant de ton propre message quand c'est lui le dernier de la conversation (service de
+    # chat) : une réponse préparée pour un message plus ancien n'attend plus rien.
+    last_own_message_id: Optional[str] = None
     # Groupe : quelques membres (noms), pour l'avatar en mosaïque ; leurs photos passent par
     # les photos par nom. Vide : les initiales du groupe.
     faces: list[str] = Field(default_factory=list)
@@ -287,6 +290,11 @@ class Draft(BaseModel):
     # Des messages sont arrivés dans la conversation depuis que la réponse a été déposée, et
     # aucune proposition plus récente ne l'a remplacée : elle répond peut-être à côté.
     stale: bool = False
+    # Identifiant Teams du message reçu auquel elle répond. Vide pour un texte déposé par un
+    # assistant (MCP) ou une automatisation : il ne répond à aucun message précis.
+    message_id: Optional[str] = None
+    # Vue dans sa conversation : elle y reste proposée, mais ne signale plus la conversation.
+    seen: bool = False
 
     model_config = ConfigDict(populate_by_name=True)
 

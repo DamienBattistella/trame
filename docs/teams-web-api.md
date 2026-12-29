@@ -217,7 +217,11 @@ ne sert qu'au **push** (frames texte, pas JSON) : il prévient, le client relit 
   rien à migrer). `WebApiDriver` relie chaque conversation de la page à son id Teams : directement
   pour les groupes, par le nom pour les tête-à-tête (jamais deux homonymes). Il en tire :
   - l'id Teams des tête-à-tête (`chat_aliases`) : leur fil se lit aussi sans les ouvrir ;
-  - les **non-lus** : dernier message d'un autre plus récent que l'horizon de lecture ;
+  - les **non-lus** : dernier message d'un autre plus récent que l'horizon de lecture. Après un
+    « marquer comme lu » de Trame, le message lu compte comme lu pendant 60 s (`READ_SETTLE`) même si
+    la liste, relue moins souvent, rend encore l'ancien horizon ;
+  - **ta réponse** : quand le dernier message est de toi, une réponse préparée pour un message plus
+    ancien est écartée ;
   - les **nouveaux messages** : changement du dernier message, avec texte complet, id et auteur
     exact ; jamais les miens ni les événements, jamais de rafale au démarrage.
 - **Liste complétée** : la page ne dessine que les lignes qu'elle a chargées. Trame y ajoute, depuis

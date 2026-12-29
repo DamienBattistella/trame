@@ -196,6 +196,8 @@ class _ChatState:
         # Conversations ajoutées à la liste depuis le service (la page ne les dessinait pas) : thread_id
         # -> id Teams. Reliées seulement tant que la page ne les montre pas elle-même.
         self.extra: dict[str, str] = {}
+        # Lues depuis Trame à l'instant : id Teams -> (dernier message lu, valable jusqu'à, horloge monotone).
+        self.read_to: dict[str, tuple[int, float]] = {}
         # Dernière liste des conversations plus anciennes (« Anciennes conversations ») : thread_id
         # -> (id Teams, nom, sorte, heure du dernier message). Seule une entrée de cette liste
         # peut être ouverte (open_older) : l'id Teams vient du service, jamais de l'interface.
@@ -538,7 +540,9 @@ class WebApiDriver:
         if not last.get("user") or not last.get("id") or (self._chat.me and last.get("from") == self._chat.me):
             return False
         try:
-            return int(last["id"]) > int(row.get("horizon") or 0)
+            read_to, until = self._chat.read_to.get(str(row.get("id")), (0, 0.0))
+            horizon = max(int(row.get("horizon") or 0), read_to if time.monotonic() < until else 0)
+            return int(last["id"]) > horizon
         except (TypeError, ValueError):
             return False
 
@@ -869,6 +873,9 @@ class WebApiDriver:
                 if preview:
                     e.last_preview = preview
                     e.last_preview_message_id = str(row["last"]["id"])
+                last = row.get("last") or {}
+                mine = bool(last.get("user") and self._chat.me and last.get("from") == self._chat.me)
+                e.last_own_message_id = str(last["id"]) if mine and last.get("id") else None
         return entities
 
     PREVIEW_MAX = 140
@@ -1405,13 +1412,27 @@ class WebApiDriver:
             cid = chat_id(thread_id) if callable(chat_id) else None
         return bool(cid and (cid == st.mapped.get(thread_id) or thread_id in st.strong))
 
+    # La liste du service n'est relue que toutes les REALTIME_LIST_EVERY secondes, et une lecture
+    # partie juste avant le geste revient avec l'ancien horizon : pendant ce délai, ce que Trame
+    # vient de lire ne repasse pas en non-lu. Un message plus récent, lui, est bien non lu.
+    READ_SETTLE = 60.0
+
     def mark_read(self, thread_id: str) -> bool:
+        # Relevé avant le geste : un message arrivé pendant qu'il part n'est pas compté comme lu.
+        row = self._row_of(thread_id)
+        cid, last = str(row.get("id") or ""), str((row.get("last") or {}).get("id") or "")
         res = self._gesture("mark_read", "markread", thread_id)
         if res is None:
-            return self._inner.mark_read(thread_id)
-        if not res.get("ok"):
-            self._inner.last_error = res.get("error") or "marquer comme lu non confirmé"
-        return bool(res.get("ok"))
+            ok = self._inner.mark_read(thread_id)
+        else:
+            ok = bool(res.get("ok"))
+            if not ok:
+                self._inner.last_error = res.get("error") or "marquer comme lu non confirmé"
+        if ok:
+            self._page_items_at = 0.0  # la liste de la page se relit au prochain coup d'œil
+            if cid and last.isdigit():
+                self._chat.read_to[cid] = (int(last), time.monotonic() + self.READ_SETTLE)
+        return ok
 
     def react_focused(self, thread_id: str, target: MessageRef, reaction: str, restore: bool = True,
                       remove: bool = False) -> Focus:

@@ -449,7 +449,9 @@ class MeetingBriefStore:
         with self._lock:
             self._items[key] = json.loads(json.dumps(brief))
             self._save_locked()
-            return json.loads(json.dumps(self._items[key]))
+            # Pas relue dans `_items` : la fiche d'une réunion de plus de KEEP_DAYS jours vient d'y
+            # être purgée. Elle est rendue sans être gardée.
+            return json.loads(json.dumps(brief))
 
     def has(self, key: str) -> bool:
         with self._lock:
