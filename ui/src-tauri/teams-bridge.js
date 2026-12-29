@@ -2579,6 +2579,38 @@
     return null;
   };
   // <<< find-open-item
+  // >>> shows-thread
+  // Le fil affiché est-il celui de la conversation `id` ? Teams peut titrer un groupe sans
+  // sujet autrement que sa ligne (« Anthony et Maxime » dans la liste, « Anthony MARTIN +2 »
+  // en titre) : le titre ne prouve alors rien, ni dans un sens ni dans l'autre. Les derniers
+  // messages dessinés doivent tous être, par leur id, dans la conversation telle que la donne
+  // le service de chat (lecture seule). Rend le titre prouvé ; vide au moindre doute (aucun
+  // message, service muet, fil encore en train de changer).
+  const showsThread = async (id, ms = 3000) => {
+    if (!id) return "";
+    const end = Date.now() + ms;
+    const path = `/v1/users/ME/conversations/${encodeURIComponent(id)}/messages`;
+    const res = await Promise.race([
+      chatsvc.get({ path, query: { view: "msnp24Equivalent", pageSize: 100 } }).catch(() => null),
+      sleep(ms).then(() => null),
+    ]);
+    const known = new Set(((res && res.ok && res.json && res.json.messages) || []).map((m) => String((m && m.id) || "")));
+    if (!known.size) return "";
+    const proven = () => {
+      const drawn = Array.from(document.querySelectorAll(MSGS)).map(msgId).filter((mid) => /^\d{10,20}$/.test(mid)).slice(-5);
+      return drawn.length && drawn.every((mid) => known.has(mid)) ? titleName() || "" : "";
+    };
+    // Deux constats de suite sous le même titre : ni le fil ni le titre ne sont en train de changer.
+    let last = "";
+    do {
+      const title = proven();
+      if (title && title === last) return title;
+      last = title;
+      await sleep(250);
+    } while (Date.now() < end && !late());
+    return "";
+  };
+  // <<< shows-thread
   // Pastille « non lu » d'une ligne de la liste, et entrée lu / non lu de son menu.
   const UNREAD = LM.unread;
   const READ_ENTRY = LM.read_entry;
@@ -10238,6 +10270,9 @@
         if (late()) break;
         act();
         if (await waitFor(() => isOpen(expected), 1800)) return { ok: true, title: document.title, id };
+        // Titre différent de la ligne : l'id des messages affichés dit si c'est le bon fil.
+        // `titled` : ce titre ne vaut que pour la fenêtre, ce n'est pas le nom du groupe.
+        if (await showsThread(id)) return { ok: true, title: document.title, id, titled: true };
       }
       return {
         ok: false,

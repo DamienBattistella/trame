@@ -835,6 +835,8 @@ class WebBridgeDriver(RelayChannel, MailOps, TeamsDriver):
     RPC_TIMEOUT = 12.0
     # Réagir ou citer un ancien message : la page remonte le fil jusqu'à lui (15 s au plus).
     GESTURE_TIMEOUT = 30.0
+    # Ouvrir : retrouver la ligne dans la liste, cliquer, prouver que c'est le bon fil.
+    OPEN_TIMEOUT = 20.0
     POLL_SECONDS = 2.0
 
 
@@ -844,6 +846,9 @@ class WebBridgeDriver(RelayChannel, MailOps, TeamsDriver):
         self.chat_aliases: dict[str, str] = {}
         self._init_relay()
         self._names: dict[str, str] = {}
+        # Conversation -> titre de la fenêtre de Teams, quand il diffère du nom de la liste (groupe
+        # sans sujet : « Anthony et Maxime » dans la liste, « Anthony MARTIN +2 » en titre).
+        self._titles: dict[str, str] = {}
         # Thread id -> the id Teams gives its row in the chat list (photos already read).
         self._row_ids: dict[str, str] = {}
         self._kinds: dict[str, Surface] = {}
@@ -1033,6 +1038,10 @@ class WebBridgeDriver(RelayChannel, MailOps, TeamsDriver):
     def _name(self, thread_id: str) -> str:
         return self._names.get(thread_id) or (thread_id[5:] if thread_id.startswith("name:") else thread_id)
 
+    def _shown_name(self, thread_id: str) -> str:
+        """Le nom que la page doit afficher en titre pour agir dans cette conversation."""
+        return self._titles.get(thread_id) or self._name(thread_id)
+
     def active_thread(self) -> Optional[str]:
         try:
             title = rail_label.title_conversation(self._rpc("title", timeout=4) or "")
@@ -1040,7 +1049,8 @@ class WebBridgeDriver(RelayChannel, MailOps, TeamsDriver):
             return None
         if not title:
             return None
-        for tid, name in self._names.items():
+        # La dernière ouverte d'abord : deux groupes peuvent porter le même titre.
+        for tid, name in [*reversed(list(self._titles.items())), *list(self._names.items())]:
             if rail_label.same_name(name, title):
                 return tid
         return f"name:{title}"
@@ -1049,14 +1059,18 @@ class WebBridgeDriver(RelayChannel, MailOps, TeamsDriver):
         name = self._name(thread_id)
         chat = self.chat_id(thread_id)
         try:
-            res = self._rpc("open", name=name, id=chat or "")
+            res = self._rpc("open", name=name, id=chat or "", timeout=self.OPEN_TIMEOUT)
         except Exception as e:
             self.last_error = str(e)
             return False
         shown = rail_label.title_conversation((res or {}).get("title") or "") or ""
         confirmed = res and (res.get("id") == chat if chat else rail_label.same_name(shown, name))
         if res and res.get("ok") and shown and confirmed:
-            self._names[thread_id] = shown
+            self._titles.pop(thread_id, None)
+            if res.get("titled"):
+                self._titles[thread_id] = shown
+            else:
+                self._names[thread_id] = shown
             return True
         self.last_error = (f"Teams intégré : « {name} » pas ouverte"
                            f" ({(res or {}).get('error') or 'titre affiché : ' + (shown or 'aucun')})")
@@ -1089,7 +1103,7 @@ class WebBridgeDriver(RelayChannel, MailOps, TeamsDriver):
     can_start_chat = True
 
     def _clear_active(self, thread_id: str) -> bool:
-        res = self._rpc("clearcompose", name=self._name(thread_id), timeout=10) or {}
+        res = self._rpc("clearcompose", name=self._shown_name(thread_id), timeout=10) or {}
         if not res.get("ok"):
             self.last_error = f"Teams intégré : {res.get('error') or 'zone de saisie non vidée'}"
             return False
@@ -2017,7 +2031,7 @@ class WebBridgeDriver(RelayChannel, MailOps, TeamsDriver):
         with self.focused(thread_id, restore=True) as focus:
             if not focus.ok:
                 raise BridgeUnavailable(focus.reason or "conversation non confirmée dans Teams")
-            res = self._rpc("reactlast", name=self._name(thread_id), timeout=10)
+            res = self._rpc("reactlast", name=self._shown_name(thread_id), timeout=10)
         if not (res and res.get("ok")):
             raise BridgeUnavailable(f"Teams intégré : {(res or {}).get('error') or 'réaction 🤖 refusée'}")
 
@@ -2031,7 +2045,7 @@ class WebBridgeDriver(RelayChannel, MailOps, TeamsDriver):
 
     def _react_in_active(self, thread_id: str, target: MessageRef, reaction: str, remove: bool = False) -> bool:
         try:
-            res = self._rpc("react", name=self._name(thread_id), message=self._ref(target), reaction=reaction,
+            res = self._rpc("react", name=self._shown_name(thread_id), message=self._ref(target), reaction=reaction,
                             remove=remove, timeout=self.GESTURE_TIMEOUT)
         except BridgeUnavailable as e:
             # No answer: the click may have happened. Say so rather than « rien n'a été fait ».
@@ -2048,7 +2062,7 @@ class WebBridgeDriver(RelayChannel, MailOps, TeamsDriver):
         # The page finds the message (by id, author and text), checks Teams offers to edit
         # it (own messages only), then « … » → « Supprimer » and Teams' confirmation.
         try:
-            res = self._rpc("delete", name=self._name(thread_id), message=self._ref(target), timeout=self.GESTURE_TIMEOUT)
+            res = self._rpc("delete", name=self._shown_name(thread_id), message=self._ref(target), timeout=self.GESTURE_TIMEOUT)
         except BridgeUnavailable as e:
             if "pas de réponse" in str(e):
                 raise DeleteUncertain(str(e)) from e
@@ -2063,7 +2077,7 @@ class WebBridgeDriver(RelayChannel, MailOps, TeamsDriver):
         # Same checks as delete (Teams offers « Modifier » on own messages only), then the
         # text is replaced in the editor Teams opens and confirmed once shown in the thread.
         try:
-            res = self._rpc("edit", name=self._name(thread_id), message=self._ref(target), text=text,
+            res = self._rpc("edit", name=self._shown_name(thread_id), message=self._ref(target), text=text,
                             timeout=self.GESTURE_TIMEOUT)
         except BridgeUnavailable as e:
             if "pas de réponse" in str(e):
@@ -2092,7 +2106,7 @@ class WebBridgeDriver(RelayChannel, MailOps, TeamsDriver):
 
     def _type(self, thread_id: str, text: str, send: bool, quote: Optional[dict] = None,
               mentions: Optional[list[str]] = None, files: Optional[list[dict]] = None) -> bool:
-        args: dict = {"name": self._name(thread_id), "text": text, "send": send}
+        args: dict = {"name": self._shown_name(thread_id), "text": text, "send": send}
         if quote is not None:
             args["quote"] = quote
         if mentions:
