@@ -1,8 +1,14 @@
 import { AnimatePresence, motion } from "motion/react";
-import { Activity, CalendarDays, Captions, Mail, MessageSquareWarning, MessagesSquare, Network, Phone, Settings, Sun } from "lucide-react";
+import { Activity, CalendarDays, Captions, Ellipsis, Keyboard, Mail, MessageSquareWarning, MessagesSquare, Network, Phone, Pin, Settings, Sun } from "lucide-react";
 import { openFeedback } from "@/lib/feedback";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Kbd } from "@/components/ui/kbd";
+import {
+  DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut,
+  DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { openShortcutsHelp } from "@/lib/shortcuts";
+import { railLayout, togglePinned, type RailSection } from "@/lib/rail";
 import { OwnStatus } from "@/components/OwnStatus";
 import { UpdateLed } from "@/components/UpdateLed";
 import { spring } from "@/components/kit";
@@ -26,7 +32,7 @@ const SECTIONS: { id: Exclude<PanelTab, "settings">; label: string; icon: React.
 ];
 
 const iconButton =
-  "relative grid size-10 place-items-center rounded-xl text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60";
+  "relative grid size-10 place-items-center rounded-xl text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60";
 
 /** Infobulle du rail : à droite, avec le raccourci en touches. */
 function Tip({ label, keys, children }: { label: string; keys?: string[]; children: React.ReactElement }) {
@@ -47,9 +53,14 @@ function Tip({ label, keys, children }: { label: string; keys?: string[]; childr
   );
 }
 
+/** Même gabarit pour une section et pour « Plus ». */
+const railItem =
+  "group relative flex h-11 w-full flex-col items-center justify-center gap-1 rounded-xl outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60 lg:h-14";
+
 /**
- * Navigation principale, toujours à gauche, sur tous les écrans. En haut les sections
- * (icône et libellé, libellé en infobulle sous 1024 px) ; en bas, comme la zone de profil
+ * Navigation principale, toujours à gauche, sur tous les écrans. En haut les sections de tous les
+ * jours (icône et libellé, libellé en infobulle sous 1024 px), puis « Plus » pour les autres
+ * (lib/rail.ts) ; en bas, comme la zone de profil
  * de Teams ou Slack, ce qui règle l'application : mise à jour, Réglages et
  * ton statut Teams. Les sections portent aria-current, jamais un rôle d'onglet.
  */
@@ -71,11 +82,18 @@ export function AppRail({
   // Appels manqués depuis la dernière visite de la section Appels ; une LED pendant un appel.
   const missedCalls = tab === "calls" ? 0 : missedNoticesSince(trame.state.missedCallNotices, trame.callsSeenAt);
   const inCall = useSyncExternalStore(subscribeCalls, () => Boolean(callState().active || callState().incoming));
+  const { shown, more, secondary } = railLayout({
+    available: isSectionAvailable,
+    active: tab,
+    pinned: trame.railPinned,
+    alerts: missedCalls > 0 || inCall ? ["calls"] : [],
+  });
+  const section = (id: string) => SECTIONS.find((s) => s.id === id)!;
   return (
-    <nav aria-label="Navigation principale" className="flex w-(--rail-width) shrink-0 flex-col items-center gap-1 border-r bg-sidebar py-2">
+    <nav aria-label="Navigation principale" className="flex w-(--rail-width) shrink-0 flex-col items-center gap-1 pb-2">
       <ul className="flex min-h-0 w-full flex-col items-center gap-1 overflow-y-auto px-1.5 py-0.5 [scrollbar-width:none]">
-        {SECTIONS.map((s) => {
-          if (!isSectionAvailable(s.id)) return null;
+        {shown.map((id) => {
+          const s = section(id);
           const Icon = s.icon;
           const active = tab === s.id;
           const count = s.id === "inbox" ? pending : s.id === "mail" ? mailUnread : s.id === "calls" ? missedCalls : 0;
@@ -99,11 +117,11 @@ export function AppRail({
                   aria-label={label}
                   onClick={() => onTab(s.id)}
                   className={cn(
-                    "group relative flex h-11 w-full flex-col items-center justify-center gap-1 rounded-xl outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60 lg:h-14",
-                    active ? "text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                    railItem,
+                    active ? "text-foreground" : "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
                   )}
                 >
-                  {active && <motion.span layoutId="rail-active" transition={spring} className="absolute inset-0 rounded-xl bg-secondary" />}
+                  {active && <motion.span layoutId="rail-active" transition={spring} className="absolute inset-0 rounded-xl bg-sidebar-accent" />}
                   <span className="relative">
                     <Icon className={cn("size-5 transition-colors", active && "text-link")} strokeWidth={active ? 2.25 : 1.75} />
                     <AnimatePresence initial={false}>
@@ -145,17 +163,61 @@ export function AppRail({
             </li>
           );
         })}
+        <li className="w-full">
+          <DropdownMenu>
+            <Tip label="Plus">
+              <DropdownMenuTrigger asChild>
+                <button type="button" data-nav="more" aria-label="Plus" className={cn(railItem, "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground data-[state=open]:bg-sidebar-accent data-[state=open]:text-foreground")}>
+                  <Ellipsis className="size-5" strokeWidth={1.75} aria-hidden />
+                  <span aria-hidden className="hidden text-2xs leading-none lg:block">Plus</span>
+                </button>
+              </DropdownMenuTrigger>
+            </Tip>
+            <DropdownMenuContent side="right" align="start" sideOffset={8} className="min-w-64">
+              {more.map((id) => {
+                const s = section(id);
+                return (
+                  <DropdownMenuItem key={id} onSelect={() => onTab(s.id)}>
+                    <s.icon /> {s.label}
+                    {s.key && <DropdownMenuShortcut>Ctrl+{s.key}</DropdownMenuShortcut>}
+                  </DropdownMenuItem>
+                );
+              })}
+              {more.length > 0 && <DropdownMenuSeparator />}
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger className="gap-2 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground">
+                  <Pin /> Toujours afficher
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="min-w-48">
+                  {secondary.map((id: RailSection) => (
+                    <DropdownMenuCheckboxItem
+                      key={id}
+                      checked={trame.railPinned.includes(id)}
+                      // Le menu reste ouvert : on règle le rail d'un trait, en le voyant changer.
+                      onSelect={(e) => e.preventDefault()}
+                      onCheckedChange={() => trame.setRailPinned(togglePinned(trame.railPinned, id))}
+                    >
+                      {section(id).label}
+                    </DropdownMenuCheckboxItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={openShortcutsHelp}>
+                <Keyboard /> Raccourcis clavier <DropdownMenuShortcut>Ctrl+/</DropdownMenuShortcut>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => openFeedback()}>
+                <MessageSquareWarning /> Signaler un problème ou une idée <DropdownMenuShortcut>Ctrl+Maj+S</DropdownMenuShortcut>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </li>
       </ul>
 
       <div className="flex-1" />
 
       <div className="flex w-full shrink-0 flex-col items-center gap-1 px-1.5">
         <UpdateLed side="right" />
-        <Tip label="Signaler un problème ou une idée" keys={["Ctrl", "Maj", "S"]}>
-          <button type="button" data-nav="feedback" aria-label="Signaler un problème ou une idée" onClick={() => openFeedback()} className={iconButton}>
-            <MessageSquareWarning className="size-4" />
-          </button>
-        </Tip>
         <Tip label="Réglages" keys={["Ctrl", ","]}>
           <button
             type="button"
@@ -163,13 +225,13 @@ export function AppRail({
             aria-current={tab === "settings" ? "page" : undefined}
             aria-label="Réglages"
             onClick={() => onTab("settings")}
-            className={cn(iconButton, tab === "settings" && "bg-secondary text-foreground hover:bg-secondary")}
+            className={cn(iconButton, tab === "settings" && "bg-sidebar-accent text-foreground")}
           >
             <Settings className={cn("size-4", tab === "settings" && "text-link")} />
           </button>
         </Tip>
         {trame.state.capabilities.ownStatus && (
-          <div className="mt-1 flex w-full justify-center border-t pt-2">
+          <div className="flex w-full justify-center">
             <OwnStatus trame={trame} />
           </div>
         )}

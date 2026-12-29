@@ -29,7 +29,7 @@
 
 :root {
   --font-emoji: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", "Trame Emoji";
-  --radius: 0.65rem;
+  --radius: 0.75rem;
   /* Largeur du rail : fixe, partagée avec la barre de titre et les messages passagers. */
   --rail-width: 3.5rem;
   /* Largeur de lecture du texte d'un mail (DESIGN.md, « Largeurs et points de rupture »). */
@@ -48,11 +48,11 @@
   --secondary: oklch(0.967 0.001 286.375);
   --secondary-foreground: oklch(0.21 0.006 285.885);
   --muted: oklch(0.967 0.001 286.375);
-  --muted-foreground: oklch(0.53 0.016 285.938);
+  --muted-foreground: oklch(0.51 0.014 286);
   --accent: oklch(0.967 0.001 286.375);
   --accent-foreground: oklch(0.21 0.006 285.885);
   --destructive: oklch(0.54 0.22 27.3);
-  --border: oklch(0.92 0.004 286.32);
+  --border: oklch(0.925 0.003 286);
   --input: oklch(0.92 0.004 286.32);
   --ring: oklch(0.5 0.2 258);
   --success: oklch(0.49 0.125 155);
@@ -62,11 +62,11 @@
   /* L'étoile d'un favori : dorée, jamais la couleur d'un avertissement. */
   --favorite: oklch(0.65 0.14 76);
   --destructive-foreground: oklch(0.985 0 0);
-  --sidebar: oklch(0.985 0 0);
+  --sidebar: oklch(0.968 0.002 286);
   --sidebar-foreground: oklch(0.141 0.005 285.823);
   --sidebar-primary: oklch(0.55 0.2 258);
   --sidebar-primary-foreground: oklch(0.98 0.015 258);
-  --sidebar-accent: oklch(0.967 0.001 286.375);
+  --sidebar-accent: oklch(0.935 0.003 286);
   --sidebar-accent-foreground: oklch(0.21 0.006 285.885);
   --sidebar-border: oklch(0.92 0.004 286.32);
   --sidebar-ring: oklch(0.55 0.2 258);
@@ -94,11 +94,11 @@
 }
 
 .dark {
-  --background: oklch(0.141 0.005 285.823);
+  --background: oklch(0.185 0.005 286);
   --foreground: oklch(0.985 0 0);
-  --card: oklch(0.21 0.006 285.885);
+  --card: oklch(0.215 0.006 286);
   --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.21 0.006 285.885);
+  --popover: oklch(0.235 0.006 286);
   --popover-foreground: oklch(0.985 0 0);
   --primary: oklch(0.5 0.19 258);
   --link: oklch(0.74 0.14 255);
@@ -108,11 +108,11 @@
   --secondary: oklch(0.274 0.006 286.033);
   --secondary-foreground: oklch(0.985 0 0);
   --muted: oklch(0.274 0.006 286.033);
-  --muted-foreground: oklch(0.705 0.015 286.067);
+  --muted-foreground: oklch(0.72 0.013 286);
   --accent: oklch(0.274 0.006 286.033);
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
+  --border: oklch(1 0 0 / 8%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.62 0.19 258);
   --success: oklch(0.696 0.17 162.48);
@@ -121,11 +121,11 @@
   --warning-foreground: oklch(0.141 0.005 285.823);
   --favorite: oklch(0.83 0.16 84);
   --destructive-foreground: oklch(0.141 0.005 285.823);
-  --sidebar: oklch(0.21 0.006 285.885);
+  --sidebar: oklch(0.145 0.004 286);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.62 0.19 258);
   --sidebar-primary-foreground: oklch(0.98 0.015 258);
-  --sidebar-accent: oklch(0.274 0.006 286.033);
+  --sidebar-accent: oklch(0.235 0.006 286);
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.62 0.19 258);

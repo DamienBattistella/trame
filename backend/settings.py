@@ -3,7 +3,7 @@ import copy
 import re
 import secrets
 import time
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Literal, Optional, get_args
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
@@ -375,6 +375,9 @@ InboxView = Literal["chats", "teams"]
 # Une équipe Teams par l'id de son fil, ou « other » (canaux dont l'équipe n'est pas connue).
 TEAM_ID = r"^(other|19:[A-Za-z0-9_.:=-]{1,200}@thread\.(tacv2|skype))$"
 TEAMS_OPEN_MAX = 500
+# Sections secondaires (menu « Plus ») que l'utilisateur garde sur le rail.
+RailSection = Literal["calls", "meetings", "organigram", "presence"]
+RAIL_SECTIONS = get_args(RailSection)
 
 
 def _teams_open(value: object) -> list[str]:
@@ -434,6 +437,8 @@ class UiSettings(BaseModel):
     # Section Discussions : la vue ouverte (conversations, ou équipes et canaux), et les équipes dépliées.
     inbox_view: InboxView = "chats"
     teams_open: list[str] = Field(default_factory=list)
+    # Les sections du menu « Plus » épinglées sur le rail (aucune par défaut).
+    rail_pinned: list[RailSection] = Field(default_factory=list)
     mcp_servers_view: Literal["map", "list"] = "map"
 
 
@@ -628,6 +633,7 @@ class UiPatch(_Patch):
     calls_seen_at: Optional[str] = Field(default=None, pattern=SEEN_AT)
     inbox_view: Optional[InboxView] = None
     teams_open: Optional[list[Annotated[str, Field(pattern=TEAM_ID)]]] = Field(default=None, max_length=TEAMS_OPEN_MAX)
+    rail_pinned: Optional[list[RailSection]] = Field(default=None, max_length=len(RAIL_SECTIONS))
     mcp_servers_view: Optional[Literal["map", "list"]] = None
 
 
@@ -892,6 +898,7 @@ def _ui(u: dict) -> UiSettings:
         calls_seen_at=seen if isinstance(seen := u.get("calls_seen_at"), str) and re.fullmatch(SEEN_AT, seen) else None,
         inbox_view="teams" if u.get("inbox_view") == "teams" else "chats",
         teams_open=_teams_open(u.get("teams_open")),
+        rail_pinned=[s for s in RAIL_SECTIONS if s in pinned] if isinstance(pinned := u.get("rail_pinned"), list) else [],
         mcp_servers_view="list" if u.get("mcp_servers_view") == "list" else "map",
     )
 

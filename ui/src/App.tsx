@@ -337,19 +337,17 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
     <TooltipProvider delayDuration={300}>
-      <div className="flex h-screen flex-col gap-0 overflow-hidden rounded-xl border bg-background text-foreground">
+      <div className="flex h-screen flex-col gap-0 overflow-hidden rounded-xl border bg-sidebar text-foreground">
         {/* La barre de titre garde l’accès à l’agent visible dans toutes les sections. */}
         <header
           data-tauri-drag-region
           style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
-          className="relative flex h-12 shrink-0 select-none items-center gap-2 border-b bg-sidebar pr-0"
+          className="relative flex h-12 shrink-0 select-none items-center gap-2 pr-0"
         >
           <span className="grid w-(--rail-width) shrink-0 place-items-center">
-            <Logo size={30} />
+            <Logo size={26} />
           </span>
-          <div className="flex min-w-0 flex-1 basis-0 items-center">
-            <span className="-ml-2 hidden text-sm font-semibold lg:inline">Trame</span>
-          </div>
+          <div className="min-w-0 flex-1 basis-0" />
 
           {/* Au centre, comme dans Slack ou Teams : chercher et agir depuis n'importe quelle section. */}
           {railShown && (
@@ -357,14 +355,14 @@ export default function App() {
               type="button"
               data-tour="palette"
               onClick={openPalette}
-              aria-label="Rechercher ou lancer une commande"
+              aria-label="Rechercher ou agir : conversations, commandes, réglages"
               aria-keyshortcuts="Control+K Meta+K"
               aria-haspopup="dialog"
               style={noDrag}
-              className="flex h-8 w-full max-w-md min-w-9 shrink items-center gap-2 rounded-full border bg-background px-3 text-sm text-muted-foreground transition-colors outline-none hover:border-ring/40 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30"
+              className="flex h-8 w-full max-w-md min-w-9 shrink items-center gap-2 rounded-full bg-sidebar-accent px-3 text-sm text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
             >
               <Search className="size-4 shrink-0" aria-hidden />
-              <span className="min-w-0 flex-1 truncate text-left">Rechercher ou lancer une commande</span>
+              <span className="min-w-0 flex-1 truncate text-left">Rechercher ou agir</span>
               <span className="hidden shrink-0 items-center gap-0.5 md:flex" aria-hidden><Kbd>Ctrl</Kbd><Kbd>K</Kbd></span>
             </button>
           )}
@@ -375,13 +373,12 @@ export default function App() {
             {railShown && (
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button ref={agentButton} size="sm" variant="outline" className="rounded-full aria-expanded:border-primary/40 aria-expanded:bg-primary/10 aria-expanded:text-link" aria-expanded={agentOpen}
+                  <Button ref={agentButton} size="sm" variant="ghost" className="rounded-full text-muted-foreground hover:bg-sidebar-accent hover:text-foreground aria-expanded:bg-primary/10 aria-expanded:text-link" aria-expanded={agentOpen}
                     aria-controls={agentOpen ? AGENT_PANEL_ID : undefined} aria-keyshortcuts="Control+J Meta+J"
                     aria-label="Discuter avec l’agent"
                     onClick={agentOpen ? closeAgent : focusAgent}>
                     <MessageCircle className="size-4" aria-hidden />
-                    <span className="lg:hidden">Agent</span>
-                    <span className="hidden lg:inline">Discuter avec l’agent</span>
+                    Agent
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent className="flex items-center gap-2">Discuter avec l’agent <span className="flex gap-0.5"><Kbd>Ctrl</Kbd><Kbd>J</Kbd></span></TooltipContent>
@@ -411,7 +408,8 @@ export default function App() {
                     isSectionAvailable={sectionAvailable}
                   />
                 )}
-                <div className="relative flex h-full min-w-0 flex-1">
+                {/* Le contenu est une surface posée sur le cadre (barre de titre et rail, un seul fond). */}
+                <div className={cn("relative flex h-full min-w-0 flex-1 overflow-hidden bg-background", railShown && "rounded-tl-xl border-t border-l")}>
                 {/* isolate : les en-têtes collants de la section restent sous l'appel affiché en grand. */}
                 <div className="isolate h-full min-w-0 flex-1">
                 <Suspense fallback={null}>

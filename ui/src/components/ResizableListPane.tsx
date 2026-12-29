@@ -149,7 +149,7 @@ export function ResizableListPane({
             if (!drag.current && next !== current) onResize(next);
           }}
         >
-          <span aria-hidden="true" className="h-8 w-1 rounded-full bg-muted-foreground/50 group-hover:bg-primary group-focus-visible:bg-primary group-data-[dragging]:bg-primary" />
+          <span aria-hidden="true" className="h-8 w-1 rounded-full bg-transparent transition-colors group-hover:bg-primary group-focus-visible:bg-primary group-data-[dragging]:bg-primary" />
         </div>
       )}
     </Pane>
