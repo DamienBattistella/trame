@@ -7,7 +7,7 @@ export interface DiscussionHistory {
   meeting: MeetingLink | null;
 }
 
-export function containsPreviewMessage(history: DiscussionHistory, previewId: string | null): boolean {
+export function containsPreviewMessage(history: Pick<DiscussionHistory, "messages">, previewId: string | null): boolean {
   if (!previewId) return true;
   // Les identifiants numériques du service Teams sont chronologiques. Le dernier
   // aperçu peut déjà avoir été dépassé lorsque le fil est relu.

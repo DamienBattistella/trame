@@ -926,7 +926,7 @@ export function Inbox({
 
 function SidebarItem({ c, draft, followUp, attention, active, onClick }: { c: WatchEntity; draft: DraftItem | null; followUp: string | null; attention: AttentionReason | null; active: boolean; onClick: () => void }) {
   // Comme Teams : le dernier message ; à défaut, la règle de la conversation ou sa sorte.
-  const preview = draft ? draft.incoming : followUp ? `Toi : ${followUp}` : c.lastPreview || (c.namedPeople.length ? `réagit à ${c.namedPeople.join(", ")}` : KIND[c.surface]);
+  const preview = draft && !draft.stale ? draft.incoming : followUp ? `Toi : ${followUp}` : c.lastPreview || (c.namedPeople.length ? `réagit à ${c.namedPeople.join(", ")}` : KIND[c.surface]);
   // Ouverte au clavier (Alt+↓, Ctrl+K), la conversation peut être hors de vue : on l'y ramène.
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => {

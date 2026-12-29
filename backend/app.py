@@ -959,6 +959,11 @@ def create_app(
         watcher.compose_draft(draft_id, body.text if body else None, body.reply_to if body else None)
         return {"ok": True}
 
+    @app.post("/api/drafts/{draft_id}/seen")
+    def draft_seen(draft_id: str):
+        watcher.draft_seen(draft_id)
+        return {"ok": True}
+
     @app.post("/api/drafts/{draft_id}/dismiss")
     def dismiss_draft(draft_id: str):
         watcher.dismiss_draft(draft_id, learn=True)

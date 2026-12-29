@@ -13,18 +13,19 @@ export const ATTENTION_TIP: Record<AttentionReason, string> = {
  * Les conversations « À traiter », chacune une seule fois. L'unique définition pour le filtre,
  * le point d'une ligne, la pastille du rail, celle de la zone de notification, Alt+↓/↑ et Ctrl+K :
  * les compteurs disent partout la même chose. Un non-lu en sourdine ou archivé ne compte pas ;
- * une réponse ou une relance préparée compte toujours.
+ * une réponse préparée compte jusqu'à ce qu'elle ait été vue dans sa conversation (elle y reste
+ * proposée) ; une relance, jusqu'à ce qu'elle soit envoyée, reportée ou ignorée.
  */
 export function attentionOf(s: {
   watchlist: { threadId: string; unread?: boolean; muted?: boolean }[];
-  drafts: { threadId: string }[];
+  drafts: { threadId: string; seen?: boolean }[];
   followUps: { threadId: string }[];
   archived: Record<string, unknown>;
 }): Map<string, AttentionReason> {
   const out = new Map<string, AttentionReason>();
   for (const c of s.watchlist) if (c.unread && !c.muted && !(c.threadId in s.archived)) out.set(c.threadId, "unread");
   for (const f of s.followUps) out.set(f.threadId, "followUp");
-  for (const d of s.drafts) out.set(d.threadId, "draft");
+  for (const d of s.drafts) if (!d.seen) out.set(d.threadId, "draft");
   return out;
 }
 

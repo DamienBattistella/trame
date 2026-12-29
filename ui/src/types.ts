@@ -65,6 +65,8 @@ export interface DraftItem {
   replyTo?: MessageRef | null;
   /** Des messages sont arrivés depuis cette proposition, aucune plus récente ne l'a remplacée. */
   stale?: boolean;
+  /** Vue dans sa conversation : toujours proposée, elle ne la signale plus. */
+  seen?: boolean;
 }
 
 /** Message tout juste reçu, annoncé par une notification Windows. */
