@@ -74,13 +74,6 @@ export const TOUR_STEPS: TourStep[] = [
     keys: ["Ctrl", "2"],
   },
   {
-    id: "meetings",
-    title: "Réunions",
-    body: "Tes réunions qui ont une transcription : Trame en rédige le compte-rendu avec toi.",
-    target: '[data-nav="meetings"]',
-    keys: ["Ctrl", "3"],
-  },
-  {
     id: "calendar",
     title: "Calendrier",
     body: "Ta semaine d'un coup d'œil, et de quoi préparer une réunion à venir.",
@@ -88,25 +81,10 @@ export const TOUR_STEPS: TourStep[] = [
     keys: ["Ctrl", "4"],
   },
   {
-    id: "organigram",
-    title: "Organigram",
-    body: "L’annuaire de tes collègues et leur organigramme. Importe le fichier ENTOURAGE.json exporté d’Orbite pour retrouver les équipes et leurs responsables.",
-    target: '[data-nav="organigram"]',
-    keys: ["Ctrl", "5"],
-  },
-  {
-    id: "calls",
-    title: "Appels",
-    body: "Appelle en audio ou en vidéo, sans quitter Trame, et retrouve tes appels manqués. Un appel reçu s'annonce ici avec Répondre et Refuser.",
-    target: '[data-nav="calls"]',
-    keys: ["Ctrl", "6"],
-  },
-  {
-    id: "feedback",
-    title: "Un souci, une idée ?",
-    body: "Signale-le d'ici : Trame joint une capture de l'écran et rédige le ticket pour toi.",
-    target: '[data-nav="feedback"]',
-    keys: ["Ctrl", "Maj", "S"],
+    id: "more",
+    title: "Plus",
+    body: "Appels, Réunions et leurs comptes-rendus, Organigram… Un appel manqué ou en cours en sort tout seul, et « Toujours afficher » garde sur le rail ce qui te sert chaque jour. C'est aussi d'ici que tu signales un souci ou une idée.",
+    target: '[data-nav="more"]',
   },
   {
     id: "settings",

@@ -166,7 +166,7 @@ export function AgentPanel({ trame, tab, open, focusRequest, attach, onAttach, o
     <aside
       id={AGENT_PANEL_ID}
       aria-labelledby="agent-panel-title"
-      className="absolute inset-y-0 right-0 left-14 z-20 flex min-w-0 shrink-0 flex-col border-l bg-sidebar shadow-xl sm:left-auto sm:w-[25rem] xl:static xl:w-[clamp(23rem,28vw,31rem)] xl:shadow-none"
+      className="absolute inset-y-0 right-0 left-14 z-20 flex min-w-0 shrink-0 flex-col border-t border-l bg-background shadow-xl sm:left-auto sm:w-[25rem] xl:static xl:w-[clamp(23rem,28vw,31rem)] xl:shadow-none"
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();

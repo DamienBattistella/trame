@@ -1222,8 +1222,8 @@ export function MailBox({ trame }: { trame: Trame }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {failure && failureView === "alert" && (
-        <div role="alert" className="m-4 flex gap-3 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden />
+        <div role={waiting ? "status" : "alert"} className={cn("m-4 flex gap-3 rounded-xl px-4 py-3 text-sm", waiting ? "bg-muted/60" : "border border-destructive/40 bg-destructive/10")}>
+          {waiting ? <Mail className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden /> : <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden />}
           <div className="flex flex-col gap-1">
             <span className="font-medium">{failure.message}</span>
             <span className="text-muted-foreground">{mailHint(failure, trame.mailSource)}</span>
@@ -2362,7 +2362,7 @@ function MailFolders({ folder, counts, childrenFolders, loading, wide, onChoose,
   // Lu à l'ouverture du menu : les non lus et le lien du moment, pas ceux du dernier rendu.
   const [menu, setMenu] = useState<ReturnType<typeof menuFor> | null>(null);
   return (
-    <div className={cn(wide ? "flex w-52 shrink-0 flex-col border-r bg-sidebar" : "contents")}>
+    <div className={cn(wide ? "flex w-52 shrink-0 flex-col border-r" : "contents")}>
     {wide && <PaneHeader title="Mails" />}
     <nav aria-label="Dossiers de mails" className={cn(wide ? "flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-2" : "flex gap-1 overflow-x-auto px-2 pb-1.5")}>
       {FOLDERS.map((f, i) => {

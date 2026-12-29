@@ -6,6 +6,14 @@ Discussions, Mails et Calendrier sont trois écrans d'une même application. Une
 
 Une action ne s'affiche qu'à un endroit à la fois. Un deuxième bouton visible pour le même geste, c'est un doublon : on le retire.
 
+Trois niveaux, du plus visible au plus discret :
+
+1. **Toujours là** : ce qui sert à chaque passage (lire, écrire, envoyer, appeler, chercher).
+2. **Là quand ça a un sens** : un outil arrive avec ce sur quoi il agit (Corriger, Vérifier et Programmer avec le premier mot écrit) ; un état actif reste visible avec de quoi l'arrêter (mode Auto, Réflexion du modèle).
+3. **À un clic** : le reste, dans ⋯ (`MoreMenu`), au même endroit sur chaque en-tête ; les gestes sur la conversation sont aussi dans Ctrl+K.
+
+Rien n'est retiré quand on allège un écran : l'action descend d'un niveau. Ce qui demande l'attention (appel manqué, erreur) remonte tout seul.
+
 | Zone | Ce qu'elle contient | Ce qu'elle ne contient pas |
 |---|---|---|
 | **En-tête de l'élément ouvert** (fil, conversation, événement) | Titre, puis les actions sur l'élément entier : suivi/favori, lu/non lu, archiver, supprimer, réflexion, résumé, relire, ouvrir dans Teams/Outlook | Rien qui sert à écrire |
@@ -52,7 +60,9 @@ Un verbe, une icône, sur tous les écrans. Le libellé est aussi l'infobulle et
 | Proposer une réponse | Proposer / Autre proposition | `PenLine` (`ProposeReplyButton`) |
 | Joindre | Joindre un fichier | `Paperclip` |
 | Réflexion | Réflexion du modèle | `Brain`, bouton bascule (`aria-pressed`) |
-| Autres actions d'un message | Plus d'actions | `MoreHorizontal` (menu) |
+| Autres actions (message, en-tête) | Plus d'actions | `MoreHorizontal` (menu) ; en en-tête, composant `MoreMenu` |
+| Autres sections du rail | Plus ; Toujours afficher (épingler une section) | `Ellipsis` ; `Pin` |
+| Mode Auto d'une conversation | Activer le mode Auto (menu) ; bouton visible seulement quand il est actif | `Bot` (`AutoToggle`) |
 | Enregistrer un message (Teams « Enregistrés ») | Enregistrer ce message / Retirer des enregistrés | `Bookmark` / `BookmarkX` (jamais l'étoile, réservée au favori) |
 | Épingler un message dans la conversation | Épingler ce message / Désépingler ce message | `Pin` / `PinOff` |
 | Transférer un message | Transférer | `Forward` |
@@ -99,7 +109,11 @@ On n'en réécrit pas un en local dans un écran. S'il manque quelque chose, on 
 
 ## 6. Mise en page
 
-- Liste à gauche (`ResizableListPane`), élément ouvert à droite, zone de saisie collée en bas.
+- **Cadre et surface** : la barre de titre et le rail forment un seul fond (`bg-sidebar`), sans filet ; la section est une surface `bg-background` posée dessus. Pas d'autre fond de colonne : un filet suffit.
+- **Rail** (`lib/rail.ts`) : Matin, Discussions, Mails, Calendrier ; les autres sections sont dans **Plus**. Une section en sort quand elle est ouverte, épinglée (`ui.rail_pinned`) ou en alerte. Une nouvelle section va dans **Plus**.
+- Pas de phrase d'introduction permanente sous un titre qui se comprend seul.
+- Une attente (Outlook qui démarre) n'est pas une erreur : fond neutre, jamais de rouge.
+- Liste à gauche (`ResizableListPane`, poignée visible au survol et au focus), élément ouvert à droite, zone de saisie collée en bas.
 - Écran étroit : la liste et l'élément s'échangent ; le bouton retour porte le nom de la liste (« Boîte de réception », « Archivés », « Discussions »).
 - Chaque écran a un titre `h1` (`PageHeader` ou `PaneHeader`) puis le titre de l'élément ouvert en `h2`.
 - La hiérarchie se fait par la graisse, pas par la couleur : titres de ligne et de rubrique en `font-semibold` (Segoe UI n'a pas de 500, `font-medium` s'y affiche comme du normal), reste en `text-muted-foreground`.

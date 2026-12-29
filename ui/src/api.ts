@@ -1,5 +1,6 @@
 import { cutFrom } from "@/lib/calendarDelete";
 import { backgroundLane, isBackground } from "@/lib/requestLane";
+import { toRailPinned, type RailSection } from "@/lib/rail";
 import { mapTeams, toInboxView, toTeamsOpen, type InboxView, type TeamsListing } from "@/lib/teamsBrowse";
 import { agentPatchToWire, applyAgentPatch, toAgents, type McpCall } from "@/lib/mcp";
 import { demoHistory } from "@/demoThread";
@@ -580,6 +581,7 @@ function mapSettings(s: any): Settings {
       callsSeenAt: typeof s?.ui?.calls_seen_at === "string" && SEEN_AT.test(s.ui.calls_seen_at) ? s.ui.calls_seen_at : null,
       inboxView: toInboxView(s?.ui?.inbox_view),
       teamsOpen: toTeamsOpen(s?.ui?.teams_open),
+      railPinned: toRailPinned(s?.ui?.rail_pinned),
       mcpServersView: s?.ui?.mcp_servers_view === "list" ? "list" : "map",
       mailWatch: s?.ui?.mail_watch === true,
       mailKnowledge: s?.ui?.mail_knowledge !== false,
@@ -907,6 +909,7 @@ function settingsPatchToWire(p: SettingsPatch): Record<string, unknown> {
     if (p.ui.callsSeenAt !== undefined && p.ui.callsSeenAt !== null) u.calls_seen_at = p.ui.callsSeenAt;
     if (p.ui.inboxView !== undefined) u.inbox_view = p.ui.inboxView;
     if (p.ui.teamsOpen !== undefined) u.teams_open = p.ui.teamsOpen;
+    if (p.ui.railPinned !== undefined) u.rail_pinned = p.ui.railPinned;
     if (p.ui.mcpServersView !== undefined) u.mcp_servers_view = p.ui.mcpServersView;
     if (p.ui.notifications !== undefined) u.notifications = p.ui.notifications;
     if (p.ui.notifyScope !== undefined) u.notify_scope = p.ui.notifyScope;
@@ -1041,7 +1044,7 @@ let localSettings: Settings = {
     presenceCalendar: true, presenceIdleMinutes: 5,
     mailFocus: "focused", mailFolder: "inbox", mailSource: "outlook", mailSignature: "", activityUnreadOnly: false, mailWatch: false, mailKnowledge: true,
     notifications: true, notifyScope: "all", notifySilent: false, notifyQuiet: false, notifyQuietFrom: "19:00", notifyQuietTo: "08:00",
-    callsFilter: "all", callsSeenAt: null, callView: "full", inboxView: "chats", teamsOpen: [], mcpServersView: "map",
+    callsFilter: "all", callsSeenAt: null, callView: "full", inboxView: "chats", teamsOpen: [], railPinned: [], mcpServersView: "map",
   },
 };
 const localBriefs = new Map<string, Brief>();
@@ -1973,7 +1976,9 @@ export function useTrame() {
   // Section Discussions : la vue ouverte et les équipes dépliées, dans config.json.
   const [inboxView, setInboxViewState] = useState<InboxView>(localSettings.ui.inboxView);
   const [teamsOpen, setTeamsOpenState] = useState<string[]>(localSettings.ui.teamsOpen);
-  const inboxPatch = useRef<Partial<Pick<Settings["ui"], "inboxView" | "teamsOpen">>>({});
+  // Sections du menu « Plus » épinglées sur le rail, dans config.json.
+  const [railPinned, setRailPinnedState] = useState<RailSection[]>(localSettings.ui.railPinned);
+  const inboxPatch = useRef<Partial<Pick<Settings["ui"], "inboxView" | "teamsOpen" | "railPinned">>>({});
   const inboxSaving = useRef(false);
   // Notifications Windows (interrupteur, portée, heures calmes), enregistrées dans config.json.
   // Tant que l'ancien stockage local n'a pas été repris, c'est lui qui vaut au démarrage.
@@ -2007,6 +2012,7 @@ export function useTrame() {
     if (!inboxSaving.current) {
       setInboxViewState(s.ui.inboxView);
       setTeamsOpenState(s.ui.teamsOpen);
+      setRailPinnedState(s.ui.railPinned);
     }
     setNotifyUi(s.ui);
     setConversationSortState(s.ui.conversationSort);
@@ -2501,10 +2507,11 @@ export function useTrame() {
     setCallViewState(next);
     if (connectedRef.current || demoRef.current) void updateSettings({ ui: { callView: next } });
   };
-  /** Vue et équipes dépliées : un enregistrement à la fois, le dernier choix l'emporte. */
+  /** Vue, équipes dépliées et rail : un enregistrement à la fois, le dernier choix l'emporte. */
   const saveInboxUi = async (patch: typeof inboxPatch.current) => {
     if (patch.inboxView) setInboxViewState(patch.inboxView);
     if (patch.teamsOpen) setTeamsOpenState(patch.teamsOpen);
+    if (patch.railPinned) setRailPinnedState(patch.railPinned);
     if (!connectedRef.current && !demoRef.current) return;
     inboxPatch.current = { ...inboxPatch.current, ...patch };
     if (inboxSaving.current) return;
@@ -2518,6 +2525,7 @@ export function useTrame() {
   };
   const setInboxView = (next: InboxView) => void (next !== inboxView && saveInboxUi({ inboxView: next }));
   const setTeamsOpen = (next: string[]) => void saveInboxUi({ teamsOpen: next });
+  const setRailPinned = (next: RailSection[]) => void saveInboxUi({ railPinned: next });
   /** La section Appels vient d'être vue : les manqués d'avant ne comptent plus sur le rail. */
   const markCallsSeen = (at: string) => {
     if (!SEEN_AT.test(at)) return;
@@ -4898,6 +4906,8 @@ export function useTrame() {
     setInboxView,
     teamsOpen,
     setTeamsOpen,
+    railPinned,
+    setRailPinned,
     teamsChannels,
     callsSeenAt,
     markCallsSeen,

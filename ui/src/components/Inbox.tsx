@@ -2,9 +2,11 @@ import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "rea
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { AnimatePresence, motion } from "motion/react";
 import { DndContext, DragOverlay, PointerSensor, useDraggable, useDroppable, useSensor, useSensors, type CollisionDetection, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from "@dnd-kit/core";
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, AtSign, Bell, BellOff, Bot, CheckCheck, BookOpenText, ChevronRight, Clock, EllipsisVertical, History, Inbox as InboxIcon, Loader2, MessagesSquare, SquarePen, Star, StarOff } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, AtSign, Bell, BellOff, Bot, Brain, CheckCheck, BookOpenText, ChevronRight, Clock, EllipsisVertical, History, Inbox as InboxIcon, Loader2, MessagesSquare, SquarePen, Star, StarOff } from "lucide-react";
 import { toast } from "sonner";
 import { IconAction } from "@/components/IconAction";
+import { MoreMenu } from "@/components/MoreMenu";
+import { DropdownMenuItem, DropdownMenuShortcut } from "@/components/ui/dropdown-menu";
 import { ListSearch } from "@/components/ListSearch";
 import { EmptyState } from "@/components/EmptyState";
 import { PaneHeader } from "@/components/PageHeader";
@@ -343,9 +345,11 @@ export function Inbox({
         ? []
         : [
             { id: "conv:read", group: g, label: "Marquer comme traité", icon: CheckCheck, keys: ["Alt", "M"], keywords: ["lu"], run: () => runOn(c, "read") },
+            { id: "conv:auto", group: g, label: c.mode === "auto" ? "Désactiver le mode Auto" : "Activer le mode Auto", icon: Bot, keywords: ["automatique", "répondre"], run: () => void trame.setAuto(c.threadId, c.mode !== "auto").then((r) => !r.ok && toast.error("Modification impossible", { description: r.error })) },
             { id: "conv:mute", group: g, label: c.muted ? "Réactiver les notifications Teams" : "Couper les notifications Teams", icon: c.muted ? Bell : BellOff, keywords: ["sourdine", "silence", "muet"], run: () => void mute(c, !c.muted) },
             { id: "conv:archive", group: g, label: c.threadId in archived ? "Désarchiver" : "Archiver", icon: c.threadId in archived ? ArchiveRestore : Archive, keys: ["Alt", "A"], run: () => runOn(c, "archive") },
           ]),
+      { id: "conv:reflection", group: g, label: "Réflexion du modèle", icon: Brain, keywords: ["raisonnement", "pourquoi"], run: () => setDock("reflection") },
       ...(trame.briefPrefs.enabled
         ? [{ id: "conv:brief", group: g, label: "Résumé de la conversation", icon: BookOpenText, keywords: ["brief", "synthèse"], run: () => (wide ? setDock("brief") : onBrief({ threadId: c.threadId, displayName: c.displayName })) }]
         : []),
@@ -691,15 +695,17 @@ export function Inbox({
         onResize={(width) => trame.setPaneWidth("conversationListWidth", width)}
       >
         <PaneHeader title="Discussions">
-          <IconAction label="Rattraper les non-lus" hint="Rattraper les non-lus · Alt+R" disabled={catching} onClick={catchUp}>
-            {catching ? <Loader2 className="animate-spin" /> : <History />}
-          </IconAction>
-          <IconAction label="Activité Teams" hint="Activité Teams : mentions, réactions, appels" onClick={() => setBrowsingActivity(true)}>
-            <AtSign />
-          </IconAction>
-          <IconAction label="Anciennes conversations" onClick={() => setBrowsingOlder(true)}>
-            <Clock />
-          </IconAction>
+          <MoreMenu busy={catching}>
+            <DropdownMenuItem disabled={catching} onSelect={() => void catchUp()}>
+              <History /> Rattraper les non-lus <DropdownMenuShortcut>Alt+R</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setBrowsingActivity(true)}>
+              <AtSign /> Activité Teams
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setBrowsingOlder(true)}>
+              <Clock /> Anciennes conversations
+            </DropdownMenuItem>
+          </MoreMenu>
           <IconAction label="Nouvelle conversation" hint="Nouvelle conversation · Ctrl+N" onClick={() => setStarting(true)}>
             <SquarePen />
           </IconAction>

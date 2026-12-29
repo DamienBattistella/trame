@@ -14,6 +14,7 @@ export type RemoteMcpServer = {
 import type { AutomationPatch, AutomationSettings } from "@/lib/automations";
 import type { SkinTone } from "@/lib/emoji";
 import type { McpAgent, McpAgentPatch } from "@/lib/mcp";
+import type { RailSection } from "@/lib/rail";
 
 export type Surface = "dm" | "group" | "channel";
 export type Mode = "draft" | "auto";
@@ -196,6 +197,8 @@ export interface Settings {
     callView: CallView;
     /** Section Discussions : la vue ouverte (conversations, ou équipes et canaux), et les équipes dépliées. */
     inboxView: "chats" | "teams"; teamsOpen: string[];
+    /** Les sections du menu « Plus » que l'utilisateur garde sur le rail (lib/rail.ts). */
+    railPinned: RailSection[];
     mcpServersView: "map" | "list";
   };
 }
