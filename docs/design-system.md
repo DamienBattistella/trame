@@ -59,6 +59,8 @@ Un verbe, une icône, sur tous les écrans. Le libellé est aussi l'infobulle et
 | Parler à l'agent | Discuter de ce mail / de cette conversation / de cet événement | `MessageCircle` |
 | Proposer une réponse | Proposer / Autre proposition | `PenLine` (`ProposeReplyButton`) |
 | Joindre | Joindre un fichier | `Paperclip` |
+| Remettre au propre un texte collé (réponse à un mail) | Mettre en forme ; toast avec **Annuler** | `WandSparkles` (`lib/tidyText.ts`) |
+| Hauteur de la zone de saisie d'un mail | Agrandir la zone de saisie / Réduire la zone de saisie | `Maximize2` / `Minimize2` |
 | Réflexion | Réflexion du modèle | `Brain`, bouton bascule (`aria-pressed`) |
 | Autres actions (message, en-tête) | Plus d'actions | `MoreHorizontal` (menu) ; en en-tête, composant `MoreMenu` |
 | Autres sections du rail | Plus ; Toujours afficher (épingler une section) | `Ellipsis` ; `Pin` |

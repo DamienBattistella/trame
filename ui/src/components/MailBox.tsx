@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { AlertTriangle, Archive, ArrowLeft, Brain, CalendarDays, Check, Download, EllipsisVertical, ExternalLink, FilePen, FileText, Flag, FlagOff, Folder, Forward, ImageIcon, Inbox, Loader2, Lock, Mail, MailCheck, MailOpen, Mails, MessageCircle, Paperclip, RefreshCw, Reply, ReplyAll, SearchX, Send, SendHorizontal, ShieldAlert, SmilePlus, Trash2, Video, X } from "lucide-react";
+import { AlertTriangle, Archive, ArrowLeft, Brain, CalendarDays, Check, Download, EllipsisVertical, ExternalLink, FilePen, FileText, Flag, FlagOff, Folder, Forward, ImageIcon, Inbox, Loader2, Lock, Mail, MailCheck, MailOpen, Mails, Maximize2, MessageCircle, Minimize2, Paperclip, RefreshCw, Reply, ReplyAll, SearchX, Send, SendHorizontal, ShieldAlert, SmilePlus, Trash2, Video, WandSparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { CANCELLED, type Result, type Trame } from "@/api";
 import { MAIL_REACTIONS, reactionPeople, type MailAttachment, type MailFocus, type MailFolder, type MailFolderCounts, type MailMessage, type MailPerson, type MailReactionKey, type MailSubFolder, type MeetingAnswer, type PendingFile, type ReactionCount } from "@/types";
@@ -17,8 +17,9 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ComposerTextarea } from "@/components/ComposerTextarea";
 import { expandFinalEmoticon } from "@/lib/emoticons";
+import { tidyText } from "@/lib/tidyText";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
-import { isReplyProposalShortcut, ProposeReplyButton, ReplyProposal, replyComposerSurface, replyProposalTextarea } from "@/components/ReplyProposal";
+import { expandedProposalTextarea, isReplyProposalShortcut, ProposeReplyButton, ReplyProposal, replyComposerSurface, replyProposalTextarea } from "@/components/ReplyProposal";
 import { ReflectionPanel } from "@/components/ReflectionPanel";
 import { BadgedAvatar, Segment } from "@/components/kit";
 import { PersonPopover, usePeopleIndex } from "@/components/PersonCard";
@@ -1472,7 +1473,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                 </div>
                 </div>
                 {thread && (
-                  <div className="max-h-[60%] shrink-0 overflow-y-auto border-t p-3 @sm/reader:px-4 @3xl/reader:px-6">
+                  <div className="max-h-[60%] shrink-0 overflow-y-auto has-data-expanded:max-h-[92%] border-t p-3 @sm/reader:px-4 @3xl/reader:px-6">
                     <div className="mx-auto w-full max-w-[97rem]">
                       <Composer
                         key={`${trame.mailSource}:${open}`}
@@ -1892,6 +1893,7 @@ function Composer({
   const [offer, setOffer] = useState<{ scope: string; proposal: MailProposal } | null>(null);
   const [pendingScope, setPendingScope] = useState<string | null>(null);
   const [ghostHidden, setGhostHidden] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const ghostId = useId();
   const currentScope = useRef(proposalScope);
   currentScope.current = proposalScope;
@@ -1965,6 +1967,29 @@ function Composer({
     mailProposals.set(proposalScope, null);
     setOffer(null);
     if (proposal && proposal === accepted && text === proposal.text) setText("");
+  };
+
+  const tidy = () => {
+    const before = text;
+    const tidied = tidyText(before);
+    textArea.current?.focus();
+    if (tidied === before) {
+      toast.success("Rien à mettre en forme", { description: "Ton texte est déjà propre." });
+      return;
+    }
+    setText(tidied);
+    toast("Texte mis en forme", {
+      action: {
+        label: "Annuler",
+        // Seulement si rien n'a été écrit depuis : annuler ne doit pas effacer la suite.
+        onClick: () => {
+          const current = memory.drafts.get(conversationId);
+          if (current?.text !== tidied) return;
+          if (box.current) setText(before);
+          else memory.drafts.set(conversationId, { ...current, text: before });
+        },
+      },
+    });
   };
 
   if (!target) return null;
@@ -2076,12 +2101,14 @@ function Composer({
     setText("");
     setFiles([]);
     setForwardInput("");
+    setExpanded(false);
     onSent();
   };
 
   return (
     <div
       ref={box}
+      data-expanded={expanded || undefined}
       className="flex flex-col gap-2"
       onDragOver={(e) => {
         if (!Array.from(e.dataTransfer.types).includes("Files") || busy !== "idle") return;
@@ -2182,12 +2209,12 @@ function Composer({
               void attach(picked);
             }}
             placeholder={showGhost ? undefined : proposing && !text ? "Trame prépare une réponse…" : forward ? "Ton message. Le mail transféré est ajouté par Outlook." : "Ta réponse. La citation du mail d'origine est ajoutée par Outlook."}
-            className={replyProposalTextarea}
+            className={cn(replyProposalTextarea, expanded && expandedProposalTextarea)}
             readOnly={busy !== "idle"}
             aria-describedby={showGhost ? ghostId : undefined}
             aria-label={forward ? "Message du transfert" : "Réponse au mail"}
           />
-          {showGhost && proposal && <ReplyProposal id={ghostId} text={proposal.text} onAccept={acceptProposal} />}
+          {showGhost && proposal && <ReplyProposal id={ghostId} text={proposal.text} expanded={expanded} onAccept={acceptProposal} />}
         </div>
         <PendingFiles files={files} disabled={busy !== "idle"} onRemove={(id) => setFiles(filesRef.current.filter((f) => f.id !== id))} />
         <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1.5">
@@ -2209,6 +2236,25 @@ function Composer({
             onClick={() => picker.current?.click()}
           >
             <Paperclip />
+          </IconAction>
+          {text.trim() && (
+            <IconAction
+              label="Mettre en forme"
+              hint="Remettre au propre un texte collé : signes « > », décalages, puces, lignes coupées ou vides. Tes mots ne changent pas."
+              disabled={busy !== "idle"}
+              onClick={tidy}
+            >
+              <WandSparkles />
+            </IconAction>
+          )}
+          <IconAction
+            label={expanded ? "Réduire la zone de saisie" : "Agrandir la zone de saisie"}
+            onClick={() => {
+              setExpanded(!expanded);
+              textArea.current?.focus();
+            }}
+          >
+            {expanded ? <Minimize2 /> : <Maximize2 />}
           </IconAction>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
             {proposal && (

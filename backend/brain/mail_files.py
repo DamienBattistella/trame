@@ -9,6 +9,9 @@ from pathlib import PurePosixPath
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".gif": "image/gif", ".webp": "image/webp"}
 IMAGE_LIMIT = 4 * 1024 * 1024
+# En dessous (en pixels), une icône de signature ; au-delà de ce côté, le modèle refuse l'image.
+ICON_PIXELS = 16_000
+IMAGE_MAX_SIDE = 8000
 TEXT_TYPES = {".log", ".txt", ".out", ".err", ".trace", ".csv", ".json", ".jsonl", ".xml"}
 TEXT_LIMIT = 10 * 1024 * 1024
 TEXT_CHARS = 1000
@@ -66,6 +69,29 @@ def read(file: dict, file_kind: str, *, max_chars: int = TEXT_CHARS) -> tuple[st
             return "", False
         text = raw.decode("cp1252", errors="replace")
     return text_excerpt(text, max_chars)
+
+
+def image_size(data_url: str) -> tuple[int, int] | None:
+    """Largeur et hauteur lues dans l'en-tête d'un PNG, GIF ou JPEG ; None si elles sont inconnues."""
+    raw = base64.b64decode(data_url.partition(",")[2])
+    if raw.startswith(b"\x89PNG") and len(raw) >= 24:
+        return int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
+    if raw.startswith(b"GIF8") and len(raw) >= 10:
+        return int.from_bytes(raw[6:8], "little"), int.from_bytes(raw[8:10], "little")
+    if raw.startswith(b"\xff\xd8"):
+        at = 2
+        while at + 9 <= len(raw) and raw[at] == 0xFF:
+            marker = raw[at + 1]
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                return int.from_bytes(raw[at + 7:at + 9], "big"), int.from_bytes(raw[at + 5:at + 7], "big")
+            at += 2 + int.from_bytes(raw[at + 2:at + 4], "big")
+    return None
+
+
+def worth_showing(data_url: str) -> bool:
+    """Une capture ou une photo, pas l'icône d'une signature ni une image que le modèle refuserait."""
+    size = image_size(data_url)
+    return size is None or (size[0] * size[1] >= ICON_PIXELS and max(size) <= IMAGE_MAX_SIDE)
 
 
 def text_excerpt(text: str, max_chars: int = TEXT_CHARS) -> tuple[str, bool]:

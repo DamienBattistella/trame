@@ -1001,3 +1001,74 @@ def test_mcp_draft_attachments_flow_and_guards(make_client):
     err, _out = _tool(client2, token2, "add_mail_draft_attachment", conversation_id=CONV, message_id="AAMkDRAFT01",
                       attachments=[{"name": "Annexe.pdf", "data": PDF}])
     assert err
+
+
+# --- Images du mail montrées au cerveau qui propose une réponse --------------------------------
+def png(width, height, tag=b""):
+    head = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + width.to_bytes(4, "big") + height.to_bytes(4, "big")
+    return base64.b64encode(head + tag).decode()
+
+
+class SeeingBrain(FakeBrain):
+    supports_images = True
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.images = []
+
+    def complete(self, prompt, timeout=None, images=()):
+        self.images = list(images)
+        return super().complete(prompt, timeout)
+
+
+OLD, ASKED = "AAMkOLDMAIL01", "AAMkASKED0001"
+
+
+def image_driver(files, lists):
+    d = full_driver([raw(id=OLD, body="Voici la première capture."), raw(id=ASKED, body="Nous avons ce message :")])
+
+    def attachment(mid, conv, fid, *, analysis=False):
+        assert analysis and conv == CONV
+        if files[fid] is None:
+            raise RuntimeError("illisible")
+        return {"data": files[fid]}
+
+    def listing(messages):
+        if isinstance(lists, Exception):
+            raise lists
+        return {mid: [{"id": f, "name": f"{f}.png", "kind": "file", "size": 100} for f in lists.get(mid, [])]
+                for mid, _ in messages}
+
+    d.mail_attachment, d.mail_analysis_files = attachment, listing
+    return d
+
+
+def test_mail_propose_shows_the_images_of_the_mail_to_a_seeing_brain(make_client):
+    files = {"pm2": png(792, 175), "logo": png(60, 40), "perdue": None, "quoted": png(640, 400, b"old"),
+             "first": png(640, 400, b"old")}
+    driver = image_driver(files, {ASKED: ["pm2", "logo", "perdue", "quoted"], OLD: ["first"]})
+    brain = SeeingBrain(completion="Bonjour Ana")
+    client, _w, _d = make_client(driver=driver, brain=brain)
+    assert client.post("/api/mail/propose", json={"conversation_id": CONV}).json()["ok"]
+    # Le mail visé d'abord ; ni l'icône de signature, ni l'image illisible, ni la même image citée deux fois.
+    assert brain.images == [f"data:image/png;base64,{files[f]}" for f in ("pm2", "quoted")]
+    assert "[image 1] « pm2.png »" in brain.prompts[-1] and "[image 2] « quoted.png »" in brain.prompts[-1]
+
+
+@pytest.mark.parametrize(("brain", "lists"), [
+    (FakeBrain(completion="Bonjour Ana"), {ASKED: ["pm2"]}),
+    (SeeingBrain(completion="Bonjour Ana"), RuntimeError("Outlook muet")),
+])
+def test_mail_propose_without_readable_images_never_calls_them_missing(make_client, brain, lists):
+    client, _w, _d = make_client(driver=image_driver({"pm2": png(792, 175)}, lists), brain=brain)
+    assert client.post("/api/mail/propose", json={"conversation_id": CONV}).json()["ok"]
+    assert "[image 1]" not in brain.prompts[-1]
+    assert "N'écris donc jamais qu'une capture manque" in brain.prompts[-1]
+
+
+def test_image_size_reads_the_header_and_skips_what_the_model_refuses():
+    from brain.mail_files import image_size, worth_showing
+    jpeg = b"\xff\xd8\xff\xe0\x00\x04ab\xff\xc0\x00\x11\x08" + (300).to_bytes(2, "big") + (500).to_bytes(2, "big") + b"\x03"
+    assert image_size("data:image/jpeg;base64," + base64.b64encode(jpeg).decode()) == (500, 300)
+    assert not worth_showing("data:image/png;base64," + png(900, 9000))
+    assert worth_showing("data:image/webp;base64," + base64.b64encode(b"RIFFxxxxWEBP").decode())
