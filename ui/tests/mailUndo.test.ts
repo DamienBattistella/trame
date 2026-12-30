@@ -1,7 +1,7 @@
 // Annuler un déplacement, gestes sur un fil trouvé, passage d'un fil à l'autre.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { foundTargets, insertMails, mailIds, neighborConversation, reopensMoved, replaceMail, undoStack, type MovedThread } from "../src/lib/mailUndo.ts";
+import { foundTargets, insertMails, mailIds, neighborConversation, reopensMoved, replaceMail, undoGroup, undoNotice, undoStack, type MovedThread } from "../src/lib/mailUndo.ts";
 import type { MailMessage } from "../src/types.ts";
 
 const me = { name: "Damien", address: "damien@dedalus.fr" };
@@ -10,7 +10,7 @@ const mail = (id: string, day: number, over: Partial<MailMessage> = {}): MailMes
   received: new Date(2026, 0, day), read: true, preview: "", attachments: false, importance: "normal", focused: true, sensitivity: "normal",
   draft: false, flagged: false, webLink: "", body: "", ...over,
 });
-const entry = (conv: string): MovedThread => ({ conv, folder: "inbox", targets: [], inInbox: new Set(), inFolder: new Set(), inFound: new Set(), moved: new Map(), settled: false, cancelled: false });
+const entry = (conv: string): MovedThread => ({ conv, action: "archive", folder: "inbox", targets: [], inInbox: new Set(), inFolder: new Set(), inFound: new Set(), moved: new Map(), settled: false, cancelled: false });
 const ids = (l: MailMessage[]) => l.map((m) => m.id);
 
 test("le dernier déplacement s'annule d'abord, une seule fois, et les plus anciens sont oubliés", () => {
@@ -24,6 +24,33 @@ test("le dernier déplacement s'annule d'abord, une seule fois, et les plus anci
   assert.equal(stack.last(), b);
   stack.clear();
   assert.equal(stack.last(), null);
+});
+
+test("les fils archivés à la suite partagent un toast, qui suit ce qui reste à annuler", () => {
+  const group = undoGroup();
+  const [a, b, c] = ["a", "b", "c"].map(entry);
+  group.add(a);
+  const first = group.id();
+  group.add(b);
+  assert.equal(group.id(), first);
+  assert.equal(group.remove(b), true);
+  assert.equal(group.remove(b), false);
+  assert.deepEqual(group.entries(), [a]);
+  group.close(first);
+  assert.deepEqual(group.entries(), []);
+  // Le toast d'avant finit de se fermer après l'ouverture du suivant : il ne l'efface pas.
+  group.add(c);
+  assert.notEqual(group.id(), first);
+  group.close(first);
+  assert.deepEqual(group.entries(), [c]);
+});
+
+test("le toast compte les fils, montre les derniers et n'annonce « Tout annuler » qu'à plusieurs", () => {
+  const moved = (subject: string, action: MovedThread["action"] = "archive"): MovedThread => ({ ...entry(subject), action, targets: [mail(subject, 1, { subject })] });
+  assert.deepEqual(undoNotice([moved("")]), { title: "Archivé", subjects: ["(sans objet)"], more: 0, label: "Annuler" });
+  assert.deepEqual(undoNotice(["1", "2", "3", "4", "5"].map((s) => moved(s))), { title: "5 fils archivés", subjects: ["5", "4", "3"], more: 2, label: "Tout annuler" });
+  assert.deepEqual(undoNotice(["1", "2", "3", "4"].map((s) => moved(s))).subjects, ["4", "3", "2", "1"]);
+  assert.equal(undoNotice([moved("1"), moved("2", "delete"), moved("3", "delete")]).title, "1 fil archivé, 2 supprimés");
 });
 
 test("un geste en attente suit le mail à travers ses identifiants, sans tourner en rond", () => {

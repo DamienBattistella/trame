@@ -104,8 +104,8 @@ On n'en réécrit pas un en local dans un écran. S'il manque quelque chose, on 
 ## 5. Retours à l'utilisateur
 
 - **Succès** : coche sur l'élément touché (`DoneBadge` / `DoneIcon`), pas de toast de succès.
-- **Geste réversible** (archiver, déplacer, marquer lu) : toast avec **Annuler**, sur tous les écrans.
-- **Où sort un toast** : en bas à gauche, à côté du rail, jamais sur la zone de saisie ni sur « Envoyer ». Seule l'icône porte la couleur ; l'action (**Annuler**, **Réessayer**) a sa propre ligne.
+- **Geste réversible** (archiver, déplacer, marquer lu) : toast avec **Annuler**, sur tous les écrans. Plusieurs mails archivés ou supprimés à la suite partagent un seul toast, qui les compte et propose **Tout annuler** ; Ctrl+Z les reprend un par un (`undoGroup`, `lib/mailUndo.ts`).
+- **Où sort un toast** : en bas à gauche, à côté du rail, jamais sur la zone de saisie ni sur « Envoyer ». Seule l'icône porte la couleur ; l'action (**Annuler**, **Réessayer**) est au bout du texte quand elle y tient, sinon sur sa propre ligne. Les messages s'empilent, le dernier devant ; le survol déplie la pile et montre la croix **Fermer**.
 - **Confirmation** (supprimer, envoyer un mail, annuler une réunion) : `Dialog`, bouton d'abandon `outline` libellé **Annuler**, bouton d'action à droite (`destructive` s'il détruit).
 - **Optimisme** : voir « Interface optimiste » dans `CLAUDE.md`.
 
