@@ -3,6 +3,7 @@ import type { MailFolder, MailMessage, MailPerson } from "../types.ts";
 /** Un fil archivé ou supprimé, tant qu'il peut revenir. */
 export type MovedThread = {
   conv: string;
+  action: "archive" | "delete";
   folder: MailFolder;
   targets: MailMessage[];
   /** Où chaque mail se montrait avant le geste : il y revient. */
@@ -21,8 +22,11 @@ export type MovedThread = {
 export const reopensMoved = (entry: MovedThread, selection: number, writing: boolean): boolean =>
   entry.advancedTo === selection && !writing;
 
+/** Combien de déplacements restent annulables : de quoi trier une boîte d'une traite. */
+const MAX_UNDO = 50;
+
 /** Les derniers déplacements, du plus ancien au plus récent : chacun s'annule une fois. */
-export function undoStack(max = 10) {
+export function undoStack(max = MAX_UNDO) {
   let kept: MovedThread[] = [];
   return {
     push(entry: MovedThread) {
@@ -39,6 +43,53 @@ export function undoStack(max = 10) {
       kept = [];
     },
   };
+}
+
+/**
+ * Les déplacements annoncés par le même toast : ceux qui se suivent tant qu'il est affiché.
+ * Chaque série a son propre identifiant, pour ne jamais écrire dans un toast qui se ferme.
+ */
+export function undoGroup(max = MAX_UNDO) {
+  let series = 0;
+  let entries: MovedThread[] = [];
+  const id = () => `mail-undo-${series}`;
+  return {
+    id,
+    entries: (): readonly MovedThread[] => entries,
+    add(entry: MovedThread) {
+      if (!entries.length) series += 1;
+      entries = [...entries, entry].slice(-max);
+    },
+    /** Retire l'entrée ; faux si le toast ne l'annonçait pas. */
+    remove(entry: MovedThread): boolean {
+      const had = entries.includes(entry);
+      entries = entries.filter((e) => e !== entry);
+      return had;
+    },
+    /** Le toast `of` est parti : la série est finie, sauf si une autre a déjà commencé. */
+    close(of: string = id()) {
+      if (of === id()) entries = [];
+    },
+  };
+}
+
+const SHOWN_SUBJECTS = 3;
+const plural = (n: number) => (n > 1 ? "s" : "");
+
+/** Ce que dit le toast d'une série : combien de fils, lesquels (le dernier d'abord), quoi annuler. */
+export function undoNotice(entries: readonly MovedThread[]): { title: string; subjects: string[]; more: number; label: string } {
+  const archived = entries.filter((e) => e.action === "archive").length;
+  const deleted = entries.length - archived;
+  const subjects = entries.map((e) => e.targets[0]?.subject || "(sans objet)").reverse();
+  // Quatre objets tiennent dans la place de trois et de « et 1 autre ».
+  const shown = subjects.length === SHOWN_SUBJECTS + 1 ? subjects : subjects.slice(0, SHOWN_SUBJECTS);
+  const title =
+    entries.length === 1
+      ? archived ? "Archivé" : "Supprimé"
+      : archived && deleted
+        ? `${archived} fil${plural(archived)} archivé${plural(archived)}, ${deleted} supprimé${plural(deleted)}`
+        : `${entries.length} fils ${archived ? "archivés" : "supprimés"}`;
+  return { title, subjects: shown, more: subjects.length - shown.length, label: entries.length > 1 ? "Tout annuler" : "Annuler" };
 }
 
 /**

@@ -43,7 +43,7 @@ import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailWatch, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
 import { announcesAttachment, applyConfirmedMailReactions, reactOnMail, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, mailWaiting, mailTransient, mailFailureView, mailRetryDelay, MAIL_QUIET_TRIES, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
 import { outlookRows, SEARCH_MAX } from "@/lib/mailSearch";
-import { foundTargets, insertMails, mailIds, neighborConversation, reopensMoved, replaceMail, undoStack, type MovedThread } from "@/lib/mailUndo";
+import { foundTargets, insertMails, mailIds, neighborConversation, reopensMoved, replaceMail, undoGroup, undoNotice, undoStack, type MovedThread } from "@/lib/mailUndo";
 import { useMailSearch } from "@/lib/useMailSearch";
 import { PREFETCH_DELAY_MS, PREFETCH_PAUSE_MS, prefetchTargets, runPrefetch } from "@/lib/mailPrefetch";
 import { useMailPhoto, useWantMailPhotos } from "@/lib/mailPhotos";
@@ -122,7 +122,8 @@ const prefetch = { tried: new Set<string>(), pausedUntil: 0 };
 /** Les déplacements qui peuvent encore être annulés, et les identifiants qu'ils ont changés. */
 const undos = undoStack();
 const knownIds = mailIds();
-const UNDO_TOAST = "mail-undo";
+/** Ceux que le toast affiché annonce : plusieurs à la suite n'en font qu'un, qui les annule tous. */
+const announced = undoGroup();
 
 /** `attempts` : lectures ratées de suite. */
 type Failure = { message: string; status?: number; code?: string; attempts?: number };
@@ -370,7 +371,8 @@ export function MailBox({ trame }: { trame: Trame }) {
     sourceSeen.current = trame.mailSource;
     setDiscussion(null);
     undos.clear();
-    toast.dismiss(UNDO_TOAST);
+    toast.dismiss(announced.id());
+    announced.close();
     selection.current += 1;
     setFailure(null);
     memory.folders.clear();
@@ -781,7 +783,7 @@ export function MailBox({ trame }: { trame: Trame }) {
     const ids = new Set(targets.map((m) => m.id));
     const seenIn = (l: readonly MailMessage[] | null | undefined) => new Set((l ?? []).filter((m) => ids.has(m.id)).map((m) => m.id));
     const entry: MovedThread = {
-      conv, folder: folderRef.current, targets, inInbox: seenIn(mailWatchState().inbox),
+      conv, action, folder: folderRef.current, targets, inInbox: seenIn(mailWatchState().inbox),
       inFolder: folderRef.current === "inbox" ? new Set() : seenIn(liveList()), inFound: seenIn(found()),
       moved: new Map(), settled: false, cancelled: false,
     };
@@ -826,10 +828,35 @@ export function MailBox({ trame }: { trame: Trame }) {
       }
       // Prouvé : le dossier de destination montre une coche ; le toast ne sert qu'à annuler.
       doneFlashes.flash(folderDone(action === "archive" ? "archive" : "deleteditems"), words.done + (action === "delete" ? ", récupérable depuis Outlook" : ""));
-      if (entry.moved.size === targets.length && voieB)
-        toast.success(action === "archive" ? "Archivé" : "Supprimé", {
-          id: UNDO_TOAST, description: targets[0].subject || "(sans objet)", action: { label: "Annuler", onClick: () => undoMove(entry) },
-        });
+      if (entry.moved.size === targets.length && voieB) {
+        announced.add(entry);
+        announceMoves();
+      }
+    });
+  };
+
+  // Un seul toast pour les déplacements qui se suivent : il compte les fils et les annule tous.
+  // Ctrl+Z les reprend un par un, le dernier d'abord, et le toast suit.
+  const announceMoves = () => {
+    const id = announced.id();
+    const entries = announced.entries();
+    if (!entries.length) return void toast.dismiss(id);
+    const { title, subjects, more, label } = undoNotice(entries);
+    const over = () => announced.close(id);
+    toast.success(title, {
+      id,
+      // Un objet long se coupe (w-0 : il ne compte pas dans la largeur) et laisse l'action sur la ligne.
+      description: (
+        <>
+          {subjects.map((s, i) => <span key={i} className="block w-0 min-w-full truncate">{s}</span>)}
+          {more > 0 && <span className="block">et {more} autres</span>}
+        </>
+      ),
+      // Une durée qui change relance le compte à rebours : chaque fil ajouté laisse le temps d'annuler.
+      duration: 6000 + 200 * (entries.length - 1),
+      action: { label, onClick: () => { over(); [...entries].reverse().forEach(undoMove); } },
+      onAutoClose: over,
+      onDismiss: over,
     });
   };
 
@@ -853,7 +880,7 @@ export function MailBox({ trame }: { trame: Trame }) {
   };
   const undoMove = (entry: MovedThread) => {
     if (!undos.take(entry)) return;
-    toast.dismiss(UNDO_TOAST);
+    if (announced.remove(entry)) announceMoves();
     const pending = pendingMoves.current.get(entry);
     if (pending) {
       entry.cancelled = true;
