@@ -136,7 +136,11 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
   envoi), `GET /api/mail/attachment?message_id=&conversation_id=&attachment_id=` (contenu en
   base64, à la demande de l'utilisateur ; rien n'est écrit sur le disque par le moteur).
 - **Pièces jointes reçues et cerveau** : le prompt ne porte que leurs **noms** (« Pièces jointes
-  (non lues) : … »), jamais leur contenu.
+  (non lues) : … »), jamais leur contenu, sauf les images d'un fil auquel on répond.
+- **Images et proposition de réponse** : un cerveau qui sait les regarder (Claude) reçoit les images
+  insérées ou jointes du mail visé, puis des mails les plus récents du fil : 8 au plus, 4 Mo chacune,
+  sans doublon ni icône de signature. Avec un autre cerveau, ou si Outlook ne les donne pas, la
+  réponse se rédige sur le texte ; la consigne interdit alors de dire qu'une capture manque.
 - **Proposer une réponse** (`brain/mail.py`) : SOUL, le fil borné pour tenir dans l'éventuelle limite du
   cerveau, sans les brouillons, avec le mail auquel on répond
   nommé et mes propres mails marqués. Chaque mail est délimité de façon non falsifiable : un
@@ -208,6 +212,8 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
   limites que dans Teams ; les fichiers restent avec le texte si on change de fil.
 - Fil tronqué : une note dans le fil, et « Proposer une réponse » est coupé (on peut toujours
   écrire et déposer un brouillon).
+- Zone de réponse : **Agrandir la zone de saisie** pour un long texte ; **Mettre en forme** remet au
+  propre un texte collé (signes « > », décalages, puces, lignes coupées), sans cerveau ni réseau.
 - Réponse : « Proposer une réponse », « Répondre à tous », **Déposer dans Brouillons** (défaut,
   bouton principal, « Ouvrir » dans Outlook) ou **Envoyer…** (seulement si le jeton porte
   `Mail.Send` ; sinon le bouton est grisé). La confirmation liste les destinataires (l'adresse

@@ -1244,10 +1244,12 @@ class Watcher:
             if not trusted and (self.people.find(sender) or self._teams_dm(sender)):
                 reflection.step("Expéditeur non reconnu par son adresse : fiche d'entourage et échanges Teams ignorés")
             text = mail_thread_text(thread, me["address"], str(last.get("id") or ""))
+            images, captions = self._mail_reply_images(conversation_id, last, thread)
+            reflection.check_cancelled()
 
             def prompt_for(thread_context: str, sources: str = "") -> str:
                 return build_mail_prompt(self.soul, subject, thread_context, me, people, teams, reply_all, last,
-                                         knowledge_context=sources)
+                                         knowledge_context=sources, images=captions)
 
             # Si le cerveau impose une limite, on retire d'abord le contexte Teams,
             # puis les mails les plus anciens.
@@ -1284,7 +1286,8 @@ class Watcher:
                     text = mail_thread_text(thread, me["address"], str(last.get("id") or ""), room)
             self._brain_call(f"réponse au mail de {sender or 'l expéditeur'}")
             try:
-                reply = clean_mail_reply(self.brain.complete(prompt_for(text, sources), timeout=120))
+                options = {"images": images} if images else {}
+                reply = clean_mail_reply(self.brain.complete(prompt_for(text, sources), timeout=120, **options))
             except Exception as e:
                 raise ActionError(502, f"Le cerveau n'a pas pu proposer de réponse : {e}")
             reflection.check_cancelled()
@@ -1293,6 +1296,57 @@ class Watcher:
             reflection.step(f"Réponse reçue ({len(reply)} caractères)")
             reflection.result(reply)
         return {"text": reply, "message_id": last.get("id"), "reply_all": reply_all}
+
+    # Images montrées au cerveau pour une réponse, et leur poids total (en base64).
+    MAIL_REPLY_IMAGES = 8
+    MAIL_REPLY_IMAGES_CHARS = 15_000_000
+
+    def _mail_reply_images(self, conversation_id: str, target: dict, thread: list[dict]) -> tuple[list[str], list[str]]:
+        """Les images du fil (insérées dans le texte ou jointes) et leur légende, pour un cerveau qui
+        sait les regarder : celles du mail auquel on répond d'abord, puis des plus récents. Une
+        image citée de mail en mail n'est montrée qu'une fois, une icône de signature jamais.
+        Meilleur effort : sans elles, la réponse se rédige sur le texte."""
+        d = self._mail_driver()
+        if not getattr(self.brain, "supports_images", False) or not callable(getattr(d, "mail_analysis_files", None)):
+            return [], []
+        mails = {str(m.get("id") or ""): m for m in [target, *reversed(thread)] if not m.get("draft")}
+        mails = {mid: m for mid, m in list(mails.items())[:6] if self.MAIL_ID.fullmatch(mid)}
+        if not mails:
+            return [], []
+        try:
+            lists = d.mail_analysis_files([(mid, conversation_id) for mid in mails])
+        except Exception:
+            reflection.step("Images du fil non lues : Outlook ne les a pas fournies")
+            return [], []
+        wanted = [(mid, file) for mid in mails for file in lists.get(mid, [])
+                  if mailfiles.kind(file) == "image" and int(file.get("size") or 0) <= mailfiles.IMAGE_LIMIT]
+        if not wanted:
+            return [], []
+        reflection.check_cancelled()
+
+        def read(entry: tuple[str, dict]) -> str:
+            mid, file = entry
+            try:
+                return mailfiles.read(d.mail_attachment(mid, conversation_id, file["id"], analysis=True), "image")[0]
+            except Exception:
+                return ""
+
+        images, captions, room, unread = [], [], self.MAIL_REPLY_IMAGES_CHARS, 0
+        # Le double du plafond : les icônes et les doublons ne se reconnaissent qu'une fois lus.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for (mid, file), data in zip(wanted, pool.map(read, wanted[:2 * self.MAIL_REPLY_IMAGES])):
+                unread += not data
+                if (not data or data in images or not mailfiles.worth_showing(data)
+                        or len(images) == self.MAIL_REPLY_IMAGES or len(data) > room):
+                    continue
+                room -= len(data)
+                images.append(data)
+                captions.append(mailfiles.source(mails[mid], file.get("name") or "(sans nom)"))
+        if images:
+            reflection.step(f"{len(images)} image(s) du fil montrée(s) au modèle")
+        if unread:
+            reflection.step(f"{unread} image(s) du fil illisible(s)")
+        return images, captions
 
     def _mail_discussion_context(self, conversation_id: str, message_id: str) -> tuple[list[dict], dict]:
         read = self.mail_thread(conversation_id)
