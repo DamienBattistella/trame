@@ -145,7 +145,7 @@ test("citation (Répondre) : auteur, heure du message cité, extrait — comme l
   });
   // La citation sort du texte : rendue à part, comme dans Teams.
   assert.equal(m.text, "D'accord pour moi");
-  assert.deepEqual(m.quote, { sender: "Paul Durand", at: "05/11/2026 14:02", text: "Le point de jeudi" });
+  assert.deepEqual(m.quote, { id: String(quoted), sender: "Paul Durand", at: "05/11/2026 14:02", text: "Le point de jeudi" });
   assert.equal(m.edited, false);
 });
 
@@ -170,13 +170,14 @@ test("message transféré (propriétés) : origine lue dans la propriété, cont
     properties: {
       forwardContext: JSON.stringify({
         originalMessageId: "1795700000000",
+        originalConversationId: "19:abc@thread.v2",
         originalSentDateTime: new Date(2026, 11, 2, 9, 10).toISOString(),
         originalMessageSender: { user: { displayName: "Arnaud Meriguet" } },
         originalMessageContent: "<p>Hello!</p><p>Une question</p>",
       }),
     },
   });
-  assert.deepEqual(m.forward, { sender: "Arnaud Meriguet", at: "02/12/2026 09:10" });
+  assert.deepEqual(m.forward, { sender: "Arnaud Meriguet", at: "02/12/2026 09:10", id: "1795700000000", thread: "19:abc@thread.v2" });
   assert.equal(m.text, "Hello!\nUne question");
   // Corps présent : il l'emporte ; l'origine vient quand même des propriétés.
   const n = convert({ ...base, content: "<p>FYI</p>", properties: { forwardContext: { senderDisplayName: "Ana", originalarrivaltime: 0 } } });
@@ -212,7 +213,7 @@ test("message transféré, HTML réel de la page (forward-message-card) : en-tê
     '<p>Je cherche un exemple d\'échange de jetons.</p></div></div></div>' +
     '<i tabindex="0" role="none" aria-hidden="true"></i></div></div></div>';
   const m = messageParts(chatMessage.parseHtml(html));
-  assert.deepEqual(m.forward, { sender: "Ana Martin", at: "02/12/2026 09:10" });
+  assert.deepEqual(m.forward, { sender: "Ana Martin", at: "02/12/2026 09:10", id: "1796199059864", thread: "19:abc@unq.gbl.spaces" });
   assert.equal(m.text, "Hello!\nDes services extérieurs passent-ils par la passerelle ?\nJe cherche un exemple d'échange de jetons.");
   assert.deepEqual(m.links, []);
   assert.equal(m.quote, null);

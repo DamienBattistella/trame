@@ -69,6 +69,7 @@ Un verbe, une icône, sur tous les écrans. Le libellé est aussi l'infobulle et
 | Enregistrer un message (Teams « Enregistrés ») | Enregistrer ce message / Retirer des enregistrés | `Bookmark` / `BookmarkX` (jamais l'étoile, réservée au favori) |
 | Épingler un message dans la conversation | Épingler ce message / Désépingler ce message | `Pin` / `PinOff` |
 | Transférer un message | Transférer | `Forward` |
+| Aller au message cité ou transféré | clic sur la citation (ou sur l'en-tête du transfert) ; infobulle « Aller au message cité » / « Aller au message d'origine » ; les liens de l'extrait gardent leur clic et leur infobulle | aucune |
 | Traduire un message | Traduire / Afficher l'original | `Languages` |
 | Programmer un envoi | Programmer l'envoi ; Annuler l'envoi | `CalendarClock` |
 | Chercher dans une liste | Rechercher… (jamais « Chercher », « Filtrer ») | `Search` (`ListSearch`) |

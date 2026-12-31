@@ -182,16 +182,21 @@ class IncomingMessage(BaseModel):
 
 
 class QuoteRef(BaseModel):
-    """Le message cité par une réponse, tel que Teams le montre au-dessus d'elle."""
+    """Le message cité par une réponse, tel que Teams le montre au-dessus d'elle. `id` : son
+    identifiant Teams, quand Teams le donne (la citation mène alors au message)."""
+    id: Optional[str] = None
     sender: str = ""
     at: str = ""
     text: str = ""
 
 
 class ForwardRef(BaseModel):
-    """L'origine d'un message transféré, telle que Teams l'affiche en tête : auteur, heure."""
+    """L'origine d'un message transféré, telle que Teams l'affiche en tête : auteur, heure ; et,
+    quand Teams les donne, l'id du message d'origine et sa conversation (id Teams)."""
     sender: str = ""
     at: str = ""
+    id: Optional[str] = None
+    chat: Optional[str] = None
 
 
 class LinkRef(BaseModel):

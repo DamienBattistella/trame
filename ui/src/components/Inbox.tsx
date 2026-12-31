@@ -870,6 +870,8 @@ export function Inbox({
             reflectionOpen={dock === "reflection"}
             onReflection={(open) => setDock((d) => (open ? "reflection" : d === "reflection" ? null : d))}
             autoReflection={wide}
+            onOpenMessage={(hit) => hit.threadId && select(hit.threadId, hit)}
+            canOpen={(threadId) => items.some((c) => c.threadId === threadId) || findChannel(teams.listing?.teams ?? [], threadId) !== null}
           />
         ) : (
           <EmptyState icon={attention.size > 0 ? InboxIcon : CheckCheck} title={attention.size > 0 ? "Choisis une discussion" : "Rien à traiter"}>

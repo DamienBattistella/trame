@@ -70,6 +70,20 @@ export function jumpHit(o: { threadId: string | null; messageId: string | null |
   return { threadId: o.threadId, conversation: o.conversation ?? "", sender: o.sender ?? "", at: "", mine: Boolean(o.mine), text, excerpt: text, match: null, links: [], messageId: o.messageId };
 }
 
+/** Position du message cité dans le fil affiché : par son id quand Teams le donne ; sans id, le
+ *  message du même auteur, plus haut que la réponse, dont le texte commence par l'extrait cité
+ *  (Teams le coupe et le met sur une ligne). -1 : pas dans le fil chargé. */
+export function quotedIndex(shown: readonly ThreadMessage[], from: number, quote: { id?: string | null; sender: string; text: string }): number {
+  if (quote.id) return shown.findIndex((m) => m.id === quote.id);
+  const flat = (s: string) => s.replace(/\s+/g, " ").trim();
+  const excerpt = flat(quote.text).replace(/\s*(…|\.{3})$/, "");
+  if (!excerpt) return -1;
+  for (let i = Math.min(from, shown.length) - 1; i >= 0; i--) {
+    if (shown[i].sender === quote.sender && flat(shown[i].text).startsWith(excerpt)) return i;
+  }
+  return -1;
+}
+
 /** Position du message trouvé dans le fil affiché : par son id quand le résultat en porte un,
  *  sinon par son texte et son auteur (le plus récent s'il revient). -1 : absent. */
 export function foundIndex(shown: readonly ThreadMessage[], found: MessageHit | null, fold: (s: string) => string): number {

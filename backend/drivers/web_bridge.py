@@ -756,12 +756,17 @@ def _cards(raw: Any) -> list[CardRef]:
     return out
 
 
+def _message_id(value: Any) -> Optional[str]:
+    text = str(value or "")
+    return text if re.fullmatch(r"[0-9]{10,20}", text) else None
+
+
 def _quote(raw: Any) -> Optional[QuoteRef]:
     """Le message cité par une réponse, lu par la page : auteur, heure, extrait (borné)."""
     if not isinstance(raw, dict):
         return None
     text = raw.get("text") if isinstance(raw.get("text"), str) else ""
-    ref = QuoteRef(sender=_one_line(raw.get("sender"), 200), at=_one_line(raw.get("at"), 40), text=text.strip()[:2000])
+    ref = QuoteRef(id=_message_id(raw.get("id")), sender=_one_line(raw.get("sender"), 200), at=_one_line(raw.get("at"), 40), text=text.strip()[:2000])
     return ref if ref.sender or ref.text else None
 
 
@@ -769,7 +774,10 @@ def _forward(raw: Any) -> Optional[ForwardRef]:
     """L'origine d'un message transféré, lue par la page : auteur et heure (bornés)."""
     if not isinstance(raw, dict):
         return None
-    return ForwardRef(sender=_one_line(raw.get("sender"), 200), at=_one_line(raw.get("at"), 40))
+    mid, chat = _message_id(raw.get("id")), str(raw.get("thread") or "")
+    known = bool(mid and CHAT_ID.fullmatch(chat))
+    return ForwardRef(sender=_one_line(raw.get("sender"), 200), at=_one_line(raw.get("at"), 40),
+                      id=mid if known else None, chat=chat if known else None)
 
 
 def _reaction_counts(raw: Any) -> list[ReactionCount]:
