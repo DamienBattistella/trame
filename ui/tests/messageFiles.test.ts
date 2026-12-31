@@ -64,6 +64,17 @@ test("texte et image : l'image est reconnue à côté du texte", () => {
   assert.deepEqual(files.missing(["ecran-admission.jpg"], [el]), []);
 });
 
+test("lien écrit avec des espaces dans le titre : gardé entier, carte ou puce", () => {
+  const link = "https://example-my.sharepoint.com/personal/alex/Documents/Fichiers de conversation Microsoft Teams/Guide de l’été.html";
+  const whole = link.replace(/ /g, "%20");
+  const title = `Guide de l’été.html\n${link}`;
+  const grid = (inner: string) => parse(`<div><div data-tid="file-attachment-grid">${inner}</div></div>`);
+  const card = grid(`<div role="group" aria-label="Guide de l’été.html"><div data-testid="content-card-custom-title" aria-label="${title}"></div></div>`);
+  const chiclet = grid(`<div data-testid="file-attachment" role="button" title="${title}"></div>`);
+  assert.equal(files.filesOf(card)[0].url, whole);
+  assert.equal(files.filesOf(chiclet)[0].url, whole);
+});
+
 test("plusieurs fichiers : chacun doit être là, une carte ne compte qu'une fois", () => {
   const el = message("two-files");
   assert.deepEqual(files.filesOf(el).map((f) => f.name), ["compte-rendu.pdf", "schema.png"]);

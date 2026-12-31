@@ -3498,6 +3498,9 @@
     // Puce de fichier (vidéo Stream, notamment) : pas de carte « group », un bouton dont le
     // title porte « nom \n lien ». Son aria-label (« Pièce jointe nom. Appuyez… ») ne sert pas de nom.
     const isChiclet = (el) => attr(el, "data-testid") === "file-attachment" && !isCard(el);
+    // Le lien du titre, sur sa propre ligne : Teams l'y écrit décodé, espaces compris (dossier
+    // « Fichiers de conversation Microsoft Teams »). S'arrêter à l'espace le tronquerait.
+    const linkOf = (text) => ((String(text || "").match(/https:\/\/[^\r\n]+/) || [""])[0]).trim().replace(/\s/g, "%20");
     const VIDEO = /\.(mp4|m4v|mov|webm|wmv|avi|mkv)$/i;
     const kindOf = (el, name) => (/video/i.test(attr(el, "filepreviewtype")) || VIDEO.test(name) ? "video" : "");
     const filesOf = (root) => {
@@ -3508,14 +3511,14 @@
       return [
         ...cards.map((card) => {
           const title = attr(all(card, (el) => attr(el, "data-testid") === "content-card-custom-title")[0], "aria-label");
-          const url = (title.match(/https:\/\/\S+/) || [""])[0];
+          const url = linkOf(title);
           const name = attr(card, "aria-label").trim();
           return { name, url, kind: kindOf(card, name), labels: [attr(card, "aria-label"), attr(card, "title"), title].filter(Boolean) };
         }),
         ...chiclets.map((el) => {
           const [first = "", ...rest] = attr(el, "title").split(/\r?\n/);
           const name = first.trim() || attr(el, "data-tid").replace(/^file-chiclet-/, "").trim();
-          const url = (rest.join(" ").match(/https:\/\/\S+/) || [""])[0];
+          const url = linkOf(rest.join("\n"));
           return { name, url, kind: kindOf(el, name), labels: [attr(el, "title"), attr(el, "aria-label")].filter(Boolean) };
         }),
       ].filter((f) => f.name);
@@ -10212,9 +10215,10 @@
     // dans la page. Graph rend une adresse de téléchargement pré-signée par SharePoint,
     // propre à ce fichier et valable environ une heure : c'est elle seule qui sort de la
     // page (jamais le jeton Graph), et elle n'est jamais journalisée.
-    // Graph n'est signable qu'une fois que Teams l'a lui-même appelé dans cette page (il le
-    // fait en chargeant l'aperçu d'une vidéo). Sans auth : `no_auth`, ou, avec show, la vidéo
-    // de la conversation ouverte est amenée à l'écran le temps que Teams charge son aperçu.
+    // Jeton : la source MSAL de la page (§ 17), rien à ouvrir dans Teams. À défaut, celui que
+    // Teams a posé sur un appel Graph dans cette page. Sans l'un ni l'autre : `no_auth`, ou, avec
+    // show, un fichier de la conversation ouverte est amené à l'écran le temps que Teams charge
+    // son aperçu (et pose ce jeton).
     // `share` : le lien de partage du message, quand il diffère de `url` (adresse directe). Il
     // sert si l'adresse directe est refusée ou introuvable ; `Prefer` fait valoir ce lien pour
     // cette demande, comme un clic dessus.
@@ -10234,7 +10238,9 @@
       const itemOf = (x) =>
         `https://graph.microsoft.com/v1.0/shares/u!${btoa(unescape(encodeURIComponent(x.toString()))).replace(/=+$/, "").replace(/\//g, "_").replace(/\+/g, "-")}/driveItem`;
       const api = itemOf(u);
-      if (!apiCapture.credsFor(api)) {
+      const GRAPH = "https://graph.microsoft.com";
+      let { token } = await msal.token(GRAPH, "Files.ReadWrite");
+      if (!token && !apiCapture.signable(api)) {
         if (!show) return { ok: false, reason: "no_auth", error: "Teams n'a pas encore ouvert de fichier dans cette session" };
         // Le jeton Graph n'est pas propre au fichier : à défaut du fichier voulu (le service de
         // chat donne parfois son adresse directe, la page son lien de partage), n'importe quel
@@ -10244,12 +10250,32 @@
         const card = cards.find(mentions) || cards[cards.length - 1];
         if (!card) return { ok: false, reason: "no_auth", error: "aucun fichier affiché dans la conversation" };
         card.scrollIntoView({ block: "center" });
-        for (let i = 0; i < 40 && !apiCapture.credsFor(api); i++) await sleep(250);
-        if (!apiCapture.credsFor(api)) return { ok: false, reason: "no_auth", error: "Teams n'a pas chargé l'aperçu du fichier" };
+        for (let i = 0; i < 40 && !apiCapture.signable(api); i++) await sleep(250);
+        if (!apiCapture.signable(api)) return { ok: false, reason: "no_auth", error: "Teams n'a pas chargé l'aperçu du fichier" };
       }
-      let r = await ops.webfetch({ url: api, method: "GET", sign: true, json: true, cookies: false });
-      if (r && (r.status === 403 || r.status === 404))
-        r = await ops.webfetch({ url: itemOf(s || u), method: "GET", sign: true, json: true, cookies: false, headers: { Prefer: "redeemSharingLinkIfNecessary" } });
+      const call = async (target, headers = {}) => {
+        if (!token) return ops.webfetch({ url: target, method: "GET", sign: true, json: true, cookies: false, headers });
+        try {
+          const res = await fetch(target, { method: "GET", credentials: "omit", headers: { ...headers, Authorization: `Bearer ${token}` } });
+          let json = null;
+          try {
+            json = JSON.parse(await res.text());
+          } catch {}
+          return { ok: res.ok, status: res.status, json };
+        } catch {
+          return { ok: false, status: 0, error: "échec réseau vers Graph" };
+        }
+      };
+      let r = await call(api);
+      // Jeton refusé avant son échéance (révocation) : renouvelé une fois.
+      if (token && r.status === 401) {
+        const renewed = await msal.token(GRAPH, "Files.ReadWrite", { force: true });
+        if (renewed.token) {
+          token = renewed.token;
+          r = await call(api);
+        }
+      }
+      if (r && (r.status === 403 || r.status === 404)) r = await call(itemOf(s || u), { Prefer: "redeemSharingLinkIfNecessary" });
       if (!r || !r.ok) {
         const status = (r && r.status) || 0;
         if (status === 401 && !show) return { ok: false, reason: "no_auth", error: "autorisation Graph expirée" };
