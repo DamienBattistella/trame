@@ -150,6 +150,7 @@ class AutomationRetryBody(BaseModel):
 
 class FileLinkBody(BaseModel):
     url: str = Field(max_length=2000)
+    share: str = Field(default="", max_length=2000)
     thread_id: Optional[str] = Field(default=None, max_length=500)
 
 
@@ -1514,7 +1515,7 @@ def create_app(
     @app.post("/api/files/link")
     def file_link(body: FileLinkBody):
         """A received file's direct download link (play a video in Trame, save a file)."""
-        return {"ok": True, "link": watcher.file_link(body.url, body.thread_id)}
+        return {"ok": True, "link": watcher.file_link(body.url, body.thread_id, body.share)}
 
     @app.get("/api/attachments")
     def attachments_info():

@@ -1198,6 +1198,28 @@ test("filelink : Graph signé sans cookies, seule l'adresse pré-signée sort de
   assert.ok(!JSON.stringify(r).includes("GRAPH-SECRET"));
 });
 
+test("chatread puis filelink : adresse directe refusée, le lien de partage du message prend le relais", async () => {
+  const p = teamsPage();
+  await withTeamsBearer(p);
+  await withGraphBearer(p);
+  const direct = "https://example-my.sharepoint.com/personal/a/Documents/proto.html";
+  const files = JSON.stringify([{ fileName: "proto.html", fileType: "html", objectUrl: direct, fileInfo: { shareUrl: SHARE } }]);
+  const page = { messages: [msg(Date.UTC(2026, 10, 27, 9, 0), "", { properties: { files } })], _metadata: {} };
+  p.setResponse((url: string) => (url.includes("/authsvc/") ? fakeResponse(AUTHZ_BODY) : fakeResponse(JSON.stringify(page))));
+  const read = await p.run("chatread", { thread: "19:a@thread.v2", last: 5 });
+  const [file] = JSON.parse(JSON.stringify(read.result.messages[0].files));
+  assert.deepEqual(file, { name: "proto.html", url: direct, share: SHARE });
+
+  const id = (u: string) => "u!" + Buffer.from(u).toString("base64url");
+  const download = "https://example-my.sharepoint.com/personal/a/_layouts/15/download.aspx?UniqueId=1&tempauth=T";
+  p.setResponse((url: string) =>
+    url.includes(id(SHARE)) ? fakeResponse(JSON.stringify({ name: "proto.html", size: 9, "@microsoft.graph.downloadUrl": download })) : fakeResponse("{}", { status: 403 })
+  );
+  const r = await p.run("filelink", { url: file.url, share: file.share });
+  assert.equal(r.result.url, download);
+  assert.equal(p.fetchCalls.at(-1).init.headers.Prefer, "redeemSharingLinkIfNecessary");
+});
+
 test("filelink refuse une adresse de téléchargement hors SharePoint", async () => {
   const p = teamsPage();
   await withGraphBearer(p);

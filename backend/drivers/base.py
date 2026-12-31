@@ -314,8 +314,9 @@ class TeamsDriver(ABC):
     can_link_files: bool = False
     """True when the driver can turn a received file's share link into a download link."""
 
-    def file_link(self, url: str, thread_id: Optional[str] = None, show: bool = False) -> dict:
-        """A received file's direct download link: {name, size, mime, url}. The url is
+    def file_link(self, url: str, thread_id: Optional[str] = None, show: bool = False, share: str = "") -> dict:
+        """A received file's direct download link: {name, size, mime, url}. share: its sharing
+        link, tried when url (the file's own address) is refused. The returned url is
         pre-signed for that file only and short-lived: never logged nor stored.
         Raises NeedsView when Teams must first show the file (show=True opens thread_id
         and brings it on screen: a UI gesture, done under the caller's UI lock)."""
