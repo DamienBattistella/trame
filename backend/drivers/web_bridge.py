@@ -60,8 +60,8 @@ def _files(raw: Any) -> list[FileRef]:
         name = " ".join(str((f or {}).get("name") or "").split())[:200] if isinstance(f, dict) else ""
         if not name:
             continue
-        url = str(f.get("url") or "")
-        out.append(FileRef(name=name, url=url if FILE_HOSTS.match(url) else "", kind="video" if f.get("kind") == "video" else ""))
+        url, share = (u if FILE_HOSTS.match(u) else "" for u in (str(f.get("url") or ""), str(f.get("share") or "")))
+        out.append(FileRef(name=name, url=url or share, share=share if url and share != url else "", kind="video" if f.get("kind") == "video" else ""))
     return out
 
 
@@ -1172,11 +1172,12 @@ class WebBridgeDriver(RelayChannel, MailOps, TeamsDriver):
 
     can_link_files = True
 
-    def file_link(self, url: str, thread_id: Optional[str] = None, show: bool = False) -> dict:
-        if not FILE_HOSTS.match(url or ""):
+    def file_link(self, url: str, thread_id: Optional[str] = None, show: bool = False, share: str = "") -> dict:
+        if not FILE_HOSTS.match(url or "") or (share and not FILE_HOSTS.match(share)):
             raise ValueError("lien hors SharePoint / OneDrive")
+        links = {"url": url, "share": share} if share else {"url": url}
         if not show:
-            res = self._rpc("filelink", timeout=20, url=url) or {}
+            res = self._rpc("filelink", timeout=20, **links) or {}
         else:
             if not thread_id:
                 raise NeedsView("conversation du fichier inconnue")
@@ -1186,7 +1187,7 @@ class WebBridgeDriver(RelayChannel, MailOps, TeamsDriver):
             with self.focused(thread_id, restore=True) as focus:
                 if not focus.ok:
                     raise BridgeUnavailable(f"Teams intégré : {focus.reason}")
-                res = self._rpc("filelink", timeout=25, url=url, show=True) or {}
+                res = self._rpc("filelink", timeout=25, show=True, **links) or {}
         if not isinstance(res, dict) or not res.get("ok"):
             error = (res or {}).get("error") if isinstance(res, dict) else None
             if isinstance(res, dict) and res.get("reason") == "no_auth" and not show:

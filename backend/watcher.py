@@ -3831,14 +3831,15 @@ class Watcher:
     def _joined(files: Sequence[Attachment]) -> str:
         return f" avec {attachmod.describe(list(files))}" if files else ""
 
-    def file_link(self, url: str, thread_id: Optional[str] = None) -> dict:
+    def file_link(self, url: str, thread_id: Optional[str] = None, share: str = "") -> dict:
         """Direct download link of a received file (video to play, file to save). Usually
         no gesture: a signed request in the page. Until Teams has itself opened a file in
         this session, the page cannot sign it: the conversation is then opened briefly (UI
         lock, screen-share rule) so Teams shows the file. The link is returned, never logged."""
+        kw = {"share": share} if share else {}
         try:
             try:
-                return self.driver.file_link(url, thread_id)
+                return self.driver.file_link(url, thread_id, **kw)
             except NeedsView as e:
                 if not thread_id:
                     # Asked without its conversation (an image preview loaded on its own):
@@ -3847,7 +3848,7 @@ class Watcher:
                 with self._ui_lock:
                     if self._screen_share_guarded():
                         raise ActionError(409, "Partage d'écran en cours : Trame n'ouvre pas la conversation dans Teams.")
-                    return self.driver.file_link(url, thread_id, show=True)
+                    return self.driver.file_link(url, thread_id, show=True, **kw)
         except ActionError:
             raise
         except NotSupported as e:

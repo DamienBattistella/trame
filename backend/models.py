@@ -244,9 +244,11 @@ def brain_text(text: str, links: list[LinkRef], cards: list[CardRef], quote: Opt
 
 class FileRef(BaseModel):
     """Un fichier joint à un message : son nom et le lien pour l'ouvrir (https seulement).
-    kind : « video » pour une vidéo (lue dans Trame), vide sinon."""
+    share : son lien de partage, quand `url` est l'adresse directe du fichier (que SharePoint peut
+    refuser dans le navigateur). kind : « video » pour une vidéo (lue dans Trame), vide sinon."""
     name: str
     url: str = ""
+    share: str = ""
     kind: str = ""
 
 

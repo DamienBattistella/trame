@@ -1,4 +1,4 @@
-import type { AttachmentLimits, PendingFile, ThreadMessage } from "@/types";
+import type { AttachmentLimits, PendingFile, ReceivedFile, ThreadMessage } from "@/types";
 
 /** Limites par défaut, identiques à celles du moteur (backend/attachments.py). */
 export const DEFAULT_LIMITS: AttachmentLimits = {
@@ -24,6 +24,30 @@ const extOf = (name: string) => (name.includes(".") ? name.split(".").pop()!.toL
 /** Fichier joint qui est une image que le navigateur sait afficher : montré en aperçu dans
  *  le fil, comme dans Teams, au lieu d'une puce à son nom. */
 export const isImageFile = (name: string) => ["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(extOf(name.trim()));
+
+export type FileFamily = "document" | "sheet" | "slides" | "pdf" | "code" | "archive" | "other";
+
+const FAMILIES: [FileFamily, string, string[]][] = [
+  ["document", "Document Word", ["docx", "doc", "docm", "dotx", "rtf", "odt"]],
+  ["sheet", "Classeur Excel", ["xlsx", "xls", "xlsm", "xlsb", "ods"]],
+  ["slides", "Présentation PowerPoint", ["pptx", "ppt", "pptm", "ppsx", "odp"]],
+  ["pdf", "Document PDF", ["pdf"]],
+  ["code", "Page web", ["html", "htm"]],
+  ["archive", "Archive", ["zip", "7z", "rar", "gz", "tar"]],
+];
+
+/** Ce qu'est un fichier reçu, d'après son nom : sa famille (icône), son type en clair, et si
+ *  SharePoint sait le montrer dans le navigateur. Sinon (page HTML, archive…) sa page
+ *  n'affiche rien d'utile : un clic le télécharge. */
+export function fileKind(name: string): { family: FileFamily; label: string; viewable: boolean } {
+  const ext = extOf(name.trim());
+  const [family, label] = FAMILIES.find(([, , exts]) => exts.includes(ext)) ?? (["other", ext ? `Fichier ${ext.toUpperCase()}` : "Fichier"] as const);
+  return { family, label, viewable: ["document", "sheet", "slides", "pdf"].includes(family) || isImageFile(name) || ["txt", "md", "csv"].includes(ext) };
+}
+
+/** L'adresse à ouvrir dans un navigateur, ou à copier : le lien de partage d'abord, car
+ *  SharePoint refuse l'adresse directe à qui n'a reçu que ce lien. */
+export const browserUrl = (f: Pick<ReceivedFile, "url" | "share">): string => f.share || f.url;
 
 /** Limites complètes : l'infobulle de « Joindre » et le message d'un refus.
  *  Jamais en permanence sous la zone de saisie. */

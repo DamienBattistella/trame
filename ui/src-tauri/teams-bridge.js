@@ -3816,9 +3816,12 @@
       (parseJson(props && props.files) || [])
         .map((f) => {
           const name = String((f && (f.fileName || f.title)) || "").trim();
-          const url = String((f && (f.objectUrl || (f.fileInfo && f.fileInfo.shareUrl))) || "");
+          // `objectUrl` est l'adresse directe du fichier chez son auteur : SharePoint la refuse dans
+          // un navigateur à qui n'a reçu qu'un lien de partage. Ce lien, `shareUrl`, l'ouvre.
+          const link = String((f && f.fileInfo && f.fileInfo.shareUrl) || "");
+          const url = String((f && f.objectUrl) || link);
           const type = String((f && f.fileType) || name.split(".").pop() || "");
-          return VIDEO_FILE.test(type) ? { name, url, kind: "video" } : { name, url };
+          return { name, url, ...(link && link !== url ? { share: link } : {}), ...(VIDEO_FILE.test(type) ? { kind: "video" } : {}) };
         })
         .filter((f) => f.name);
     const cardsFrom = (props) =>
@@ -10212,30 +10215,41 @@
     // Graph n'est signable qu'une fois que Teams l'a lui-même appelé dans cette page (il le
     // fait en chargeant l'aperçu d'une vidéo). Sans auth : `no_auth`, ou, avec show, la vidéo
     // de la conversation ouverte est amenée à l'écran le temps que Teams charge son aperçu.
-    filelink: async ({ url, show = false }) => {
-      let u;
-      try {
-        u = new URL(String(url || ""));
-      } catch {
-        return { ok: false, error: "lien illisible" };
-      }
-      if (u.protocol !== "https:" || !FILE_HOSTS.test(u.hostname)) return { ok: false, error: "lien hors SharePoint / OneDrive" };
-      const share = "u!" + btoa(unescape(encodeURIComponent(u.toString()))).replace(/=+$/, "").replace(/\//g, "_").replace(/\+/g, "-");
-      const api = `https://graph.microsoft.com/v1.0/shares/${share}/driveItem`;
+    // `share` : le lien de partage du message, quand il diffère de `url` (adresse directe). Il
+    // sert si l'adresse directe est refusée ou introuvable ; `Prefer` fait valoir ce lien pour
+    // cette demande, comme un clic dessus.
+    filelink: async ({ url, share = "", show = false }) => {
+      const parsed = (raw) => {
+        try {
+          return new URL(String(raw || ""));
+        } catch {
+          return null;
+        }
+      };
+      const allowed = (x) => x.protocol === "https:" && FILE_HOSTS.test(x.hostname);
+      const u = parsed(url);
+      if (!u) return { ok: false, error: "lien illisible" };
+      const s = parsed(share);
+      if (!allowed(u) || (s && !allowed(s))) return { ok: false, error: "lien hors SharePoint / OneDrive" };
+      const itemOf = (x) =>
+        `https://graph.microsoft.com/v1.0/shares/u!${btoa(unescape(encodeURIComponent(x.toString()))).replace(/=+$/, "").replace(/\//g, "_").replace(/\+/g, "-")}/driveItem`;
+      const api = itemOf(u);
       if (!apiCapture.credsFor(api)) {
         if (!show) return { ok: false, reason: "no_auth", error: "Teams n'a pas encore ouvert de fichier dans cette session" };
         // Le jeton Graph n'est pas propre au fichier : à défaut du fichier voulu (le service de
         // chat donne parfois son adresse directe, la page son lien de partage), n'importe quel
         // fichier de la conversation fait charger un aperçu par Teams.
         const cards = Array.from(document.querySelectorAll('[data-testid="file-attachment"], [data-tid="file-attachment-grid"] [role="group"]'));
-        const mentions = (el) => ["title", "aria-label"].some((k) => (el.getAttribute(k) || "").includes(u.toString()));
+        const mentions = (el) => ["title", "aria-label"].some((k) => [u, s].some((x) => x && (el.getAttribute(k) || "").includes(x.toString())));
         const card = cards.find(mentions) || cards[cards.length - 1];
         if (!card) return { ok: false, reason: "no_auth", error: "aucun fichier affiché dans la conversation" };
         card.scrollIntoView({ block: "center" });
         for (let i = 0; i < 40 && !apiCapture.credsFor(api); i++) await sleep(250);
         if (!apiCapture.credsFor(api)) return { ok: false, reason: "no_auth", error: "Teams n'a pas chargé l'aperçu du fichier" };
       }
-      const r = await ops.webfetch({ url: api, method: "GET", sign: true, json: true, cookies: false });
+      let r = await ops.webfetch({ url: api, method: "GET", sign: true, json: true, cookies: false });
+      if (r && (r.status === 403 || r.status === 404))
+        r = await ops.webfetch({ url: itemOf(s || u), method: "GET", sign: true, json: true, cookies: false, headers: { Prefer: "redeemSharingLinkIfNecessary" } });
       if (!r || !r.ok) {
         const status = (r && r.status) || 0;
         if (status === 401 && !show) return { ok: false, reason: "no_auth", error: "autorisation Graph expirée" };

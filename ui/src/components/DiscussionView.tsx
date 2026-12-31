@@ -53,7 +53,7 @@ import { doneFlashes } from "@/lib/doneFlash";
 import { DoneBadge, useDone } from "@/components/ui/done-check";
 import { threadOrder } from "@/lib/channelThreads";
 import { CANCELLED, DELETED_TEXT, Trame } from "@/api";
-import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageForward, MessageHit, MessageQuote, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionPeople, teamsEmoticonUrl } from "@/types";
+import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageForward, MessageHit, MessageQuote, MessageRef, PendingFile, REACTIONS, Reaction, ReceivedFile, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionPeople, teamsEmoticonUrl } from "@/types";
 import { filledData, isImageFile, knownLimits, limitsShort, limitsText, pastedFiles, rememberLimits, rememberSentPreviews, sentMessage, sentPreview, stageFiles } from "@/lib/attachments";
 import { addSent, beginSendRetry, keepSent, lastRead, latestFailedSend, onSentChange, queueSend, retouchable, retouchSent, sentById, sentIn, trailingRun, updateSent, withSent, type SendJob } from "@/lib/sentMessages";
 import { refusePastedFiles } from "@/lib/pasteRefusal";
@@ -1759,8 +1759,8 @@ export function DiscussionView({
     setUndo(null);
   };
 
-  // Vidéo reçue : lien de téléchargement direct, résolu dans la page Teams pour cette conversation.
-  const fileLink = (url: string, quiet = false) => trame.fileLink(url, quiet ? undefined : c.threadId);
+  // Fichier reçu : lien de téléchargement direct, résolu dans la page Teams pour cette conversation.
+  const fileLink = (file: ReceivedFile, quiet = false) => trame.fileLink(file, quiet ? undefined : c.threadId);
   // L'image envoyée d'ici ne vaut que pour ton dernier message qui porte ce nom : un envoi
   // plus ancien du même nom garde la sienne.
   const lastWithFile = new Map<string, ThreadMessage>();

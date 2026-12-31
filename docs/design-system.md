@@ -59,6 +59,7 @@ Un verbe, une icône, sur tous les écrans. Le libellé est aussi l'infobulle et
 | Parler à l'agent | Discuter de ce mail / de cette conversation / de cet événement | `MessageCircle` |
 | Proposer une réponse | Proposer / Autre proposition | `PenLine` (`ProposeReplyButton`) |
 | Joindre | Joindre un fichier | `Paperclip` |
+| Fichier reçu dans une discussion | Télécharger (toujours visible) ; puis dans ⋯ : Copier le lien, Ouvrir dans le navigateur, Ouvrir dans Teams. Un clic sur la carte ouvre ce que SharePoint sait montrer (Office, PDF, texte), télécharge le reste (`fileKind`, `lib/attachments.ts`) | `Download` ; `Link2` ; `ExternalLink` |
 | Remettre au propre un texte collé (réponse à un mail) | Mettre en forme ; toast avec **Annuler** | `WandSparkles` (`lib/tidyText.ts`) |
 | Hauteur de la zone de saisie d'un mail | Agrandir la zone de saisie / Réduire la zone de saisie | `Maximize2` / `Minimize2` |
 | Réflexion | Réflexion du modèle | `Brain`, bouton bascule (`aria-pressed`) |

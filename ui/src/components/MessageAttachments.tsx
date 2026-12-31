@@ -1,20 +1,24 @@
 import { useEffect, useRef, useState } from "react";
-import { Download, ExternalLink, FileText, Film, ImageIcon, LoaderCircle, Play } from "lucide-react";
+import { Download, ExternalLink, File, FileArchive, FileCode, FileSpreadsheet, FileText, Film, ImageIcon, Link2, LoaderCircle, Play, Presentation, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
+import { IconAction } from "@/components/IconAction";
 import { ImageViewer } from "@/components/ImageViewer";
+import { MoreMenu } from "@/components/MoreMenu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { openExternal } from "@/desktop";
-import { isImageFile } from "@/lib/attachments";
+import { browserUrl, fileKind, isImageFile, type FileFamily } from "@/lib/attachments";
 import { cn } from "@/lib/utils";
 import type { Result } from "@/api";
 import type { FileLink, ReceivedFile, ReceivedImage } from "@/types";
 
 /** `quiet` : sans geste, la conversation n'est jamais ouverte dans Teams pour obtenir le lien. */
-type LinkFile = (url: string, quiet?: boolean) => Promise<Result<{ link: FileLink }>>;
+type LinkFile = (file: ReceivedFile, quiet?: boolean) => Promise<Result<{ link: FileLink }>>;
 
 /** Pièces jointes reçues dans un message : images, collées ou jointes en fichier (aperçu,
  *  agrandi au clic), vidéos (lues
- *  ici, ou téléchargées) et fichiers (ouverts dans le navigateur par leur lien
- *  SharePoint/OneDrive, sinon dans Teams). */
+ *  ici, ou téléchargées) et fichiers (téléchargés, ou ouverts dans le navigateur par leur
+ *  lien SharePoint/OneDrive ; sans lien, dans Teams). */
 export function MessageAttachments({
   files = [],
   images = [],
@@ -27,7 +31,7 @@ export function MessageAttachments({
   images?: ReceivedImage[];
   sender: string;
   onOpenTeams: () => void;
-  /** Résout le lien de partage d'un fichier en téléchargement direct (vidéos). */
+  /** Résout le lien de partage d'un fichier en téléchargement direct. */
   onFileLink?: LinkFile;
   /** Tes propres messages : l'image envoyée d'ici sous ce nom, déjà en mémoire. */
   sentPreview?: (name: string) => string | null;
@@ -63,13 +67,7 @@ export function MessageAttachments({
         ) : isImageFile(f.name) && onFileLink && (f.url || sentPreview?.(f.name)) ? (
           <ImageAttachment key={`${f.name}-${i}`} file={f} sender={sender} onFileLink={onFileLink} local={sentPreview?.(f.name) ?? null} />
         ) : (
-          <AttachmentChip
-            key={`${f.name}-${i}`}
-            icon={<FileText className="size-4" />}
-            label={f.name}
-            hint={f.url ? "Ouvrir dans le navigateur" : "Ouvrir dans Teams"}
-            onClick={() => (f.url ? openExternal(f.url) : onOpenTeams())}
-          />
+          <FileAttachment key={`${f.name}-${i}`} file={f} onFileLink={onFileLink} onOpenTeams={onOpenTeams} />
         )
       )}
       <ImageViewer
@@ -102,6 +100,97 @@ function AttachmentChip({ icon, label, hint, onClick }: { icon: React.ReactNode;
   );
 }
 
+const FAMILY_ICON: Record<FileFamily, { Icon: LucideIcon; tone: string }> = {
+  document: { Icon: FileText, tone: "text-blue-600 dark:text-blue-400" },
+  sheet: { Icon: FileSpreadsheet, tone: "text-emerald-600 dark:text-emerald-400" },
+  slides: { Icon: Presentation, tone: "text-orange-600 dark:text-orange-400" },
+  pdf: { Icon: FileText, tone: "text-red-600 dark:text-red-400" },
+  code: { Icon: FileCode, tone: "text-sky-600 dark:text-sky-400" },
+  archive: { Icon: FileArchive, tone: "text-amber-600 dark:text-amber-400" },
+  other: { Icon: File, tone: "text-muted-foreground" },
+};
+
+/** L'adresse signée sert le fichier en pièce jointe : le navigateur l'enregistre tout de suite. */
+async function saveFile(name: string, link: FileLink) {
+  await openExternal(link.url);
+  toast.success("Téléchargement lancé", { description: `${name} s'enregistre dans le dossier Téléchargements de ton navigateur.` });
+}
+
+/** Document partagé : son type, son nom, et comme dans Teams de quoi le télécharger, l'ouvrir ou
+ *  copier son lien. Un clic l'ouvre dans le navigateur quand SharePoint sait le montrer, sinon le
+ *  télécharge. Sans lien (tout juste envoyé d'ici), il s'ouvre dans Teams. */
+function FileAttachment({ file, onFileLink, onOpenTeams }: { file: ReceivedFile; onFileLink?: LinkFile; onOpenTeams: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const { family, label, viewable } = fileKind(file.name);
+  const { Icon, tone } = FAMILY_ICON[family];
+  const canDownload = Boolean(file.url && onFileLink);
+
+  const download = async () => {
+    if (!onFileLink || busy) return;
+    setBusy(true);
+    const res = await onFileLink(file);
+    setBusy(false);
+    if (res.ok) await saveFile(file.name, res.link);
+    else toast.error("Téléchargement impossible", { description: res.error, action: { label: "Ouvrir dans Teams", onClick: onOpenTeams } });
+  };
+  const openInBrowser = () => void openExternal(browserUrl(file));
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(browserUrl(file));
+      toast.success("Lien copié");
+    } catch {
+      toast.error("Copie impossible", { description: "Le presse-papiers n'est pas accessible." });
+    }
+  };
+  const [hint, open] = !file.url
+    ? ["Ouvrir dans Teams", onOpenTeams]
+    : viewable || !canDownload
+      ? ["Ouvrir dans le navigateur", openInBrowser]
+      : ["Télécharger", () => void download()];
+
+  return (
+    <div className="flex w-full max-w-md items-center gap-1 rounded-lg border bg-background/60 pr-1.5 text-sm" data-testid="file-attachment">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            onClick={open}
+            aria-label={`${hint} : ${file.name}`}
+            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg p-2 text-left hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+          >
+            <span className={cn("flex size-9 shrink-0 items-center justify-center rounded-md bg-muted", tone)}>
+              <Icon className="size-5" aria-hidden />
+            </span>
+            <span className="flex min-w-0 flex-col">
+              <span className="truncate font-semibold">{file.name}</span>
+              <span className="truncate text-xs text-muted-foreground" aria-live="polite">{busy ? "Préparation du téléchargement…" : label}</span>
+            </span>
+          </button>
+        </TooltipTrigger>
+        <TooltipContent className="max-w-72 break-words">{`${hint} : ${file.name}`}</TooltipContent>
+      </Tooltip>
+      {canDownload && (
+        <IconAction label="Télécharger" onClick={() => void download()} disabled={busy}>
+          {busy ? <LoaderCircle className="animate-spin" /> : <Download />}
+        </IconAction>
+      )}
+      {file.url && (
+        <MoreMenu>
+          <DropdownMenuItem onSelect={() => void copyLink()}>
+            <Link2 className="size-4" /> Copier le lien
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={openInBrowser}>
+            <ExternalLink className="size-4" /> Ouvrir dans le navigateur
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={onOpenTeams}>
+            <ExternalLink className="size-4" /> Ouvrir dans Teams
+          </DropdownMenuItem>
+        </MoreMenu>
+      )}
+    </div>
+  );
+}
+
 // SharePoint signe le téléchargement pour environ une heure : au-delà, on le redemande.
 const LINK_TTL_MS = 50 * 60 * 1000;
 
@@ -128,7 +217,7 @@ function ImageAttachment({ file, sender, onFileLink, local = null }: { file: Rec
 
   const load = async (quiet: boolean): Promise<boolean> => {
     if (!file.url) return false;
-    const res = await onFileLink(file.url, quiet);
+    const res = await onFileLink(file, quiet);
     if (!res.ok) return false;
     imageLinks.set(file.url, { link: res.link, at: Date.now() });
     setSrc(res.link.url);
@@ -179,7 +268,7 @@ function ImageAttachment({ file, sender, onFileLink, local = null }: { file: Rec
     setBusy(true);
     const ok = await load(false);
     setBusy(false);
-    if (!ok && file.url) await openExternal(file.url);
+    if (!ok && file.url) await openExternal(browserUrl(file));
   };
 
   return (
@@ -206,7 +295,7 @@ function ImageAttachment({ file, sender, onFileLink, local = null }: { file: Rec
           {file.url ? (
             <button
               type="button"
-              onClick={() => openExternal(file.url)}
+              onClick={() => openExternal(browserUrl(file))}
               title="Ouvrir dans le navigateur"
               className="flex w-fit max-w-full items-center gap-1.5 rounded text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
             >
@@ -240,7 +329,7 @@ function VideoAttachment({ file, sender, onFileLink }: { file: ReceivedFile; sen
 
   const resolve = async (): Promise<FileLink | null> => {
     if (cached.current && Date.now() - cached.current.at < LINK_TTL_MS) return cached.current.link;
-    const res = await onFileLink(file.url);
+    const res = await onFileLink(file);
     if (!res.ok) {
       setError(res.error);
       return null;
@@ -261,9 +350,7 @@ function VideoAttachment({ file, sender, onFileLink }: { file: ReceivedFile; sen
     const link = await resolve();
     setBusy(null);
     if (!link) return;
-    // L'adresse signée sert le fichier en pièce jointe : le navigateur l'enregistre tout de suite.
-    await openExternal(link.url);
-    toast.success("Téléchargement lancé", { description: `${file.name} s'enregistre dans le dossier Téléchargements de ton navigateur.` });
+    await saveFile(file.name, link);
   };
 
   return (
@@ -314,7 +401,7 @@ function VideoAttachment({ file, sender, onFileLink }: { file: ReceivedFile; sen
         </button>
         <button
           type="button"
-          onClick={() => openExternal(file.url)}
+          onClick={() => openExternal(browserUrl(file))}
           title="Ouvrir dans le navigateur"
           aria-label={`Ouvrir ${file.name} dans le navigateur`}
           className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"

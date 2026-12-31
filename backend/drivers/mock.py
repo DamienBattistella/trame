@@ -744,7 +744,7 @@ class MockTeamsDriver(TeamsDriver):
     can_attach = True
     can_link_files = True
 
-    def file_link(self, url: str, thread_id=None, show: bool = False) -> dict:
+    def file_link(self, url: str, thread_id=None, show: bool = False, share: str = "") -> dict:
         if not url.startswith("https://") or ".sharepoint.com/" not in url:
             raise ValueError("lien hors SharePoint / OneDrive")
         return {"name": "demo.mp4", "size": 1_048_576, "mime": "video/mp4",

@@ -64,7 +64,7 @@ class AttachDriver(MockTeamsDriver):
 def test_thread_api_returns_files_and_images(make_client):
     client, _watcher, _driver = make_client(driver=AttachDriver(interval=9999))
     msgs = client.get("/api/threads/19%3Abb22%40thread.v2/messages").json()["messages"]
-    assert msgs[0]["files"] == [{"name": "rapport.pdf", "url": SP, "kind": ""}] and msgs[0]["images"] == []
+    assert msgs[0]["files"] == [{"name": "rapport.pdf", "url": SP, "share": "", "kind": ""}] and msgs[0]["images"] == []
     assert msgs[1]["text"] == "" and msgs[1]["images"] == [{"data": JPEG, "width": 800, "height": 262}]
 
 
@@ -106,6 +106,22 @@ def test_file_link_resolves_in_the_page_and_keeps_sharepoint_links_only(monkeypa
     driver, _ = _linker(monkeypatch, {"ok": False, "error": "accès au fichier refusé"})
     with pytest.raises(BridgeUnavailable, match="accès au fichier refusé"):
         driver.file_link(VIDEO)
+
+
+def test_sharing_link_is_checked_and_reaches_the_page(monkeypatch):
+    direct = "https://dedalusspa-my.sharepoint.com/personal/x/Documents/proto.html"
+    driver = _bridge(monkeypatch, [{"sender": "Yves", "text": "", "at": "10:00", "files": [
+        {"name": "proto.html", "url": direct, "share": SP},
+        {"name": "piège.html", "url": direct, "share": "https://evil.example.com/x"},
+    ]}])
+    msgs, _ = driver.read_history(DM, 30)
+    assert [f.share for f in msgs[0].files] == [SP, ""]
+
+    driver, calls = _linker(monkeypatch, {"ok": True, "name": "proto.html", "size": 1, "mime": "text/html", "url": DOWNLOAD})
+    assert driver.file_link(direct, share=SP)["url"] == DOWNLOAD
+    assert calls == [("filelink", {"url": direct, "share": SP})]
+    with pytest.raises(ValueError):
+        driver.file_link(direct, share="https://evil.example.com/x")
 
 
 def test_file_link_refuses_a_link_outside_sharepoint_without_asking_the_page(monkeypatch):
