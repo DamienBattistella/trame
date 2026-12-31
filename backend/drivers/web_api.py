@@ -1671,6 +1671,10 @@ class WebApiDriver:
             return cid
         return f"title-{cid}"
 
+    def thread_of_chat(self, chat_id: str) -> Optional[str]:
+        """thread_id de Trame d'une conversation Teams (origine d'un message transféré), ou None."""
+        return self._tid_of(chat_id)
+
     # Les épinglées de Teams, lues ici, font foi pour les favoris de Trame (choix de l'utilisateur).
     teams_pins_authoritative = True
 

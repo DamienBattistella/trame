@@ -543,10 +543,15 @@ export interface ThreadMessage {
 export interface MessageForward {
   sender: string;
   at: string;
+  /** Id Teams du message d'origine, et conversation de Trame où il se trouve, quand Teams les dit. */
+  id?: string | null;
+  thread_id?: string | null;
 }
 
 /** Le message cité au-dessus d'une réponse : auteur, heure telle que Teams l'affiche, extrait. */
 export interface MessageQuote {
+  /** Id Teams du message cité, quand Teams le donne : un clic sur la citation y mène. */
+  id?: string | null;
   sender: string;
   at: string;
   text: string;

@@ -3398,8 +3398,10 @@
         .map((el) => (isAppCard(el) ? appCard(el) : previewCard(el)))
         .filter((c) => c.title || c.url)
         .slice(0, 5);
+    const MESSAGE_ID = /^\d{10,20}$/;
     // Auteur, heure et extrait d'une citation : par leurs propriétés (service de chat), sinon
-    // par leurs lignes (auteur, heure si elle en a l'air, puis l'extrait).
+    // par leurs lignes (auteur, heure si elle en a l'air, puis l'extrait). `id` : le message
+    // cité (itemid du bloc Reply), absent quand Teams ne le donne pas.
     const quoteOf = (el) => {
       const prop = (k) => first(el, (x) => attr(x, "itemprop") === k);
       const lines = textOf(el).split("\n").map(one).filter(Boolean);
@@ -3410,7 +3412,20 @@
       const at = QUOTE_WHEN.test(lines[0] || "") && (preview || lines.length > 1) ? lines.shift() : "";
       const text = preview ? textOf(preview) : lines.join("\n");
       sender = sender.slice(0, 200);
-      return text || sender ? { sender, at: at.slice(0, 40), text: text.slice(0, 2000) } : null;
+      const id = attr(el, "itemid");
+      return text || sender ? { ...(MESSAGE_ID.test(id) ? { id } : {}), sender, at: at.slice(0, 40), text: text.slice(0, 2000) } : null;
+    };
+    // Message d'origine d'un transfert, d'après le lien « Accéder au message d'origine » de sa
+    // carte (…/l/message/{conversation}/{message}?…) ; vide sans ce lien.
+    const originOf = (el) => {
+      const link = first(el, (x) => /\/l\/message\/[^/]+\/\d{10,20}/.test(attr(x, "href")));
+      const m = link && /\/l\/message\/([^/]+)\/(\d{10,20})(?:[?#]|$)/.exec(attr(link, "href"));
+      if (!m) return {};
+      try {
+        return { id: m[2], thread: decodeURIComponent(m[1]) };
+      } catch {
+        return {};
+      }
     };
     // En-tête d'un message transféré : l'auteur et l'heure du message d'origine, par leurs
     // propriétés (service de chat : itemprop mri / time), sinon par les éléments nommés de la
@@ -3437,7 +3452,7 @@
           head.push(top);
         }
       }
-      return { ref: { sender: sender.slice(0, 200), at: at.slice(0, 40) }, head };
+      return { ref: { sender: sender.slice(0, 200), at: at.slice(0, 40), ...originOf(el) }, head };
     };
     const EMPTY = () => ({ text: "", links: [], cards: [], quote: null, forward: null, mentions: [] });
     return (root) => {
@@ -3925,6 +3940,8 @@
     const FWD_NAME = /^(displayName|imdisplayname|senderDisplayName|originalMessageSenderName|fromDisplayName|senderName|authorName|name)$/i;
     const FWD_TIME = /^(originalSentDateTime|originalarrivaltime|originalComposeTime|composetime|sentDateTime|createdDateTime|timestamp|time)$/i;
     const FWD_BODY = /^(originalMessageContent|originalContent|messageContent|content)$/i;
+    const FWD_ID = /^originalMessageId$/i;
+    const FWD_THREAD = /^original(Conversation|Thread|Chat)Id$/i;
     const stamp = (v) => {
       const n = typeof v === "number" || /^\d{10,16}$/.test(String(v)) ? Number(v) : Date.parse(String(v || ""));
       const d = new Date(n);
@@ -3954,6 +3971,8 @@
               if (!out.sender && typeof val === "string" && FWD_NAME.test(key) && val.trim()) out.sender = val.trim().slice(0, 200);
               else if (!out.at && FWD_TIME.test(key)) out.at = stamp(val);
               else if (!out.html && typeof val === "string" && FWD_BODY.test(key)) out.html = val;
+              else if (!out.id && FWD_ID.test(key) && /^\d{10,20}$/.test(String(val))) out.id = String(val);
+              else if (!out.thread && typeof val === "string" && FWD_THREAD.test(key)) out.thread = val;
             } else walk(val, depth + 1);
           }
         };
@@ -3990,6 +4009,9 @@
       const forward = deleted || !(p.forward || fp)
         ? null
         : { sender: (p.forward && p.forward.sender) || (fp && fp.sender) || "", at: (p.forward && p.forward.at) || (fp && fp.at) || "" };
+      // Le message d'origine : son id et sa conversation, ensemble ou pas du tout.
+      const origin = [p.forward, fp].find((f) => f && f.id && f.thread);
+      if (forward && origin) Object.assign(forward, { id: origin.id, thread: origin.thread });
       return {
         sender: String(raw.imdisplayname || "").trim(),
         text: deleted ? "Ce message a été supprimé." : String(p.text || "").replace(/\s+\n/g, "\n").trim(),
@@ -10807,7 +10829,9 @@
       const quoteSel = `${QUOTE_SEL}, [itemtype*="schema.skype.com/Reply" i]`;
       const quoteError = "citation non reconnue dans l’éditeur : modifie le message dans Teams";
       if (!original.quote && found.el.querySelector(quoteSel)) return fail(quoteError);
-      const sameQuote = (q) => JSON.stringify(q) === JSON.stringify(original.quote);
+      // Sans l'id : le bloc Reply de l'éditeur le porte, la carte affichée dans le fil non.
+      const quoteKey = (q) => JSON.stringify(q && [q.sender, q.at, q.text]);
+      const sameQuote = (q) => quoteKey(q) === quoteKey(original.quote);
       const btn = await barAction(found.el, "message-actions-edit", isEdit);
       if (!btn) return fail("ce message n'est pas à toi (pas de « Modifier » dans Teams) : rien n'a été modifié");
       if (!isOpen(name)) return fail("conversation changée avant la modification");

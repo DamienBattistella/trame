@@ -26,7 +26,7 @@ import { ScrollTimeline, type TimelineItem } from "@/components/ScrollTimeline";
 import { JumpToBottom } from "@/components/JumpToBottom";
 import { ReadOnView } from "@/components/ReadOnView";
 import { arrivals, unseenCount } from "@/lib/threadScroll";
-import { atPresent, foundIndex as indexOfFound, liveSpan, mergeNewer, mergeOlder, needsWindow, openWindow, type ThreadWindow } from "@/lib/threadWindow";
+import { atPresent, foundIndex as indexOfFound, liveSpan, mergeNewer, mergeOlder, needsWindow, openWindow, jumpHit, quotedIndex, type ThreadWindow } from "@/lib/threadWindow";
 import { OutgoingTyping, typingAllowed } from "@/lib/typingSignal";
 import { GifPicker } from "@/components/GifPicker";
 import { FactCheckPanel } from "@/components/FactCheckPanel";
@@ -53,7 +53,7 @@ import { doneFlashes } from "@/lib/doneFlash";
 import { DoneBadge, useDone } from "@/components/ui/done-check";
 import { threadOrder } from "@/lib/channelThreads";
 import { CANCELLED, DELETED_TEXT, Trame } from "@/api";
-import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageForward, MessageHit, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionPeople, teamsEmoticonUrl } from "@/types";
+import { AttachmentLimits, DraftItem, FactCheck, FactClaim, LinkCard, MeetingLink, MessageForward, MessageHit, MessageQuote, MessageRef, PendingFile, REACTIONS, Reaction, ReactionCount, ThreadMessage, WatchEntity, reactionGlyph, reactionPeople, teamsEmoticonUrl } from "@/types";
 import { filledData, isImageFile, knownLimits, limitsShort, limitsText, pastedFiles, rememberLimits, rememberSentPreviews, sentMessage, sentPreview, stageFiles } from "@/lib/attachments";
 import { addSent, beginSendRetry, keepSent, lastRead, latestFailedSend, onSentChange, queueSend, retouchable, retouchSent, sentById, sentIn, trailingRun, updateSent, withSent, type SendJob } from "@/lib/sentMessages";
 import { refusePastedFiles } from "@/lib/pasteRefusal";
@@ -119,14 +119,32 @@ const proposalRef = (m: ThreadMessage): MessageRef => {
 const Edited = () => <span title="Message modifié après l'envoi">Modifié</span>;
 const excerpt = (t: string, n = 90) => (t.length > n ? `${t.slice(0, n).trimEnd()}…` : t);
 /** Citation d'un message, dans le fil ou au-dessus de la zone de saisie (comme une réponse Teams). */
-function Quote({ target, className, children }: { target: MessageRef; className?: string; children?: React.ReactNode }) {
+function Quote({ target, className, children, lookups, onOpen }: {
+  target: MessageRef | MessageQuote;
+  className?: string;
+  children?: React.ReactNode;
+  /** Dans le fil : les liens de l'extrait s'ouvrent et montrent leur infobulle, comme dans un message. */
+  lookups?: Pick<React.ComponentProps<typeof MessageText>, "github" | "jiraIssue" | "jira">;
+  /** Va au message cité. Absent : la citation n'est pas cliquable. */
+  onOpen?: () => void;
+}) {
   return (
-    <div className={cn("flex min-w-0 items-start gap-2 rounded-lg border-l-2 border-link/60 bg-background/60 px-2.5 py-1.5 text-xs", className)}>
-      <div className="min-w-0 flex-1">
+    <div className={cn("relative flex min-w-0 items-start gap-2 rounded-lg border-l-2 border-link/60 bg-background/60 px-2.5 py-1.5 text-xs", onOpen && "transition-colors hover:bg-foreground/[0.06]", className)}>
+      {/* Bouton étendu sous le contenu : toute la citation se clique, ses liens gardent leur clic et leur survol. */}
+      {onOpen && (
+        <button
+          type="button"
+          aria-label={`Aller au message cité de ${target.sender || "la conversation"}`}
+          title="Aller au message cité"
+          onClick={onOpen}
+          className="absolute inset-0 cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-ring"
+        />
+      )}
+      <div className={cn("min-w-0 flex-1", onOpen && "pointer-events-none relative [&_a]:pointer-events-auto")}>
         <span className="font-medium">{target.sender || "Message"}</span>
         {target.at && <span className="ml-1.5 text-muted-foreground tabular-nums">{target.at}</span>}
         <p className="line-clamp-2 text-muted-foreground">
-          <MessageText text={target.text} interactive={false} markdown />
+          <MessageText text={target.text} interactive={Boolean(lookups)} markdown {...lookups} />
         </p>
       </div>
       {children}
@@ -136,16 +154,26 @@ function Quote({ target, className, children }: { target: MessageRef; className?
 
 /** Message transféré, comme dans Teams : l'auteur et l'heure du message d'origine en tête,
  *  son contenu dans un cadre à filet. */
-function Forwarded({ origin, children }: { origin: MessageForward; children: React.ReactNode }) {
+function Forwarded({ origin, onOpen, children }: { origin: MessageForward; onOpen?: () => void; children: React.ReactNode }) {
   const who = origin.sender || "un autre message";
+  const head = (
+    <>
+      <Forward className="size-3.5 shrink-0" aria-hidden />
+      <span className="sr-only">Transféré depuis</span>
+      <span className="truncate font-medium text-foreground/80">{origin.sender || "Message transféré"}</span>
+      {origin.at && <span className="shrink-0 tabular-nums">{origin.at}</span>}
+    </>
+  );
+  const line = "mb-1 flex min-w-0 max-w-full items-center gap-1.5 text-xs text-muted-foreground";
   return (
     <div className="min-w-0 rounded-lg border-l-2 border-muted-foreground/40 bg-background/40 px-3 py-2">
-      <div className="mb-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" title={`Transféré depuis ${who}`}>
-        <Forward className="size-3.5 shrink-0" aria-hidden />
-        <span className="sr-only">Transféré depuis</span>
-        <span className="truncate font-medium text-foreground/80">{origin.sender || "Message transféré"}</span>
-        {origin.at && <span className="shrink-0 tabular-nums">{origin.at}</span>}
-      </div>
+      {onOpen ? (
+        <button type="button" title="Aller au message d'origine" onClick={onOpen} className={cn(line, "cursor-pointer rounded hover:underline focus-visible:outline-2 focus-visible:outline-ring")}>
+          {head}
+        </button>
+      ) : (
+        <div className={line} title={`Transféré depuis ${who}`}>{head}</div>
+      )}
       {children}
     </div>
   );
@@ -696,6 +724,8 @@ export function DiscussionView({
   favorite = false,
   onFavorite,
   browsed = false,
+  onOpenMessage,
+  canOpen,
 }: {
   trame: Trame;
   conversation: WatchEntity;
@@ -714,6 +744,9 @@ export function DiscussionView({
   /** Canal lu depuis « Équipes » sans être dans la liste : pas de mode Auto, et aucune réponse
    *  préparée d'office (« Proposer » reste là). */
   browsed?: boolean;
+  /** Ouvrir une autre conversation sur un message (origine d'un message transféré), si Trame la connaît. */
+  onOpenMessage?: (hit: MessageHit) => void;
+  canOpen?: (threadId: string) => boolean;
 }) {
   const { discussionHistory } = trame;
   const cached = discussionHistory.peek(c.threadId);
@@ -1776,14 +1809,48 @@ export function DiscussionView({
   const scrollEl = useCallback(() => scroller.current?.scrollRef.current ?? null, []);
   // Saut depuis la chronologie : le message au centre, un bref halo pour le retrouver.
   // Saut immédiat : un défilement animé serait repris par l'accroche en bas du fil.
-  const jump = useCallback((key: string) => {
+  // `smooth` : le fil défile jusqu'au message (citation), le halo l'attend à l'arrivée.
+  const jump = useCallback((key: string, smooth = false) => {
     const box = scroller.current?.scrollRef.current;
     const el = box?.querySelector<HTMLElement>(`[data-msg-key="${CSS.escape(key)}"]`);
     if (!el) return;
     scroller.current?.stopScroll();
-    el.scrollIntoView({ block: "center" });
-    if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) el.animate([{ backgroundColor: "color-mix(in oklab, var(--link) 14%, transparent)" }, { backgroundColor: "transparent" }], { duration: 1200, easing: "cubic-bezier(0.16, 1, 0.3, 1)" });
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const halo = () => void el.animate([{ backgroundColor: "color-mix(in oklab, var(--link) 14%, transparent)" }, { backgroundColor: "transparent" }], { duration: 1200, easing: "cubic-bezier(0.16, 1, 0.3, 1)" });
+    const before = box!.scrollTop;
+    el.scrollIntoView({ block: "center", behavior: smooth && !still ? "smooth" : "instant" });
+    if (still) return;
+    if (!smooth) return halo();
+    // Déjà au centre : rien ne défile, `scrollend` ne viendra pas.
+    let done = false;
+    const arrived = () => {
+      if (done) return;
+      done = true;
+      box!.removeEventListener("scrollend", arrived);
+      halo();
+    };
+    box!.addEventListener("scrollend", arrived);
+    window.setTimeout(() => box!.scrollTop === before && arrived(), 150);
   }, []);
+  // Clic sur une citation : le message cité, dans le fil chargé ou, plus ancien, dans une
+  // fenêtre ouverte autour de lui. Le fil reste tel quel si Teams ne le rend pas.
+  const openMessage = async (at: number, id: string | null | undefined) => {
+    if (at >= 0) return jump(keys[at], true);
+    if (!id || jumping || (await openOn(id)) || !mounted.current) return;
+    toast.error("Ouverture du message impossible", { description: "Teams ne rend pas ce message : il est peut-être supprimé, ou trop ancien. « Ouvrir dans Teams » est dans le menu ⋯." });
+  };
+  const quoteLookups = { github: trame.githubLink, jiraIssue: trame.jiraLink, jira };
+  const quoteOpener = (quote: MessageRef | MessageQuote, from: number) => {
+    const at = quotedIndex(shown, from, quote);
+    return at >= 0 || quote.id ? () => void openMessage(at, quote.id) : undefined;
+  };
+  // Message transféré : dans ce fil, ou dans une autre conversation que Trame sait ouvrir.
+  const forwardOpener = ({ id, thread_id: threadId, sender }: MessageForward, text: string) => {
+    if (!id || !threadId) return undefined;
+    if (threadId === c.threadId) return () => void openMessage(shown.findIndex((m) => m.id === id), id);
+    const hit = jumpHit({ threadId, messageId: id, sender, text });
+    return hit && onOpenMessage && canOpen?.(threadId) ? () => onOpenMessage(hit) : undefined;
+  };
 
   // Le résultat porte l'id de son message et il n'est pas dans le fil chargé : le fil s'ouvre
   // sur lui (fenêtre autour du message), une seule fois par résultat.
@@ -2052,9 +2119,9 @@ export function DiscussionView({
                 ) : (
                   <>
                     {(m.mine || !row.head) && m.importance && <ImportanceTag importance={m.importance} />}
-                    {(m.replyTo || m.quote) && <Quote target={(m.replyTo || m.quote)!} />}
+                    {(m.replyTo || m.quote) && <Quote target={(m.replyTo || m.quote)!} lookups={quoteLookups} onOpen={quoteOpener((m.replyTo || m.quote)!, i)} />}
                     {m.forward ? (
-                      <Forwarded origin={m.forward}>
+                      <Forwarded origin={m.forward} onOpen={forwardOpener(m.forward, m.text)}>
                         <MessageText
                           text={m.text}
                           links={m.links}

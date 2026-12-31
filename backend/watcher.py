@@ -3600,9 +3600,15 @@ class Watcher:
                  "images": [i.model_dump() for i in m.images], "seen": m.seen, "deleted": m.deleted,
                  "links": [link.model_dump() for link in m.links], "cards": [c.model_dump() for c in m.cards],
                  "quote": m.quote.model_dump() if m.quote else None,
-                 "forward": m.forward.model_dump() if m.forward else None, "mentions": list(m.mentions), "edited": m.edited,
+                 "forward": self._forward_row(m.forward) if m.forward else None, "mentions": list(m.mentions), "edited": m.edited,
                  "importance": m.importance, "thread_root": m.thread_root}
                 for m in msgs]
+
+    def _forward_row(self, origin: ForwardRef) -> dict:
+        """Origin of a forwarded message, with the Trame conversation that holds it when known."""
+        find = getattr(self.driver, "thread_of_chat", None)
+        thread_id = find(origin.chat) if origin.chat and callable(find) else None
+        return {"sender": origin.sender, "at": origin.at, "id": origin.id if thread_id else None, "thread_id": thread_id}
 
     # --- Lecture enrichie par le service de chat (docs/teams-web-api.md, § 23) ---------------
     WINDOW_ANCHOR = re.compile(r"[A-Za-z0-9_-]{1,40}")

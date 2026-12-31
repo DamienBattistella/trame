@@ -20,6 +20,7 @@ export function demoHistory(who: string): ThreadMessage[] {
     other("h08", "24/11 14:06", "Elle bloque sur un test d'intégration, rien de grave."),
     me("h09", "24/11 16:30", `Commit du correctif : ${GH}/commit/8a742d3f2b9c41d0e7a1`),
     other("h10", "24/11 17:48", "Merci, je relance la CI."),
+    other("h10b", "24/11 17:50", `${GH}/issues/198`),
     other("h11", "Hier 08:55", "Point rapide avant le comité :"),
     other(
       "h12",
@@ -58,8 +59,10 @@ export function demoHistory(who: string): ThreadMessage[] {
       { forward: { sender: "Claire Dubois", at: "02/12/2026 08:10" } }
     ),
     me("h28", "08:58", "Je traite les remarques ce matin.", {
-      quote: { sender: who, at: "08:41", text: "Bonjour ! Lucas a relu, deux remarques mineures." },
+      quote: { id: "h26", sender: who, at: "08:41", text: "Bonjour ! Lucas a relu, deux remarques mineures." },
       edited: true,
     }),
+    // Réponse à un message bien plus haut dans le fil, qui n'est qu'un lien GitHub.
+    other("h29", "09:02", "😄 ✋", { quote: { id: "h10b", sender: who, at: "24/11 17:50", text: `${GH}/issues/198` } }),
   ];
 }

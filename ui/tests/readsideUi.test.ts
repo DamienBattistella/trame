@@ -8,7 +8,7 @@ import type { MessageHit, ThreadMessage } from "../src/types.ts";
 import { type ActivityRow, groupReactions, markActivityRead, markAllActivityRead, restoreActivityUnread, rowPending, rowUnread, unreadIdsOf } from "../src/lib/teamsActivity.ts";
 import { readersLabel, receiptsKey, seenLine, seenSource, type ThreadReceipts } from "../src/lib/receipts.ts";
 import { OutgoingTyping, TYPING_EVERY_MS, typingAllowed } from "../src/lib/typingSignal.ts";
-import { atPresent, foundIndex, hasMessage, jumpHit, liveSpan, mergeNewer, mergeOlder, needsWindow, openWindow } from "../src/lib/threadWindow.ts";
+import { atPresent, foundIndex, hasMessage, jumpHit, liveSpan, mergeNewer, mergeOlder, needsWindow, openWindow, quotedIndex } from "../src/lib/threadWindow.ts";
 
 const item = (id: string | null, over: Partial<TeamsActivityItem> = {}): TeamsActivityItem => ({
   kind: "mention", type: "mention", subtype: "", at: "2026-11-20T10:00:00", from: "Ana Lima", conversation: "Équipe", threadId: "19:a@thread.v2",
@@ -181,6 +181,16 @@ test("un côté se ferme quand il n'y a plus rien, ou qu'une page n'apporte rien
   assert.equal(atPresent(null), false);
   // Le fil vivant relit assez de messages pour garder le message ouvert, dans les limites du moteur.
   assert.deepEqual([liveSpan(12, 30, 500), liveSpan(480, 30, 500), liveSpan(0, 30, 500)], [42, 500, 30]);
+});
+
+test("message cité : par son id ; sans id, par son auteur et son extrait, plus haut que la réponse", () => {
+  const shown = [msg("1", "Le budget\nest validé pour 2027"), msg("2", "Autre chose"), msg("3", "D'accord"), msg("4", "Le budget est validé pour 2027")];
+  const quote = { sender: "Ana Lima", text: "Le budget est validé…" };
+  assert.equal(quotedIndex(shown, 2, { ...quote, id: "2" }), 1); // l'id fait foi sur le texte
+  assert.equal(quotedIndex(shown, 2, { ...quote, id: "9" }), -1); // plus ancien : à ouvrir par une fenêtre
+  assert.equal(quotedIndex(shown, 2, quote), 0); // extrait coupé, sur une ligne ; jamais un message plus récent
+  assert.equal(quotedIndex(shown, 2, { ...quote, sender: "Paul" }), -1);
+  assert.equal(quotedIndex(shown, 2, { ...quote, text: "" }), -1);
 });
 
 test("le message ouvert est retrouvé par son id, sinon par son texte, jamais par un texte vide", () => {
