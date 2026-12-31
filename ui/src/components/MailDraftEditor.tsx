@@ -4,10 +4,10 @@ import { toast } from "sonner";
 import type { Trame } from "@/api";
 import type { MailDraft } from "@/types";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { ComposerTextarea } from "@/components/ComposerTextarea";
 import { IconAction } from "@/components/IconAction";
 import { LoadState } from "@/components/LoadState";
+import { mailFieldInput, mailFieldLabel, mailFieldRow, MailRecipientFields } from "@/components/MailRecipientFields";
 import { PendingFiles } from "@/components/PendingFiles";
 import { replyComposerSurface, replyProposalTextarea } from "@/components/ReplyProposal";
 import { addFiles, humanSize, limitsText, OUTLOOK_WEB_LIMITS, pastedFiles } from "@/lib/attachments";
@@ -18,13 +18,6 @@ type Editing = { draft: MailDraft; form: DraftForm };
 /** Les brouillons en cours de modification : gardés quand on change de fil ou de section ; null, pas encore lu. */
 const editing = new Map<string, Editing | null>();
 export const isEditingDraft = (id: string) => editing.has(id);
-
-const FIELDS = [
-  { key: "to", label: "À" },
-  { key: "cc", label: "Cc" },
-  { key: "bcc", label: "Cci" },
-  { key: "subject", label: "Objet" },
-] as const;
 
 /**
  * Modifier un brouillon Outlook sur place. Le texte seul se modifie : la signature et l'échange cité
@@ -110,15 +103,12 @@ export function MailDraftEditor({ trame, messageId, conversationId, onClose, onS
         void attach(Array.from(e.dataTransfer.files));
       }}
     >
-      {FIELDS.map(({ key, label }) => (
-        <label key={key} className="flex items-center gap-2 text-sm">
-          <span className="w-10 shrink-0 text-muted-foreground">{label}</span>
-          <Input value={form[key]} onChange={(e) => set({ [key]: e.target.value })} disabled={saving} className="h-8"
-            placeholder={key === "subject" ? undefined : "adresse@exemple.fr, autre@exemple.fr"} maxLength={key === "subject" ? 255 : undefined} />
-        </label>
-      ))}
-      {invalid.length > 0 && <p role="alert" className="text-xs text-destructive">Pas une adresse : {invalid.join(", ")}</p>}
       <div className={replyComposerSurface}>
+        <MailRecipientFields form={form} people={[...draft.to, ...draft.cc, ...draft.bcc]} disabled={saving} onChange={set} />
+        <label className={mailFieldRow}>
+          <span className={mailFieldLabel}>Objet</span>
+          <input value={form.subject} onChange={(e) => set({ subject: e.target.value })} disabled={saving} className={mailFieldInput} maxLength={255} />
+        </label>
         <ComposerTextarea
           value={form.text}
           emojiTone={trame.emojiTone}
@@ -165,6 +155,7 @@ export function MailDraftEditor({ trame, messageId, conversationId, onClose, onS
           </div>
         </div>
       </div>
+      {invalid.length > 0 && <p role="alert" className="text-xs text-destructive">Pas une adresse : {invalid.join(", ")}</p>}
       {draft.formattingLost && changes.text !== undefined && (
         <p role="status" className="flex items-start gap-2 text-xs text-muted-foreground">
           <AlertTriangle className="mt-px size-3.5 shrink-0 text-warning" aria-hidden /> Ce texte contient une image ou un tableau : enregistrer ta modification les retire. Pour les garder, modifie-le dans Outlook.

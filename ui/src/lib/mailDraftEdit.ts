@@ -1,5 +1,5 @@
-import type { MailAttachment, MailDraft, PendingFile } from "@/types";
-import { forwardAddresses } from "./mail.ts";
+import type { MailAttachment, MailDraft, MailPerson, PendingFile } from "@/types";
+import { forwardAddresses, outsiders, sendWarnings, who } from "./mail.ts";
 
 /** Ce que l'utilisateur modifie sur un brouillon Outlook, tel qu'il le voit à l'écran. */
 export interface DraftForm {
@@ -16,8 +16,9 @@ export interface DraftForm {
 /** Seuls les champs changés : un champ absent n'est pas touché dans Outlook. */
 export type DraftChanges = Partial<{ to: string[]; cc: string[]; bcc: string[]; subject: string; text: string }>;
 
-const PEOPLE = ["to", "cc", "bcc"] as const;
-const TYPED = [...PEOPLE, "subject", "text"] as const;
+export const RECIPIENT_FIELDS = ["to", "cc", "bcc"] as const;
+export type RecipientField = (typeof RECIPIENT_FIELDS)[number];
+const TYPED = [...RECIPIENT_FIELDS, "subject", "text"] as const;
 
 export const draftForm = (d: MailDraft): DraftForm => ({
   to: d.to.map((p) => p.address || p.name).join(", "),
@@ -29,11 +30,30 @@ export const draftForm = (d: MailDraft): DraftForm => ({
   removed: [],
 });
 
+/** Les destinataires d'un champ, un par pastille ; ce qui n'est pas une adresse reste tel quel, à corriger. */
+export function recipientTokens(value: string): string[] {
+  const tokens = value.split(/[,;\n]+/).flatMap((part) => {
+    const { valid, invalid } = forwardAddresses(part);
+    return invalid.length ? [part.trim()] : valid;
+  });
+  return [...new Set(tokens.filter(Boolean))];
+}
+
+/** Un destinataire glissé d'un champ à l'autre, jamais en double à l'arrivée ; null : rien à changer. */
+export function moveRecipient(form: DraftForm, from: RecipientField, token: string, to: RecipientField): Partial<DraftForm> | null {
+  const source = recipientTokens(form[from]);
+  if (from === to || !source.includes(token)) return null;
+  return {
+    [from]: source.filter((t) => t !== token).join(", "),
+    [to]: [...new Set([...recipientTokens(form[to]), token])].join(", "),
+  };
+}
+
 export function draftChanges(d: MailDraft, form: DraftForm): { changes: DraftChanges; invalid: string[]; dirty: boolean } {
   const base = draftForm(d);
   const changes: DraftChanges = {};
   const invalid: string[] = [];
-  for (const field of PEOPLE) {
+  for (const field of RECIPIENT_FIELDS) {
     const typed = forwardAddresses(form[field]);
     const before = forwardAddresses(base[field]);
     // Un destinataire déjà illisible dans Outlook ne bloque pas les autres champs.
@@ -63,4 +83,19 @@ export function rebaseForm(form: DraftForm, before: MailDraft, fresh: MailDraft)
   next.files = form.files.filter((f) => !arrived.has(f.name.toLowerCase()));
   next.removed = form.removed.filter((id) => (fresh.files ?? []).some((f) => f.id === id));
   return next;
+}
+
+/** Avant d'envoyer un brouillon : ce qui l'empêche, et ce qu'il faut vérifier. */
+export function sendCheck(d: MailDraft, me: MailPerson | null): { blocked: string | null; warnings: string[] } {
+  const people = [...d.to, ...d.cc, ...d.bcc];
+  const unreadable = people.filter((p) => forwardAddresses(p.address).valid.length !== 1);
+  return {
+    blocked: !people.length ? "Aucun destinataire : ajoute-en un avec Modifier."
+      : unreadable.length ? `Sans adresse lisible : ${unreadable.map(who).join(", ")}. Corrige avec Modifier.` : null,
+    warnings: [
+      ...(d.subject.trim() ? [] : ["Ce mail n'a pas d'objet."]),
+      // Liste de fichiers illisible : on n'affirme pas qu'il n'y en a pas.
+      ...sendWarnings(outsiders(people, me), d.files ? d.files.length : 1, d.text),
+    ],
+  };
 }

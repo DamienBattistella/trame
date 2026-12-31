@@ -568,11 +568,14 @@ class MailGestureBody(BaseModel):
 MailAddresses = Optional[list[Annotated[str, Field(max_length=200)]]]
 
 
-class MailDraftBody(BaseModel):
+class MailDraftSendBody(BaseModel):
     message_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
     conversation_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
     # La version ouverte dans l'interface : refusé si le brouillon a changé dans Outlook depuis.
     revision: str = Field(min_length=1, max_length=400)
+
+
+class MailDraftBody(MailDraftSendBody):
     # Un champ absent n'est pas touché.
     to: MailAddresses = Field(default=None, max_length=30)
     cc: MailAddresses = Field(default=None, max_length=30)
@@ -1472,7 +1475,12 @@ def create_app(
     @app.get("/api/mail/draft")
     def mail_draft(message_id: str, conversation_id: str):
         """Un brouillon Outlook prêt à être modifié : destinataires, objet, texte, pièces jointes."""
-        return {"ok": True, **watcher.mail_draft_open(message_id, conversation_id)}
+        return {"ok": True, **watcher.mail_draft_open(message_id, conversation_id, rich=True)}
+
+    @app.post("/api/mail/draft/send")
+    def mail_draft_send(body: MailDraftSendBody):
+        """Envoie un brouillon Outlook après confirmation, s'il n'a pas changé depuis l'aperçu."""
+        return {"ok": True, **watcher.mail_draft_send(body.message_id, body.conversation_id, body.revision)}
 
     @app.post("/api/mail/draft")
     def mail_draft_save(body: MailDraftBody):

@@ -221,7 +221,11 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
   les fichiers joints, et signale une **pièce jointe annoncée** dans le texte quand aucune n'est jointe.
 - **Modifier un brouillon** (Outlook intégré) : **Modifier** sur le brouillon ouvert, puis À, Cc, Cci, objet, texte
   et pièces jointes. La signature et l'échange cité restent. Si le brouillon a changé dans Outlook entre-temps, il
-  est relu et la saisie est gardée. Rien n'est envoyé : l'envoi se fait depuis Outlook.
+  est relu et la saisie est gardée. Enregistrer n'envoie rien. Chaque destinataire est une pastille qui se glisse
+  entre À, Cc et Cci (au clavier : Alt+↑/↓) ; rien ne change dans Outlook avant **Enregistrer**.
+- **Envoyer un brouillon** : **Envoyer…** sur le brouillon ouvert, si le jeton porte `Mail.Send`. La confirmation
+  montre le brouillon relu dans Outlook (À, Cc, Cci, objet, fichiers, corps). Seule cette version part ; changé
+  entre-temps, rien n'est envoyé. Un envoi non prouvé demande de relire le fil avant de recommencer.
 - Jamais de mode automatique pour les mails.
 
 **MCP** : `list_mails`, `read_mail` (rend `truncated`, et les noms et tailles des pièces jointes), `suggest_mail_reply` (lecture),

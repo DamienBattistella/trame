@@ -466,3 +466,9 @@ export function applyConfirmedMailReactions(messages: MailMessage[], messageId: 
   });
   return touched ? out : messages;
 }
+
+/** Ce qui mérite un regard avant d'envoyer un mail, quel qu'il soit. */
+export const sendWarnings = (outside: MailPerson[], files: number, text: string): string[] => [
+  ...(outside.length ? [`Hors de ton domaine : ${outside.map(who).join(", ")}`] : []),
+  ...(!files && announcesAttachment(text) ? ["Le texte annonce une pièce jointe, mais aucune n'est jointe."] : []),
+];

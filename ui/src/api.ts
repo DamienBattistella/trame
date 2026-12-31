@@ -1672,7 +1672,7 @@ const DEMO_ME: MailPerson = { name: "Damien", address: "damien@exemple.fr" };
 const mapMailDraft = (d: any): MailDraft => ({
   id: String(d.draft_id || ""), conversationId: String(d.conversation_id || ""), revision: String(d.revision || ""),
   to: (d.to || []).map(mailPerson), cc: (d.cc || []).map(mailPerson), bcc: (d.bcc || []).map(mailPerson),
-  subject: String(d.subject || ""), text: String(d.text || ""),
+  subject: String(d.subject || ""), text: String(d.text || ""), bodyHtml: String(d.body_html || ""),
   files: Array.isArray(d.files) ? d.files.map(mapMailAttachment).filter((a: MailAttachment) => a.id) : null,
   formattingLost: d.formatting_lost === true, signature: d.signature === true, quote: d.quote === true, webLink: String(d.web_link || ""),
 });
@@ -3621,10 +3621,20 @@ export function useTrame() {
       const m = demoRef.current ? demoMailFolder("drafts").find((x) => x.id === messageId) : undefined;
       if (!m) return { ok: false, error: OFFLINE };
       return demo(300, { draft: demoDrafts.get(messageId) ?? { id: m.id, conversationId, revision: "1", to: m.to.filter((p) => p.address), cc: m.cc, bcc: [],
-        subject: m.subject, text: m.preview, files: [], formattingLost: false, signature: true, quote: false, webLink: "" } });
+        subject: m.subject, text: m.preview, bodyHtml: "", files: [], formattingLost: false, signature: true, quote: false, webLink: "" } });
     }
     const res = await request<Record<string, unknown>>("GET", `/api/mail/draft?${new URLSearchParams({ message_id: messageId, conversation_id: conversationId })}`);
     return res.ok ? { ok: true, draft: mapMailDraft(res) } : res;
+  };
+  /** Envoie le brouillon confirmé, dans la version lue (`revision`) : jamais rejoué. */
+  const mailDraftSend = async (draft: MailDraft): Promise<Result<{ sent: boolean }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE, code: "error" };
+      return { ok: false, error: "Démo : l'envoi se fait quand Trame est relié à Teams.", code: "error" };
+    }
+    return lostAnswer("send", await request<{ sent: boolean }>("POST", "/api/mail/draft/send", {
+      message_id: draft.id, conversation_id: draft.conversationId, revision: draft.revision,
+    }));
   };
   /** Enregistre un brouillon dans Outlook et le rend relu : seuls les champs donnés changent, rien n'est envoyé. */
   const mailDraftSave = async (draft: MailDraft, changes: DraftChanges, files: PendingFile[], removed: string[]): Promise<Result<{ draft: MailDraft }>> => {
@@ -4968,6 +4978,7 @@ export function useTrame() {
     mailGesture,
     mailDraftOpen,
     mailDraftSave,
+    mailDraftSend,
     mailEmpty,
     mailAttachment,
     mailMime,
