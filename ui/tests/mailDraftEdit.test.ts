@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { draftChanges, draftForm, keptFiles, rebaseForm } from "../src/lib/mailDraftEdit.ts";
+import { draftChanges, draftForm, keptFiles, rebaseForm, sendCheck } from "../src/lib/mailDraftEdit.ts";
 import type { MailDraft } from "../src/types.ts";
 
 const person = (address: string) => ({ name: "", address });
 const file = (id: string, name: string) => ({ id, name, type: "", size: 1, kind: "file" as const });
 const draft = (over: Partial<MailDraft> = {}): MailDraft => ({
   id: "d1", conversationId: "c1", revision: "v1", to: [person("ana@ex.fr")], cc: [person("seb@ex.fr")], bcc: [], subject: "Devis",
-  text: "Bonjour", files: [file("a1", "v1.pdf")], formattingLost: false, signature: true, quote: true, webLink: "", ...over,
+  text: "Bonjour", bodyHtml: "", files: [file("a1", "v1.pdf")], formattingLost: false, signature: true, quote: true, webLink: "", ...over,
 });
 const pending = (name: string) => ({ id: name, name, size: 1, type: "", data: "eA==" });
 
@@ -35,4 +35,16 @@ test("brouillon changé dans Outlook : la saisie est gardée, le reste est à jo
   assert.deepEqual([next.text, next.subject], ["Mon texte", "Objet d'Outlook"]);
   assert.deepEqual([next.files.map((f) => f.name), next.removed], [["autre.pdf"], ["a1"]]);
   assert.deepEqual(keptFiles(fresh, next).map((f) => f.name), ["V2.pdf"]);
+});
+
+test("envoi : bloqué sans destinataire lisible, averti pour le reste, Cci compris", () => {
+  const me = { name: "Moi", address: "moi@ex.fr" };
+  assert.deepEqual(sendCheck(draft(), me), { blocked: null, warnings: [] });
+  assert.match(sendCheck(draft({ to: [], cc: [] }), me).blocked!, /Aucun destinataire/);
+  assert.match(sendCheck(draft({ to: [{ name: "Équipe", address: "" }] }), me).blocked!, /Équipe/);
+  const w = sendCheck(draft({ bcc: [person("eve@ailleurs.fr")], subject: "", text: "Voir ci-joint", files: [] }), me).warnings;
+  assert.equal(w.length, 3);
+  assert.match(w[0], /eve@ailleurs\.fr/);
+  // Liste de fichiers inconnue : on n'affirme pas qu'il n'y en a pas.
+  assert.equal(sendCheck(draft({ text: "Voir ci-joint", files: null }), me).warnings.length, 0);
 });

@@ -27,6 +27,7 @@ import type { PeopleIndex } from "@/lib/people";
 import { ImageViewer } from "@/components/ImageViewer";
 import { PendingFiles } from "@/components/PendingFiles";
 import { isEditingDraft, MailDraftEditor } from "@/components/MailDraftEditor";
+import { MailDraftSend } from "@/components/MailDraftSend";
 import { ResizableListPane } from "@/components/ResizableListPane";
 import { isDesktop, openExternal, outlookWebOpen, saveMailEml } from "@/desktop";
 import { cn } from "@/lib/utils";
@@ -1049,6 +1050,13 @@ export function MailBox({ trame }: { trame: Trame }) {
     if (draft.conversationId && draft.conversationId !== from) setOpen(draft.conversationId);
     else void readThread(from, true);
   };
+  const draftSent = (from: string, draft: MailDraft) => {
+    doneFlashes.flash(folderDone("sentitems"), `Mail envoyé à ${[...draft.to, ...draft.cc, ...draft.bcc].map(who).join(", ")}`);
+    for (const f of ["drafts", "sentitems", "all"] as MailFolder[]) memory.folders.delete(f);
+    memory.threads.delete(from);
+    if (folderRef.current !== "inbox") void load();
+    if (wanted.current === from) void readThread(from, true);
+  };
   const runMailAction = (action: MailAction): boolean => {
     if (action === "undo") {
       const last = undos.last();
@@ -1463,6 +1471,10 @@ export function MailBox({ trame }: { trame: Trame }) {
                           <Button variant="outline" size="sm" className="shrink-0 rounded-full" onClick={() => setEditor({ id: m.id })}>
                             <Pencil className="size-4" /> Modifier
                           </Button>
+                        )}
+                        {voieB && m.draft && !isSecret(m) && !editsDraft(m) && (
+                          <MailDraftSend trame={trame} message={m} conversationId={open} me={me} canSend={canSend}
+                            onReread={() => readThread(open, true)} onSent={(draft) => draftSent(open, draft)} />
                         )}
                         {!m.draft && (
                           <Button

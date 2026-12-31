@@ -894,6 +894,8 @@ export interface MailDraft {
   subject: string;
   /** Le texte de l'utilisateur en Markdown, sans la signature ni l'échange cité. */
   text: string;
+  /** Le corps entier, signature et échange cité compris : l'aperçu avant l'envoi. */
+  bodyHtml: string;
   /** null : Outlook n'a pas donné la liste. */
   files: MailAttachment[] | null;
   /** Le texte porte une image ou un tableau que le Markdown ne garde pas. */

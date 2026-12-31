@@ -986,6 +986,28 @@ def test_api_saves_an_edited_draft_and_refuses_a_stale_one(make_client, monkeypa
     assert r.status_code == 502 and "enregistré" in r.json()["error"] and draft["subject"] == "Neuf"
 
 
+def test_api_sends_only_the_confirmed_version_of_a_draft(make_client, monkeypatch):
+    from tests.test_mail import CONV
+
+    client, watcher, _ = make_client()
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    where = {"message_id": "AAMkDRAFT01", "conversation_id": CONV}
+    sent, answer = [], {"ok": True, "sent": True}
+
+    def rpc(op, **args):
+        sent.append((args["action"], args["revision"]))
+        return answer
+
+    monkeypatch.setattr(watcher.outlook_mail, "_rpc", rpc)
+    assert client.post("/api/mail/draft/send", json=where).status_code == 422 and not sent
+    r = client.post("/api/mail/draft/send", json={**where, "revision": "v1"})
+    assert r.status_code == 200 and r.json()["sent"] and sent == [("send", "v1")]
+    # Sans preuve, l'envoi est dit incertain et n'est pas rejoué.
+    answer = {"ok": False, "reason": "uncertain", "error": "Action non confirmée."}
+    r = client.post("/api/mail/draft/send", json={**where, "revision": "v2"})
+    assert r.status_code == 409 and r.json()["code"] == "uncertain" and len(sent) == 2
+
+
 def test_mail_react_gesture_and_thread_reactions(make_client, monkeypatch):
     from tests.test_mail import CONV, MID
 

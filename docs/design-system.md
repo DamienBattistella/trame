@@ -62,6 +62,7 @@ Un verbe, une icône, sur tous les écrans. Le libellé est aussi l'infobulle et
 | Fichier reçu dans une discussion | Télécharger (toujours visible) ; puis dans ⋯ : Copier le lien, Ouvrir dans le navigateur, Ouvrir dans Teams. Un clic sur la carte ouvre ce que SharePoint sait montrer (Office, PDF, texte), télécharge le reste (`fileKind`, `lib/attachments.ts`) | `Download` ; `Link2` ; `ExternalLink` |
 | Remettre au propre un texte collé (réponse à un mail) | Mettre en forme ; toast avec **Annuler** | `WandSparkles` (`lib/tidyText.ts`) |
 | Modifier un brouillon Outlook | Modifier (sur le brouillon ouvert) ; puis **Enregistrer** / **Annuler** dans `MailDraftEditor` | `Pencil` ; `Save` |
+| Envoyer un brouillon Outlook | Envoyer… (sur le brouillon ouvert, après Modifier) ; confirmation avec destinataires et aperçu (`MailDraftSend`) | `Send` |
 | Hauteur de la zone de saisie d'un mail | Agrandir la zone de saisie / Réduire la zone de saisie | `Maximize2` / `Minimize2` |
 | Réflexion | Réflexion du modèle | `Brain`, bouton bascule (`aria-pressed`) |
 | Autres actions (message, en-tête) | Plus d'actions | `MoreHorizontal` (menu) ; en en-tête, composant `MoreMenu` |

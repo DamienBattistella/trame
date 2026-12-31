@@ -1875,9 +1875,10 @@ class Watcher:
                 raise ActionError(422, "Objet trop long : 255 caractères au plus. Rien n'est modifié.")
         return out
 
-    def mail_draft_open(self, message_id: str, conversation_id: str) -> dict:
+    def mail_draft_open(self, message_id: str, conversation_id: str, *, rich: bool = False) -> dict:
         """Un brouillon Outlook prêt à être modifié : destinataires, objet, pièces jointes et le texte
-        de l'utilisateur en Markdown. La signature et l'échange cité sont signalés, pas rendus."""
+        de l'utilisateur en Markdown. La signature et l'échange cité sont signalés, pas rendus
+        (rich : le corps HTML entier en plus, pour l'aperçu avant l'envoi)."""
         raw = self.mail_draft("open", message_id, conversation_id)
         html = str(raw.get("body_html") or "")
         if raw.get("body_type") == "text":
@@ -1886,7 +1887,20 @@ class Watcher:
             body = split_draft(html)
             text, lossy = draft_markdown(body.own)
         return {**{k: raw.get(k) for k in self.MAIL_DRAFT_FIELDS}, "files": raw.get("files"), "text": text,
-                "formatting_lost": lossy, "signature": bool(body and body.signature), "quote": bool(body and body.quote)}
+                "formatting_lost": lossy, "signature": bool(body and body.signature), "quote": bool(body and body.quote),
+                **({"body_html": html if body else plain_html(html)} if rich else {})}
+
+    def mail_draft_send(self, message_id: str, conversation_id: str, revision: str) -> dict:
+        """Envoie le brouillon que l'utilisateur vient de confirmer : seulement cette version-là,
+        prouvé dans Éléments envoyés, jamais rejoué."""
+        try:
+            self.mail_draft("send", message_id, conversation_id, revision=revision)
+        except ActionError as e:
+            if e.code == "uncertain":
+                self.log("warn", "Envoi d'un brouillon non prouvé : vérifie Éléments envoyés avant de renvoyer")
+            raise
+        self.log("sent", "Brouillon envoyé depuis Outlook")
+        return {"sent": True}
 
     def mail_draft_edit(self, message_id: str, conversation_id: str, *, to: Optional[list] = None,
                         cc: Optional[list] = None, bcc: Optional[list] = None, subject: Optional[str] = None,
@@ -1934,7 +1948,7 @@ class Watcher:
         except ActionError as e:
             e.message += done
             raise
-        return self.mail_draft_open(message_id, conv)
+        return self.mail_draft_open(message_id, conv, rich=True)
 
     def mail_draft_create(self, *, to: Optional[list] = None, cc: Optional[list] = None, bcc: Optional[list] = None,
                           subject: str = "", text_html: str = "", files: Optional[list] = None) -> dict:
