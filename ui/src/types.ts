@@ -881,6 +881,28 @@ export interface MailMessage {
   reaction_counts?: ReactionCount[];
 }
 
+/** Un brouillon Outlook ouvert pour être modifié. */
+export interface MailDraft {
+  id: string;
+  /** Peut changer quand l'objet change. */
+  conversationId: string;
+  /** Version lue : un enregistrement est refusé si le brouillon a changé dans Outlook depuis. */
+  revision: string;
+  to: MailPerson[];
+  cc: MailPerson[];
+  bcc: MailPerson[];
+  subject: string;
+  /** Le texte de l'utilisateur en Markdown, sans la signature ni l'échange cité. */
+  text: string;
+  /** null : Outlook n'a pas donné la liste. */
+  files: MailAttachment[] | null;
+  /** Le texte porte une image ou un tableau que le Markdown ne garde pas. */
+  formattingLost: boolean;
+  signature: boolean;
+  quote: boolean;
+  webLink: string;
+}
+
 /** Les 6 réactions emoji prises en charge par Outlook sur un mail. */
 export type MailReactionKey = "like" | "heart" | "celebrate" | "laugh" | "surprised" | "sad";
 export const MAIL_REACTIONS: { key: MailReactionKey; emoji: string; label: string }[] = [

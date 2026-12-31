@@ -86,7 +86,10 @@ autre service) sans qu'il le demande.
   pour l'écarter.
 - Un mail : `suggest_mail_reply` propose, `format_mail` met en forme aux couleurs de
   Dedalus (corps en Markdown), `draft_mail_reply` dépose le brouillon dans Outlook
-  (`format=dedalus` pour la mise en forme) ; rien n'est envoyé.
+  (`format=dedalus` pour la mise en forme) ; rien n'est envoyé. Un mail neuf :
+  `create_mail_draft`. Corriger un brouillon (destinataires, objet, texte) :
+  `read_mail_draft`, puis `update_mail_draft` ; ses fichiers :
+  `add_`, `replace_` ou `detach_mail_draft_attachment`.
 - **Ne jamais envoyer sans demande explicite** de l'utilisateur pour ce message-là :
   `send_message`, `send_draft`, `send_mail_draft`, `forward_message`,
   `schedule_message`, `react_to_message`, `react_to_mail`, `pin_message`,

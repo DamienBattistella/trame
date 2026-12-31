@@ -42,7 +42,8 @@ const page = async (token: string, opts: { to?: string[]; sentAfter?: boolean; s
   let body = "";
   let isDraft = true;
   let changeKey = "v1";
-  const files: string[] = [];
+  const files: { id: string; name: string }[] = [];
+  let attached = 0;
   const to = (opts.to ?? ["ana@ex.fr"]).map((a) => ({ EmailAddress: { Name: a.split("@")[0], Address: a } }));
   const existing = opts.existing;
   let moved = false;
@@ -56,7 +57,14 @@ const page = async (token: string, opts: { to?: string[]; sentAfter?: boolean; s
       if (u.endsWith("/mailFolders/deleteditems?$select=Id")) return json({ Id: "TrashFolder" });
       if (u.includes(`/messages/${DRAFT}?$select=Id,ConversationId,ParentFolderId`)) return json(existing);
       if (u.endsWith(`/messages/${DRAFT}?$select=Id,IsDraft`) && !existing.IsDraft) return json({}, 404);
+      if (method === "POST" && u.endsWith("/me/messages")) {
+        Object.assign(existing, JSON.parse(init.body));
+        return json(existing, 201);
+      }
+      if (method === "GET" && u.includes(`/messages/${DRAFT}/attachments/`))
+        return json({ "@odata.type": "#Microsoft.OutlookServices.FileAttachment", ContentType: "application/pdf", ContentBytes: "JVBERg==" });
       if (method === "PATCH" && u.endsWith(`/messages/${DRAFT}`)) {
+        if (JSON.parse(init.body).Subject) existing.ConversationId = "AAQkCONV0002"; // un autre objet, une autre conversation
         Object.assign(existing, JSON.parse(init.body));
         existing["@odata.etag"] = 'W/"v2"';
         return json(existing);
@@ -84,7 +92,7 @@ const page = async (token: string, opts: { to?: string[]; sentAfter?: boolean; s
     if (u.endsWith(`/messages/${MID}?$select=Id,ConversationId,IsDraft`)) return json({ Id: MID, ConversationId: CONV, IsDraft: false });
     if (method === "DELETE" && u.includes(`/messages/${DRAFT}/attachments/`)) {
       const aid = u.split("/attachments/")[1];
-      const idx = files.findIndex((f) => f === aid || aid === "ATT000001");
+      const idx = files.findIndex((f) => f.id === aid);
       if (idx >= 0) files.splice(idx, 1);
       return json(null, 204);
     }
@@ -94,14 +102,14 @@ const page = async (token: string, opts: { to?: string[]; sentAfter?: boolean; s
       return json({});
     }
     if (method === "POST" && u.endsWith(`/messages/${DRAFT}/attachments`)) {
-      files.push(JSON.parse(init.body).Name);
+      files.push({ id: `ATT00000${++attached}`, name: JSON.parse(init.body).Name });
       return json({ Id: "ATT1" }, 201);
     }
     if (opts.signature && u.endsWith(`/messages/${DRAFT}/attachments/LOGO00001`))
       return json({ ContentBytes: "aW1hZ2U=" });
     if (opts.signature && u.includes(`/messages/${DRAFT}/attachments?`))
       return json({ value: [{ Id: "LOGO00001", ContentId: "logo@ex.fr", ContentType: "image/png", Size: 5, IsInline: true }] });
-    if (u.includes(`/messages/${DRAFT}/attachments?`)) return json({ value: files.map((n, i) => ({ Id: `ATT00000${i + 1}`, Name: n, ContentType: "application/pdf", Size: 10, IsInline: false })) });
+    if (u.includes(`/messages/${DRAFT}/attachments?`)) return json({ value: files.map((f) => ({ Id: f.id, Name: f.name, ContentType: "application/pdf", Size: 10, IsInline: false })) });
     if (u.includes(`/messages/${DRAFT}?$select=Id,IsDraft,BodyPreview`))
       return json({ Id: DRAFT, IsDraft: isDraft, ConversationId: CONV, ChangeKey: changeKey, "@odata.etag": `W/"${changeKey}"`, BccRecipients: [], Body: { Content: body }, BodyPreview: body.replace(/<[^>]+>/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"), WebLink: "https://outlook.office365.com/owa/?ItemID=X", ToRecipients: to, CcRecipients: [] });
     if (u.includes("/mailFolders/sentitems/messages")) return json({ value: isDraft || !opts.sentAfter ? [{ Id: "OLD" }] : [{ Id: "OLD" }, { Id: "NEW" }] });
@@ -140,7 +148,7 @@ test("voie B : le HTML relu avec la signature est celui du seul brouillon envoy�
   });
   assert.equal(preview.ok, true, preview.error);
   assert.equal(preview.body_html, p.draftBody());
-  assert.ok(preview.body_html.includes(`${rich}<div><p>Camille<br>R&amp;D &lt;Support&gt;</p></div>${signature}<hr>Citation`));
+  assert.ok(preview.body_html.includes(`${rich}<div id="Signature"><p>Camille<br>R&amp;D &lt;Support&gt;</p></div>${signature}<hr>Citation`));
   assert.equal(preview.images["logo@ex.fr"], "data:image/png;base64,aW1hZ2U=");
   assert.ok(!p.calls.some((c) => c.url.endsWith("/send")));
 
@@ -340,4 +348,48 @@ test("envoi du brouillon existant : droit manquant ou preuve d’envoi absente",
   const unknown = await page(jwt("Mail.ReadWrite Mail.Send"), { existing: savedDraft(), sendStatus: 500 });
   assert.equal((await unknown.ops.maildraft(send)).reason, "uncertain");
   assert.equal(writes(unknown.calls).length, 1);
+});
+
+test("brouillon existant : destinataires et objet remplacés, le reste intact, version vérifiée", async () => {
+  const existing: any = savedDraft();
+  const p = await page(jwt("Mail.ReadWrite"), { existing });
+  const update = { ...draftTarget, action: "update", revision: 'W/"v1"' };
+  const r = await p.ops.maildraft({ ...update, to: ["ana@ex.fr", "LEO@ex.fr", "neuf@ex.fr"], cc: [], subject: "Relecture" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual([r.conversation_id, r.subject, r.revision], ["AAQkCONV0002", "Relecture", 'W/"v2"']);
+  assert.deepEqual(writes(p.calls).map((w) => [w.method, w.etag, w.body]), [["PATCH", 'W/"v1"', {
+    Subject: "Relecture", CcRecipients: [], ToRecipients: [draftPerson("ana@ex.fr"), draftPerson("leo@ex.fr"), draftPerson("neuf@ex.fr")],
+  }]]);
+  const stale = await p.ops.maildraft({ ...update, conversationId: "AAQkCONV0002", bodyHtml: "<p>x</p>" });
+  assert.equal(stale.reason, "recipients_changed");
+  assert.equal((await p.ops.maildraft({ ...update, conversationId: "AAQkCONV0002", revision: "", to: ["illisible"] })).ok, false);
+  assert.equal(writes(p.calls).length, 1);
+});
+
+test("brouillon existant : ouvert avec son corps entier, sans droit d'envoi", async () => {
+  const p = await page(jwt("Mail.ReadWrite"), { existing: savedDraft({ Body: { ContentType: "HTML", Content: "<p>Merci</p>" } }) });
+  const r = await p.ops.maildraft({ ...draftTarget, action: "open" });
+  assert.deepEqual([r.ok, r.body_html, r.bcc[0].address, r.revision], [true, "<p>Merci</p>", "inconnu@ex.fr", 'W/"v1"']);
+  assert.equal(writes(p.calls).length, 0);
+});
+
+test("nouveau mail : déposé dans Brouillons avec ses fichiers, jamais envoyé", async () => {
+  const p = await page(jwt("Mail.ReadWrite"), { existing: savedDraft() });
+  const file = { name: "Doc.pdf", type: "application/pdf", data: "JVBERg==" };
+  const mail = { action: "create", to: ["ana@ex.fr"], cc: ["leo@ex.fr"], subject: "Relecture", bodyHtml: "<p>Bonjour</p>" };
+  const r = await p.ops.maildraft({ ...mail, files: [file] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual([r.draft_id, r.files[0].name], [DRAFT, "Doc.pdf"]);
+  assert.deepEqual(writes(p.calls).map((w) => w.url.split("/me/")[1]), ["messages", `messages/${DRAFT}/attachments`]);
+  assert.equal((await p.ops.maildraft({ ...mail, to: ["illisible"] })).ok, false);
+  assert.equal(writes(p.calls).length, 2);
+});
+
+test("pièce jointe : renommée en gardant son contenu, l'ancienne retirée après la nouvelle", async () => {
+  const p = await page(jwt("Mail.ReadWrite"), { existing: savedDraft() });
+  await p.ops.maildraftattachment({ ...draftTarget, action: "add", files: [{ name: "v1.pdf", type: "application/pdf", data: "JVBERg==" }] });
+  const r = await p.ops.maildraftattachment({ ...draftTarget, action: "replace", attachmentId: "ATT000001", name: "Final.pdf" });
+  assert.equal(r.removed, "ATT000001", JSON.stringify(r));
+  const [, added, removed] = writes(p.calls);
+  assert.deepEqual([added.method, added.body.Name, added.body.ContentBytes, removed.method], ["POST", "Final.pdf", "JVBERg==", "DELETE"]);
 });

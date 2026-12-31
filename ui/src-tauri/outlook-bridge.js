@@ -875,7 +875,7 @@
   const withReply = (html, text, renderedHtml, signature) => {
     const reply = renderedHtml || `<div>${replyHtml(text)}</div>`;
     const ours = typeof signature === "string" && signature.trim()
-      ? reply + `<div>${replyHtml(signature)}</div>`
+      ? reply + `<div id="Signature">${replyHtml(signature)}</div>`
       : reply;
     const body = String(html || "");
     const m = /<body[^>]*>/i.exec(body);
@@ -1061,12 +1061,7 @@
       // Les fichiers, un par un, puis relus sur le brouillon : un envoi ne part jamais sans eux.
       const nothingSent = (r) => (action === "send" ? { ...r, error: `${r.error} : rien n'a été envoyé` } : r);
       for (const f of attach) {
-        const added = await signedWrite(`${draft}/attachments`, "POST", {
-          "@odata.type": "#Microsoft.OutlookServices.FileAttachment",
-          Name: f.name,
-          ContentType: f.type,
-          ContentBytes: f.data,
-        });
+        const added = await owaAttach(draft, f);
         if (!owaOk(added)) return { ...nothingSent(owaFailure(added, `« ${f.name} » non joint`)), draft_left: true };
       }
       if (attach.length && !(await owaFilesOn(draft, attach))) {
@@ -1226,8 +1221,75 @@
     }
     return owaDraftUncertain(where);
   };
-  const owaDraft = async ({ action = "", id = "", conversationId = "", cc = null, revision = "" } = {}) => {
-    if (!owaMid.test(id) || !owaConv.test(conversationId) || !["read", "add_cc", "delete", "send"].includes(action))
+  const OWA_DRAFT_BODY_MAX = 1_000_000;
+  const owaDraftLink = (m) => (OWA_WEB_LINK.test(String(m.WebLink || "")) ? String(m.WebLink).slice(0, 2000) : "");
+  // Les champs à écrire sur un brouillon (nouveau ou existant), ou une phrase qui dit ce qui est
+  // illisible. Un champ absent n'est pas touché ; une liste vide retire tous les destinataires.
+  const owaDraftPatch = ({ to = null, cc = null, bcc = null, subject = null, bodyHtml = null }, known = []) => {
+    const patch = {};
+    const names = new Map(known.map((p) => [owaAddress(p).toLowerCase(), p]));
+    for (const [field, list] of [["ToRecipients", to], ["CcRecipients", cc], ["BccRecipients", bcc]]) {
+      if (list == null) continue;
+      if (!Array.isArray(list) || list.length > 30 || !list.every((a) => typeof a === "string" && a.length <= 200 && OWA_ADDRESS.test(a)))
+        return "Destinataires illisibles : 30 adresses au plus par champ.";
+      const unique = new Map(list.map((a) => [a.toLowerCase(), a]));
+      patch[field] = [...unique].map(([key, address]) => names.get(key) || { EmailAddress: { Address: address } });
+    }
+    if (subject != null) {
+      if (typeof subject !== "string" || subject.length > 255) return "Objet illisible.";
+      patch.Subject = subject;
+    }
+    if (bodyHtml != null) {
+      if (typeof bodyHtml !== "string" || bodyHtml.length > OWA_DRAFT_BODY_MAX) return "Corps du mail illisible ou trop long.";
+      patch.Body = { ContentType: "HTML", Content: bodyHtml };
+    }
+    return patch;
+  };
+  // Ce qu'Outlook montre après l'écriture est-il ce qui a été demandé ? (Le corps, qu'Outlook
+  // réécrit à sa façon, ne se compare pas.)
+  const owaDraftHolds = (m, patch) =>
+    owaRecipientFields.every((field) => {
+      if (!patch[field]) return true;
+      const keys = (list) => JSON.stringify((Array.isArray(list) ? list : []).map((p) => owaAddress(p).toLowerCase()).sort());
+      return keys(m[field]) === keys(patch[field]);
+    }) && (patch.Subject === undefined || owaCut(m.Subject, 300) === owaCut(patch.Subject, 300));
+  const owaDraftState = (m) => ({
+    draft_id: m.Id, conversation_id: String(m.ConversationId || ""), revision: owaDraftVersion(m), ...owaDraftRecipients(m),
+    subject: owaCut(m.Subject, 300), web_link: owaDraftLink(m),
+  });
+  // `html` : les images que le corps affiche (logo de signature) ne sont pas des fichiers joints.
+  const owaDraftFiles = async (id, html = "") => {
+    const list = await owaRawAttachments(id);
+    return Array.isArray(list) ? owaFileList(list, owaCidsIn(html)) : null;
+  };
+  // Un mail neuf, déposé dans Brouillons : jamais envoyé, jamais rejoué.
+  const owaDraftCreate = async (args) => {
+    const attach = owaFilesIn(args.files);
+    if (!attach) return { ok: false, reason: "error", error: "Pièces jointes illisibles : rien n'a été fait." };
+    if (attach.big) return { ok: false, reason: "error", error: `« ${attach.big} » dépasse 3 Mo, la limite d'Outlook web pour Trame : rien n'a été fait.` };
+    const patch = owaDraftPatch(args);
+    if (typeof patch === "string") return { ok: false, reason: "error", error: patch };
+    if (!patch.Body) return { ok: false, reason: "error", error: "Corps du mail absent." };
+    const target = `${OWA_REST}/messages`;
+    if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
+    const created = await signedWrite(target, "POST", patch);
+    if (!owaOk(created)) return owaDraftWriteError(created, "Brouillon non créé", "Brouillons");
+    const id = String(created.json?.Id || "");
+    if (!owaMid.test(id)) return owaDraftUncertain("Brouillons");
+    const draft = `${target}/${encodeURIComponent(id)}`;
+    for (const f of attach) {
+      const added = await owaAttach(draft, f);
+      if (!owaOk(added)) return { ...owaFailure(added, `« ${f.name} » non joint`), draft_left: true };
+    }
+    const back = await signedGet(`${draft}?$select=${owaDraftFields}`, { readBody: true });
+    if (back?.status !== 200 || back.json?.IsDraft !== true || !owaDraftHolds(back.json, patch) ||
+        (attach.length && !(await owaFilesOn(draft, attach))))
+      return { ...owaDraftUncertain("Brouillons"), draft_left: true };
+    return { ok: true, ...owaDraftState(back.json), files: attach.length ? await owaDraftFiles(id) : [] };
+  };
+  const owaDraft = async ({ action = "", id = "", conversationId = "", cc = null, revision = "", ...fields } = {}) => {
+    if (action === "create") return owaDraftCreate({ cc, ...fields });
+    if (!owaMid.test(id) || !owaConv.test(conversationId) || !["read", "open", "add_cc", "update", "delete", "send"].includes(action))
       return { ok: false, reason: "error", error: "Brouillon ou action illisible." };
     if (action === "add_cc" && (!Array.isArray(cc) || !cc.length || cc.length > 30 ||
         !cc.every((a) => typeof a === "string" && a.length <= 200 && OWA_ADDRESS.test(a))))
@@ -1237,8 +1299,9 @@
     if (["read", "send"].includes(action) && !owaCanSend())
       return { ok: false, reason: "forbidden", error: "Outlook intégré n'a pas le droit Mail.Send. Envoie le brouillon depuis Outlook." };
     if (owaDraftWrites.has(id)) return { ok: false, reason: "error", error: "Une action est déjà en cours sur ce brouillon." };
-    if (action !== "read") owaDraftWrites.add(id);
-    const read = () => signedGet(`${target}?$select=${owaDraftFields}${OWA_EXPAND}`, { readBody: true });
+    const writing = action !== "read" && action !== "open";
+    if (writing) owaDraftWrites.add(id);
+    const read = () => signedGet(`${target}?$select=${owaDraftFields}${action === "open" ? ",Body" : ""}${OWA_EXPAND}`, { readBody: true });
     try {
       const folder = await owaWellKnownFolder("drafts");
       if (!folder.id) return owaFailure(folder.response, "Dossier Brouillons introuvable");
@@ -1263,6 +1326,29 @@
             return owaDraftUncertain("Brouillons et Éléments supprimés");
         }
         return { ok: true, draft_id: id, deleted: true };
+      }
+      // Pour modifier : le corps entier, tel qu'Outlook le garde. Lecture seule, aucun droit d'envoi requis.
+      if (action === "open") {
+        const html = m.Body?.Content;
+        const whole = owaRecipientFields.every((field) => (Array.isArray(m[field]) ? m[field] : []).length <= 30);
+        if (!whole || !owaDraftVersion(m)) return { ok: false, reason: "error", error: "Ce brouillon a trop de destinataires pour Trame : modifie-le dans Outlook." };
+        if (typeof html !== "string" || html.length > OWA_DRAFT_BODY_MAX)
+          return { ok: false, reason: "error", error: "Le corps du brouillon n'a pas pu être lu en entier : modifie-le dans Outlook." };
+        return { ok: true, ...owaDraftState(m), body_html: html, body_type: String(m.Body.ContentType || "").toLowerCase() === "text" ? "text" : "html",
+          files: await owaDraftFiles(id, html) };
+      }
+      if (action === "update") {
+        if (revision && revision !== owaDraftVersion(m)) return owaDraftChanged;
+        const patch = owaDraftPatch({ cc, ...fields }, owaRecipientFields.flatMap((field) => (Array.isArray(m[field]) ? m[field] : [])));
+        if (typeof patch === "string") return { ok: false, reason: "error", error: patch };
+        if (!Object.keys(patch).length) return { ok: false, reason: "error", error: "Rien à modifier dans ce brouillon." };
+        const patched = await signedWrite(target, "PATCH", patch, etag);
+        if (!owaOk(patched)) return owaDraftWriteError(patched, "Brouillon non modifié", "Brouillons");
+        const back = await read();
+        // Un nouvel objet peut donner une autre conversation : le brouillon se reconnaît à son identifiant.
+        const same = back?.status === 200 && back.json?.Id === id && back.json.IsDraft === true && back.json.ParentFolderId === folder.id;
+        if (!same || !owaDraftHolds(back.json, patch)) return owaDraftUncertain("Brouillons");
+        return { ok: true, ...owaDraftState(back.json) };
       }
       const readableRecipients = owaRecipientFields.every((field) => Array.isArray(m[field]) &&
         m[field].length <= 30 && m[field].every((person) => {
@@ -1300,51 +1386,76 @@
       return { ok: true, revision: version, ...owaDraftRecipients(m), subject: owaCut(m.Subject, 300),
         preview: owaCut(m.BodyPreview, 300), attachments: m.HasAttachments === true };
     } finally {
-      if (action !== "read") owaDraftWrites.delete(id);
+      if (writing) owaDraftWrites.delete(id);
     }
   };
-  const owaDraftAttachment = async ({ action = "", id = "", conversationId = "", files = null, attachmentId = "" } = {}) => {
+  const owaAttach = (draft, f) =>
+    signedWrite(`${draft}/attachments`, "POST", {
+      "@odata.type": "#Microsoft.OutlookServices.FileAttachment",
+      Name: f.name,
+      ContentType: f.type,
+      ContentBytes: f.data,
+    });
+  const owaDraftAttachment = async ({ action = "", id = "", conversationId = "", files = null, attachmentId = "", name = "" } = {}) => {
     const mid = String(id || "");
     const conv = String(conversationId || "");
     if (!owaMid.test(mid) || !owaConv.test(conv)) return { ok: false, reason: "error", error: "brouillon illisible" };
-    if (action !== "add" && action !== "remove") return { ok: false, reason: "error", error: "geste de pièce jointe inconnu" };
-    const attach = action === "add" ? owaFilesIn(files) : [];
-    if (action === "add") {
-      if (!attach || !attach.length) return { ok: false, reason: "error", error: "pièces jointes absentes ou illisibles : rien n'a été fait" };
+    if (!["add", "remove", "replace"].includes(action)) return { ok: false, reason: "error", error: "geste de pièce jointe inconnu" };
+    // « replace » : un nouveau contenu (files), ou seulement un nouveau nom (name), le contenu gardé.
+    const rename = action === "replace" && files == null;
+    const newName = owaCut(name, 255);
+    if (rename && !newName) return { ok: false, reason: "error", error: "nouveau nom absent : rien n'a été fait" };
+    let attach = action === "remove" || rename ? [] : owaFilesIn(files);
+    if (action !== "remove" && !rename) {
+      if (!attach || !attach.length || (action === "replace" && attach.length !== 1)) return { ok: false, reason: "error", error: "pièces jointes absentes ou illisibles : rien n'a été fait" };
       if (attach.big) return { ok: false, reason: "error", error: `« ${attach.big} » dépasse 3 Mo, la limite d'Outlook web pour Trame : rien n'a été fait, joins-le depuis Outlook` };
     }
     const aid = String(attachmentId || "");
-    if (action === "remove" && !owaMid.test(aid)) return { ok: false, reason: "error", error: "pièce jointe illisible" };
+    if (action !== "add" && !OWA_ATTACHMENT_ID.test(aid)) return { ok: false, reason: "error", error: "pièce jointe illisible" };
     const target = `${OWA_REST}/messages/${encodeURIComponent(mid)}`;
     if (!credsFor(location.origin + target)) return OWA_NO_TOKEN;
     const seen = await signedGet(`${target}?$select=Id,ConversationId,IsDraft`, { readBody: true });
     if (!seen || seen.status !== 200 || !seen.json) return owaFailure(seen, "brouillon introuvable");
     if (String(seen.json.ConversationId || "") !== conv) return { ok: false, reason: "error", error: "ce brouillon n'est plus dans cette conversation" };
     if (seen.json.IsDraft !== true) return { ok: false, reason: "error", error: "ce message n'est pas un brouillon : rien n'a été modifié" };
-    if (action === "add") {
-      const addedIds = [];
+    if (action === "replace") {
+      const old = await signedGet(`${target}/attachments/${encodeURIComponent(aid)}${rename ? "" : "?$select=Id,Name"}`, { readBody: true });
+      if (!old || old.status !== 200 || !old.json) return owaFailure(old, "pièce jointe introuvable");
+      if (rename) {
+        if (owaAttachmentKind(old.json) !== "file") return { ok: false, reason: "error", error: "seul un fichier joint se renomme : fais-le dans Outlook" };
+        attach = owaFilesIn([{ name: newName, type: old.json.ContentType, data: old.json.ContentBytes }]);
+        if (!attach) return { ok: false, reason: "error", error: "contenu de la pièce jointe illisible : rien n'a été fait" };
+        if (attach.big) return { ok: false, reason: "error", error: `« ${attach.big} » dépasse 3 Mo : rien n'a été fait, renomme-le dans Outlook` };
+      }
+    }
+    const addedIds = [];
+    // La nouvelle version d'abord, l'ancienne retirée ensuite : un échec ne perd jamais le fichier.
+    if (action !== "remove") {
       for (const f of attach) {
-        const added = await signedWrite(`${target}/attachments`, "POST", {
-          "@odata.type": "#Microsoft.OutlookServices.FileAttachment",
-          Name: f.name,
-          ContentType: f.type,
-          ContentBytes: f.data,
-        });
-        if (!owaOk(added)) return owaFailure(added, `« ${f.name} » non joint`);
+        const added = await owaAttach(target, f);
+        if (!owaOk(added)) {
+          const failed = owaFailure(added, `« ${f.name} » non joint`);
+          return addedIds.length ? { ...failed, error: `${failed.error} ; les fichiers précédents sont joints` } : failed;
+        }
         const newId = String((added.json && added.json.Id) || "");
         if (newId) addedIds.push(newId);
       }
       if (!(await owaFilesOn(target, attach)))
         return { ok: false, reason: "uncertain", error: "les pièces jointes n'ont pas pu être relues sur le brouillon" };
-      const list = await owaRawAttachments(mid);
-      return { ok: true, draft_id: mid, added: addedIds, files: Array.isArray(list) ? owaFileList(list) : attach.map((f) => ({ id: "", name: f.name, type: f.type, size: b64Size(f.data), kind: "file" })) };
+      if (action === "add") {
+        const list = await owaRawAttachments(mid);
+        return { ok: true, draft_id: mid, added: addedIds, files: Array.isArray(list) ? owaFileList(list) : attach.map((f) => ({ id: "", name: f.name, type: f.type, size: b64Size(f.data), kind: "file" })) };
+      }
     }
     const del = await signedWrite(`${target}/attachments/${encodeURIComponent(aid)}`, "DELETE", null);
-    if (!owaOk(del)) return owaFailure(del, "pièce jointe non retirée");
+    if (!owaOk(del)) {
+      const failed = owaFailure(del, "pièce jointe non retirée");
+      return action === "replace" ? { ...failed, error: `${failed.error} ; la nouvelle version est jointe, l'ancienne est encore là` } : failed;
+    }
     const list = await owaRawAttachments(mid);
     if (Array.isArray(list) && list.some((a) => String((a && a.Id) || "") === aid))
       return { ok: false, reason: "uncertain", error: "Outlook montre encore cette pièce jointe sur le brouillon" };
-    return { ok: true, draft_id: mid, removed: aid, files: Array.isArray(list) ? owaFileList(list) : [] };
+    return { ok: true, draft_id: mid, ...(addedIds.length ? { added: addedIds } : {}), removed: aid, files: Array.isArray(list) ? owaFileList(list) : [] };
   };
   const owaReady = () => ({ ok: true, ready: Boolean(credsFor(location.origin + OWA_REST)), can_send: owaCanSend() });
 

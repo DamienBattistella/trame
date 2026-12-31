@@ -219,6 +219,9 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
   `Mail.Send` ; sinon le bouton est grisé). La confirmation liste les destinataires (l'adresse
   de réponse de l'expéditeur quand il en a posé une), signale ceux **hors de ton domaine**, liste
   les fichiers joints, et signale une **pièce jointe annoncée** dans le texte quand aucune n'est jointe.
+- **Modifier un brouillon** (Outlook intégré) : **Modifier** sur le brouillon ouvert, puis À, Cc, Cci, objet, texte
+  et pièces jointes. La signature et l'échange cité restent. Si le brouillon a changé dans Outlook entre-temps, il
+  est relu et la saisie est gardée. Rien n'est envoyé : l'envoi se fait depuis Outlook.
 - Jamais de mode automatique pour les mails.
 
 **MCP** : `list_mails`, `read_mail` (rend `truncated`, et les noms et tailles des pièces jointes), `suggest_mail_reply` (lecture),
@@ -227,6 +230,14 @@ brouillon sont coupés) et le fil est relu : c'est lui qui dit si le mail est pa
 Avec Outlook intégré, `list_mail_drafts` donne les identifiants des brouillons récents. Passe le
 `draft_id` dans `message_id`, avec le `conversation_id`, à `add_mail_draft_cc` pour ajouter
 des adresses en copie ou à `delete_mail_draft` pour déplacer le brouillon vers Éléments supprimés.
+
+- `create_mail_draft` dépose un mail neuf (À, Cc, Cci, objet, texte, fichiers) avec la signature réglée dans Trame.
+- `read_mail_draft` rend un brouillon à modifier ; `update_mail_draft` change ses destinataires, son objet ou son
+  texte. Seuls les champs donnés changent. La signature reste, l'échange cité aussi sauf `keep_quote: false`.
+  Changer l'objet peut changer `conversation_id` : la réponse rend le nouveau.
+- `replace_mail_draft_attachment` remplace une pièce jointe, ou la renomme en gardant son contenu. La nouvelle
+  version est jointe avant de retirer l'ancienne.
+
 `send_mail_draft` envoie le brouillon existant si l’envoi est autorisé dans Réglages › MCP et si
 Outlook dispose du droit `Mail.Send`. Trame demande confirmation si le client MCP le permet et
 vérifie l’envoi dans Éléments envoyés. Si le résultat est incertain, vérifie la boîte avant de réessayer.

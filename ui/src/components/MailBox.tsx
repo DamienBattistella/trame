@@ -1,8 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { AlertTriangle, Archive, ArrowLeft, Brain, CalendarDays, Check, Download, EllipsisVertical, ExternalLink, FilePen, FileText, Flag, FlagOff, Folder, Forward, ImageIcon, Inbox, Loader2, Lock, Mail, MailCheck, MailOpen, Mails, Maximize2, MessageCircle, Minimize2, Paperclip, RefreshCw, Reply, ReplyAll, SearchX, Send, SendHorizontal, ShieldAlert, SmilePlus, Trash2, Video, WandSparkles, X } from "lucide-react";
+import { AlertTriangle, Archive, ArrowLeft, Brain, CalendarDays, Check, Download, EllipsisVertical, ExternalLink, FilePen, FileText, Flag, FlagOff, Folder, Forward, ImageIcon, Inbox, Loader2, Lock, Mail, MailCheck, MailOpen, Mails, Maximize2, MessageCircle, Minimize2, Paperclip, Pencil, RefreshCw, Reply, ReplyAll, SearchX, Send, SendHorizontal, ShieldAlert, SmilePlus, Trash2, Video, WandSparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { CANCELLED, type Result, type Trame } from "@/api";
-import { MAIL_REACTIONS, reactionPeople, type MailAttachment, type MailFocus, type MailFolder, type MailFolderCounts, type MailMessage, type MailPerson, type MailReactionKey, type MailSubFolder, type MeetingAnswer, type PendingFile, type ReactionCount } from "@/types";
+import { MAIL_REACTIONS, reactionPeople, type MailAttachment, type MailDraft, type MailFocus, type MailFolder, type MailFolderCounts, type MailMessage, type MailPerson, type MailReactionKey, type MailSubFolder, type MeetingAnswer, type PendingFile, type ReactionCount } from "@/types";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { MeetingCard, MeetingStrip, type Answer } from "@/components/MailMeeting";
 import { useAgentContext, useAgentScreen } from "@/lib/agentContext";
@@ -26,6 +26,7 @@ import { PersonPopover, usePeopleIndex } from "@/components/PersonCard";
 import type { PeopleIndex } from "@/lib/people";
 import { ImageViewer } from "@/components/ImageViewer";
 import { PendingFiles } from "@/components/PendingFiles";
+import { isEditingDraft, MailDraftEditor } from "@/components/MailDraftEditor";
 import { ResizableListPane } from "@/components/ResizableListPane";
 import { isDesktop, openExternal, outlookWebOpen, saveMailEml } from "@/desktop";
 import { cn } from "@/lib/utils";
@@ -1031,6 +1032,23 @@ export function MailBox({ trame }: { trame: Trame }) {
     const action = e.defaultPrevented || overlayOpen() ? null : mailActionFromKey(e);
     if (action && runMailAction(action)) e.preventDefault();
   };
+  // Modifier un brouillon : la saisie en cours vit dans MailDraftEditor, ici seulement ce qui est ouvert.
+  const [editor, setEditor] = useState<{ id: string | null }>({ id: null });
+  const editsDraft = (m: MailMessage) => voieB && m.draft && (editor.id === m.id || isEditingDraft(m.id));
+  const draftSaved = (from: string, draft: MailDraft) => {
+    doneFlashes.flash(folderDone("drafts"), "Brouillon enregistré dans Outlook");
+    for (const f of ["drafts", "all"] as MailFolder[]) memory.folders.delete(f);
+    memory.threads.delete(from);
+    memory.threads.delete(draft.conversationId);
+    if (draft.files) memory.rowFiles.set(draft.id, draft.files);
+    else memory.rowFiles.delete(draft.id);
+    setRowFiles(new Map(memory.rowFiles));
+    if (folderRef.current !== "inbox") void load();
+    if (wanted.current !== from) return;
+    // Un nouvel objet peut avoir changé la conversation du brouillon.
+    if (draft.conversationId && draft.conversationId !== from) setOpen(draft.conversationId);
+    else void readThread(from, true);
+  };
   const runMailAction = (action: MailAction): boolean => {
     if (action === "undo") {
       const last = undos.last();
@@ -1441,6 +1459,11 @@ export function MailBox({ trame }: { trame: Trame }) {
                           />
                         )}
                         {voieB && !m.draft && <MailEmlButton trame={trame} message={m} conversationId={open} />}
+                        {voieB && m.draft && !isSecret(m) && !editsDraft(m) && (
+                          <Button variant="outline" size="sm" className="shrink-0 rounded-full" onClick={() => setEditor({ id: m.id })}>
+                            <Pencil className="size-4" /> Modifier
+                          </Button>
+                        )}
                         {!m.draft && (
                           <Button
                             variant="outline"
@@ -1474,7 +1497,10 @@ export function MailBox({ trame }: { trame: Trame }) {
                           {who(m.from)} {RECEIVED_LABEL[m.meeting.kind]} l'invitation
                         </p>
                       )}
-                      {m.bodyHtml
+                      {editsDraft(m)
+                        ? <MailDraftEditor trame={trame} messageId={m.id} conversationId={open} onClose={() => setEditor({ id: null })}
+                            onSaved={(draft) => draftSaved(open, draft)} />
+                        : m.bodyHtml
                         ? <MailRichBody html={m.bodyHtml} images={m.inlineImages} meeting={Boolean(m.meeting)} fallback={<MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />} />
                         : <MailBodyText text={m.body || m.preview} meeting={Boolean(m.meeting)} />}
                       {Boolean(m.reaction_counts?.length) && (
@@ -1486,7 +1512,7 @@ export function MailBox({ trame }: { trame: Trame }) {
                         />
                       )}
                     </div>
-                    {(Boolean(m.files?.length) || m.attachments) && (
+                    {(Boolean(m.files?.length) || m.attachments) && !editsDraft(m) && (
                       <footer className="border-t pt-3 @3xl/reader:ml-12">
                         {m.files?.length ? <MailFiles trame={trame} message={m} conversationId={open} /> : (
                           <span className="flex items-center gap-1.5 text-xs text-muted-foreground">

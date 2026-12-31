@@ -61,7 +61,7 @@ def human_size(n: int) -> str:
     return f"{n / (1024 * 1024):.1f} Mo".replace(".0 Mo", " Mo").replace(".", ",")
 
 
-def _clean_name(raw: str) -> str:
+def clean_name(raw: str) -> str:
     # Seul le nom compte : un chemin éventuel (C:\..\x.pdf, ../x.pdf) est réduit à sa fin.
     name = PurePath(raw.replace("\\", "/")).name
     name = "".join(ch for ch in name if ch >= " " and ch not in '<>:"/\\|?*').lstrip().rstrip(" .")
@@ -85,7 +85,7 @@ def parse(items: Iterable[AttachmentIn]) -> list[Attachment]:
     out: list[Attachment] = []
     total = 0
     for it in items:
-        name = _clean_name(it.name)
+        name = clean_name(it.name)
         try:
             data = base64.b64decode(it.data, validate=True)
         except (binascii.Error, ValueError):

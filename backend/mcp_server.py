@@ -27,6 +27,7 @@ import transcripts as transcriptsmod
 import meeting_tools
 from brain.agent_data import AgentData
 from brain.mail_design import render_dedalus_mail
+from brain.mail_draft_body import text_html
 from google_calendar import GoogleCalendar, GoogleCalendarClient
 from mcp_history import McpHistory
 import mcp_requests
@@ -51,8 +52,22 @@ MAIL_CONVERSATION = {"conversation_id": {"type": "string", "minLength": 8, "maxL
 
 MAIL_DRAFT = {**MAIL_CONVERSATION,
               "message_id": {"type": "string", "minLength": 8, "maxLength": 400,
-                             "description": "draft_id donné par list_mail_drafts ou draft_mail_reply"}}
+                             "description": "draft_id donné par list_mail_drafts, create_mail_draft ou draft_mail_reply"}}
 MAIL_DRAFT_KEYS = ["conversation_id", "message_id"]
+MAIL_FORMAT = {"type": "string", "enum": ["text", "dedalus"], "default": "text",
+               "description": "text : texte brut ; dedalus : Markdown mis en forme pour Outlook"}
+
+
+def _addresses(description: str, least: int = 0) -> dict:
+    return {"type": "array", "minItems": least, "maxItems": 30, "description": description,
+            "items": {"type": "string", "minLength": 3, "maxLength": 200}}
+
+
+MAIL_FILE = {"type": "object",
+             "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 400},
+                            "data": {"type": "string", "minLength": 1},
+                            "type": {"type": "string", "maxLength": 200}},
+             "required": ["name", "data"], "additionalProperties": False}
 
 MEETING_UNKNOWN = "Réunion inconnue : prends son meeting_id dans list_meetings."
 STALE_DRAFT = ("Réponse périmée : de nouveaux messages sont arrivés depuis qu'elle a été préparée, et ce client ne "
@@ -102,7 +117,7 @@ _SP_CONTENT = {
 
 def _tool(name: str, title: str, description: str, properties: Optional[dict] = None,
           required: Optional[list[str]] = None, annotations: Optional[dict] = None, send: bool = False) -> dict:
-    schema: dict = {"type": "object", "properties": properties or {}}
+    schema: dict = {"type": "object", "properties": dict(properties or {})}
     if required:
         schema["required"] = required
     return {"name": name, "title": title, "description": description, "inputSchema": schema,
@@ -337,8 +352,9 @@ TOOLS: list[dict] = [
           {**MAIL_CONVERSATION, "reply_all": {"type": "boolean", "default": False}}, ["conversation_id"]),
     _tool("format_mail", "Mettre en forme un mail aux couleurs de Dedalus",
           "Transforme le Markdown d'un mail en HTML prêt pour Outlook, avec une version texte. "
-          "Accepte titres, gras, listes, tableaux, citations et liens. Utile pour préparer un nouveau mail "
-          "sans toucher à la boîte Outlook. Pour déposer une réponse, passe directement le Markdown à draft_mail_reply.",
+          "Accepte titres, gras, listes, tableaux, citations et liens. Ne touche pas "
+          "à la boîte Outlook. Pour déposer un mail, passe directement le Markdown à create_mail_draft (mail neuf) ou "
+          "à draft_mail_reply (réponse) avec format=dedalus.",
           {"text": {"type": "string", "minLength": 1, "maxLength": 20000, "description": "Corps du mail en Markdown"}}, ["text"]),
     _tool("draft_mail_reply", "Déposer un brouillon de réponse",
           "Crée la réponse (ou « répondre à tous ») au dernier mail reçu du fil dans les Brouillons d'Outlook, ton texte en "
@@ -348,21 +364,41 @@ TOOLS: list[dict] = [
           "recommence pas sans que l'utilisateur ait vérifié ses Brouillons. Pour une présentation aux couleurs de "
           "Dedalus, utilise format=dedalus et donne le corps en Markdown.",
           {**MAIL_CONVERSATION, "text": {"type": "string", "minLength": 1, "maxLength": 20000},
-           "format": {"type": "string", "enum": ["text", "dedalus"], "default": "text",
-                      "description": "text : texte brut ; dedalus : Markdown mis en forme pour Outlook"},
+           "format": MAIL_FORMAT,
            "reply_all": {"type": "boolean", "default": False},
            "attachments": {"type": "array", "maxItems": 3,
                            "description": "Pièces jointes facultatives en base64 (3 fichiers max ; 3 Mo/fichier par Outlook web).",
-                           "items": {"type": "object",
-                                     "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 400},
-                                                    "data": {"type": "string", "minLength": 1},
-                                                    "type": {"type": "string", "maxLength": 200}},
-                                     "required": ["name", "data"], "additionalProperties": False}}},
+                           "items": MAIL_FILE}},
           ["conversation_id", "text"], LOCAL),
     _tool("list_mail_drafts", "Lister les brouillons Outlook",
           "Liste les brouillons récents d'Outlook intégré et leurs identifiants. "
           "Les brouillons confidentiels ou privés sont écartés. " + MAIL_UNTRUSTED,
           {"limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}),
+    _tool("read_mail_draft", "Lire un brouillon Outlook à modifier",
+          "Destinataires (À, Cc, Cci), objet, texte en Markdown et pièces jointes (noms et identifiants) d'un brouillon. "
+          "signature et quote disent si le brouillon porte une signature et un échange cité : ils ne sont pas dans text. "
+          "Avec Outlook intégré. " + MAIL_UNTRUSTED, MAIL_DRAFT, MAIL_DRAFT_KEYS),
+    _tool("create_mail_draft", "Préparer un nouveau mail dans Outlook",
+          "Crée un mail neuf (ni réponse ni transfert) dans les Brouillons d'Outlook : destinataires, objet, texte et pièces "
+          "jointes. La signature réglée dans Trame est ajoutée : ne la mets pas dans le texte. Rien n'est envoyé ; "
+          "send_mail_draft l'envoie, à la demande de l'utilisateur. Une erreur « uncertain » : le brouillon existe "
+          "peut-être, vérifie list_mail_drafts avant de recommencer. Avec Outlook intégré.",
+          {"to": _addresses("Destinataires (À)", 1), "cc": _addresses("En copie"), "bcc": _addresses("En copie cachée"),
+           "subject": {"type": "string", "minLength": 1, "maxLength": 255},
+           "text": {"type": "string", "minLength": 1, "maxLength": 20000}, "format": MAIL_FORMAT,
+           "attachments": {"type": "array", "maxItems": 3, "items": MAIL_FILE,
+                           "description": "Pièces jointes en base64 (3 fichiers max, 3 Mo chacun)."}},
+          ["to", "subject", "text"], LOCAL),
+    _tool("update_mail_draft", "Modifier un brouillon Outlook",
+          "Change les destinataires, l'objet ou le texte d'un brouillon existant. Seuls les champs donnés changent ; to, cc et bcc "
+          "remplacent la liste entière (une liste vide la vide). Pour passer quelqu'un de Cc à À, donne to et cc. "
+          "text remplace ton texte ; la signature reste, l'échange cité aussi sauf keep_quote=false. Les pièces jointes "
+          "ne bougent pas. Changer l'objet peut changer conversation_id : utilise celui rendu ici. Rien n'est envoyé.",
+          {**MAIL_DRAFT, "to": _addresses("Nouvelle liste À"), "cc": _addresses("Nouvelle liste Cc"),
+           "bcc": _addresses("Nouvelle liste Cci"), "subject": {"type": "string", "maxLength": 255},
+           "text": {"type": "string", "minLength": 1, "maxLength": 20000}, "format": MAIL_FORMAT,
+           "keep_quote": {"type": "boolean", "default": True, "description": "false : retire l'ancien échange cité sous le texte"}},
+          MAIL_DRAFT_KEYS, {**LOCAL, "destructiveHint": True, "idempotentHint": True}),
     _tool("add_mail_draft_cc", "Ajouter des destinataires en copie à un brouillon Outlook",
           "Ajoute des adresses en Cc à un brouillon existant dans Outlook intégré. "
           "Conserve les autres destinataires, le corps et les pièces jointes. Le mail reste dans Brouillons.",
@@ -387,21 +423,25 @@ TOOLS: list[dict] = [
            "message_id": {"type": "string", "minLength": 1, "maxLength": 400,
                           "description": "Identifiant draft_id du brouillon (rendu par draft_mail_reply ou read_mail)."},
            "attachments": {"type": "array", "minItems": 1, "maxItems": 3,
-                           "items": {"type": "object",
-                                     "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 400},
-                                                    "data": {"type": "string", "minLength": 1},
-                                                    "type": {"type": "string", "maxLength": 200}},
-                                     "required": ["name", "data"], "additionalProperties": False}}},
+                           "items": MAIL_FILE}},
           ["conversation_id", "message_id", "attachments"], LOCAL),
     _tool("detach_mail_draft_attachment", "Retirer une pièce jointe d'un brouillon Outlook",
           "Retire une pièce jointe d'un brouillon Outlook existant (vérifié isDraft dans Outlook). L'attachment_id vient "
-          "de read_mail ou d'add_mail_draft_attachment. Refusé si le message n'est pas un brouillon.",
+          "de read_mail_draft, de read_mail ou d'add_mail_draft_attachment. Refusé si le message n'est pas un brouillon.",
           {**MAIL_CONVERSATION,
            "message_id": {"type": "string", "minLength": 1, "maxLength": 400,
                           "description": "Identifiant draft_id du brouillon."},
            "attachment_id": {"type": "string", "minLength": 8, "maxLength": 600,
                              "description": "Identifiant de la pièce jointe à retirer."}},
           ["conversation_id", "message_id", "attachment_id"], LOCAL),
+    _tool("replace_mail_draft_attachment", "Remplacer ou renommer une pièce jointe d'un brouillon Outlook",
+          "Remplace une pièce jointe d'un brouillon par une nouvelle version (data en base64, 3 Mo max), ou la renomme "
+          "seulement (name sans data, le contenu est gardé). L'ancienne n'est retirée qu'une fois la nouvelle en place. "
+          "La pièce jointe change d'identifiant : prends le nouveau dans files. Avec Outlook intégré. Rien n'est envoyé.",
+          {**MAIL_DRAFT, "attachment_id": {"type": "string", "minLength": 8, "maxLength": 600,
+                                           "description": "id donné par read_mail_draft"},
+           **MAIL_FILE["properties"]},
+          [*MAIL_DRAFT_KEYS, "attachment_id", "name"], {**LOCAL, "destructiveHint": True}),
     # --- réunions : transcriptions (lecture seule dans Teams) ---
     _tool("list_meetings", "Réunions et transcriptions",
           "Réunions Teams terminées des conversations de réunion récentes, et appels transcrits des groupes "
@@ -1583,6 +1623,42 @@ def make_router(
                               "confidential")
         return mid, conv
 
+    def mail_html(args: dict) -> str:
+        """Le texte d'un mail en HTML, au format demandé."""
+        mail_format = args.get("format", "text")
+        if mail_format not in ("text", "dedalus"):
+            raise ValueError("Format de mail inconnu.")
+        text = str(args["text"])
+        if not text.strip() or len(text) > 20_000:
+            raise ValueError("Le corps du mail doit contenir entre 1 et 20 000 caractères.")
+        return render_dedalus_mail(text)["html"] if mail_format == "dedalus" else text_html(text)
+
+    def tool_read_mail_draft(args: dict) -> Any:
+        return {**watcher.mail_draft_open(*mail_draft_target(args)), "note": MAIL_UNTRUSTED}
+
+    def tool_create_mail_draft(args: dict) -> Any:
+        if not args["to"] or not str(args["subject"]).strip():
+            raise ValueError("Un nouveau mail a au moins un destinataire et un objet.")
+        out = watcher.mail_draft_create(to=args["to"], cc=args.get("cc"), bcc=args.get("bcc"), subject=args["subject"],
+                                        text_html=mail_html(args), files=_parse_mcp_attachments(args.get("attachments")))
+        return {**out, "note": "Mail déposé dans Brouillons : rien n'est envoyé."}
+
+    def tool_update_mail_draft(args: dict) -> Any:
+        keep_quote = args.get("keep_quote", True)
+        if not isinstance(keep_quote, bool):
+            raise ValueError("keep_quote est vrai ou faux.")
+        html = mail_html(args) if args.get("text") is not None else None
+        out = watcher.mail_draft_edit(*mail_draft_target(args), to=args.get("to"), cc=args.get("cc"), bcc=args.get("bcc"),
+                                      subject=args.get("subject"), text_html=html, keep_quote=keep_quote)
+        return {**out, "note": "Brouillon modifié dans Outlook : rien n'est envoyé."}
+
+    def tool_replace_mail_draft_attachment(args: dict) -> Any:
+        name = str(args["name"])
+        files = _parse_mcp_attachments([{"name": name, "type": args.get("type"), "data": args["data"]}] if args.get("data") else None)
+        out = watcher.mail_draft_attachment("replace", *mail_draft_target(args), files=files or None,
+                                            attachment_id=str(args["attachment_id"]), name=attachmod.clean_name(name))
+        return {**out, "note": "Pièce jointe remplacée sur le brouillon dans Outlook : rien n'est envoyé."}
+
     def tool_add_mail_draft_cc(args: dict) -> Any:
         cc = args["cc"]
         if not isinstance(cc, list) or not 1 <= len(cc) <= 30 or not all(
@@ -1914,6 +1990,8 @@ def make_router(
         "list_saved_messages": tool_saved, "list_activity": tool_activity, "list_meetings": tool_meetings, "get_meeting_transcript": tool_transcript, "get_meeting_history": tool_meeting_history, "get_meeting": tool_meeting,
         "send_draft": tool_send_draft, "send_message": tool_send_message,
         "list_mails": tool_list_mails, "search_mails": tool_search_mails, "read_mail": tool_read_mail, "suggest_mail_reply": tool_suggest_mail,
+        "read_mail_draft": tool_read_mail_draft, "create_mail_draft": tool_create_mail_draft,
+        "update_mail_draft": tool_update_mail_draft, "replace_mail_draft_attachment": tool_replace_mail_draft_attachment,
         "list_mail_drafts": tool_list_mail_drafts, "add_mail_draft_cc": tool_add_mail_draft_cc,
         "delete_mail_draft": tool_delete_mail_draft, "send_mail_draft": tool_send_mail_draft,
         "format_mail": lambda args: render_dedalus_mail(args["text"]),
@@ -2309,7 +2387,8 @@ def make_router(
                                     "sans outil. Quand l'utilisateur te demande de préparer un mail, mets-le en forme "
                                     "aux couleurs de Dedalus avec format_mail et le corps en Markdown, sauf demande "
                                     "de texte brut. Pour déposer une réponse dans Outlook, passe directement le Markdown "
-                                    "à draft_mail_reply avec format=dedalus." +
+                                    "à draft_mail_reply avec format=dedalus ; pour un mail neuf, à create_mail_draft. "
+                                    "Pour corriger un brouillon (destinataires, objet, texte), update_mail_draft." +
                                     (" L'envoi direct est autorisé : n'envoie qu'à sa demande explicite ; si ton client "
                                      "sait poser une question, Trame lui demande de confirmer chaque envoi."
                                      if send_allowed() else

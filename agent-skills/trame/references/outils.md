@@ -50,6 +50,7 @@ client sait poser une question). Un outil absent de ta liste : ta clé n'y a pas
 | `list_drafts`, `edit_draft`, `dismiss_draft` | Lire / Préparer | les réponses en attente |
 | `catch_up` | Préparer | réponses à relire pour les non-lus des discussions suivies |
 | `type_in_teams` | Préparer | écrit une réponse à relire dans la zone de saisie de Teams, sans l'envoyer |
+| `list_mail_drafts`, `read_mail_draft` | Lire | les brouillons Outlook, et l'un d'eux avant de le modifier |
 | `suggest_mail_reply`, `format_mail` | Lire | réponse à un mail, mise en forme Dedalus |
 | `draft_mail_reply` | Préparer | brouillon de réponse dans Outlook (`format=dedalus` pour le Markdown) |
 
@@ -61,7 +62,10 @@ Ces outils changent quelque chose : à n'utiliser qu'à la demande de l'utilisat
 | `organize_mail` | Préparer | lu, non lu, indicateur, archive dans Outlook |
 | `save_message`, `cancel_scheduled_message` | Préparer | dans Teams, pour l'utilisateur seul |
 | `set_my_status` | Préparer | le statut Teams, visible des collègues |
-| `add_mail_draft_cc`, `add_mail_draft_attachment`, `detach_mail_draft_attachment`, `delete_mail_draft` | Préparer | un brouillon Outlook |
+| `create_mail_draft` | Préparer | un nouveau mail dans les Brouillons d'Outlook |
+| `update_mail_draft`, `add_mail_draft_cc` | Préparer | destinataires, objet, texte d'un brouillon Outlook |
+| `add_mail_draft_attachment`, `replace_mail_draft_attachment`, `detach_mail_draft_attachment` | Préparer | les pièces jointes d'un brouillon Outlook |
+| `delete_mail_draft` | Préparer | un brouillon Outlook, mis dans Éléments supprimés |
 | `onedrive_upload`, `onedrive_download`, `onedrive_delete` | Préparer | fichiers OneDrive (suppression comprise) |
 | `clarity_save_timesheet`, `clarity_batch_fill_timesheets` | Préparer | brouillons de feuilles de temps (`dry_run=true` par défaut, jamais de soumission) |
 

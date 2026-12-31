@@ -119,12 +119,17 @@ class OutlookMailBridge(RelayChannel, MailOps):
                                      remove=bool(more.get("remove", False)))
 
     def mail_draft(self, action: str, message_id: str, conversation_id: str, **args: Any) -> dict:
-        return self._mail_call("maildraft", timeout=60, action=action, id=message_id,
-                               conversationId=conversation_id, **args)
+        if files := args.get("files"):
+            args["files"] = [f.wire() for f in files]
+        out = self._mail_call("maildraft", timeout=180 if files else 60, action=action, id=message_id,
+                              conversationId=conversation_id, **args)
+        if "files" in out:
+            out = {**out, "files": self._mail_files(out["files"])}
+        return out
 
     def mail_draft_attachment(self, action: str, message_id: str, conversation_id: str,
-                              files: Optional[list] = None, attachment_id: str = "") -> dict:
-        return self.mail_draft_attachment_api(action, message_id, conversation_id, files=files, attachment_id=attachment_id)
+                              files: Optional[list] = None, attachment_id: str = "", name: str = "") -> dict:
+        return self.mail_draft_attachment_api(action, message_id, conversation_id, files=files, attachment_id=attachment_id, name=name)
 
     def mail_empty(self, folder: str, limit: int) -> dict:
         return self.mail_empty_api(folder, limit)
