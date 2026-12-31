@@ -1171,6 +1171,22 @@ test("filelink sans auth Graph : no_auth, sans appeler Graph", async () => {
   assert.equal(p.fetchCalls.length, before);
 });
 
+test("filelink : le jeton MSAL de la page suffit, Teams n'a jamais appelé Graph", async () => {
+  const p = teamsPage();
+  const home = "u.t";
+  const entry = { credentialType: "AccessToken", homeAccountId: home, realm: "t", tokenType: "Bearer", secret: "MSAL-SECRET",
+    target: "https://graph.microsoft.com/Files.ReadWrite.All", expiresOn: String(Math.floor(Date.now() / 1000) + 3600) };
+  p.ctx.localStorage = { length: 1, key: () => "at", getItem: () => JSON.stringify(entry) };
+  const download = "https://example-my.sharepoint.com/personal/a/_layouts/15/download.aspx?UniqueId=1&tempauth=T";
+  p.setResponse(fakeResponse(JSON.stringify({ name: "proto.html", size: 9, "@microsoft.graph.downloadUrl": download })));
+  const r = await p.run("filelink", { url: SHARE });
+  assert.equal(r.result.url, download);
+  const call = p.fetchCalls.at(-1)!;
+  assert.equal(call.init.headers.Authorization, "Bearer MSAL-SECRET");
+  assert.equal(call.init.credentials, "omit");
+  assert.ok(!JSON.stringify(r).includes("MSAL-SECRET"));
+});
+
 test("filelink refuse un lien hors SharePoint / OneDrive sans appel réseau", async () => {
   const p = teamsPage();
   await withGraphBearer(p);
