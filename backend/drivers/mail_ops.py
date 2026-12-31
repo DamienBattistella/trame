@@ -395,9 +395,10 @@ class MailOps:
         return out
 
     def mail_draft_attachment_api(self, action: str, message_id: str, conversation_id: str,
-                                  files: Optional[list] = None, attachment_id: str = "") -> dict:
-        """Ajoute ou retire une pièce jointe sur un brouillon existant (vérifié isDraft dans la page)."""
-        if action not in ("add", "remove"):
+                                  files: Optional[list] = None, attachment_id: str = "", name: str = "") -> dict:
+        """Ajoute, retire ou remplace une pièce jointe sur un brouillon existant (vérifié isDraft dans
+        la page). « replace » sans fichier : seul le nom change (`name`), le contenu est gardé."""
+        if action not in ("add", "remove", "replace"):
             raise ValueError(f"geste de pièce jointe inconnu : {action}")
         args: dict = {"action": action, "id": str(message_id), "conversationId": str(conversation_id)}
         if action == "add":
@@ -405,13 +406,15 @@ class MailOps:
                 raise ValueError("aucun fichier à joindre")
             args["files"] = [f.wire() for f in files]
         else:
+            if action == "replace":
+                args.update({"files": [f.wire() for f in files]} if files else {"name": name})
             aid = str(attachment_id or "").strip()
             if not re.fullmatch(r"[A-Za-z0-9+/=_-]{8,600}", aid):
                 raise ValueError("pièce jointe illisible")
             args["attachmentId"] = aid
-        res = self._mail_call("maildraftattachment", timeout=180 if action == "add" else 60, **args)
+        res = self._mail_call("maildraftattachment", timeout=60 if action == "remove" else 180, **args)
         out: dict = {"ok": True, "draft_id": _one_line(res.get("draft_id") or message_id, 400)}
-        if action == "remove":
+        if action != "add":
             out["removed"] = _one_line(res.get("removed") or attachment_id, 400)
         if (parsed_files := self._mail_files(res.get("files"))) is not None:
             out["files"] = parsed_files

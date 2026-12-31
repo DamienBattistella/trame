@@ -62,6 +62,7 @@ from brain.agent_data import AgentData
 from brain import discussion_files
 from brain import issue_draft
 from brain import mail_files as mailfiles
+from brain.mail_draft_body import draft_markdown, replace_text, split_draft, text_html as plain_html
 from brain import reply_gifs
 from attachments import Attachment
 from winproc import idle_seconds
@@ -1833,7 +1834,7 @@ class Watcher:
         return out
 
     def mail_draft(self, action: str, message_id: str, conversation_id: str, **args: Any) -> dict:
-        if not self.MAIL_ID.fullmatch(message_id) or not self.MAIL_CONVERSATION.fullmatch(conversation_id):
+        if action != "create" and (not self.MAIL_ID.fullmatch(message_id) or not self.MAIL_CONVERSATION.fullmatch(conversation_id)):
             raise ActionError(422, "Brouillon illisible.")
         if self._mail_source() != "outlook":
             raise ActionError(501, "Sélectionne Outlook intégré pour gérer les brouillons.", "voie_b_only")
@@ -1841,48 +1842,157 @@ class Watcher:
             with telemetry.span(f"outlook.draft.{action}"):
                 out = self.outlook_mail.mail_draft(action, message_id, conversation_id, **args)
         except Exception as e:
-            if action != "read" and getattr(e, "dispatched", False):
-                where = "Éléments envoyés et Brouillons" if action == "send" else "Brouillons et Éléments supprimés"
+            if action not in ("read", "open") and getattr(e, "dispatched", False):
+                where = {"send": "Éléments envoyés et Brouillons", "delete": "Brouillons et Éléments supprimés"}.get(action, "Brouillons")
                 raise ActionError(409, f"Action non confirmée par Outlook. Vérifie {where} avant de recommencer.",
                                   "uncertain") from e
-            raise self._mail_failed(e, "Action sur le brouillon refusée") from e
-        if action != "read":
+            err = self._mail_failed(e, "Action sur le brouillon refusée")
+            if getattr(e, "draft_left", False):
+                err.message += " Le brouillon reste dans Outlook : ne le recrée pas, complète-le."
+            raise err from e
+        if action not in ("read", "open"):
             self._mail_folders_cache = None
         return out
 
+    MAIL_DRAFT_FIELDS = ("draft_id", "conversation_id", "revision", "to", "cc", "bcc", "subject", "web_link")
+
+    def _mail_draft_fields(self, to: Optional[list], cc: Optional[list], bcc: Optional[list],
+                           subject: Optional[str]) -> dict:
+        """Les destinataires et l'objet à écrire ; None : ne pas toucher à ce champ."""
+        out: dict = {}
+        for field, value in (("to", to), ("cc", cc), ("bcc", bcc)):
+            if value is None:
+                continue
+            if not isinstance(value, list) or not all(isinstance(a, str) for a in value):
+                raise ActionError(422, "Destinataires illisibles : donne une liste d'adresses mail.")
+            clean = [a.strip() for a in value]
+            if len(clean) > 30 or not all(len(a) <= 200 and self.MAIL_ADDRESS.fullmatch(a) for a in clean):
+                raise ActionError(422, "Destinataires illisibles : 30 adresses mail au plus par champ. Rien n'est modifié.")
+            out[field] = clean
+        if subject is not None:
+            out["subject"] = " ".join(str(subject).split())
+            if len(out["subject"]) > 255:
+                raise ActionError(422, "Objet trop long : 255 caractères au plus. Rien n'est modifié.")
+        return out
+
+    def mail_draft_open(self, message_id: str, conversation_id: str) -> dict:
+        """Un brouillon Outlook prêt à être modifié : destinataires, objet, pièces jointes et le texte
+        de l'utilisateur en Markdown. La signature et l'échange cité sont signalés, pas rendus."""
+        raw = self.mail_draft("open", message_id, conversation_id)
+        html = str(raw.get("body_html") or "")
+        if raw.get("body_type") == "text":
+            text, lossy, body = html.replace("\r\n", "\n").strip(), False, None
+        else:
+            body = split_draft(html)
+            text, lossy = draft_markdown(body.own)
+        return {**{k: raw.get(k) for k in self.MAIL_DRAFT_FIELDS}, "files": raw.get("files"), "text": text,
+                "formatting_lost": lossy, "signature": bool(body and body.signature), "quote": bool(body and body.quote)}
+
+    def mail_draft_edit(self, message_id: str, conversation_id: str, *, to: Optional[list] = None,
+                        cc: Optional[list] = None, bcc: Optional[list] = None, subject: Optional[str] = None,
+                        text_html: Optional[str] = None, keep_quote: bool = True, revision: str = "") -> dict:
+        """Modifie un brouillon : seuls les champs donnés changent. text_html remplace le texte de
+        l'utilisateur ; sa signature reste, l'échange cité aussi sauf keep_quote=False. revision : la
+        version que l'utilisateur a sous les yeux ; refusé si le brouillon a changé depuis."""
+        fields = self._mail_draft_fields(to, cc, bcc, subject)
+        if text_html is not None or not keep_quote:
+            raw = self.mail_draft("open", message_id, conversation_id)
+            if revision and revision != raw["revision"]:
+                raise ActionError(409, "Le brouillon a changé dans Outlook depuis son ouverture. Rien n'est modifié : relis-le.",
+                                  "draft_changed")
+            source = str(raw.get("body_html") or "")
+            if raw.get("body_type") == "text":
+                source = "" if text_html is not None else plain_html(source)
+            fields["bodyHtml"] = replace_text(source, text_html, keep_quote=keep_quote)
+            # Le corps vient de cette version : une autre modification entre-temps doit être refusée.
+            revision = raw["revision"]
+        if not fields:
+            raise ActionError(422, "Rien à modifier : donne au moins un champ.")
+        out = self.mail_draft("update", message_id, conversation_id, revision=revision, **fields)
+        self.log("draft", f"Brouillon modifié dans Outlook : « {str(out.get('subject') or '(sans objet)')[:60]} »")
+        return {k: out.get(k) for k in self.MAIL_DRAFT_FIELDS}
+
+    def mail_draft_save(self, message_id: str, conversation_id: str, *, add: Optional[list] = None,
+                        remove: Optional[list] = None, **changes: Any) -> dict:
+        """Enregistre depuis l'interface : le texte et les destinataires, puis les pièces jointes.
+        Rend le brouillon relu. Un échec dit ce qui est déjà enregistré."""
+        done = ""
+        conv = conversation_id
+        if any(v is not None for k, v in changes.items() if k != "revision"):
+            conv = self.mail_draft_edit(message_id, conv, **changes)["conversation_id"] or conv
+            done = " Le reste du brouillon est enregistré."
+        elif changes.get("revision") and self.mail_draft("open", message_id, conv)["revision"] != changes["revision"]:
+            raise ActionError(409, "Le brouillon a changé dans Outlook depuis son ouverture. Rien n'est modifié : relis-le.",
+                              "draft_changed")
+        try:
+            # Les ajouts d'abord : un échec ne laisse jamais le brouillon sans l'ancien ni le nouveau fichier.
+            if add:
+                self.mail_draft_attachment("add", message_id, conv, files=add)
+                done = " Les ajouts et le reste du brouillon sont enregistrés."
+            for attachment_id in remove or []:
+                self.mail_draft_attachment("remove", message_id, conv, attachment_id=attachment_id)
+        except ActionError as e:
+            e.message += done
+            raise
+        return self.mail_draft_open(message_id, conv)
+
+    def mail_draft_create(self, *, to: Optional[list] = None, cc: Optional[list] = None, bcc: Optional[list] = None,
+                          subject: str = "", text_html: str = "", files: Optional[list] = None) -> dict:
+        """Un mail neuf (ni réponse ni transfert) déposé dans Brouillons, avec la signature réglée
+        dans Trame. Rien n'est envoyé."""
+        fields = self._mail_draft_fields(to, cc, bcc, subject)
+        self._check_mail_files(files)
+        signature = (self.cfg.get("ui") or {}).get("mail_signature")
+        if isinstance(signature, str) and signature.strip():
+            text_html += f'<div id="Signature">{plain_html(signature)}</div>'
+        out = self.mail_draft("create", "", "", bodyHtml=f"<html><body>{text_html}</body></html>",
+                              **fields, **({"files": list(files)} if files else {}))
+        joined = f" avec {attachmod.describe(files)}" if files else ""
+        self.log("draft", f"Nouveau mail déposé dans Brouillons : « {str(out.get('subject') or '(sans objet)')[:60]} »{joined}")
+        return {**{k: out.get(k) for k in self.MAIL_DRAFT_FIELDS}, "files": out.get("files")}
+
+    def _check_mail_files(self, files: Optional[list]) -> None:
+        cap = getattr(self._mail_driver(), "MAIL_FILE_MAX", None)
+        if files and cap and (big := next((f for f in files if f.size > cap), None)):
+            raise ActionError(413, f"« {big.name} » dépasse {cap // (1024 * 1024)} Mo, la limite d'Outlook web : "
+                                   "joins-le depuis Outlook, ou passe la source des mails sur Teams.")
+
     def mail_draft_attachment(self, action: str, message_id: str, conversation_id: str,
-                              files: Optional[list] = None, attachment_id: str = "") -> dict:
-        """Ajoute ou retire une pièce jointe sur un brouillon Outlook existant (vérifié isDraft)."""
-        if action not in ("add", "remove"):
-            raise ActionError(422, "Action de pièce jointe inconnue : add ou remove.")
+                              files: Optional[list] = None, attachment_id: str = "", name: str = "") -> dict:
+        """Ajoute, retire ou remplace une pièce jointe sur un brouillon Outlook existant (vérifié
+        isDraft). « replace » sans fichier : la pièce jointe est renommée, son contenu gardé."""
+        if action not in ("add", "remove", "replace"):
+            raise ActionError(422, "Action de pièce jointe inconnue : add, remove ou replace.")
+        if action == "replace" and self._mail_source() != "outlook":
+            raise ActionError(501, "Sélectionne Outlook intégré pour remplacer une pièce jointe.", "voie_b_only")
         d = self._mail_target(message_id, conversation_id, "draft_attachment")
         if not callable(getattr(d, "mail_draft_attachment", None)):
             raise ActionError(501, "Gérer les pièces jointes d'un brouillon est indisponible sur cette source.")
-        if action == "add":
-            if not files:
-                raise ActionError(422, "Aucun fichier à joindre.")
-            cap = getattr(d, "MAIL_FILE_MAX", None)
-            if cap and (big := next((f for f in files if f.size > cap), None)):
-                raise ActionError(413, f"« {big.name} » dépasse {cap // (1024 * 1024)} Mo, la limite d'Outlook web : "
-                                       "joins-le depuis Outlook, ou passe la source des mails sur Teams.")
-        elif not str(attachment_id or "").strip():
+        if action == "add" and not files:
+            raise ActionError(422, "Aucun fichier à joindre.")
+        if action == "replace" and not files and not name.strip():
+            raise ActionError(422, "Donne un nouveau contenu ou un nouveau nom.")
+        if action != "add" and not str(attachment_id or "").strip():
             raise ActionError(422, "Identifiant de pièce jointe manquant.")
+        self._check_mail_files(files)
         via = "Outlook web" if self._mail_source() == "outlook" else "Teams"
         try:
             with telemetry.span(f"outlook.draft_attachment.{action}", source=self._mail_source()):
                 out = d.mail_draft_attachment(action, message_id, conversation_id,
                                               files=list(files) if files else None,
-                                              attachment_id=str(attachment_id or ""))
+                                              attachment_id=str(attachment_id or ""), **({"name": name.strip()} if name.strip() else {}))
         except ActionError:
             raise
         except Exception as e:
             if getattr(e, "dispatched", False):
                 raise ActionError(409, f"Pièce jointe non confirmée : {via} n'a pas répondu à temps. "
                                        "Vérifie le brouillon dans Outlook avant de recommencer.", "uncertain")
-            what = "Pièce jointe non ajoutée" if action == "add" else "Pièce jointe non retirée"
+            what = {"add": "Pièce jointe non ajoutée", "remove": "Pièce jointe non retirée"}.get(action, "Pièce jointe non remplacée")
             raise self._mail_failed(e, what)
         if action == "add":
             self.log("draft", f"Pièce jointe ajoutée au brouillon Outlook : {attachmod.describe(files)}")
+        elif action == "replace":
+            self.log("draft", "Pièce jointe remplacée ou renommée sur un brouillon Outlook")
         else:
             self.log("draft", "Pièce jointe retirée d'un brouillon Outlook")
         return out

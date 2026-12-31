@@ -74,6 +74,7 @@ import {
   type CalendarDeleteScope,
   type GoogleCalendarStatus,
   type MailAttachment,
+  type MailDraft,
   type MailCalendarAction,
   type MailFocus,
   type MailFolder,
@@ -139,6 +140,7 @@ import { attentionOf, handledItems, UNDO_HANDLED_MS, withoutHandled } from "@/li
 import { withReading } from "@/lib/readOnView";
 import { setPhotos } from "@/lib/photos";
 import { lostAnswer, mailMatches } from "@/lib/mail";
+import type { DraftChanges } from "@/lib/mailDraftEdit";
 import { DiscussionHistoryCache, type DiscussionHistory } from "@/lib/discussionHistory";
 import type { MessageReceipt, ThreadReceipts } from "@/lib/receipts";
 import type { WindowPage } from "@/lib/threadWindow";
@@ -1667,6 +1669,13 @@ const DEMO_MAIL: { conv: string; from: MailPerson; subject: string; body: string
     body: "Au sommaire cette semaine : bases de données, observabilité et une sélection d'articles.\r\n\r\n[https://img.lettre-tech.exemple/2026/12/banniere.png]\r\n\r\nPostgreSQL 18 : ce qui change pour les index. Lire l'article<https://lettre-tech.exemple/articles/postgresql-18-index?utm_source=newsletter&utm_medium=email&utm_campaign=hebdo-49&utm_content=article-1>\r\n\r\nObservabilité : tracer sans tout journaliser. Je télécharge le guide<https://exemple.sharepoint.com/:f:/r/sites/tech/Shared%20Documents/Guides/Observabilite%20-%20Tracer%20sans%20tout%20journaliser.pdf?d=w40aeb746a22040aaa24249ac0cde6835&csf=1&web=1&e=2uoZi9>\r\n\r\nUne question ? Écris à la rédaction<mailto:redaction@lettre-tech.exemple>.", hoursAgo: 20, read: false, focused: false },
 ];
 const DEMO_ME: MailPerson = { name: "Damien", address: "damien@exemple.fr" };
+const mapMailDraft = (d: any): MailDraft => ({
+  id: String(d.draft_id || ""), conversationId: String(d.conversation_id || ""), revision: String(d.revision || ""),
+  to: (d.to || []).map(mailPerson), cc: (d.cc || []).map(mailPerson), bcc: (d.bcc || []).map(mailPerson),
+  subject: String(d.subject || ""), text: String(d.text || ""),
+  files: Array.isArray(d.files) ? d.files.map(mapMailAttachment).filter((a: MailAttachment) => a.id) : null,
+  formattingLost: d.formatting_lost === true, signature: d.signature === true, quote: d.quote === true, webLink: String(d.web_link || ""),
+});
 /** Un geste sur un mail, côté interface. */
 export type MailGesture = {
   action: "read" | "archive" | "delete" | "restore" | "flag" | "draft" | "preview" | "cancel_preview" | "send" | "respond" | "react";
@@ -1772,6 +1781,12 @@ function demoMail(): MailMessage[] {
 const DEMO_ME_PERSON: MailPerson = { name: "Damien", address: "damien@exemple.fr" };
 /** Démo : les dossiers vidés pendant la session (Indésirables, Corbeille). */
 const demoEmptied = new Set<MailFolder>();
+/** Démo : les brouillons modifiés pendant la session. */
+const demoDrafts = new Map<string, MailDraft>();
+const demoDraftRow = (m: MailMessage): MailMessage => {
+  const d = demoDrafts.get(m.id);
+  return d ? { ...m, to: d.to, cc: d.cc, subject: d.subject, preview: d.text.replace(/\s+/g, " ").slice(0, 160), body: d.text, files: d.files ?? [], attachments: Boolean(d.files?.length) } : m;
+};
 function demoMailFolder(folder: MailFolder): MailMessage[] {
   if (demoEmptied.has(folder)) return [];
   const inbox = demoMail();
@@ -1784,7 +1799,7 @@ function demoMailFolder(folder: MailFolder): MailMessage[] {
     mine("sent-1", inbox[0]?.from ?? DEMO_ME_PERSON, `RE: ${inbox[0]?.subject ?? "Devis"}`, "Merci, je regarde et je reviens vers toi demain.", 2),
     mine("sent-2", { name: "Équipe projet", address: "projet@exemple.fr" }, "Compte rendu du point d'équipe", "Voici les décisions de ce matin.", 26),
   ];
-  const drafts = [mine("draft-1", { name: "", address: "" }, "", "", 5, true), mine("draft-2", { name: "Support", address: "support@exemple.fr" }, "Accès VPN", "Bonjour, depuis ce matin…", 30, true)];
+  const drafts = [mine("draft-1", { name: "", address: "" }, "", "", 5, true), mine("draft-2", { name: "Support", address: "support@exemple.fr" }, "Accès VPN", "Bonjour, depuis ce matin…", 30, true)].map(demoDraftRow);
   switch (folder) {
     case "inbox": return inbox;
     case "starred": return inbox.slice(0, 2).map((m) => ({ ...m, flagged: true }));
@@ -1824,7 +1839,7 @@ function demoMailThread(conversationId: string): MailMessage[] {
     : [...new Map(MAIL_FOLDERS.flatMap(demoMailFolder).map((m) => [m.id, m])).values()];
   return inFolders
     .filter((m) => m.conversationId === conversationId)
-    .map((m) => ({ ...m, body: DEMO_MAIL.find((d) => d.conv === conversationId)?.body ?? "", ...(m.attachments ? { files: DEMO_MAIL_FILES } : {}),
+    .map((m) => ({ ...m, body: DEMO_MAIL.find((d) => d.conv === conversationId)?.body ?? (m.draft ? m.body || m.preview : ""), ...(m.draft ? {} : m.attachments ? { files: DEMO_MAIL_FILES } : {}),
       ...(DEMO_MAIL.find((d) => d.conv === conversationId)?.html ? { bodyHtml: DEMO_MAIL.find((d) => d.conv === conversationId)!.html } : {}),
       ...(m.meeting ? { meeting: demoInvite(true) } : {}) }));
 }
@@ -3427,7 +3442,7 @@ export function useTrame() {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       const all = MAIL_FOLDERS.flatMap(demoMailFolder);
-      return demo(250, { files: Object.fromEntries(wanted.filter((id) => all.some((m) => m.id === id && m.attachments)).map((id) => [id, DEMO_MAIL_FILES])) });
+      return demo(250, { files: Object.fromEntries(wanted.filter((id) => all.some((m) => m.id === id && m.attachments)).map((id) => [id, demoDrafts.get(id)?.files ?? DEMO_MAIL_FILES])) });
     }
     if (!wanted.length) return { ok: true, files: {} };
     const res = await request<{ files?: Record<string, unknown> }>("POST", "/api/mail/files", { ids: wanted });
@@ -3599,6 +3614,34 @@ export function useTrame() {
                 }))
             : undefined }
       : lostAnswer(g.action, res);
+  };
+  /** Un brouillon Outlook prêt à être modifié (texte, destinataires, objet, pièces jointes) : lecture seule. */
+  const mailDraftOpen = async (messageId: string, conversationId: string): Promise<Result<{ draft: MailDraft }>> => {
+    if (!connectedRef.current) {
+      const m = demoRef.current ? demoMailFolder("drafts").find((x) => x.id === messageId) : undefined;
+      if (!m) return { ok: false, error: OFFLINE };
+      return demo(300, { draft: demoDrafts.get(messageId) ?? { id: m.id, conversationId, revision: "1", to: m.to.filter((p) => p.address), cc: m.cc, bcc: [],
+        subject: m.subject, text: m.preview, files: [], formattingLost: false, signature: true, quote: false, webLink: "" } });
+    }
+    const res = await request<Record<string, unknown>>("GET", `/api/mail/draft?${new URLSearchParams({ message_id: messageId, conversation_id: conversationId })}`);
+    return res.ok ? { ok: true, draft: mapMailDraft(res) } : res;
+  };
+  /** Enregistre un brouillon dans Outlook et le rend relu : seuls les champs donnés changent, rien n'est envoyé. */
+  const mailDraftSave = async (draft: MailDraft, changes: DraftChanges, files: PendingFile[], removed: string[]): Promise<Result<{ draft: MailDraft }>> => {
+    if (!connectedRef.current) {
+      if (!demoRef.current) return { ok: false, error: OFFLINE };
+      const people = (list: string[] | undefined, before: MailPerson[]) => list?.map((address) => before.find((p) => p.address === address) ?? { name: "", address }) ?? before;
+      const next: MailDraft = { ...draft, revision: `${draft.revision}+`, subject: changes.subject ?? draft.subject, text: changes.text ?? draft.text,
+        to: people(changes.to, draft.to), cc: people(changes.cc, draft.cc), bcc: people(changes.bcc, draft.bcc),
+        files: [...(draft.files ?? []).filter((f) => !removed.includes(f.id)), ...files.map((f): MailAttachment => ({ id: f.id, name: f.name, type: f.type, size: f.size, kind: "file" }))] };
+      demoDrafts.set(draft.id, next);
+      return demo(700, { draft: next });
+    }
+    const res = await request<Record<string, unknown>>("POST", "/api/mail/draft", {
+      message_id: draft.id, conversation_id: draft.conversationId, revision: draft.revision, ...changes,
+      attachments: files.map((f) => ({ name: f.name, type: f.type || null, data: f.data })), remove_attachments: removed,
+    });
+    return res.ok ? { ok: true, draft: mapMailDraft(res) } : res;
   };
   /**
    * Les mails d'une conversation Outlook pour le volet de lecture. `truncated` :
@@ -4923,6 +4966,8 @@ export function useTrame() {
     agentCalendarRevision,
     googleCalendarRevision,
     mailGesture,
+    mailDraftOpen,
+    mailDraftSave,
     mailEmpty,
     mailAttachment,
     mailMime,

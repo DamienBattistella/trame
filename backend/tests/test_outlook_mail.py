@@ -847,6 +847,145 @@ def test_mcp_outlook_send_confirms_before_dispatch(make_client, monkeypatch):
     assert commands == ["read"]
 
 
+def _draft_page(monkeypatch, watcher, **state):
+    """Une fausse page Outlook qui garde un brouillon et applique ce que le moteur lui écrit."""
+    from tests.test_mail import CONV
+
+    draft = {"draft_id": "AAMkDRAFT01", "conversation_id": CONV, "revision": "v1", "subject": "RE: Devis",
+             "to": [{"name": "Ana", "address": "ana@example.org"}], "cc": [], "bcc": [], "web_link": "", "body_type": "html",
+             "body_html": '<html><body><p>Bonjour</p><div id="Signature">Damien</div><div id="divRplyFwdMsg">Ancien</div></body></html>',
+             "files": [{"id": "ATT000001", "name": "v1.pdf", "type": "application/pdf", "size": 9, "kind": "file"}], **state}
+    calls = []
+
+    def rpc(op, **args):
+        if op == "mailthread":
+            return {"ok": True, "messages": [{"id": draft["draft_id"], "conversation_id": CONV, "draft": True, "sensitivity": "normal"}]}
+        calls.append((op, args))
+        if op == "maildraftattachment":
+            if draft.get("refuse_files"):
+                return {"ok": False, "reason": "error", "error": "fichier refusé"}
+            draft["revision"] += "+"
+        elif args["action"] in ("update", "create"):
+            if args.get("revision") and args["revision"] != draft["revision"]:
+                return {"ok": False, "reason": "recipients_changed", "error": "Le brouillon a changé."}
+            draft.update({k: [{"name": "", "address": a} for a in args[k]] for k in ("to", "cc", "bcc") if k in args})
+            draft.update({"subject": args.get("subject", draft["subject"]), "revision": draft["revision"] + "+",
+                          "body_html": args.get("bodyHtml", draft["body_html"])})
+        return {"ok": True, **draft}
+
+    monkeypatch.setattr(watcher.outlook_mail, "_rpc", rpc)
+    return draft, calls
+
+
+def test_mcp_updates_recipients_subject_and_text_of_a_draft(make_client, monkeypatch):
+    from tests.test_mail import CONV
+    from tests.test_mcp import _enable, _tool
+
+    client, watcher, _ = make_client()
+    token = _enable(client)
+    draft, calls = _draft_page(monkeypatch, watcher)
+    args = {"message_id": "AAMkDRAFT01", "conversation_id": CONV}
+
+    err, out = _tool(client, token, "read_mail_draft", **args)
+    assert not err and out["text"] == "Bonjour" and out["signature"] and out["quote"] and out["files"][0]["id"] == "ATT000001"
+    err, out = _tool(client, token, "update_mail_draft", **args, to=["ana@example.org", "seb@example.org"], cc=[], subject="Relecture")
+    assert not err and [p["address"] for p in out["to"]] == ["ana@example.org", "seb@example.org"] and out["subject"] == "Relecture"
+    # Sans texte donné, le corps n'est pas réécrit.
+    assert "bodyHtml" not in calls[-1][1] and "bcc" not in calls[-1][1]
+
+    err, _ = _tool(client, token, "update_mail_draft", **args, text="**Neuf**", format="dedalus")
+    assert not err and "<strong" in draft["body_html"] and "Bonjour" not in draft["body_html"]
+    assert '<div id="Signature">Damien</div><div id="divRplyFwdMsg">Ancien</div>' in draft["body_html"]
+    err, _ = _tool(client, token, "update_mail_draft", **args, keep_quote=False)
+    assert not err and "Ancien" not in draft["body_html"] and "Neuf" in draft["body_html"] and "Damien" in draft["body_html"]
+
+    before = len(calls)
+    for bad in ({"to": ["illisible"]}, {}, {"keep_quote": "non"}, {"text": "x", "format": "rtf"}):
+        err, _ = _tool(client, token, "update_mail_draft", **args, **bad)
+        assert err
+    assert not any(a.get("action") == "update" for _, a in calls[before:])
+
+
+def test_mcp_creates_a_new_mail_with_files_and_signature(make_client, monkeypatch):
+    from tests.test_mail import PDF
+    from tests.test_mcp import _enable, _tool
+
+    client, watcher, _ = make_client()
+    token = _enable(client)
+    client.put("/api/settings", json={"ui": {"mail_signature": "Damien <R&D>"}})
+    draft, calls = _draft_page(monkeypatch, watcher)
+    err, out = _tool(client, token, "create_mail_draft", to=["ana@example.org"], cc=["leo@example.org"], subject="Relecture",
+                     text="Bonjour <Ana>", attachments=[{"name": "Doc.pdf", "data": PDF}])
+    assert not err and out["draft_id"] == "AAMkDRAFT01" and out["cc"][0]["address"] == "leo@example.org"
+    assert "Bonjour &lt;Ana&gt;" in draft["body_html"] and "Damien &lt;R&amp;D&gt;" in draft["body_html"]
+    assert [f["name"] for f in calls[-1][1]["files"]] == ["Doc.pdf"]
+    # Un nouveau mail n'est jamais envoyé par sa création.
+    assert [a["action"] for _, a in calls] == ["create"]
+
+
+def test_mcp_new_draft_left_after_a_failure_says_so(make_client, monkeypatch):
+    from tests.test_mcp import _enable, _tool
+
+    client, watcher, _ = make_client()
+    token = _enable(client)
+    monkeypatch.setattr(watcher.outlook_mail, "_rpc", lambda op, **_: {
+        "ok": False, "reason": "error", "error": "« Doc.pdf » non joint", "draft_left": True})
+    err, text = _tool(client, token, "create_mail_draft", to=["ana@example.org"], subject="x", text="y")
+    assert err and "Doc.pdf" in text and "reste dans Outlook" in text
+
+
+def test_mcp_replaces_or_renames_a_draft_attachment(make_client, monkeypatch):
+    from tests.test_mail import CONV, PDF
+    from tests.test_mcp import _enable, _tool
+
+    client, watcher, _ = make_client()
+    token = _enable(client)
+    _draft, calls = _draft_page(monkeypatch, watcher)
+    args = {"message_id": "AAMkDRAFT01", "conversation_id": CONV, "attachment_id": "ATT000001"}
+    err, _ = _tool(client, token, "replace_mail_draft_attachment", **args, name="v2.pdf", data=PDF)
+    assert not err and calls[-1][1]["files"][0]["name"] == "v2.pdf" and calls[-1][1]["attachmentId"] == "ATT000001"
+    err, _ = _tool(client, token, "replace_mail_draft_attachment", **args, name="Final.pdf")
+    assert not err and calls[-1][1]["name"] == "Final.pdf" and "files" not in calls[-1][1]
+
+
+def test_read_only_key_cannot_touch_drafts(make_client):
+    from tests.test_mcp import _call
+    from tests.test_mcp_agents import _add, _put
+
+    client, _w, _d = make_client()
+    _put(client, enabled=True)
+    token = _add(client, "Lecteur", "read")["token"]
+    names = {t["name"] for t in _call(client, token, "tools/list").json()["result"]["tools"]}
+    assert "read_mail_draft" in names
+    assert not names & {"create_mail_draft", "update_mail_draft", "replace_mail_draft_attachment"}
+
+
+def test_api_saves_an_edited_draft_and_refuses_a_stale_one(make_client, monkeypatch):
+    from tests.test_mail import CONV, PDF
+
+    client, watcher, _ = make_client()
+    client.put("/api/settings", json={"ui": {"mail_source": "outlook"}})
+    draft, calls = _draft_page(monkeypatch, watcher)
+    where = {"message_id": "AAMkDRAFT01", "conversation_id": CONV}
+    opened = client.get("/api/mail/draft", params=where).json()
+    assert opened["text"] == "Bonjour" and opened["revision"] == "v1"
+
+    saved = client.post("/api/mail/draft", json={**where, "revision": "v1", "text": "Bonjour Ana", "bcc": ["leo@example.org"],
+                                                 "attachments": [{"name": "v2.pdf", "data": PDF}], "remove_attachments": ["ATT000001"]})
+    assert saved.status_code == 200 and saved.json()["text"] == "Bonjour Ana" and saved.json()["bcc"][0]["address"] == "leo@example.org"
+    assert [a["action"] for op, a in calls if op == "maildraftattachment"] == ["add", "remove"]
+
+    before = draft["body_html"]
+    for change in ({"text": "Écrasé"}, {"subject": "Écrasé"}, {"remove_attachments": ["ATT000001"]}):
+        r = client.post("/api/mail/draft", json={**where, "revision": "v1", **change})
+        assert r.status_code == 409
+    assert draft["body_html"] == before and [a["action"] for op, a in calls if op == "maildraftattachment"] == ["add", "remove"]
+
+    draft["refuse_files"] = True
+    r = client.post("/api/mail/draft", json={**where, "revision": draft["revision"], "subject": "Neuf", "remove_attachments": ["ATT000001"]})
+    assert r.status_code == 502 and "enregistré" in r.json()["error"] and draft["subject"] == "Neuf"
+
+
 def test_mail_react_gesture_and_thread_reactions(make_client, monkeypatch):
     from tests.test_mail import CONV, MID
 

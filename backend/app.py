@@ -565,6 +565,24 @@ class MailGestureBody(BaseModel):
     remove: bool = False
 
 
+MailAddresses = Optional[list[Annotated[str, Field(max_length=200)]]]
+
+
+class MailDraftBody(BaseModel):
+    message_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
+    conversation_id: str = Field(min_length=8, max_length=400, pattern=r"^[A-Za-z0-9+/=_-]+$")
+    # La version ouverte dans l'interface : refusé si le brouillon a changé dans Outlook depuis.
+    revision: str = Field(min_length=1, max_length=400)
+    # Un champ absent n'est pas touché.
+    to: MailAddresses = Field(default=None, max_length=30)
+    cc: MailAddresses = Field(default=None, max_length=30)
+    bcc: MailAddresses = Field(default=None, max_length=30)
+    subject: Optional[str] = Field(default=None, max_length=255)
+    text: Optional[str] = Field(default=None, max_length=20000)
+    attachments: list[attachmod.AttachmentIn] = Field(default_factory=list, max_length=attachmod.MAX_FILES)
+    remove_attachments: list[Annotated[str, Field(min_length=8, max_length=600)]] = Field(default_factory=list, max_length=50)
+
+
 class MailEmptyBody(BaseModel):
     folder: Literal["junkemail", "deleteditems"]
     # Le nombre de mails que l'utilisateur a vu dans la confirmation : jamais plus.
@@ -1450,6 +1468,27 @@ def create_app(
                                     files=files or None, forward_to=body.forward_to, flagged=body.flagged,
                                     response=body.response or "", send_response=body.send_response,
                                     reaction=body.reaction or "", remove=body.remove, **more)
+
+    @app.get("/api/mail/draft")
+    def mail_draft(message_id: str, conversation_id: str):
+        """Un brouillon Outlook prêt à être modifié : destinataires, objet, texte, pièces jointes."""
+        return {"ok": True, **watcher.mail_draft_open(message_id, conversation_id)}
+
+    @app.post("/api/mail/draft")
+    def mail_draft_save(body: MailDraftBody):
+        """Enregistre un brouillon modifié dans Trame : seuls les champs donnés changent. Rien n'est envoyé."""
+        try:
+            files = attachmod.parse(body.attachments)
+            html = None
+            if body.text is not None:
+                html = render_dedalus_mail(body.text, stripe=False)["html"] if body.text.strip() else ""
+        except attachmod.AttachmentError as e:
+            raise ActionError(422, f"Rien n'a été fait : {e}") from None
+        except ValueError as e:
+            raise ActionError(422, str(e)) from None
+        return {"ok": True, **watcher.mail_draft_save(
+            body.message_id, body.conversation_id, add=files, remove=body.remove_attachments, revision=body.revision,
+            to=body.to, cc=body.cc, bcc=body.bcc, subject=body.subject, text_html=html)}
 
     @app.post("/api/mail/empty")
     def mail_empty(body: MailEmptyBody):

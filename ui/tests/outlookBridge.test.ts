@@ -691,7 +691,7 @@ test("voie B : transférer, brouillon adressé aux seules adresses saisies ; un 
   const patch = calls.find((c) => c.method === "PATCH")!;
   assert.deepEqual(patch.body.ToRecipients.map((r: any) => r.EmailAddress.Address), ["bob@ex.fr", "eve@ex.fr"]);
   assert.equal(patch.body.Body.Content,
-    "<html><body><div><p>Pour info, voir plus bas</p></div><div><p>Camille</p></div><p>---- Message transféré ----</p></body></html>");
+    "<html><body><div><p>Pour info, voir plus bas</p></div><div id=\"Signature\"><p>Camille</p></div><p>---- Message transféré ----</p></body></html>");
   // Adresse illisible : rien n'est créé.
   calls.length = 0;
   const bad = await ops.mailgesture({ action: "draft", id: "AAMk00001", conversationId: "AAQkCONV0001", text: "x", forward: true, to: ["pas une adresse"] });
