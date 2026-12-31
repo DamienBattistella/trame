@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { draftChanges, draftForm, keptFiles, rebaseForm, sendCheck } from "../src/lib/mailDraftEdit.ts";
+import { draftChanges, draftForm, keptFiles, moveRecipient, rebaseForm, recipientTokens, sendCheck } from "../src/lib/mailDraftEdit.ts";
 import type { MailDraft } from "../src/types.ts";
 
 const person = (address: string) => ({ name: "", address });
@@ -47,4 +47,21 @@ test("envoi : bloqué sans destinataire lisible, averti pour le reste, Cci compr
   assert.match(w[0], /eve@ailleurs\.fr/);
   // Liste de fichiers inconnue : on n'affirme pas qu'il n'y en a pas.
   assert.equal(sendCheck(draft({ text: "Voir ci-joint", files: null }), me).warnings.length, 0);
+});
+
+test("glisser un destinataire : il change de champ, sans doublon, et l'enregistrement le dit", () => {
+  const d = draft({ to: [person("ana@ex.fr"), person("bob@ex.fr")], cc: [person("eve@ex.fr")], bcc: [] });
+  const form = draftForm(d);
+  const moved = { ...form, ...moveRecipient(form, "to", "bob@ex.fr", "bcc") };
+  assert.deepEqual(draftChanges(d, moved).changes, { to: ["ana@ex.fr"], bcc: ["bob@ex.fr"] });
+  // Ramené à sa place : plus rien à enregistrer.
+  assert.equal(draftChanges(d, { ...moved, ...moveRecipient(moved, "bcc", "bob@ex.fr", "to") }).dirty, false);
+  const twice = { ...form, cc: "eve@ex.fr, bob@ex.fr" };
+  assert.deepEqual(moveRecipient(twice, "to", "bob@ex.fr", "cc"), { to: "ana@ex.fr", cc: "eve@ex.fr, bob@ex.fr" });
+  assert.equal(moveRecipient(form, "to", "bob@ex.fr", "to"), null);
+  assert.equal(moveRecipient(form, "to", "absent@ex.fr", "cc"), null);
+});
+
+test("pastilles : « Nom <adresse> » donne l'adresse, une saisie illisible reste entière", () => {
+  assert.deepEqual(recipientTokens("Ana Roy <Ana@ex.fr>; bob@ex.fr eve@ex.fr, Jean Dupont, "), ["ana@ex.fr", "bob@ex.fr", "eve@ex.fr", "Jean Dupont"]);
 });

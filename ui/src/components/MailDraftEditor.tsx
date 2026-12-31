@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { ComposerTextarea } from "@/components/ComposerTextarea";
 import { IconAction } from "@/components/IconAction";
 import { LoadState } from "@/components/LoadState";
+import { MailRecipientFields } from "@/components/MailRecipientFields";
 import { PendingFiles } from "@/components/PendingFiles";
 import { replyComposerSurface, replyProposalTextarea } from "@/components/ReplyProposal";
 import { addFiles, humanSize, limitsText, OUTLOOK_WEB_LIMITS, pastedFiles } from "@/lib/attachments";
@@ -18,13 +19,6 @@ type Editing = { draft: MailDraft; form: DraftForm };
 /** Les brouillons en cours de modification : gardés quand on change de fil ou de section ; null, pas encore lu. */
 const editing = new Map<string, Editing | null>();
 export const isEditingDraft = (id: string) => editing.has(id);
-
-const FIELDS = [
-  { key: "to", label: "À" },
-  { key: "cc", label: "Cc" },
-  { key: "bcc", label: "Cci" },
-  { key: "subject", label: "Objet" },
-] as const;
 
 /**
  * Modifier un brouillon Outlook sur place. Le texte seul se modifie : la signature et l'échange cité
@@ -110,13 +104,11 @@ export function MailDraftEditor({ trame, messageId, conversationId, onClose, onS
         void attach(Array.from(e.dataTransfer.files));
       }}
     >
-      {FIELDS.map(({ key, label }) => (
-        <label key={key} className="flex items-center gap-2 text-sm">
-          <span className="w-10 shrink-0 text-muted-foreground">{label}</span>
-          <Input value={form[key]} onChange={(e) => set({ [key]: e.target.value })} disabled={saving} className="h-8"
-            placeholder={key === "subject" ? undefined : "adresse@exemple.fr, autre@exemple.fr"} maxLength={key === "subject" ? 255 : undefined} />
-        </label>
-      ))}
+      <MailRecipientFields form={form} people={[...draft.to, ...draft.cc, ...draft.bcc]} disabled={saving} onChange={set} />
+      <label className="flex items-center gap-2 text-sm">
+        <span className="w-10 shrink-0 text-muted-foreground">Objet</span>
+        <Input value={form.subject} onChange={(e) => set({ subject: e.target.value })} disabled={saving} className="h-8" maxLength={255} />
+      </label>
       {invalid.length > 0 && <p role="alert" className="text-xs text-destructive">Pas une adresse : {invalid.join(", ")}</p>}
       <div className={replyComposerSurface}>
         <ComposerTextarea
