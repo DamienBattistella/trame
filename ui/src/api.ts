@@ -96,6 +96,7 @@ import {
   type NewCalendarEvent,
   type CalendarEventUpdate,
   type FileLink,
+  type ReceivedFile,
 } from "@/types";
 import { demoSoulDetails, mapSoulDetails, SoulDetails } from "@/lib/persona";
 import { setRecentReactions, type SkinTone } from "@/lib/emoji";
@@ -3031,7 +3032,7 @@ export function useTrame() {
             // Émoticônes Teams sans équivalent Unicode : l'interface montre l'image de Teams.
             { key: "launch", emoji: "", count: 1, mine: false },
             { key: "faceinclouds", emoji: "", count: 1, mine: false },
-          ], files: [{ name: "Recette-OBX.pdf", url: "" }, { name: "demo-parcours.mp4", url: "https://example-my.sharepoint.com/:v:/g/personal/demo/IQDemo", kind: "video" }], images: [{ data: null, width: 0, height: 0 }] },
+          ], files: [{ name: "Recette-OBX.pdf", url: "" }, { name: "Prototype - Suivi des résultats.html", url: "https://example-my.sharepoint.com/personal/demo/Documents/Prototype.html", share: "https://example-my.sharepoint.com/:u:/g/personal/demo/IQProto" }, { name: "demo-parcours.mp4", url: "https://example-my.sharepoint.com/:v:/g/personal/demo/IQDemo", kind: "video" }], images: [{ data: null, width: 0, height: 0 }] },
       ];
       messages.push(...(demoIncoming.get(threadId) ?? []));
       demoArchive.add(threadId, messages);
@@ -3661,14 +3662,14 @@ export function useTrame() {
   };
   /** Téléchargement direct d'un fichier reçu (vidéo lue dans Trame, fichier enregistré),
    *  résolu dans la page Teams depuis son lien de partage SharePoint / OneDrive. */
-  const fileLink = async (url: string, threadId?: string): Promise<Result<{ link: FileLink }>> => {
+  const fileLink = async ({ url, share }: Pick<ReceivedFile, "url" | "share">, threadId?: string): Promise<Result<{ link: FileLink }>> => {
     if (!connectedRef.current) {
       if (!demoRef.current) return { ok: false, error: OFFLINE };
       await wait(600);
       if (url === DEMO_CAPTURE) return { ok: true, link: { name: "capture.png", size: 0, mime: "image/svg+xml", url: DEMO_CAPTURE_IMAGE } };
-      return { ok: false, error: "Démo : la vidéo se lit quand Trame est relié à Teams." };
+      return { ok: false, error: "Démo : le fichier est disponible quand Trame est relié à Teams." };
     }
-    return request("POST", "/api/files/link", { url, thread_id: threadId ?? null });
+    return request("POST", "/api/files/link", { url, share: share || "", thread_id: threadId ?? null });
   };
   /** Relit la transcription d'une réunion dans Teams et l'enregistre en .vtt sur le poste. */
   const saveTranscript = async (m: Meeting, directory?: string): Promise<Result<SavedTranscript>> => {

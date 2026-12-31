@@ -702,6 +702,8 @@ export interface FactCheck {
 export interface ReceivedFile {
   name: string;
   url: string;
+  /** Lien de partage, quand `url` est l'adresse directe du fichier : c'est lui qui s'ouvre dans le navigateur. */
+  share?: string;
   /** « video » : lue dans Trame (lien de partage résolu en téléchargement direct). */
   kind?: "video" | "";
 }
