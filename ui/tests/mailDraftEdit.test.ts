@@ -44,7 +44,7 @@ test("envoi : bloqué sans destinataire lisible, averti pour le reste, Cci compr
   assert.match(sendCheck(draft({ to: [{ name: "Équipe", address: "" }] }), me).blocked!, /Équipe/);
   const w = sendCheck(draft({ bcc: [person("eve@ailleurs.fr")], subject: "", text: "Voir ci-joint", files: [] }), me).warnings;
   assert.equal(w.length, 3);
-  assert.match(w[0], /eve@ailleurs\.fr/);
+  assert.match(w[1], /eve@ailleurs\.fr/);
   // Liste de fichiers inconnue : on n'affirme pas qu'il n'y en a pas.
   assert.equal(sendCheck(draft({ text: "Voir ci-joint", files: null }), me).warnings.length, 0);
 });

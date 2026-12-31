@@ -4,11 +4,10 @@ import { toast } from "sonner";
 import type { Trame } from "@/api";
 import type { MailDraft } from "@/types";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { ComposerTextarea } from "@/components/ComposerTextarea";
 import { IconAction } from "@/components/IconAction";
 import { LoadState } from "@/components/LoadState";
-import { MailRecipientFields } from "@/components/MailRecipientFields";
+import { mailFieldInput, mailFieldLabel, mailFieldRow, MailRecipientFields } from "@/components/MailRecipientFields";
 import { PendingFiles } from "@/components/PendingFiles";
 import { replyComposerSurface, replyProposalTextarea } from "@/components/ReplyProposal";
 import { addFiles, humanSize, limitsText, OUTLOOK_WEB_LIMITS, pastedFiles } from "@/lib/attachments";
@@ -104,13 +103,12 @@ export function MailDraftEditor({ trame, messageId, conversationId, onClose, onS
         void attach(Array.from(e.dataTransfer.files));
       }}
     >
-      <MailRecipientFields form={form} people={[...draft.to, ...draft.cc, ...draft.bcc]} disabled={saving} onChange={set} />
-      <label className="flex items-center gap-2 text-sm">
-        <span className="w-10 shrink-0 text-muted-foreground">Objet</span>
-        <Input value={form.subject} onChange={(e) => set({ subject: e.target.value })} disabled={saving} className="h-8" maxLength={255} />
-      </label>
-      {invalid.length > 0 && <p role="alert" className="text-xs text-destructive">Pas une adresse : {invalid.join(", ")}</p>}
       <div className={replyComposerSurface}>
+        <MailRecipientFields form={form} people={[...draft.to, ...draft.cc, ...draft.bcc]} disabled={saving} onChange={set} />
+        <label className={mailFieldRow}>
+          <span className={mailFieldLabel}>Objet</span>
+          <input value={form.subject} onChange={(e) => set({ subject: e.target.value })} disabled={saving} className={mailFieldInput} maxLength={255} />
+        </label>
         <ComposerTextarea
           value={form.text}
           emojiTone={trame.emojiTone}
@@ -157,6 +155,7 @@ export function MailDraftEditor({ trame, messageId, conversationId, onClose, onS
           </div>
         </div>
       </div>
+      {invalid.length > 0 && <p role="alert" className="text-xs text-destructive">Pas une adresse : {invalid.join(", ")}</p>}
       {draft.formattingLost && changes.text !== undefined && (
         <p role="status" className="flex items-start gap-2 text-xs text-muted-foreground">
           <AlertTriangle className="mt-px size-3.5 shrink-0 text-warning" aria-hidden /> Ce texte contient une image ou un tableau : enregistrer ta modification les retire. Pour les garder, modifie-le dans Outlook.

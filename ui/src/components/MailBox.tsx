@@ -28,6 +28,7 @@ import { ImageViewer } from "@/components/ImageViewer";
 import { PendingFiles } from "@/components/PendingFiles";
 import { isEditingDraft, MailDraftEditor } from "@/components/MailDraftEditor";
 import { MailDraftSend } from "@/components/MailDraftSend";
+import { MailSendDialog } from "@/components/MailSendDialog";
 import { ResizableListPane } from "@/components/ResizableListPane";
 import { isDesktop, openExternal, outlookWebOpen, saveMailEml } from "@/desktop";
 import { cn } from "@/lib/utils";
@@ -43,7 +44,7 @@ import { PaneHeader } from "@/components/PageHeader";
 import { clearMailRequest, mailActionFromKey, overlayOpen, pendingMail, type MailAction } from "@/lib/shortcuts";
 import { useHeldList, useListHold } from "@/lib/useHeldList";
 import { changeMailInbox, endMailGesture, mailWatchState, READ_MS, setMailWatch, setMailInbox, staleThreads, startMailGesture, subscribeMailWatch } from "@/lib/mailWatch";
-import { announcesAttachment, applyConfirmedMailReactions, reactOnMail, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, mailWaiting, mailTransient, mailFailureView, mailRetryDelay, MAIL_QUIET_TRIES, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
+import { sendWarnings, applyConfirmedMailReactions, reactOnMail, confirmationHolds, expectedAddresses, forwardAddresses, forwardTarget, fullDate, gestureFailure, gestureTarget, isSecret, mailBody, mailConversation, mailConversationAfterMove, mailHint, mailNeedsOutlookSignIn, mailFocusCounts, mailPreview, mailRows, mailThreadNewestFirst, mailWaiting, mailTransient, mailFailureView, mailRetryDelay, MAIL_QUIET_TRIES, outsiders, replyRecipients, replyTarget, samePerson, threadFor, waitingLine, who, emlFileName, folderUnread, countsAfterRead, outlookFolderUrl, isEmptyable, emptyConfirm, emptyOutcome, type EmptyableFolder } from "@/lib/mail";
 import { outlookRows, SEARCH_MAX } from "@/lib/mailSearch";
 import { foundTargets, insertMails, mailIds, neighborConversation, reopensMoved, replaceMail, undoGroup, undoNotice, undoStack, type MovedThread } from "@/lib/mailUndo";
 import { useMailSearch } from "@/lib/useMailSearch";
@@ -1455,8 +1456,8 @@ export function MailBox({ trame }: { trame: Trame }) {
                         </span>
                         <span className="flex flex-wrap gap-x-3 gap-y-0.5">
                           {m.received && <time dateTime={m.received.toISOString()} className="tabular-nums">{fullDate(m.received)}</time>}
-                          {m.to.length > 0 && <MailPeopleLine label="À" persons={m.to} me={me} myPhoto={myPhoto} people={peopleIndex} />}
-                          {m.cc.length > 0 && <MailPeopleLine label="Cc" persons={m.cc} me={me} myPhoto={myPhoto} people={peopleIndex} />}
+                          {m.to.length > 0 && !editsDraft(m) && <MailPeopleLine label="À" persons={m.to} me={me} myPhoto={myPhoto} people={peopleIndex} />}
+                          {m.cc.length > 0 && !editsDraft(m) && <MailPeopleLine label="Cc" persons={m.cc} me={me} myPhoto={myPhoto} people={peopleIndex} />}
                         </span>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
@@ -1937,7 +1938,6 @@ function Composer({
     discardPreview.current = null;
     setConfirm(null);
   };
-  const cancelSend = useRef<HTMLButtonElement>(null);
   // Un envoi ou un brouillon que rien n'a prouvé : il est peut-être parti, on ne le rejoue pas à l'aveugle.
   const [unproven, setUnprovenState] = useState<null | "draft" | "send">(() => memory.unproven.get(conversationId) ?? null);
   const setUnproven = (v: null | "draft" | "send") => {
@@ -2368,71 +2368,17 @@ function Composer({
           Envoi depuis Trame indisponible : le jeton de {tokenOf} ne porte pas le droit d'envoyer (Mail.Send). Dépose un brouillon, puis envoie-le depuis Outlook.
         </p>
       )}
-      <Dialog open={confirm !== null} onOpenChange={(o) => busy === "idle" && !o && closePreview()}>
-        <DialogContent
-          className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-2xl"
-          onOpenAutoFocus={(event) => {
-            event.preventDefault();
-            cancelSend.current?.focus();
-          }}
-        >
-          <DialogHeader className="shrink-0 pr-6 text-left">
-            <DialogTitle>{confirm?.forward ? "Envoyer ce transfert ?" : "Envoyer cette réponse ?"}</DialogTitle>
-            <DialogDescription>Le message sera envoyé immédiatement depuis ta boîte Outlook.</DialogDescription>
-          </DialogHeader>
-          <div
-            role="region"
-            aria-label="Aperçu du message"
-            tabIndex={0}
-            className="min-h-0 min-w-0 space-y-2 overflow-y-auto rounded-lg text-sm [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-          >
-            {confirm?.preview && ([
-              ["À", confirm.preview.to], ["Cc", confirm.preview.cc],
-            ] as const).map(([label, people]) => people.length > 0 && (
-              <p key={label}>
-                <span className="text-muted-foreground">{label} : </span>
-                {people.map((p) => p.name && p.address ? `${p.name} <${p.address}>` : who(p)).join(", ")}
-              </p>
-            ))}
-            {(confirm?.outside.length ?? 0) > 0 && (
-              <span className="flex items-start gap-2 text-destructive">
-                <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
-                Hors de ton domaine : {(confirm?.outside ?? []).map(who).join(", ")}
-              </span>
-            )}
-            {Boolean(confirm?.files.length) && (
-              <span className="flex items-start gap-2">
-                <Paperclip className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
-                {confirm?.files.map((f) => `${f.name} (${humanSize(f.size)})`).join(", ")}
-              </span>
-            )}
-            {confirm && confirm.files.length === 0 && announcesAttachment(confirm.text) && (
-              <span className="flex items-start gap-2 text-destructive">
-                <Paperclip className="mt-0.5 size-4 shrink-0" aria-hidden />
-                Le texte annonce une pièce jointe, mais aucune n'est jointe.
-              </span>
-            )}
-            {confirm?.preview ? (
-              <div className="rounded-lg border bg-muted/40 px-4 py-3">
-                <MailRichBody html={confirm.preview.html} images={confirm.preview.images} fallback={null} />
-              </div>
-            ) : (
-              <p role="status" className="flex items-center gap-2 text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" aria-hidden /> Préparation de l’aperçu Outlook…
-              </p>
-            )}
-          </div>
-          <DialogFooter className="shrink-0">
-            <Button ref={cancelSend} variant="ghost" onClick={closePreview} disabled={busy !== "idle"}>
-              Annuler
-            </Button>
-            <Button onClick={() => void gesture("send")} disabled={busy !== "idle" || !confirm?.preview}>
-              {busy === "send" ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
-              Envoyer
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <MailSendDialog
+        open={confirm !== null}
+        title={confirm?.forward ? "Envoyer ce transfert ?" : "Envoyer cette réponse ?"}
+        preview={confirm?.preview ?? null}
+        files={confirm?.files ?? []}
+        warnings={confirm ? sendWarnings(confirm.outside, confirm.files.length, confirm.text) : []}
+        loading="Préparation de l’aperçu Outlook…"
+        sending={busy === "send"}
+        onCancel={closePreview}
+        onSend={() => void gesture("send")}
+      />
     </div>
   );
 }

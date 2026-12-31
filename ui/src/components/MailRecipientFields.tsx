@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { X } from "lucide-react";
 import type { MailPerson } from "@/types";
+import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { IconAction } from "@/components/IconAction";
 import { forwardAddresses } from "@/lib/mail";
 import { moveRecipient, RECIPIENT_FIELDS, recipientTokens, type DraftForm, type RecipientField } from "@/lib/mailDraftEdit";
@@ -8,9 +11,15 @@ import { cn } from "@/lib/utils";
 
 const LABEL: Record<RecipientField, string> = { to: "À", cc: "Cc", bcc: "Cci" };
 
+/** Une ligne d'en-tête de mail (À, Cc, Cci, Objet) : sans cadre à elle, un filet la sépare de la suivante. */
+export const mailFieldRow = "flex items-start gap-2 border-b px-3 py-1.5 text-sm";
+export const mailFieldLabel = "w-12 shrink-0 leading-6 text-muted-foreground";
+export const mailFieldInput = "h-6 min-w-32 flex-1 bg-transparent outline-none disabled:opacity-60";
+
 /**
  * À, Cc et Cci d'un brouillon : chaque destinataire est une pastille qu'on glisse d'un champ à
- * l'autre. Au clavier : Alt+↑/↓ déplace, Entrée modifie, Suppr retire.
+ * l'autre. Cc et Cci n'apparaissent qu'utiles : remplis, demandés, ou le temps d'un glisser.
+ * Au clavier : Alt+↑/↓ déplace, Entrée modifie, Suppr retire.
  */
 export function MailRecipientFields({ form, people, disabled, onChange }: {
   form: DraftForm;
@@ -21,10 +30,14 @@ export function MailRecipientFields({ form, people, disabled, onChange }: {
 }) {
   const [typing, setTyping] = useState<{ field: RecipientField; text: string } | null>(null);
   const [drag, setDrag] = useState<{ from: RecipientField; token: string } | null>(null);
+  const [shown, setShown] = useState<RecipientField[]>(() => RECIPIENT_FIELDS.filter((f) => f === "to" || form[f].trim()));
+  const visible = (f: RecipientField) => drag !== null || shown.includes(f) || Boolean(form[f].trim());
   const [over, setOver] = useState<RecipientField | null>(null);
   const [said, setSaid] = useState("");
   const root = useRef<HTMLDivElement>(null);
   const focusNext = useRef<string | null>(null);
+  const focusField = (field: RecipientField) => root.current?.querySelector<HTMLInputElement>(`input[data-field=${field}]`)?.focus();
+  const show = (field: RecipientField) => setShown((now) => (now.includes(field) ? now : [...now, field]));
   useEffect(() => {
     if (!focusNext.current) return;
     const chips = root.current?.querySelectorAll<HTMLElement>("[data-recipient]") ?? [];
@@ -37,13 +50,16 @@ export function MailRecipientFields({ form, people, disabled, onChange }: {
     const patch = moveRecipient(form, from, token, to);
     if (!patch) return;
     setTyping(null);
+    show(from);
+    show(to);
     onChange(patch);
     setSaid(`${nameOf(token)} déplacé vers ${LABEL[to]}.`);
   };
 
   return (
-    <div ref={root} className="flex min-w-0 flex-col gap-2">
+    <div ref={root} className="min-w-0">
       {RECIPIENT_FIELDS.map((field, row) => {
+        if (!visible(field)) return null;
         const tokens = recipientTokens(form[field]);
         // La saisie en cours est déjà dans le champ (elle s'enregistre) : elle s'affiche dans la zone de texte, pas en pastille.
         const text = typing?.field === field ? typing.text : "";
@@ -57,14 +73,19 @@ export function MailRecipientFields({ form, people, disabled, onChange }: {
         };
         const edit = (token: string) => {
           put(chips.filter((c) => c !== token).concat(recipientTokens(text)), token);
-          root.current?.querySelector<HTMLInputElement>(`input[data-field=${field}]`)?.focus();
+          focusField(field);
         };
         const remove = (token: string) => {
           put(chips.filter((c) => c !== token), text);
-          root.current?.querySelector<HTMLInputElement>(`input[data-field=${field}]`)?.focus();
+          focusField(field);
         };
         return (
-          <div key={field} role="group" aria-label={`Destinataires ${LABEL[field]}`} className="flex items-start gap-2 text-sm"
+          <div key={field} role="group" aria-label={`Destinataires ${LABEL[field]}`} className={cn(
+              mailFieldRow,
+              field === "to" && "rounded-t-2xl",
+              "transition-colors",
+              drag && drag.from !== field && (over === field ? "bg-primary/20" : "bg-primary/5"),
+            )}
             onDragOver={(e) => {
               if (!drag) return;
               e.preventDefault();
@@ -80,14 +101,9 @@ export function MailRecipientFields({ form, people, disabled, onChange }: {
               setOver(null);
             }}
           >
-            <span className="w-10 shrink-0 pt-1.5 text-muted-foreground" aria-hidden>{LABEL[field]}</span>
+            <span className={mailFieldLabel} aria-hidden>{LABEL[field]}</span>
             <div
-              className={cn(
-                "flex min-h-8 min-w-0 flex-1 cursor-text flex-wrap items-center gap-1 rounded-2xl border border-input px-1.5 py-0.5 focus-within:border-ring",
-                disabled && "opacity-50",
-                drag && drag.from !== field && "border-dashed border-primary/60",
-                drag && drag.from !== field && over === field && "bg-primary/10",
-              )}
+              className="flex min-h-6 min-w-0 flex-1 cursor-text flex-wrap items-center gap-1"
               onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.querySelector("input")?.focus(); }}
             >
               {chips.map((token) => {
@@ -97,7 +113,8 @@ export function MailRecipientFields({ form, people, disabled, onChange }: {
                     onDragStart={(e) => {
                       e.dataTransfer.effectAllowed = "copyMove";
                       e.dataTransfer.setData("text/plain", token);
-                      setDrag({ from: field, token });
+                      // Après le départ : une ligne qui apparaît pendant dragstart annulerait le geste.
+                      window.setTimeout(() => setDrag({ from: field, token }));
                     }}
                     onDragEnd={() => { setDrag(null); setOver(null); }}
                     className={cn(
@@ -107,31 +124,34 @@ export function MailRecipientFields({ form, people, disabled, onChange }: {
                       drag?.from === field && drag.token === token && "opacity-50",
                     )}
                   >
-                    <span role="button" tabIndex={disabled ? -1 : 0} data-recipient={token}
-                      aria-label={`${nameOf(token)}, en ${LABEL[field]}`}
-                      aria-description="Alt et flèche haut ou bas : changer de champ. Entrée : modifier. Suppr : retirer."
-                      title={`${token}\nGlisse vers À, Cc ou Cci (ou Alt+↑/↓). Double-clic : modifier.`}
-                      className="truncate rounded-full focus-visible:outline-2 focus-visible:outline-ring"
-                      onDoubleClick={() => { if (!disabled) edit(token); }}
-                      onKeyDown={(e) => {
-                        if (disabled) return;
-                        const to = RECIPIENT_FIELDS[row + (e.key === "ArrowUp" ? -1 : 1)];
-                        if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-                          if (to) { focusNext.current = token; move(field, token, to); }
-                        } else if (e.key === "Enter") edit(token);
-                        else if (e.key === "Delete" || e.key === "Backspace") remove(token);
-                        else return;
-                        e.preventDefault();
-                        e.stopPropagation();
-                      }}
-                    >{nameOf(token)}</span>
+                    <Tooltip open={drag ? false : undefined}>
+                      <TooltipTrigger asChild>
+                        <span role="button" tabIndex={disabled ? -1 : 0} data-recipient={token}
+                          aria-label={`${nameOf(token)}, en ${LABEL[field]}`}
+                          aria-description="Alt et flèche haut ou bas : changer de champ. Entrée : modifier. Suppr : retirer."
+                          className="truncate rounded-full focus-visible:outline-2 focus-visible:outline-ring"
+                          onDoubleClick={() => { if (!disabled) edit(token); }}
+                          onKeyDown={(e) => {
+                            if (disabled) return;
+                            const to = RECIPIENT_FIELDS[row + (e.key === "ArrowUp" ? -1 : 1)];
+                            if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+                              if (to) { focusNext.current = token; move(field, token, to); }
+                            } else if (e.key === "Enter") edit(token);
+                            else if (e.key === "Delete" || e.key === "Backspace") remove(token);
+                            else return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }}
+                        >{nameOf(token)}</span>
+                      </TooltipTrigger>
+                      <TooltipContent>{nameOf(token) !== token && <>{token}<br /></>}Glisser vers un autre champ, double-clic pour modifier</TooltipContent>
+                    </Tooltip>
                     <IconAction size="sm" label={`Retirer ${nameOf(token)}`} disabled={disabled} onClick={() => remove(token)}><X /></IconAction>
                   </span>
                 );
               })}
               <input data-field={field} aria-label={LABEL[field]} value={text} disabled={disabled}
-                placeholder={chips.length ? undefined : "adresse@exemple.fr"}
-                className="h-6 min-w-32 flex-1 bg-transparent px-1 outline-none placeholder:text-muted-foreground"
+                className={mailFieldInput}
                 onChange={(e) => {
                   const typed = e.target.value;
                   // Un séparateur, ou une espace après une adresse complète, pose la pastille.
@@ -146,6 +166,12 @@ export function MailRecipientFields({ form, people, disabled, onChange }: {
                 }}
               />
             </div>
+            {field === "to" && RECIPIENT_FIELDS.filter((f) => !visible(f)).map((f) => (
+              <Button key={f} variant="ghost" size="sm" className="h-6 rounded-full px-2 text-muted-foreground" disabled={disabled}
+                aria-label={`Ajouter ${LABEL[f]}`} onClick={() => { flushSync(() => show(f)); focusField(f); }}>
+                {LABEL[f]}
+              </Button>
+            ))}
           </div>
         );
       })}

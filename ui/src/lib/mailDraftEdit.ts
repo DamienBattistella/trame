@@ -1,5 +1,5 @@
 import type { MailAttachment, MailDraft, MailPerson, PendingFile } from "@/types";
-import { announcesAttachment, forwardAddresses, outsiders, who } from "./mail.ts";
+import { forwardAddresses, outsiders, sendWarnings, who } from "./mail.ts";
 
 /** Ce que l'utilisateur modifie sur un brouillon Outlook, tel qu'il le voit à l'écran. */
 export interface DraftForm {
@@ -89,14 +89,13 @@ export function rebaseForm(form: DraftForm, before: MailDraft, fresh: MailDraft)
 export function sendCheck(d: MailDraft, me: MailPerson | null): { blocked: string | null; warnings: string[] } {
   const people = [...d.to, ...d.cc, ...d.bcc];
   const unreadable = people.filter((p) => forwardAddresses(p.address).valid.length !== 1);
-  const outside = outsiders(people, me);
   return {
     blocked: !people.length ? "Aucun destinataire : ajoute-en un avec Modifier."
       : unreadable.length ? `Sans adresse lisible : ${unreadable.map(who).join(", ")}. Corrige avec Modifier.` : null,
     warnings: [
-      ...(outside.length ? [`Hors de ton domaine : ${outside.map(who).join(", ")}`] : []),
       ...(d.subject.trim() ? [] : ["Ce mail n'a pas d'objet."]),
-      ...(d.files && !d.files.length && announcesAttachment(d.text) ? ["Le texte annonce une pièce jointe, mais aucune n'est jointe."] : []),
+      // Liste de fichiers illisible : on n'affirme pas qu'il n'y en a pas.
+      ...sendWarnings(outsiders(people, me), d.files ? d.files.length : 1, d.text),
     ],
   };
 }

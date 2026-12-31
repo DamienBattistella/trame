@@ -62,8 +62,8 @@ Un verbe, une icône, sur tous les écrans. Le libellé est aussi l'infobulle et
 | Fichier reçu dans une discussion | Télécharger (toujours visible) ; puis dans ⋯ : Copier le lien, Ouvrir dans le navigateur, Ouvrir dans Teams. Un clic sur la carte ouvre ce que SharePoint sait montrer (Office, PDF, texte), télécharge le reste (`fileKind`, `lib/attachments.ts`) | `Download` ; `Link2` ; `ExternalLink` |
 | Remettre au propre un texte collé (réponse à un mail) | Mettre en forme ; toast avec **Annuler** | `WandSparkles` (`lib/tidyText.ts`) |
 | Modifier un brouillon Outlook | Modifier (sur le brouillon ouvert) ; puis **Enregistrer** / **Annuler** dans `MailDraftEditor` | `Pencil` ; `Save` |
-| Envoyer un brouillon Outlook | Envoyer… (sur le brouillon ouvert, après Modifier) ; confirmation avec destinataires et aperçu (`MailDraftSend`) | `Send` |
-| Changer un destinataire de champ (À, Cc, Cci) | glisser sa pastille d'un champ à l'autre, ou Alt+↑/↓ au clavier (`MailRecipientFields`) | — |
+| Envoyer un brouillon Outlook | Envoyer… (sur le brouillon ouvert, après Modifier) ; confirmation `MailSendDialog` | `Send` |
+| Changer un destinataire de champ (À, Cc, Cci) | glisser sa pastille d'un champ à l'autre, ou Alt+↑/↓ au clavier (`MailRecipientFields`). Cc et Cci vides : boutons **Cc** et **Cci** au bout de la ligne À | — |
 | Hauteur de la zone de saisie d'un mail | Agrandir la zone de saisie / Réduire la zone de saisie | `Maximize2` / `Minimize2` |
 | Réflexion | Réflexion du modèle | `Brain`, bouton bascule (`aria-pressed`) |
 | Autres actions (message, en-tête) | Plus d'actions | `MoreHorizontal` (menu) ; en en-tête, composant `MoreMenu` |
@@ -95,6 +95,8 @@ On n'en réécrit pas un en local dans un écran. S'il manque quelque chose, on 
 | Choix exclusif (filtre, vue, mode) | `Segment` (kit), avec `count` si besoin ; `variant="tabs"`, sans fond de piste, pour filtrer la liste juste en dessous |
 | Liste déroulante | `NativeSelect` (`components/ui/select.tsx`) : celle du système, aux couleurs de Trame |
 | Zone de saisie | `Composer` *(à créer)* : glisser-déposer, coller, `PendingFiles`, proposition, `Envoyer` |
+| Confirmer l'envoi d'un mail (réponse, transfert, brouillon) | `MailSendDialog` (`components/MailSendDialog.tsx`) : destinataires, fichiers, points à vérifier, aperçu |
+| En-tête d'un mail à écrire (À, Cc, Cci, Objet) | `MailRecipientFields` et ses lignes `mailFieldRow` : sans cadre, séparées par un filet, dans la même surface que le texte |
 | Réponse à une invitation | `Rsvp` (`components/Rsvp.tsx`) : Accepter / Provisoire / Refuser, la réponse donnée enfoncée, prévenir l'organisateur, un mot ; `ANSWER_ICON` pour les menus ; toasts `rsvpDone` / `rsvpFailed` |
 | Rejoindre une réunion | `JoinMeeting` (bouton) ou `joinMeeting(url)` (menu) : toujours dans Trame, jamais `openExternal` |
 | Appel ou visio en cours | `CallStage` (`components/CallStage.tsx`) : dans la fenêtre de Trame, en grand ou à côté de la section (largeur réglable, par `ResizableListPane`) ; c'est une vue native, au-dessus de l'interface (voir `docs/teams-web-api.md` §16) |
